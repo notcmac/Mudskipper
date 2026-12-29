@@ -6512,6 +6512,10 @@ pub(crate) struct HostList {
     /// ([`HostList::after_signal`]): a submission takes the lock for it only
     /// then.
     has_after_signal: std::sync::atomic::AtomicBool,
+    /// True while `deferred.group_signal` may hold work
+    /// ([`HostList::after_group_signal`], Mud-Vision only): a submission
+    /// takes the lock for it only then.
+    has_group_signal: std::sync::atomic::AtomicBool,
     /// True for title-owned command lists created by `crate::list`; false for
     /// internal layer lists (`present`, `rt`, `capture`, `passrec`), which
     /// record commands directly onto the host list without touching `deferred`.
@@ -8816,6 +8820,13 @@ struct Deferred {
     /// for (`crate::list`'s cut at such a write): its submission signals
     /// the host queue's fence right behind it ([`Host::submit`]).
     ends_at_write: bool,
+    /// Work to run once the queue was told to signal behind the GROUP the
+    /// list ends ([`HostList::after_group_signal`], Mud-Vision only).
+    group_signal: Vec<AfterSignal>,
+    /// The title's render phases the list holds ([`HostList::add_phase`],
+    /// `crate::gdfg::mudvision::phase`): empty unless Mud-Vision asks for the
+    /// phase words.
+    phase_span: crate::gdfg::mudvision::phase::Span,
 }
 
 impl Deferred {
@@ -8897,6 +8908,8 @@ impl Deferred {
             #[cfg(feature = "diagnostics")]
             fed_reads,
             ends_at_write,
+            group_signal,
+            phase_span,
         } = self;
         copies.reuse();
         after_signal.reuse();
@@ -8928,6 +8941,8 @@ impl Deferred {
         #[cfg(feature = "diagnostics")]
         fed_reads.reuse();
         *ends_at_write = false;
+        group_signal.reuse();
+        *phase_span = Default::default();
         gone
     }
 }
@@ -12508,6 +12523,7 @@ impl Host {
                 has_barrier: std::sync::atomic::AtomicBool::new(false),
                 has_gpu_work: std::sync::atomic::AtomicBool::new(false),
                 has_after_signal: std::sync::atomic::AtomicBool::new(false),
+                has_group_signal: std::sync::atomic::AtomicBool::new(false),
                 title: false,
                 on_compute: std::sync::atomic::AtomicBool::new(false),
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
@@ -16775,6 +16791,12 @@ impl Host {
         let mut thin = crate::rec::Thin::default();
         let resolving = late && crate::cardzones::resolve_once();
         let mut stamped: Vec<&HostList> = Vec::new();
+        // Mud-Vision (AMD only, off by default; interfaces §1.8): the title list after which N+1's
+        // G-buffer is complete, where our copy of its depth and motion goes and a fence group ends.
+        // Off: no span is read and nothing below changes.
+        let mut group_work: Vec<(Option<usize>, AfterSignal)> = Vec::new();
+        let mv_at = (!own && queue == crate::queues::GRAPHICS).then(|| mudvision_gbuffer_end(runs, late)).flatten();
+        let mut mv_end: Option<MudVisionEnd> = None;
         for (i, list) in runs.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             if timed {
@@ -16886,10 +16908,19 @@ impl Host {
             // wait for ends a group: the fence is signalled behind it, and
             // the write counts from there, not from the end of the flight.
             groups_of.push(ends.len());
+            // (Mud-Vision's `HostList::after_group_signal`: one load where nothing asked.)
+            if list.has_group_signal.load(Ordering::Acquire) {
+                list.take_group_signal(late.then_some(ends.len()), &mut group_work);
+            }
             if late && list.ends_at_write() {
                 ends.push(lists.len());
                 scopes.end();
                 // (Nor across a fence group's end: `crate::rec::Thin`.)
+                thin.end();
+            }
+            if mv_at == Some(i) {
+                mv_end = Some(self.mudvision_at_gbuffer_end(this_submission, &mut lists, &mut ends));
+                scopes.end();
                 thin.end();
             }
         }
@@ -17190,6 +17221,14 @@ impl Host {
                 crate::foldsends::held_sent();
             }
             let marks = preludesplit::title_marks(marks, sends_apart);
+            // Mud-Vision: each group's own signal (`HostList::after_group_signal`), then the
+            // G-buffer end's (our copy done; the probe behind it). Nothing where it is off.
+            for (group, work) in group_work {
+                work(QueueFence { queue, value: group_value(&marks, group, fence) });
+            }
+            if let Some(end) = mv_end {
+                self.mudvision_sent(end, QueueFence { queue, value: group_value(&marks, end.group, fence) });
+            }
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();
@@ -17399,6 +17438,10 @@ impl Host {
         }
         let _ = &firsts;
         for work in signalled_work {
+            work(QueueFence { queue: crate::queues::GRAPHICS, value: submitted[crate::queues::GRAPHICS] });
+        }
+        // (Mud-Vision's group work on a submission sent in one piece: its own signal.)
+        for (_, work) in group_work {
             work(QueueFence { queue: crate::queues::GRAPHICS, value: submitted[crate::queues::GRAPHICS] });
         }
         crate::cardzones::layers_unread();
@@ -18083,6 +18126,7 @@ impl HostList {
         self.has_barrier.store(false, Ordering::Relaxed);
         self.has_gpu_work.store(false, Ordering::Relaxed);
         self.has_after_signal.store(false, Ordering::Relaxed);
+        self.has_group_signal.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);
         self.pass_state.store(false, Ordering::Relaxed);
         self.rt_read.store(false, Ordering::Relaxed);
@@ -19947,6 +19991,48 @@ impl HostList {
         }
     }
 
+    /// As [`HostList::after_signal`], but `work` gets the value of the fence
+    /// GROUP this list ends ([`Host::send_groups`]' mark), not the
+    /// submission's last: the list is made to end its group, as
+    /// [`HostList::end_at_write`] does. Mud-Vision's G-buffer-end copy
+    /// (interfaces §1.8). On a submission sent in one piece (not `late`) the
+    /// value is the submission's own signal, which is behind the group too.
+    /// It runs whether or not the list itself was left out of the call (the
+    /// group's signal is behind everything sent before it either way); a reset
+    /// drops it without calling it. Runs under the submission lock: short, and
+    /// submits nothing.
+    #[allow(dead_code)] // (Its first callers are other lanes', from the wave's merge.)
+    pub(crate) fn after_group_signal(&self, work: impl FnOnce(QueueFence) + Send + 'static) {
+        {
+            let mut deferred = self.deferred();
+            deferred.group_signal.push(Box::new(work));
+            deferred.ends_at_write = true;
+        }
+        self.has_group_signal.store(true, Ordering::Release);
+    }
+
+    /// The work [`HostList::after_group_signal`] left, with `group` (the
+    /// group the list ends, `None` for a submission sent in one piece).
+    fn take_group_signal(&self, group: Option<usize>, work: &mut Vec<(Option<usize>, AfterSignal)>) {
+        if self.has_group_signal.swap(false, Ordering::Acquire) {
+            work.extend(self.deferred().group_signal.drain(..).map(|w| (group, w)));
+        }
+    }
+
+    /// The title's render phases this list holds (Mud-Vision's phase span,
+    /// kept as the list is translated; `crate::gdfg::mudvision::phase`). Empty
+    /// after a reset.
+    pub(crate) fn phase_span(&self) -> crate::gdfg::mudvision::phase::Span {
+        self.deferred().phase_span
+    }
+
+    /// Phase `p` was translated into this list (`list/thin.rs`, only while
+    /// `mudvision::switches::wants_phases()`).
+    #[allow(dead_code)] // (L07's `list/thin.rs` calls it, from the wave's merge.)
+    pub(crate) fn add_phase(&self, p: u8) {
+        self.deferred().phase_span.add(p);
+    }
+
     /// As [`HostList::defer_host`], recording the title-memory range
     /// `[src, src + len)` read by `work` so late-wait / relay waits for
     /// in-flight writes to that range.
@@ -21470,6 +21556,15 @@ const PRESENT_LOCKED: u16 = 1;
 const PRESENT_OWN_QUEUE: u16 = 2;
 const PRESENT_FRAME_GEN: u16 = 4;
 const PRESENT_AMD: u16 = 8;
+/// Frame generation's present while Mud-Vision is on (the pacer's; interfaces §1.8), so the
+/// black box tells it from a submit-thread present (`mudvision_blocking`).
+const PRESENT_MUDVISION: u16 = 16;
+
+/// [`present_block`]'s `aux` with [`PRESENT_MUDVISION`] where it is frame generation's present
+/// and Mud-Vision is on. Off: `aux` as it was.
+fn present_aux_mudvision(aux: u16, mudvision_on: bool) -> u16 {
+    if mudvision_on && aux & PRESENT_FRAME_GEN != 0 { aux | PRESENT_MUDVISION } else { aux }
+}
 
 /// A Present call of `swap_chain` took `took` (of it `lock` waiting for the
 /// graphics queue's lock): from [`PRESENT_BLOCK`] on, the black box's
@@ -21493,6 +21588,7 @@ fn present_block(
     // (The card never changes under a run: read once, not an adapter query a block.)
     static AMD: OnceLock<bool> = OnceLock::new();
     let aux = aux | if *AMD.get_or_init(|| host.is_amd()) { PRESENT_AMD } else { 0 };
+    let aux = present_aux_mudvision(aux, crate::gdfg::mudvision::on());
     // The log line at most once a second, with the blocks since the last one: a card-bound run (or
     // VSync) can block every Present, and a line a frame would cost the present thread (review of
     // lane idle-host, 2026-12-23). The black box gets every block.
@@ -21573,6 +21669,10 @@ const BUFFERS_GENERATING: u32 = 3;
 fn buffers() -> u32 {
     if crate::slfg::owns_chain() {
         return crate::slfg::buffers();
+    }
+    // Mud-Vision (AMD only, off by default): `CMAC_AMD_MUDVISION_BUFFERS`, 2..=16. Off: as below.
+    if crate::gdfg::mudvision::on() {
+        return mudvision_buffers(crate::gdfg::mudvision::config().buffers);
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -22080,6 +22180,12 @@ struct Presenter {
     filter: crate::color_filter::Filter,
     hwnd: HWND,
     meter: Meter,
+    /// Mud-Vision's swap chain flag as the swap chain was made ([`mudvision_chain_flags`]),
+    /// named again at every resize; 0 off.
+    mv_flags: DXGI_SWAP_CHAIN_FLAG,
+    /// Its frame-latency waitable object, closed with the presenter (Mud-Vision only; held
+    /// for its drop, read through [`Host::frame_latency_waitable`]).
+    _mv_waitable: Option<MudVisionWaitable>,
 }
 
 /// The profiler's plots (`cmac_tracy`), at each present: the frame's
@@ -25871,7 +25977,7 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags(p.tearing))
+                    .ResizeBuffers(buffers(), width, height, format, DXGI_SWAP_CHAIN_FLAG(swap_chain_flags(p.tearing).0 | p.mv_flags.0))
             };
             match resized {
                 Ok(()) => {
@@ -26484,6 +26590,8 @@ impl Host {
             if !crate::rev5::chain() {
                 TEARING.store(can_tear, Ordering::Relaxed);
             }
+            // Mud-Vision (AMD only, off by default): the frame-latency waitable object. Off: 0.
+            let mv_flags = mudvision_chain_flags(crate::gdfg::mudvision::on(), crate::gdfg::mudvision::config().waitable);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -26495,7 +26603,7 @@ impl Host {
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: buffers(),
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                Flags: swap_chain_flags(crate::rev5::chain().then_some(can_tear)).0 as u32,
+                Flags: (swap_chain_flags(crate::rev5::chain().then_some(can_tear)).0 | mv_flags.0) as u32,
                 ..Default::default()
             };
             // Intel's XeSS frame generation swap chain where it is asked for and can be
@@ -26626,8 +26734,11 @@ impl Host {
             if crate::rev7::selected() {
                 trial_chain(&swap_chain);
             }
+            let mv_waitable = mudvision_waitable(&swap_chain, mv_flags);
             Ok(Presenter {
                 tearing: chain_tearing(&swap_chain),
+                mv_flags,
+                _mv_waitable: mv_waitable,
                 swap_chain,
                 present_queue,
                 width,
@@ -29765,6 +29876,7 @@ pub(crate) mod pix_test_support {
             has_barrier: std::sync::atomic::AtomicBool::new(false),
             has_gpu_work: std::sync::atomic::AtomicBool::new(false),
             has_after_signal: std::sync::atomic::AtomicBool::new(false),
+            has_group_signal: std::sync::atomic::AtomicBool::new(false),
             title: false,
             on_compute: std::sync::atomic::AtomicBool::new(false),
             dirty: std::sync::atomic::AtomicBool::new(false),
@@ -30185,6 +30297,336 @@ fn end_group_before(ends: &mut Vec<usize>, at: usize) {
     debug_assert!(ends.last().is_none_or(|&end| end <= at));
     if at > 0 && ends.last() != Some(&at) {
         ends.push(at);
+    }
+}
+
+/// The fence value behind group `group` of a submission sent in groups ([`Host::send_groups`]'
+/// marks, as [`preludesplit::title_marks`] leaves them), or the submission's last signal `fence`
+/// where the group is the submission itself (its end was its last list, so it was no group of its
+/// own) or is not known. Every value it gives is behind the group's lists.
+fn group_value(marks: &[u64], group: Option<usize>, fence: u64) -> u64 {
+    group.and_then(|g| marks.get(g).copied()).unwrap_or(fence)
+}
+
+impl From<QueueFence> for crate::gdfg::mudvision::frame::Sent {
+    fn from(f: QueueFence) -> Self {
+        crate::gdfg::mudvision::frame::Sent { queue: f.queue, value: f.value }
+    }
+}
+
+/// A fence group ends behind the first `at` lists of a submission (one already ending there is
+/// shared, as [`end_group_before`] does): its index among `ends`, `None` where no list is
+/// before it (then no group ends, and the submission's own signal stands for it).
+fn mudvision_group_end(ends: &mut Vec<usize>, at: usize) -> Option<usize> {
+    end_group_before(ends, at);
+    ends.iter().rposition(|&end| end == at)
+}
+
+/// Where a submission's lists reached the end of N+1's G-buffer (Mud-Vision, interfaces §1.8).
+#[derive(Clone, Copy, Debug)]
+struct MudVisionEnd {
+    /// The fence group that ends there (`None`: the submission's own last signal stands for it).
+    group: Option<usize>,
+    /// The frame whose lists these are, under the master (the probe alone has none).
+    id: Option<crate::gdfg::mudvision::frame::FrameId>,
+    /// Our copy of its depth and motion went into the submission.
+    copied: bool,
+}
+
+/// The card-time name of Mud-Vision's G-buffer-end copy list.
+const MUDVISION_COPY_NAME: &str = "layer: mud-vision, n+1 depth and motion copy";
+
+/// The place in a title submission's `runs` after which N+1's G-buffer is complete
+/// (`mudvision::phase::gbuffer_end` over the lists' phase spans), where Mud-Vision's copy goes:
+/// only under the master or the queue probe (M0), and only for a submission sent in groups
+/// (`late`). Off: one load, no span read. A G-buffer end in a submission sent in one piece is
+/// said once and not hooked (R1 of the interfaces: the stamps and probe show it in flight).
+fn mudvision_gbuffer_end(runs: &[&HostList], late: bool) -> Option<usize> {
+    use crate::gdfg::mudvision::{self, phase, switches::ProbeOn};
+    if !mudvision::on() && mudvision::config().probe == ProbeOn::Off {
+        return None;
+    }
+    let spans: Vec<phase::Span> = runs.iter().map(|r| r.phase_span()).collect();
+    let at = phase::gbuffer_end(&spans)?;
+    if !late {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "mud-vision: the g-buffer ended in a submission sent in one piece; no copy is placed there \
+                 (slides keep N's own motion for such frames)"
+            );
+        }
+        return None;
+    }
+    Some(at)
+}
+
+// (Their callers are other lanes' (`mudvision::present`, `queue`), until the wave's merge.)
+#[allow(dead_code)]
+impl Host {
+    /// The host queue fence of queue `i` (`crate::queues`), for a GPU wait on a value whose
+    /// `Signal` was sent (`mudvision::frame::Sent`).
+    pub(crate) fn queue_fence(&self, i: usize) -> &ID3D12Fence {
+        &self.fences[i]
+    }
+
+    /// The swap chain's frame-latency waitable object, where the swap chain was made with
+    /// the flag (Mud-Vision's `CMAC_AMD_MUDVISION_WAITABLE`, AMD only). It stays open until
+    /// that swap chain is let go (made again, or the window goes); `None` otherwise.
+    pub(crate) fn frame_latency_waitable(&self) -> Option<HANDLE> {
+        let raw = MUDVISION_WAITABLE.load(Ordering::Acquire);
+        (raw != 0).then_some(HANDLE(raw as *mut core::ffi::c_void))
+    }
+
+    /// In a title submission, right after its list `mudvision_gbuffer_end` named: our copy of
+    /// N+1's depth and motion (`mudvision::inputs::record_copy`, under the master), and a fence
+    /// group ending behind it, whose value [`Host::mudvision_sent`] hands on.
+    fn mudvision_at_gbuffer_end(
+        &self,
+        number: u64,
+        lists: &mut Vec<Option<ID3D12CommandList>>,
+        ends: &mut Vec<usize>,
+    ) -> MudVisionEnd {
+        use crate::gdfg::mudvision;
+        let id = mudvision::on().then(|| mudvision::frame::ring().begin_submit());
+        let mut copied = false;
+        if let Some(id) = id
+            && let Some(copy) = self.mudvision_copy_list(number, id)
+        {
+            lists.push(Some(copy));
+            copied = true;
+        }
+        let group = mudvision_group_end(ends, lists.len());
+        MudVisionEnd { group, id, copied }
+    }
+
+    /// Our list for the G-buffer end's copy: one of the small lists, kept until submission
+    /// `number` has finished. `None` where no list could be had, nothing was to be copied
+    /// (`record_copy` false) or the list did not close.
+    fn mudvision_copy_list(&self, number: u64, id: crate::gdfg::mudvision::frame::FrameId) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, false, MUDVISION_COPY_NAME);
+        let recorded = crate::gdfg::mudvision::inputs::record_copy(self, &list, id);
+        if recorded {
+            crate::cardzones::layer_close(&list);
+        }
+        // SAFETY: an open list of ours; closed also where nothing was recorded, as a list kept is.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out = if recorded && closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        out
+    }
+
+    /// The G-buffer end's group was signalled with `fence`: N+1's copy is ready behind it
+    /// (`mudvision::inputs::copied`), and the queue probe (M0) is queued behind it.
+    fn mudvision_sent(&self, end: MudVisionEnd, fence: QueueFence) {
+        use crate::gdfg::mudvision;
+        let sent: mudvision::frame::Sent = fence.into();
+        if let Some(id) = end.id
+            && end.copied
+        {
+            mudvision::inputs::copied(id, sent);
+        }
+        mudvision::probe::at_gbuf_end(self, sent);
+    }
+}
+
+/// The swap chain's frame-latency waitable object (raw handle, 0: none), for
+/// [`Host::frame_latency_waitable`]; set where Mud-Vision made the swap chain with the flag,
+/// and back to 0 as that swap chain is let go ([`MudVisionWaitable`]).
+static MUDVISION_WAITABLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// A swap chain's frame-latency waitable object, held by its [`Presenter`] and closed with it.
+struct MudVisionWaitable(HANDLE);
+
+// SAFETY: a kernel event handle; any thread may wait on or close it.
+unsafe impl Send for MudVisionWaitable {}
+unsafe impl Sync for MudVisionWaitable {}
+
+impl Drop for MudVisionWaitable {
+    fn drop(&mut self) {
+        let _ = MUDVISION_WAITABLE.compare_exchange(self.0.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
+        // SAFETY: the handle `GetFrameLatencyWaitableObject` gave, closed once, here.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Mud-Vision's swap chain flag (interfaces §1.8): the frame-latency waitable object, under
+/// the master with `CMAC_AMD_MUDVISION_WAITABLE`. Decided once a swap chain is made and kept
+/// for its resizes (`ResizeBuffers` may not change it). Off: no flag.
+fn mudvision_chain_flags(on: bool, waitable: bool) -> DXGI_SWAP_CHAIN_FLAG {
+    if on && waitable { DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT } else { DXGI_SWAP_CHAIN_FLAG(0) }
+}
+
+/// The back buffers Mud-Vision asks for (`CMAC_AMD_MUDVISION_BUFFERS`), held to 2..=16 (the
+/// flip model's range).
+fn mudvision_buffers(asked: u32) -> u32 {
+    asked.clamp(2, 16)
+}
+
+/// The frame latency Mud-Vision sets (`CMAC_AMD_MUDVISION_LATENCY`), held to 1..=16 (DXGI's).
+fn mudvision_latency(asked: u32) -> u32 {
+    asked.clamp(1, 16)
+}
+
+/// A swap chain made with [`mudvision_chain_flags`]' waitable flag: its frame latency set
+/// (`IDXGISwapChain2::SetMaximumFrameLatency`) and its waitable object kept. `None` where the
+/// flag is not set or the calls fail (said once a swap chain).
+fn mudvision_waitable(swap_chain: &IDXGISwapChain3, flags: DXGI_SWAP_CHAIN_FLAG) -> Option<MudVisionWaitable> {
+    if flags.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 == 0 {
+        return None;
+    }
+    let latency = mudvision_latency(crate::gdfg::mudvision::config().latency);
+    // SAFETY: a live swap chain made with the waitable flag (IDXGISwapChain3 derives from 2).
+    let set = unsafe { swap_chain.SetMaximumFrameLatency(latency) };
+    if let Err(e) = &set {
+        tracing::warn!(error = %e, latency, "mud-vision: the swap chain's frame latency was not set");
+    }
+    // SAFETY: as above; the handle is ours to close.
+    let handle = unsafe { swap_chain.GetFrameLatencyWaitableObject() };
+    if handle.is_invalid() || handle.0.is_null() {
+        tracing::warn!("mud-vision: the swap chain gave no frame-latency waitable object");
+        return None;
+    }
+    MUDVISION_WAITABLE.store(handle.0 as isize, Ordering::Release);
+    tracing::info!(latency, set = set.is_ok(), "mud-vision: swap chain made with its frame-latency waitable object");
+    Some(MudVisionWaitable(handle))
+}
+
+#[cfg(test)]
+mod mudvision_host_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn buffers_and_latency_stay_in_dxgis_range() {
+        assert_eq!(mudvision_buffers(0), 2);
+        assert_eq!(mudvision_buffers(2), 2);
+        assert_eq!(mudvision_buffers(6), 6);
+        assert_eq!(mudvision_buffers(16), 16);
+        assert_eq!(mudvision_buffers(17), 16);
+        assert_eq!(mudvision_latency(0), 1);
+        assert_eq!(mudvision_latency(8), 8);
+        assert_eq!(mudvision_latency(99), 16);
+        // Off (the skeleton's switches, any non-AMD card): the plain count is untouched.
+        if !crate::gdfg::mudvision::on() {
+            assert_eq!(swap_buffers_for(None, true), 3);
+        }
+    }
+
+    #[test]
+    fn the_waitable_flag_only_under_the_master_with_its_switch() {
+        assert_eq!(mudvision_chain_flags(false, false), DXGI_SWAP_CHAIN_FLAG(0));
+        assert_eq!(mudvision_chain_flags(false, true), DXGI_SWAP_CHAIN_FLAG(0));
+        assert_eq!(mudvision_chain_flags(true, false), DXGI_SWAP_CHAIN_FLAG(0));
+        assert_eq!(mudvision_chain_flags(true, true), DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+        // With tearing, both flags together (as `ResizeBuffers` names them again).
+        let both = swap_chain_flags(Some(true)).0 | mudvision_chain_flags(true, true).0;
+        assert_eq!(both, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0);
+    }
+
+    #[test]
+    fn the_present_bit_marks_only_frame_generations_presents_while_on() {
+        for aux in [0, PRESENT_LOCKED, PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN, PRESENT_LOCKED | PRESENT_FRAME_GEN | PRESENT_AMD] {
+            assert_eq!(present_aux_mudvision(aux, false), aux, "off: unchanged");
+        }
+        assert_eq!(present_aux_mudvision(PRESENT_LOCKED, true), PRESENT_LOCKED, "a submit-thread present stays unmarked");
+        assert_eq!(
+            present_aux_mudvision(PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN, true),
+            PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN | PRESENT_MUDVISION
+        );
+        assert_eq!(PRESENT_MUDVISION & (PRESENT_LOCKED | PRESENT_OWN_QUEUE | PRESENT_FRAME_GEN | PRESENT_AMD), 0);
+    }
+
+    #[test]
+    fn the_gbuffer_end_group_is_placed_after_its_list() {
+        // Nothing ended yet: a group ends behind the 3 lists so far, the first.
+        let mut ends = Vec::new();
+        assert_eq!(mudvision_group_end(&mut ends, 3), Some(0));
+        assert_eq!(ends, [3]);
+        // The title's list ended a group right there (a value write): shared, not doubled.
+        let mut ends = vec![2, 5];
+        assert_eq!(mudvision_group_end(&mut ends, 5), Some(1));
+        assert_eq!(ends, [2, 5]);
+        // After earlier groups, our copy list makes the place one further.
+        let mut ends = vec![2];
+        assert_eq!(mudvision_group_end(&mut ends, 4), Some(1));
+        assert_eq!(ends, [2, 4]);
+        // No list before it: no group; the submission's own signal stands for it.
+        let mut ends = Vec::new();
+        assert_eq!(mudvision_group_end(&mut ends, 0), None);
+        assert!(ends.is_empty());
+    }
+
+    #[test]
+    fn a_group_value_is_its_mark_or_the_submissions_last() {
+        let marks = [10, 12, 15];
+        assert_eq!(group_value(&marks, Some(0), 20), 10);
+        assert_eq!(group_value(&marks, Some(2), 20), 15);
+        // Its end was the submission's last list (dropped as a group): the last signal.
+        assert_eq!(group_value(&marks, Some(3), 20), 20);
+        assert_eq!(group_value(&marks, None, 20), 20);
+        // After a prelude split's leading group is taken off (`preludesplit::title_marks`).
+        let marks = preludesplit::title_marks(vec![9, 10, 12], true);
+        assert_eq!(group_value(&marks, Some(0), 20), 10);
+    }
+
+    #[test]
+    fn a_group_signal_ends_the_lists_group_and_goes_with_a_reset() {
+        let (host_list, _log) = pix_test_support::mock_host_list();
+        assert!(!host_list.ends_at_write());
+        let mut taken = Vec::new();
+        host_list.take_group_signal(Some(0), &mut taken);
+        assert!(taken.is_empty(), "nothing asked");
+
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let work = |told: &Arc<Mutex<Vec<(usize, u64)>>>| {
+            let told = told.clone();
+            move |f: QueueFence| told.lock().unwrap().push((f.queue, f.value))
+        };
+        host_list.after_group_signal(work(&told));
+        assert!(host_list.ends_at_write(), "the list ends its group");
+        assert!(host_list.has_group_signal.load(Ordering::Relaxed));
+        // A reset drops it, uncalled, and the list no longer ends a group.
+        host_list.clear();
+        assert!(!host_list.ends_at_write());
+        host_list.take_group_signal(Some(0), &mut taken);
+        assert!(taken.is_empty());
+
+        // Sent: taken once with its group; the group's value, not the last, is handed on.
+        host_list.after_group_signal(work(&told));
+        host_list.take_group_signal(Some(1), &mut taken);
+        host_list.take_group_signal(Some(1), &mut taken);
+        assert_eq!(taken.len(), 1);
+        let marks = [7, 8];
+        for (group, w) in taken.drain(..) {
+            assert_eq!(group, Some(1));
+            w(QueueFence { queue: crate::queues::GRAPHICS, value: group_value(&marks, group, 30) });
+        }
+        assert_eq!(*told.lock().unwrap(), [(crate::queues::GRAPHICS, 8)]);
+        // The plain `after_signal` is untouched by it.
+        let mut plain = Vec::new();
+        host_list.take_after_signal(&mut plain);
+        assert!(plain.is_empty());
+    }
+
+    #[test]
+    fn a_lists_phase_span_starts_empty_and_goes_with_a_reset() {
+        let (host_list, _log) = pix_test_support::mock_host_list();
+        let empty = host_list.phase_span();
+        assert_eq!((empty.bits, empty.first, empty.last), ([0; 4], None, None));
+        host_list.add_phase(82);
+        host_list.clear();
+        let after = host_list.phase_span();
+        assert_eq!((after.bits, after.first, after.last), ([0; 4], None, None));
+    }
+
+    #[test]
+    fn a_queue_fence_becomes_a_sent_value() {
+        let sent: crate::gdfg::mudvision::frame::Sent = QueueFence { queue: 1, value: 42 }.into();
+        assert_eq!((sent.queue, sent.value), (1, 42));
     }
 }
 
