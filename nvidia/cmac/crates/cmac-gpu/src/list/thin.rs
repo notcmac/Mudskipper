@@ -3356,6 +3356,10 @@ fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
             }
             CLOSE => {
                 if !recording.close_carried(list) {
+                    if !skip && crate::gdfg::mudvision::switches::wants_phases() {
+                        // Mud-Vision (2026-12-29): the stamp of the phase the list ends in.
+                        super::mudvision_close(list, crate::cardzones::scope());
+                    }
                     super::close(list);
                 }
                 closed = true;

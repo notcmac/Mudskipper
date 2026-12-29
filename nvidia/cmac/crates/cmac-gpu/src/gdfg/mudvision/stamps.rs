@@ -5,7 +5,10 @@
 //! the time at which N+1's G-buffer (and with it its motion) is done can be read frame by frame.
 //!
 //! - The marks are taken where a thin list is translated, at the phase edges [`mark_of`] names
-//!   (`phase::edge` calls [`write`]). [`Mark::End`] is the layer's own: the first query of the list
+//!   (`phase::edge` calls [`write`]), and at the close of every recording for the phase it ended in
+//!   (`phase::closed`: an edge into no phase), so a phase that ends with its list (parallel worker lists)
+//!   is stamped too. Every "out of" mark keeps the stamp the card runs last; Start keeps the earliest the
+//!   card runs of up to [`STARTS`] candidates (each recording that begins the frame writes one). [`Mark::End`] is the layer's own: the first query of the list
 //!   [`at_present`] sends behind the frame's lists on the graphics queue, which then resolves the frame's
 //!   queries into a mapped read-back buffer. Nothing waits for them: a frame is read once our fence says the
 //!   resolve has run, some frames later.
@@ -41,10 +44,14 @@ pub(crate) enum Mark {
 
 /// Marks a frame.
 const MARKS: usize = 8;
+/// Start candidates a frame: the earliest the card ran is its Start; candidates past these are not taken.
+const STARTS: usize = 8;
+/// Queries a frame: the marks (Start's own unused: it is chosen from the candidates), then the candidates.
+const PER_FRAME: usize = MARKS + STARTS;
 /// Frames in the ring.
 const FRAMES: usize = 64;
 /// Queries in the heap.
-const QUERIES: u32 = (MARKS * FRAMES) as u32;
+const QUERIES: u32 = (PER_FRAME * FRAMES) as u32;
 /// Resolve lists in flight at once; a frame that finds none free is not read.
 const RESOLVES: usize = 8;
 /// A mark further than this from its frame's start is not of this frame.
@@ -65,7 +72,23 @@ const HUD: u8 = 30;
 
 /// The query of `mark` of the frame in ring slot `slot`.
 fn query(slot: usize, mark: Mark) -> u32 {
-    (slot * MARKS + mark as usize) as u32
+    (slot * PER_FRAME + mark as usize) as u32
+}
+
+/// The query of Start candidate `k` (< [`STARTS`]) of the frame in ring slot `slot`.
+fn start_query(slot: usize, k: usize) -> u32 {
+    (slot * PER_FRAME + MARKS + k) as u32
+}
+
+/// The frame's Start: the earliest of the `candidates` the card ran this frame, that is at or before the
+/// frame's End and not more than [`LONGEST_US`] before it (a candidate written but not run before the
+/// resolve still holds an older frame's value); 0 when none. Pure.
+fn earliest_start(candidates: &[u64], end: u64, hz: u64) -> u64 {
+    if hz == 0 || end == 0 {
+        return 0;
+    }
+    let longest = u128::from(LONGEST_US) * u128::from(hz) / 1_000_000;
+    candidates.iter().copied().filter(|&c| c != 0 && c <= end && u128::from(end - c) <= longest).min().unwrap_or(0)
 }
 
 /// Whether the stamps run: STAMPS, or the master (which reads [`last_gbuf_end_us`]).
@@ -77,6 +100,10 @@ fn active() -> bool {
 static RECORDING: AtomicU64 = AtomicU64::new(0);
 /// Per ring slot: the marks the CPU wrote for the frame now in it.
 static WRITTEN: [AtomicU8; FRAMES] = [const { AtomicU8::new(0) }; FRAMES];
+/// Per ring slot: the Start candidates handed out for the frame now in it (may pass [`STARTS`]).
+static STARTED: [AtomicU32; FRAMES] = [const { AtomicU32::new(0) }; FRAMES];
+/// Start candidates not taken (more than [`STARTS`] in a frame), for the 5 s debug line.
+static STARTS_DROPPED: AtomicU64 = AtomicU64::new(0);
 /// The query heap, once made by [`at_present`]. (Its own lock: [`write`] runs on translating threads, and
 /// never under [`READER`], whose holder sends a list and so may translate.)
 static HEAP: Mutex<Option<ID3D12QueryHeap>> = Mutex::new(None);
@@ -96,9 +123,10 @@ const GBUF_ENDS_KEPT: usize = 16;
 /// A timestamp query of `mark` for the frame now being recorded, written into `list` (a ring of
 /// 8 marks × 64 frames, our own query heap, resolved at the frame's present).
 ///
-/// [`Mark::Start`] keeps the first write of a frame; every other mark the last one the card runs (a phase
-/// that spans several lists ends with the last). Copy lists take none (their queue's timestamps are another
-/// heap kind). Nothing before the heap is made, or with the stamps off.
+/// [`Mark::Start`] takes one of the frame's [`STARTS`] candidates (the earliest the card runs is kept, not the
+/// first the CPU translates); every other mark the last one the card runs (a phase that spans several lists
+/// ends with the last). Copy lists take none (their queue's timestamps are another heap kind). Nothing before
+/// the heap is made, or with the stamps off.
 pub(crate) fn write(list: &ID3D12GraphicsCommandList, mark: Mark) {
     if !active() {
         return;
@@ -113,18 +141,26 @@ pub(crate) fn write(list: &ID3D12GraphicsCommandList, mark: Mark) {
     }
     let heap = HEAP.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(heap) = heap.as_ref() else { return };
-    let before = WRITTEN[slot].fetch_or(bit, Relaxed);
-    if mark == Mark::Start && before & bit != 0 {
-        return;
-    }
+    let at = if mark == Mark::Start {
+        let k = STARTED[slot].fetch_add(1, Relaxed) as usize;
+        if k >= STARTS {
+            STARTS_DROPPED.fetch_add(1, Relaxed);
+            return;
+        }
+        start_query(slot, k)
+    } else {
+        query(slot, mark)
+    };
+    WRITTEN[slot].fetch_or(bit, Relaxed);
     // SAFETY: an open list being translated; the index is inside our heap.
-    unsafe { list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, query(slot, mark)) };
+    unsafe { list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
 }
 
 /// Called by phase::edge: which mark, if any, the edge is.
 ///
-/// - Start: into 62 (begin of the frame's draws), or into 65 (depth prepass) when not from 62.
-/// - GbufEnd: out of 82 (g-buffer, last). CascadesEnd: out of the cascades 23-26. LightingEnd: out of 1.
+/// - Start: into 62 (begin of the frame's draws), or into 65 (depth prepass) when not from 62 or the G-buffer.
+/// - GbufEnd: out of the G-buffer (65-82) into a phase outside it (or none: the list's close). 82 → 79 is not
+///   its end; the stamp the card runs last is kept, so with parallel lists it is the G-buffer's real end. CascadesEnd: out of the cascades 23-26. LightingEnd: out of 1.
 ///   SceneEnd: out of 11 (scene, water).
 /// - FsrEnd: into 30 (HUD): post effects and the upscaler are done.
 /// - HudEnd: out of 30, except into the next frame's 62 (that edge is the next frame's Start).
@@ -136,9 +172,10 @@ pub(crate) fn mark_of(from: Option<u8>, to: Option<u8>) -> Option<Mark> {
     let out_of = |p: u8| from == Some(p);
     let into = |p: u8| to == Some(p);
     let cascade = |p: Option<u8>| p.is_some_and(|p| CASCADES.contains(&p));
-    if into(BEGIN) || (into(DEPTH_PREPASS) && !out_of(BEGIN)) {
+    let gbuffer = |p: Option<u8>| p.is_some_and(|p| (DEPTH_PREPASS..=GBUFFER_LAST).contains(&p));
+    if into(BEGIN) || (into(DEPTH_PREPASS) && !out_of(BEGIN) && !gbuffer(from)) {
         Some(Mark::Start)
-    } else if out_of(GBUFFER_LAST) {
+    } else if gbuffer(from) && !gbuffer(to) {
         Some(Mark::GbufEnd)
     } else if cascade(from) && !cascade(to) {
         Some(Mark::CascadesEnd)
@@ -220,6 +257,8 @@ struct Landing {
     frame: u64,
     slot: usize,
     written: u8,
+    /// Start candidates written (at most [`STARTS`]).
+    starts: usize,
     fence: u64,
 }
 
@@ -321,7 +360,7 @@ impl Reader {
             list.Reset(allocator, None).ok()?;
             list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, query(slot, Mark::End));
             let first = query(slot, Mark::Start);
-            list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, first, MARKS as u32, &self.back, u64::from(first) * 8);
+            list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, first, PER_FRAME as u32, &self.back, u64::from(first) * 8);
             list.Close().ok()?;
         }
         self.next = (at + 1) % RESOLVES;
@@ -334,15 +373,18 @@ impl Reader {
         let done = unsafe { self.fence.GetCompletedValue() };
         while self.landing.front().is_some_and(|l| l.fence <= done) {
             let Some(l) = self.landing.pop_front() else { break };
-            let mut ticks = [0u64; MARKS];
-            for (m, t) in ticks.iter_mut().enumerate() {
+            let mut all = [0u64; PER_FRAME];
+            for (m, t) in all.iter_mut().enumerate() {
                 // SAFETY: inside the mapping; the card has written the slot's values.
-                *t = unsafe { self.mapped.add(l.slot * MARKS + m).read_volatile() };
+                *t = unsafe { self.mapped.add(l.slot * PER_FRAME + m).read_volatile() };
             }
+            let mut ticks = [0u64; MARKS];
+            ticks.copy_from_slice(&all[..MARKS]);
+            ticks[Mark::Start as usize] = earliest_start(&all[MARKS..MARKS + l.starts], ticks[Mark::End as usize], self.hz);
             let offs = offsets(&ticks, l.written, self.hz);
             if let Some(g) = offs[Mark::GbufEnd as usize] {
                 LAST_GBUF_END_US.store(g, Relaxed);
-                if super::config().probe != super::switches::ProbeOn::Off {
+                if super::probe::runs() {
                     let mut ends = GBUF_ENDS.lock().unwrap_or_else(PoisonError::into_inner);
                     if ends.len() == GBUF_ENDS_KEPT {
                         ends.remove(0);
@@ -367,7 +409,8 @@ impl Reader {
         for (mark, p) in self.window.take() {
             super::events::emit(super::events::STAMPS, mark, p.map(u64::from));
         }
-        tracing::debug!("mud-vision stamps: {frames} frames timed, {untimed} not");
+        let dropped = STARTS_DROPPED.swap(0, Relaxed);
+        tracing::debug!("mud-vision stamps: {frames} frames timed, {untimed} not, {dropped} start candidates past {STARTS}");
     }
 }
 
@@ -401,6 +444,7 @@ pub(crate) fn at_present(host: &crate::host::Host) {
     let Some(r) = reader.as_mut() else { return };
     let heap = HEAP.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let written = WRITTEN[slot].load(Relaxed) | (1 << Mark::End as u8);
+    let starts = (STARTED[slot].load(Relaxed) as usize).min(STARTS);
     if let Some(heap) = heap
         && written & 1 != 0
         && r.landing.len() < FRAMES - RESOLVES
@@ -410,7 +454,7 @@ pub(crate) fn at_present(host: &crate::host::Host) {
         if host.run_own(&list, &r.fence, value).is_ok() {
             r.signalled = value;
             r.resolves[at].2 = value;
-            r.landing.push_back(Landing { frame, slot, written, fence: value });
+            r.landing.push_back(Landing { frame, slot, written, starts, fence: value });
         }
     }
     r.read();
@@ -422,7 +466,9 @@ pub(crate) fn at_present(host: &crate::host::Host) {
 /// The frame after `frame` is now recorded: its slot starts with no marks.
 fn next_frame(frame: u64) {
     let next = frame + 1;
-    WRITTEN[(next % FRAMES as u64) as usize].store(0, Relaxed);
+    let slot = (next % FRAMES as u64) as usize;
+    WRITTEN[slot].store(0, Relaxed);
+    STARTED[slot].store(0, Relaxed);
     RECORDING.store(next, Relaxed);
 }
 
@@ -462,6 +508,10 @@ mod tests {
         assert_eq!(e(83, 65), Some(Mark::Start));
         assert_eq!(e(62, 65), None, "62 then 65: Start was 62");
         assert_eq!(e(82, 26), Some(Mark::GbufEnd));
+        assert_eq!(e(82, 79), None, "82 back into the G-buffer: not its end");
+        assert_eq!(e(79, 1), Some(Mark::GbufEnd), "out of the G-buffer from any of its phases");
+        assert_eq!(mark_of(Some(79), None), Some(Mark::GbufEnd), "a list's close inside the G-buffer");
+        assert_eq!(e(82, 65), None, "82 then the prepass: neither Start nor the end");
         assert_eq!(mark_of(Some(82), None), Some(Mark::GbufEnd));
         assert_eq!(e(81, 82), None);
         assert_eq!(e(26, 42), Some(Mark::CascadesEnd));
@@ -480,8 +530,28 @@ mod tests {
     fn query_indices_fill_the_heap() {
         assert_eq!(query(0, Mark::Start), 0);
         assert_eq!(query(0, Mark::End), 7);
-        assert_eq!(query(1, Mark::Start), 8);
-        assert_eq!(query(FRAMES - 1, Mark::End), QUERIES - 1);
+        assert_eq!(start_query(0, 0), 8);
+        assert_eq!(start_query(0, STARTS - 1), (PER_FRAME - 1) as u32);
+        assert_eq!(query(1, Mark::Start), PER_FRAME as u32);
+        assert_eq!(start_query(FRAMES - 1, STARTS - 1), QUERIES - 1);
+    }
+
+    #[test]
+    fn start_is_the_earliest_candidate_the_card_ran() {
+        let hz = 1_000_000;
+        // Translated in the order 500, 300, 900; the card ran 300 first.
+        assert_eq!(earliest_start(&[500, 300, 900], 20_000, hz), 300);
+        // A candidate not run before the resolve (a value of 64 frames ago, or never written: 0) is passed over.
+        let end = 1_000_000;
+        assert_eq!(earliest_start(&[end - 500, 0, end - LONGEST_US - 1], end, hz), end - 500);
+        // After the frame's End: not this frame.
+        assert_eq!(earliest_start(&[30_000, 700], 20_000, hz), 700);
+        // At LONGEST_US before End: kept.
+        assert_eq!(earliest_start(&[1_000], 1_000 + LONGEST_US, hz), 1_000);
+        // None, no End, or no clock: 0.
+        assert_eq!(earliest_start(&[], 20_000, hz), 0);
+        assert_eq!(earliest_start(&[5], 0, hz), 0);
+        assert_eq!(earliest_start(&[5], 10, 0), 0);
     }
 
     #[test]

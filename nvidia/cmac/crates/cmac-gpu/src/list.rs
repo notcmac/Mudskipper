@@ -975,6 +975,21 @@ pub(super) fn mudvision_edge(this: This, from: Option<&'static str>, to: Option<
     }
 }
 
+/// `thin`'s close of a recording on the thread that translates list of ours `this` (not one carried
+/// into the next recording), while the phase words are wanted: the list ended in render phase `last`
+/// (`crate::cardzones::scope` at the close), so the stamps' "out of" mark of that phase is written at
+/// its end (`phase::closed`). A phase that ends with its list has no edge inside it (review 2026-12-29).
+pub(super) fn mudvision_close(this: This, last: Option<&'static str>) {
+    use crate::gdfg::mudvision::phase;
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: a list of ours, which this thread translates; nothing else records into it.
+    let list = unsafe { &*this.cast::<List>() };
+    let Some(host) = list.host.as_ref() else { return };
+    phase::closed(host, last.and_then(phase::number_of));
+}
+
 /// Mud-Vision (interfaces §1.4): list `this` is cut where the title's G-buffer ends in the
 /// middle of it (`phase::cut_here`), so that the G-buffer's work is a host list of its own
 /// and the copy of what it made can go behind it (`host.rs`'s submit hook). As at a

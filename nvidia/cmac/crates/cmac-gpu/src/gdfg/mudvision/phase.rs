@@ -90,11 +90,6 @@ impl Span {
         self.bits == [0; 4]
     }
 
-    /// Whether the list holds any phase for which `within` is false.
-    fn has_outside(&self, within: impl Fn(u8) -> bool) -> bool {
-        (0..=u8::MAX).any(|p| self.has(p) && !within(p))
-    }
-
     /// Whether the list holds any phase for which `mark` is true.
     fn has_any(&self, mark: impl Fn(u8) -> bool) -> bool {
         (0..=u8::MAX).any(|p| self.has(p) && mark(p))
@@ -110,13 +105,43 @@ fn cut_point(p: Option<u8>, cfg: &Config) -> bool {
     }
 }
 
-/// At a translated phase word: whether the list is cut here (CUT on, `from` is a cut point and `to` is not).
-/// Cut points: 82 always (under the master); 26 with SHADOW on. Pure, tested.
+/// At a translated phase word: whether the list is cut here (CUT on, `from` is a cut point, `to` is not one and
+/// lies outside the cut point's group). Cut points: 82 always (under the master), leaving the G-buffer (65-82);
+/// 26 with SHADOW on, leaving the cascades (22-26). Pure, tested.
 ///
-/// Leaving a cut point for no phase at all (`to` = None) cuts too: the phase is over either way. With the master
-/// or CUT off, never.
+/// Leaving 82 for another G-buffer phase (82 → 79, hair after the last pass) is no cut: G-buffer work still
+/// follows, and a copy placed after the part would miss it (review 2026-12-29). Leaving a cut point for no phase
+/// at all (`to` = None) cuts: the phase is over either way. With the master or CUT off, never.
 pub(crate) fn cut_here(from: Option<u8>, to: Option<u8>, cfg: &Config) -> bool {
-    cfg.master && cfg.cut && from != to && cut_point(from, cfg) && !cut_point(to, cfg)
+    let leaves_group = |group: &std::ops::RangeInclusive<u8>| to.is_none_or(|t| !group.contains(&t));
+    let leaves = match from {
+        Some(GBUFFER_LAST) => leaves_group(&GBUFFER),
+        Some(CASCADE_LAST) => leaves_group(&CASCADE_GROUP),
+        _ => false,
+    };
+    cfg.master && cfg.cut && from != to && cut_point(from, cfg) && !cut_point(to, cfg) && leaves
+}
+
+/// At the close of a recording, on the translating thread (`list.rs`, before the host list is closed): the
+/// list ended in phase `last`, so the "out of" marks of that phase (GbufEnd, CascadesEnd, LightingEnd,
+/// SceneEnd, HudEnd) are stamped at its end, as an edge into no phase. A phase that ends with its list (the
+/// parallel G-buffer worker lists of interfaces R2) has no edge inside any list; with a stamp at each such
+/// list's end, the one the card runs last is kept (`stamps::write`), which is where the phase really ended in
+/// GPU order (review 2026-12-29). Nothing unless the phase words are wanted.
+pub(crate) fn closed(list: &crate::host::HostList, last: Option<u8>) {
+    if last.is_none() || !super::switches::wants_phases() {
+        return;
+    }
+    if let Some(mark) = close_mark(last) {
+        super::stamps::write(list.list.stamps(), mark);
+    }
+}
+
+/// The mark a recording that ended in `last` takes at its close: [`super::stamps::mark_of`] for an edge into
+/// no phase (never Start, which needs a phase entered). Pure, tested.
+fn close_mark(last: Option<u8>) -> Option<super::stamps::Mark> {
+    last?;
+    super::stamps::mark_of(last, None).filter(|m| *m != super::stamps::Mark::Start)
 }
 
 /// At a translated phase word, on the translating thread: the stamps lane's timestamp (stamps.rs) is
@@ -146,7 +171,8 @@ pub(crate) fn edge(list: &crate::host::HostList, from: Option<u8>, to: Option<u8
 /// that no more G-buffer work follows it, that is
 /// - the list itself went on to a phase outside the G-buffer (82 ended mid-list, `last` is not a G-buffer
 ///   phase), or
-/// - the next list of the submission that holds any phase holds a phase outside the G-buffer.
+/// - the next list of the submission that holds any phase begins in a phase outside the G-buffer (its first
+///   phase: a list that begins with more G-buffer work, hair after a cut at 82 → 79, is not past it).
 ///
 /// When the last list holding 82 is the submission's last list with a phase and it ended in the G-buffer,
 /// another thread's G-buffer work may still come in the next submission: None. Lists with no phase (an empty
@@ -164,14 +190,14 @@ pub(crate) fn cascades_end(spans: &[Span]) -> Option<usize> {
 }
 
 /// The last list holding a `mark` phase, if a phase outside `within` follows it (in the list itself, by its
-/// last phase, or in the next list that holds a phase).
+/// last phase, or as the first phase of the next list that holds a phase).
 fn end_after(spans: &[Span], mark: impl Fn(u8) -> bool, within: impl Fn(u8) -> bool) -> Option<usize> {
     let at = spans.iter().rposition(|s| s.has_any(&mark))?;
     if spans[at].last.is_some_and(|p| !within(p)) {
         return Some(at);
     }
     let next = spans[at + 1..].iter().find(|s| !s.is_empty())?;
-    next.has_outside(&within).then_some(at)
+    next.first.is_some_and(|p| !within(p)).then_some(at)
 }
 
 #[cfg(test)]
@@ -272,10 +298,41 @@ mod tests {
     }
 
     #[test]
+    fn no_cut_when_leaving_82_for_another_g_buffer_phase() {
+        let on = cfg(true, true, true);
+        for to in [65u8, 66, 79, 81] {
+            assert!(!cut_here(Some(82), Some(to), &on), "82 -> {to}");
+        }
+        assert!(cut_here(Some(82), Some(64), &on));
+        assert!(cut_here(Some(82), Some(83), &on));
+        // The cascades: leaving 26 for the parent 22 or another cascade is still the cascades.
+        for to in [22u8, 23, 25] {
+            assert!(!cut_here(Some(26), Some(to), &on), "26 -> {to}");
+        }
+        assert!(cut_here(Some(26), Some(21), &on));
+        assert!(cut_here(Some(26), None, &on));
+    }
+
+    #[test]
+    fn close_marks_of_a_recordings_last_phase() {
+        use crate::gdfg::mudvision::stamps::Mark;
+        assert_eq!(close_mark(Some(82)), Some(Mark::GbufEnd));
+        assert_eq!(close_mark(Some(79)), Some(Mark::GbufEnd), "any G-buffer phase ends with its list");
+        assert_eq!(close_mark(Some(26)), Some(Mark::CascadesEnd));
+        assert_eq!(close_mark(Some(1)), Some(Mark::LightingEnd));
+        assert_eq!(close_mark(Some(11)), Some(Mark::SceneEnd));
+        assert_eq!(close_mark(Some(30)), Some(Mark::HudEnd));
+        assert_eq!(close_mark(Some(62)), None, "never Start");
+        assert_eq!(close_mark(Some(65)), Some(Mark::GbufEnd));
+        assert_eq!(close_mark(Some(15)), None);
+        assert_eq!(close_mark(None), None);
+    }
+
+    #[test]
     fn cut_here_at_the_last_cascade_with_shadow() {
         let on = cfg(true, true, true);
         assert!(cut_here(Some(26), Some(65), &on));
-        assert!(cut_here(Some(26), Some(22), &on));
+        assert!(!cut_here(Some(26), Some(22), &on), "the parent phase is still the cascades");
         assert!(cut_here(Some(82), Some(1), &on));
         assert!(!cut_here(Some(26), Some(82), &on), "from one cut point into another");
         assert!(!cut_here(Some(82), Some(26), &on), "from one cut point into another");
@@ -337,6 +394,17 @@ mod tests {
         assert_eq!(gbuffer_end(&[span(&[66]), span(&[82]), Span::default()]), None);
         // 82 then back into another G-buffer phase in the same list, nothing after.
         assert_eq!(gbuffer_end(&[span(&[82, 79])]), None);
+    }
+
+    #[test]
+    fn gbuffer_end_not_before_a_list_that_begins_with_g_buffer_work() {
+        // (Review 2026-12-29.) 79 -> 82 -> 79 (hair) -> 1, split at 82: the part after begins in 79.
+        let spans = [span(&[65, 66]), span(&[79, 82]), span(&[79, 1])];
+        assert_eq!(gbuffer_end(&spans), None);
+        // The same list unsplit: ends in 1, so the G-buffer is over after it.
+        assert_eq!(gbuffer_end(&[span(&[65, 66]), span(&[79, 82, 79, 1])]), Some(1));
+        // The next list begins outside but holds G-buffer work later: its first phase decides.
+        assert_eq!(gbuffer_end(&[span(&[66, 82]), span(&[1, 30])]), Some(0));
     }
 
     #[test]
