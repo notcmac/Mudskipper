@@ -437,7 +437,7 @@ thread_local! {
 }
 
 /// Whether this PC's card has under 10.5 GB (10,752 MB, the launcher's line for a small card).
-fn small_card() -> bool {
+pub(in crate::launcher) fn small_card() -> bool {
     #[cfg(test)]
     {
         SMALL_FOR_TEST.get()
@@ -3107,9 +3107,17 @@ mod tests {
             assert!(!c.series_s, "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}: not vodka's PS5 Pro on top");
             assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some("ps5_pro"), "{card:?}");
-            for (k, v) in mb.all_levels() {
+            for (k, v) in mb.all_levels().into_iter().filter(|(k, _)| *k != "rt_directional_shadows") {
                 assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
             }
+            // (2026-12-29: the sun's shadows at its own High off RTX, over Quality's medium; low on a
+            // card under 10.5 GB as before.)
+            let sun = |h: &[String]| row(h, &["rt_directional_shadows"]).map(str::to_owned);
+            assert_eq!(sun(&h).as_deref(), Some(if card.rtx() { "low" } else { "high" }), "{card:?}");
+            SMALL_FOR_TEST.set(true);
+            let small = handed(&on(card, dir.path(), ULTRA));
+            SMALL_FOR_TEST.set(false);
+            assert_eq!(sun(&small).as_deref(), Some("low"), "{card:?}: a small card");
             assert_eq!(generation(&h), Some("2x"), "{card:?}");
             assert_eq!(generator(&h), Some(if card.dlss_g() { "dlss" } else { "gdfg" }), "{card:?}");
             assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(if card.rtx() { "boost" } else { "off" }), "{card:?}");

@@ -1648,7 +1648,16 @@ fn preset_values(preset: &mudskipper_menu::lmb_presets::Preset) -> Vec<(&'static
 fn hand_preset(preset: &mudskipper_menu::lmb_presets::Preset, c: &Choices, menu: &mut Vec<ForMenu>) {
     let by_hand = experimental::chosen(&c.extra);
     let draw = if c.draw != 0 { draw_settings(c.draw).map(|d| d.0).to_vec() } else { Vec::new() };
-    let rays = if super::more_better::rays_changed(c) { rt_settings(c.rt_level).map(|r| r.0).to_vec() } else { Vec::new() };
+    // (Best picture's sun on another card than an RTX, 2026-12-29: the Ray tracing level's as
+    // Quality has it, not the Pro's low, which was under Quality's. A card under 10.5 GB keeps the low.)
+    let sun = preset.key == "ps5_pro" && c.maker != Maker::NvidiaRtx && c.ray_tracing && !super::window::profiles::small_card();
+    let rays = if super::more_better::rays_changed(c) {
+        rt_settings(c.rt_level).map(|r| r.0).to_vec()
+    } else if sun {
+        vec!["rt_directional_shadows"]
+    } else {
+        Vec::new()
+    };
     for (key, value, file) in preset_values(preset) {
         let named = preset.all_levels().iter().any(|l| l.0 == key);
         let own = by_hand.iter().any(|(k, _)| *k == key) || draw.contains(&key) || rays.contains(&key);
