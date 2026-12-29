@@ -34,13 +34,15 @@ struct Kept {
     given: bool,
     /// The parts are not what they were: none is the processor's alone.
     lost: bool,
+    /// The part that was not where it had been, for the log.
+    moved: Option<(usize, usize, usize)>,
 }
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept::new());
 
 impl Kept {
     const fn new() -> Kept {
-        Kept { parts: Vec::new(), given: false, lost: false }
+        Kept { parts: Vec::new(), given: false, lost: false, moved: None }
     }
 
     /// Of the part `[from, end)` the processor alone writes `[from, to)`. What the
@@ -56,7 +58,8 @@ impl Kept {
                 part.to = was.min(to);
                 (self.given && to < was).then_some((to, was))
             }
-            Some(_) => {
+            Some(part) => {
+                self.moved = Some((part.from, part.to, part.end));
                 self.lost = true;
                 self.parts.clear();
                 self.given.then_some((0, usize::MAX))
@@ -93,8 +96,16 @@ impl Kept {
 /// that is not said. At each flip.
 pub(super) fn told(from: usize, to: usize, end: usize) {
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let part = (from, to, end);
+    let mut new = 0;
     if let Some((from, to)) = kept.told(from, to, end) {
-        super::direct::card_writes(from, to);
+        new = super::direct::card_writes(from, to);
+        if new >= super::lost::LEAST && kept.moved.is_none() {
+            super::lost::lowered(from, new);
+        }
+    }
+    if let Some(was) = kept.moved.take() {
+        super::lost::moved(was, part, new);
     }
 }
 
@@ -132,9 +143,41 @@ mod tests {
         assert_eq!(kept.told(400, 500, 500), None);
         assert_eq!(kept.parts.len(), 3);
         // A part that moved: nothing is the processor's alone any more.
+        assert_eq!(kept.moved, None);
         assert_eq!(kept.told(250, 350, 350), Some((0, usize::MAX)));
+        assert_eq!(kept.moved.take(), Some((200, 300, 300)), "the part it lies over, for the log");
         assert_eq!(kept.told(700, 800, 800), None);
-        assert!(kept.parts.is_empty() && kept.lost);
+        assert!(kept.parts.is_empty() && kept.lost && kept.moved.is_none());
+    }
+
+    /// The state long play ends in, and `CMAC_HEAP_SAME_LOSE`: the processor's part, which
+    /// was left out, goes over for good once a program is given all of the heap.
+    #[test]
+    fn once_all_of_the_heap_was_given_nothing_is_left_out() {
+        use crate::same::{BLOCK, Counts, Looked, Same};
+        static COUNTS: Counts = Counts::new();
+        let len = 64 * BLOCK;
+        let (title, mut card) = (vec![7u8; len], vec![0u8; len]);
+        let (at, map) = (title.as_ptr() as usize, card.as_mut_ptr() as usize);
+        // SAFETY: the test's own memory, read on the thread that wrote it.
+        let same = Same::new(len, 0, |from, into, len| unsafe { std::ptr::copy_nonoverlapping(from as *const u8, into, len) }, &COUNTS);
+        let changed = || same.changed(0, len, Looked::at(&same, at, (0, len)).hashes());
+        same.write(at, map, &[(0, len)]);
+        assert!(changed().is_empty(), "nobody was given anything");
+        let mut kept = Kept::new();
+        kept.told(8 * BLOCK, 40 * BLOCK, 48 * BLOCK);
+        let new: usize = kept.others(len).into_iter().map(|(from, to)| same.card_writes(from, to)).sum();
+        assert_eq!(new, 32);
+        assert_eq!(changed()[..], [(0, 8 * BLOCK), (40 * BLOCK, len)]);
+        // One that is not known to keep off.
+        assert_eq!(same.card_writes(0, len), 32);
+        for _ in 0..3 {
+            assert_eq!(changed()[..], [(0, len)]);
+            same.write(at, map, &[(0, len)]);
+        }
+        // Whoever comes after it adds nothing: the line that is written names the first.
+        assert!(kept.others(len).is_empty());
+        assert_eq!(same.card_writes(3 * BLOCK, usize::MAX), 0);
     }
 
     #[test]
