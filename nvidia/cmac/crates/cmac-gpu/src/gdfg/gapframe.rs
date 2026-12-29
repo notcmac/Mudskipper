@@ -229,8 +229,13 @@ static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
 
 impl Passes {
     fn new(device: &ID3D12Device) -> windows::core::Result<Passes> {
-        let tiles_code = crate::host::compile(SOURCE, s!("tiles"), s!("cs_5_1"))?;
-        let ahead_code = crate::host::compile(SOURCE, s!("ahead"), s!("cs_5_1"))?;
+        Self::of(device, SOURCE)
+    }
+
+    /// The passes of `source` (this file's [`SOURCE`], or Mud-Vision's [`camera_source`] made from it).
+    fn of(device: &ID3D12Device, source: &str) -> windows::core::Result<Passes> {
+        let tiles_code = crate::host::compile(source, s!("tiles"), s!("cs_5_1"))?;
+        let ahead_code = crate::host::compile(source, s!("ahead"), s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, &tiles_code)?;
@@ -341,6 +346,22 @@ impl Passes {
 
     /// One pass on `list`: its table, its constants, its size.
     fn dispatch(&self, list: &ID3D12GraphicsCommandList, pipe: &ID3D12PipelineState, table: D3D12_GPU_DESCRIPTOR_HANDLE, size: [u32; 2], prm: [f32; 4], ext: [f32; 4]) {
+        self.dispatch_with(list, pipe, table, size, prm, ext, None);
+    }
+
+    /// [`Passes::dispatch`], with Mud-Vision's camera constants (root parameter 3 of [`camera_source`]'s
+    /// root signature) when `camera` is given.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_with(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipe: &ID3D12PipelineState,
+        table: D3D12_GPU_DESCRIPTOR_HANDLE,
+        size: [u32; 2],
+        prm: [f32; 4],
+        ext: [f32; 4],
+        camera: Option<&[f32; CAMERA_WORDS as usize]>,
+    ) {
         let consts = [
             size[0] as f32,
             size[1] as f32,
@@ -366,6 +387,9 @@ impl Passes {
             list.SetComputeRoot32BitConstants(0, 16, consts.as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, table);
             list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(5 * self.step) });
+            if let Some(words) = camera {
+                list.SetComputeRoot32BitConstants(3, CAMERA_WORDS, words.as_ptr().cast(), 0);
+            }
             list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         }
     }
@@ -463,6 +487,189 @@ pub(crate) fn record(r: &Request) -> bool {
     .is_some()
 }
 
+// Mud-Vision's slide 1 in camera mode (`super::mudvision::slide1`; AMD only, behind `CMAC_AMD_MUDVISION` and
+// `CMAC_AMD_MUDVISION_SLIDE1=camera`): the gap frame above, with the camera's share of each surface's motion
+// taken from the title's next camera (read on the CPU before its frame is drawn) instead of carried on from
+// the last frame's. Everything above is untouched (`record` and `SOURCE` byte for byte: a test holds them); the
+// camera passes are a shader of their own made from `SOURCE` by `camera_source`, built only at their first use.
+
+/// The camera constants' words: two matrices of 16.
+const CAMERA_WORDS: u32 = 32;
+
+/// The two cameras the camera passes reproject by, each a matrix taking a point of this frame's picture
+/// (x and y in its clip space, its device depth, 1) to the other camera's clip space (x, y, w in rows 0, 1
+/// and 3; row 2 says whether the point lies ahead of this frame's camera: > 0 ahead, a point at infinity 0).
+/// Rows as below, applied to the point as a column (`super::mudvision::slide1::reprojection` makes them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CameraOverride {
+    /// To the title's next frame's camera: where each surface is when that frame is drawn, as far as the
+    /// camera alone moves it.
+    pub next: [[f32; 4]; 4],
+    /// To the last frame's camera: the camera's share of the motion the frame was drawn with, taken off it
+    /// (what remains is the surface's own motion, carried on as the gap frame does).
+    pub last: [[f32; 4]; 4],
+}
+
+impl CameraOverride {
+    /// The words of the shader's constants (`Cam`, rows first).
+    fn words(&self) -> [f32; CAMERA_WORDS as usize] {
+        let mut w = [0.0; CAMERA_WORDS as usize];
+        for (i, row) in self.next.iter().chain(self.last.iter()).enumerate() {
+            w[i * 4..i * 4 + 4].copy_from_slice(row);
+        }
+        w
+    }
+}
+
+/// What the camera source puts in place of [`SOURCE`]'s text, each found exactly once there: the root
+/// signature gains the camera constants (parameter 3, after the tables, so [`Passes::dispatch`]'s
+/// parameters keep their places; 16 + 1 + 1 + 32 = 50 of the 64 words), the camera's motion is defined
+/// after `maxc`, and the two reads of the stash's motion (the tiles' and `at_b`) go through it.
+const CAMERA_EDITS: [(&str, &str); 4] = [
+    (
+        "DescriptorTable(UAV(u0)), StaticSampler(s0,",
+        "DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=32, b1), StaticSampler(s0,",
+    ),
+    (
+        "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
+        r#"float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
+
+// Mud-Vision's camera: cam_next takes a point of this frame (clip x, y, its
+// device depth, 1) to the next frame's camera, cam_last to the last frame's
+// (rows: clip x, y, ahead of this camera (> 0; 0 at infinity), clip w).
+cbuffer Cam : register(b1) { row_major float4x4 cam_next; row_major float4x4 cam_last; };
+
+// The stash's sample s at pu (shares of the picture) with the camera's share
+// of its motion from the last frame swapped for the camera's move to the
+// next: v - (pu - where it was) + (where it will be - pu). Kept as it is
+// where either camera cannot see it. The stash's depth is the device depth,
+// or with ext.y 1 the log2 of nearness (ext.z 1: the device depth is larger
+// near, so nearness is the depth; else 1 - depth). (ext.y, ext.z: unused by
+// the gap frame's passes, set by the camera mode for both.)
+float4 cam_motion(float4 s, float2 pu) {
+    float d = s.z;
+    if (ext.y > 0.5) { float n = exp2(s.z); d = ext.z > 0.5 ? n : 1.0 - n; }
+    float4 i = float4(pu.x * 2.0 - 1.0, 1.0 - pu.y * 2.0, d, 1.0);
+    float4 a = mul(cam_next, i);
+    float4 b = mul(cam_last, i);
+    if (!(a.z >= 0.0 && b.z >= 0.0 && a.w > 1e-20 && b.w > 1e-20)) return s;
+    float2 un = float2(a.x / a.w * 0.5 + 0.5, 0.5 - a.y / a.w * 0.5);
+    float2 ul = float2(b.x / b.w * 0.5 + 0.5, 0.5 - b.y / b.w * 0.5);
+    float2 v = s.xy - (pu - ul) + (un - pu);
+    if (any(isnan(v)) || any(isinf(v))) return s;
+    return float4(v, s.zw);
+}
+"#,
+    ),
+    (
+        "float4 s = T0.SampleLevel(pnt, pu * prm.xy, 0);",
+        "float4 s = cam_motion(T0.SampleLevel(pnt, pu * prm.xy, 0), pu);",
+    ),
+    (
+        "float4 at_b(float2 pu) { return T0.SampleLevel(pnt, saturate(pu) * prm.xy, 0); }",
+        "float4 at_b(float2 pu) { return cam_motion(T0.SampleLevel(pnt, saturate(pu) * prm.xy, 0), saturate(pu)); }",
+    ),
+];
+
+/// The camera passes' shader: [`SOURCE`] with [`CAMERA_EDITS`]; None if any is not found exactly once.
+fn camera_source() -> Option<String> {
+    let mut source = SOURCE.to_owned();
+    for (from, to) in CAMERA_EDITS {
+        if source.matches(from).count() != 1 {
+            return None;
+        }
+        source = source.replacen(from, to, 1);
+    }
+    Some(source)
+}
+
+/// The camera passes, apart from [`PASSES`] (whose gap frames never see them).
+static CAMERA_PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
+
+/// Mud-Vision's slide 1: [`record`] itself without `camera`; with it, the gap frame of `r` by the camera
+/// passes (the camera's share of each surface's motion from `camera`). False: not made, as [`record`].
+/// (The body is [`record`]'s, kept apart rather than shared so that `record` stays byte for byte as it was.)
+pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -> bool {
+    let Some(camera) = camera else { return record(r) };
+    let mut slot = CAMERA_PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let made = crate::host::host().ok_or(()).and_then(|h| {
+            let source = camera_source().ok_or_else(|| tracing::warn!("mud-vision: the camera gap pass's source did not form; slide 1 not made"))?;
+            Passes::of(&h.device, &source).map_err(|e| tracing::warn!(error = %e, "mud-vision: the camera gap passes did not build; slide 1 not made"))
+        });
+        *slot = Some(made);
+    }
+    let Some(Ok(p)) = slot.as_mut() else {
+        return false;
+    };
+    // SAFETY: live resources' descriptions.
+    let (fd, hd, od) = unsafe { (r.frame.0.GetDesc(), r.hudless.0.GetDesc(), r.out.0.GetDesc()) };
+    let frame = [fd.Width as u32, fd.Height];
+    if frame.contains(&0)
+        || [hd.Width as u32, hd.Height] != frame
+        || [od.Width as u32, od.Height] != frame
+        || od.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
+        || !p.can_store(readable(od.Format))
+    {
+        return false;
+    }
+    let Some(tiles) = p.tiles_for(frame) else { return false };
+    let ahead = r.ahead.clamp(0.0, MOST_AHEAD);
+    let list = r.list;
+    const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    let tr = crate::host::transition;
+    super::with_stash(list, r.game, |stash| {
+        let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
+        let words = camera.words();
+        // (How the stash holds depth: a log of nearness, larger near.)
+        let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
+        let moved: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> =
+            [Some(r.frame), Some(r.hudless), r.ui].into_iter().flatten().filter(|(_, state)| state.0 & READ.0 != READ.0).collect();
+        // SAFETY: an open list; our heap; the inputs moved to a shader's read and put back; ours.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+            let mut before: Vec<_> = moved.iter().map(|(t, s)| tr(t, *s, READ)).collect();
+            if r.out.1 != UAV {
+                before.push(tr(r.out.0, r.out.1, UAV));
+            }
+            list.ResourceBarrier(&before);
+        }
+        let stash_in = Some((&stash.tex, DXGI_FORMAT_R16G16B16A16_FLOAT));
+        let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
+        p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], Some(&words));
+        // SAFETY: an open list; the tiles of ours, written then read.
+        unsafe { list.ResourceBarrier(&[tr(&tiles, UAV, READ)]) };
+        let ui = r.ui.map(|(u, _)| {
+            // SAFETY: a live resource's description.
+            (u, unsafe { u.GetDesc() }.Format)
+        });
+        let table = p.table(
+            [stash_in, Some((&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT)), Some((r.hudless.0, hd.Format)), Some((r.frame.0, fd.Format)), ui],
+            (r.out.0, od.Format),
+        );
+        p.dispatch_with(
+            list,
+            &p.ahead.clone(),
+            table,
+            frame,
+            [stash.share[0], stash.share[1], near, ahead],
+            [if ui.is_some() { 1.0 } else { 0.0 }, depth[0], depth[1], 0.0],
+            Some(&words),
+        );
+        // SAFETY: as above; everything back to its state between uses.
+        unsafe {
+            let mut after: Vec<_> = moved.iter().map(|(t, s)| tr(t, READ, *s)).collect();
+            if r.out.1 != UAV {
+                after.push(tr(r.out.0, UAV, r.out.1));
+            }
+            after.push(tr(&tiles, READ, UAV));
+            list.ResourceBarrier(&after);
+        }
+    })
+    .is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +691,14 @@ mod tests {
     /// with `ui`, the title's UI layer covering x 100 to 107 over the
     /// square. The gap frame half a frame ahead, as RGBA8 bytes.
     fn gap_frame(ui_layer: bool, ahead: f32, game: u64) -> Option<Vec<u8>> {
+        gap_frame_by(ui_layer, ahead, game, None)
+    }
+
+    /// [`gap_frame`], by [`record_with_camera`] with `camera`.
+    fn gap_frame_by(ui_layer: bool, ahead: f32, game: u64, camera: Option<CameraOverride>) -> Option<Vec<u8>> {
+        // (One at a time: the stashes are few and shared, and tests run side by side.)
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let host = crate::host::host()?;
         let device = &host.device;
         let (w, h) = (256u32, 144u32);
@@ -601,7 +816,7 @@ mod tests {
                 camera: None,
             });
             assert!(stashed, "stashed");
-            let made = record(&Request {
+            let made = record_with_camera(&Request {
                 list: &list,
                 game,
                 frame: (&frame, common),
@@ -609,7 +824,7 @@ mod tests {
                 ui: ui.as_ref().map(|u| (u, common)),
                 out: (&out, common),
                 ahead,
-            });
+            }, camera.as_ref());
             assert!(made, "a gap frame recorded");
             list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
             list.CopyTextureRegion(&placed(&back, DXGI_FORMAT_R8G8B8A8_UNORM, 4), 0, 0, 0, &at(&out), None);
@@ -671,5 +886,85 @@ mod tests {
         // (Without the layer this point would be the background uncovered.)
         assert!(bright(px(&out, 103, 70)), "covered by the UI layer: unmoved {:?}", px(&out, 103, 70));
         assert!(bright(px(&out, 136, 70)), "elsewhere carried on {:?}", px(&out, 136, 70));
+    }
+
+    /// FNV-1a (64 bits) of `text`.
+    fn fnv(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// `record` (its whole text in this file) and `SOURCE` are byte for byte as before Mud-Vision's slide 1
+    /// was added (base 77f9aee8): GDFG's gap frames are untouched by it. Line ends taken out, so a checkout's
+    /// own line ends do not matter.
+    #[test]
+    fn the_gap_frame_is_untouched_by_the_camera_mode() {
+        let file: String = include_str!("gapframe.rs").replace('\r', "");
+        let start = file.find("pub(crate) fn record(r: &Request) -> bool {").expect("record");
+        let end = start + file[start..].find("\n}\n").expect("its end") + 3;
+        let source: String = SOURCE.replace('\r', "");
+        assert_eq!((fnv(&file[start..end]), fnv(&source)), (RECORD_FNV, SOURCE_FNV), "record or SOURCE changed");
+    }
+
+    const RECORD_FNV: u64 = 13228122193521117286;
+    const SOURCE_FNV: u64 = 474191510115904626;
+
+    /// The camera passes' source: each edit found once in `SOURCE`, the camera constants after the tables
+    /// (parameter 3), both reads of the stash's motion through `cam_motion`, and it compiles.
+    #[test]
+    fn the_camera_source_is_the_gap_source_with_the_camera() {
+        let source = camera_source().expect("every edit found once");
+        for (from, to) in CAMERA_EDITS {
+            assert!(source.contains(to), "{to}");
+            if !to.contains(from) {
+                assert!(!source.contains(from), "{from} left");
+            }
+        }
+        assert_eq!(source.matches("cam_motion(T0.SampleLevel").count(), 2);
+        let rs = source.lines().find(|l| l.starts_with("#define RS")).unwrap();
+        let tables = rs.find("DescriptorTable(UAV(u0))").unwrap();
+        assert!(rs.find("RootConstants(num32BitConstants=32, b1)").unwrap() > tables, "{rs}");
+        assert_eq!(CAMERA_WORDS, 32);
+        for entry in [s!("tiles"), s!("ahead")] {
+            if let Err(e) = crate::host::compile(&source, entry, s!("cs_5_1")) {
+                panic!("the camera passes compile: {e}");
+            }
+        }
+        let o = CameraOverride { next: [[1.0, 2.0, 3.0, 4.0]; 4], last: [[5.0, 6.0, 7.0, 8.0]; 4] };
+        let w = o.words();
+        assert_eq!((w[0], w[15], w[16], w[31]), (1.0, 4.0, 5.0, 8.0));
+    }
+
+    /// A camera at `x` looking down -z (16:9, reversed infinite depth, near 0.1: device depth 0.1 is 1 away).
+    fn cam(x: f32) -> crate::fgcamera::Camera {
+        crate::fgcamera::Camera {
+            position: [x, 0.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            back: [0.0, 0.0, 1.0],
+            scale: [1.0, 16.0 / 9.0],
+            offset: [0.0, 0.0],
+            depth: [0.0, 0.1],
+            viewport: [256.0, 144.0],
+        }
+    }
+
+    /// The camera mode with no camera move at all is the gap frame itself; with the next camera moved right
+    /// (the background 1 away goes 8 pixels left a frame), half a frame ahead the background is 4 pixels
+    /// left, the HUD still where it was.
+    #[test]
+    fn the_camera_mode_moves_the_scene_by_the_next_camera() {
+        let Some(plain) = gap_frame(false, 0.5, 900_011) else { return };
+        let still = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0), &cam(0.0)).unwrap();
+        let Some(same) = gap_frame_by(false, 0.5, 900_012, Some(still)) else { return };
+        assert!(plain.iter().zip(&same).all(|(a, b)| a.abs_diff(*b) <= 1), "no camera move: the gap frame");
+        let panned = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0625), &cam(0.0)).unwrap();
+        let Some(out) = gap_frame_by(false, 0.5, 900_013, Some(panned)) else { return };
+        let bg = |x: u32, y: u32| ((x * 7 + y * 13) % 17) as u8 + 40;
+        for (x, y) in [(40, 30), (20, 120), (230, 100)] {
+            assert!(px(&out, x, y)[0].abs_diff(bg(x + 4, y)) <= 1, "background at {x},{y} from {}: {:?}", x + 4, px(&out, x, y));
+        }
+        for (x, y) in [(200, 10), (210, 15), (219, 19)] {
+            assert_eq!(px(&out, x, y), [255, 0, 0, 255], "the HUD's box at {x},{y}");
+        }
     }
 }
