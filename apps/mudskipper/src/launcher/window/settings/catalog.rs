@@ -992,7 +992,7 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
             let kept = profiles::extra(c, &format!("{}{key}", experimental::PREFIX)).unwrap_or("").to_ascii_lowercase();
             // No Auto (2026-12-20, the owner: (words left out)): not set
             // shows what F1 holds now ([`ini_shown`]).
-            let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key));
+            let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key, c));
             // (On and Off in the launcher's language, the rest with a capital, 2026-12-23.)
             let shown = |v: &str| match v {
                 "on" => t("launcher.value.on").to_owned(),
@@ -1092,7 +1092,7 @@ fn default_listed(id: Id, defaults: &Choices) -> usize {
                 let v = typed_default(&format!("{}{key}", experimental::PREFIX))?;
                 f.values.iter().position(|x| x.eq_ignore_ascii_case(v))
             })
-            .unwrap_or_else(|| ini_shown(key)),
+            .unwrap_or_else(|| ini_shown(key, defaults)),
         // (What a group row that is off turns off too rests there: `test_build::rest`, 2026-12-22.)
         Id::Key(BEER) => usize::from(test_build::off(&defaults.extra, test_build::PICTURE)),
         Id::Key(key) if typed_default(key).is_some() => key_row(key)
@@ -1144,9 +1144,11 @@ fn set_listed(id: Id, n: usize, c: &mut Choices) {
             }
         }
         Id::Ini(key) => {
+            let name = format!("{}{key}", experimental::PREFIX);
+            profiles::set(c, &name, "");
             // (What F1 holds already is no choice of the launcher's: not set.)
-            let value = if n == ini_shown(key) { "" } else { experimental::field(key).and_then(|f| f.values.get(n)).copied().unwrap_or("") };
-            profiles::set(c, &format!("{}{key}", experimental::PREFIX), value);
+            let value = if n == ini_shown(key, c) { "" } else { experimental::field(key).and_then(|f| f.values.get(n)).copied().unwrap_or("") };
+            profiles::set(c, &name, value);
         }
         Id::Start(key) if learning_row(key) => {
             if let Some(row) = test_build::row(key) {
@@ -1567,14 +1569,17 @@ pub(in super::super) fn own_defaults(c: &Choices) -> Choices {
 }
 
 /// Where an F1 row the launcher has no value for stands: what cmac's settings file
-/// holds for `key` now, else the first value (2026-12-20: no Auto row).
-fn ini_shown(key: &str) -> usize {
+/// holds for `key` now, else the first value (2026-12-20: no Auto row). While a picked preset waits
+/// for the next start, what that start gives it with the choices `c` (2026-12-29).
+fn ini_shown(key: &str, c: &Choices) -> usize {
+    use super::super::super::cmac;
     let Some(f) = experimental::field(key) else { return 0 };
-    if cfg!(test) {
+    #[cfg(test)]
+    if cmac::F1_FOR_TEST.with_borrow(Option::is_none) {
         return 0;
     }
     // (Not in F1's file: the title's own or cmac's default, not the first value, 2026-12-20.)
-    super::super::super::cmac::menu_value(key).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
+    cmac::waiting_value(c, key).or_else(|| cmac::menu_value(key)).and_then(|v| f.values.iter().position(|x| x.eq_ignore_ascii_case(&v))).unwrap_or_else(|| experimental::own_at(key))
 }
 
 /// The same for a start option that is on or off (2026-12-22): what the menu's own file holds,

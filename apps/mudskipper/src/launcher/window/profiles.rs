@@ -1347,7 +1347,7 @@ pub(super) fn renew(window: HWND) {
 
 /// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
 /// since or not (it is still its console), else empty.
-pub(super) fn preset_for_start(c: &Choices) -> &'static str {
+pub(in crate::launcher) fn preset_for_start(c: &Choices) -> &'static str {
     LIST.with_borrow(|l| IDS.get(selected(l, c)).copied().unwrap_or(""))
 }
 
@@ -1886,6 +1886,33 @@ fn imported(root: &Path, c: &mut Choices, picture: &Picture) {
     picture.apply(c);
 }
 
+/// Reset all, once asked: written whole at the next start as a preset is. It keeps no Undo of its
+/// own: the one there is, of an action before it, takes that back too (2026-12-29).
+fn reset_all(root: &Path, c: &mut Choices) -> Result<()> {
+    settings::reset(c, None)?;
+    let whole = mark_whole(root, Action::ResetAll);
+    LIST.with_borrow_mut(|l| {
+        if let Some(undo) = &mut l.undo {
+            undo.whole.get_or_insert(whole);
+        }
+    });
+    Ok(())
+}
+
+/// What `a` does to the settings `c` and to a pick that waits, once nothing is left to ask
+/// ([`perform`]): a preset or a saved profile picked, Undo, the file `read` imported, Reset all.
+/// Whether anything was done.
+fn settle(root: &Path, c: &mut Choices, a: Action, read: Option<&Picture>) -> Result<bool> {
+    match (a, read) {
+        (Action::Pick(n) | Action::Use(n), _) => picked(root, c, a, n),
+        (Action::Undo, _) => return Ok(undone(root, c)),
+        (Action::Import, Some(picture)) => imported(root, c, picture),
+        (Action::ResetAll, _) => reset_all(root, c)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 fn perform(window: HWND, a: Action) -> Result<()> {
     let mut c = chosen(window);
     let root = home()?;
@@ -1909,7 +1936,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
 
-            picked(&root, &mut c, a, n);
+            settle(&root, &mut c, a, None)?;
         }
         // The settings shown saved into the saved profile in use. (A preset or Custom has no
         // file: the button is not offered for them.)
@@ -1931,7 +1958,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             c = trimmed;
         }
         Action::Undo => {
-            if !undone(&root, &mut c) {
+            if !settle(&root, &mut c, a, None)? {
                 return Ok(());
             }
         }
@@ -2035,7 +2062,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
             let path = create(&profiles, &name, &picture)?;
-            imported(&root, &mut c, &picture);
+            settle(&root, &mut c, a, Some(&picture))?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
         }
@@ -2070,8 +2097,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             if !ask::yes(window, reset_all_box()) {
                 return Ok(());
             }
-            settings::reset(&mut c, None)?;
-            mark_whole(&root, a);
+            settle(&root, &mut c, a, None)?;
         }
         Action::Shortcut => {
             settings::window_place::shortcut()?;
@@ -3809,7 +3835,7 @@ mod tests {
             ("xess_fg", "2"),
             ("neural_rendering", "on"),
             ("neural_rendering_style", "f1s"),
-            ("upscaler_mode", "ultra_performance"),
+            ("upscaler_mode", "ultra performance"),
             ("upscaler_sharpening", "0.5"),
             ("frame_generation", "off"),
             ("reflex", "boost"),
@@ -3936,6 +3962,231 @@ mod tests {
                 set(&mut c, "start.full_reflections", "1");
                 assert_eq!(in_use(&list, &c), (CUSTOM + 1, false), "{maker:?} {n}");
             }
+        }
+    }
+
+    /// Whether a preset waits in `root` to be written whole at the next start.
+    fn waits(root: &Path) -> bool {
+        cmac::F1_FOR_TEST.set(Some(root.to_owned()));
+        let waits = cmac::pick_waits();
+        cmac::F1_FOR_TEST.set(None);
+        waits
+    }
+
+    /// 2026-12-29: the buttons themselves ([`settle`], all `perform` does for them once nothing is
+    /// left to ask): Pick and Use of a preset and Reset all have it written whole at the next
+    /// start, a saved profile and an imported one do not; Undo after Reset all takes it back,
+    /// whatever was done before it.
+    #[test]
+    fn every_button_says_whether_the_next_start_writes_the_preset_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, _title) = played_home("");
+        let root = home.path();
+        let other = Picture::capture(&on(Card::Radeon, dir.path(), HIGH));
+        LIST.with_borrow_mut(|l| {
+            *l = List::default();
+            l.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: other.clone() });
+        });
+        let mut c = Card::Radeon.choices(dir.path());
+        let press = |c: &mut Choices, a: Action| settle(root, c, a, matches!(a, Action::Import).then_some(&other)).unwrap();
+        cmac::started(&c, root);
+        for (a, writes) in [
+            (Action::Pick(LOW), true),
+            (Action::Import, false),
+            (Action::Use(MEDIUM), true),
+            (Action::Pick(CUSTOM + 1), false),
+            (Action::ResetAll, true),
+            (Action::Use(CUSTOM + 1), false),
+        ] {
+            assert!(press(&mut c, a));
+            assert_eq!(waits(root), writes, "after {}", writes_whole(a));
+        }
+        cmac::started(&c, root);
+        // Reset all over an action with an Undo of its own, one that says nothing of a pick, or none.
+        for before in ["pick", "saved", "import", "custom", "console", "none"] {
+            press(&mut c, Action::Pick(LOW));
+            cmac::started(&c, root);
+            forget_undo();
+            match before {
+                "pick" => drop(press(&mut c, Action::Pick(MEDIUM))),
+                "saved" => drop(press(&mut c, Action::Pick(CUSTOM + 1))),
+                "import" => drop(press(&mut c, Action::Import)),
+                "custom" => drop(press(&mut c, Action::Pick(CUSTOM))),
+                "console" => keep_for_undo(&c),
+                _ => {}
+            }
+            assert!(press(&mut c, Action::ResetAll) && waits(root), "{before}");
+            assert_eq!(press(&mut c, Action::Undo), before != "none", "{before}");
+            assert_eq!(waits(root), before == "none", "{before}: Undo");
+            cmac::started(&c, root);
+            assert!(!waits(root), "{before}: written");
+        }
+        // A pick that waited before a change with an Undo, then Reset all: it waits again.
+        press(&mut c, Action::Pick(LOW));
+        keep_for_undo(&c);
+        press(&mut c, Action::ResetAll);
+        press(&mut c, Action::Undo);
+        assert!(waits(root) && look_word(&c) == IDS[LOW]);
+        LIST.with_borrow_mut(|l| *l = List::default());
+    }
+
+    /// 2026-12-29: between a pick and the start after it F1's files hold what was there before the
+    /// pick: the launcher opened again takes none of it over, but what F1 has of the player's own;
+    /// after the start it follows F1 as ever.
+    #[test]
+    fn f1s_old_values_are_not_followed_while_a_pick_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        // What the launcher can refuse at first (its upscaler or rays off) and would take after the pick.
+        const REFUSED: [(&str, &str, &str); 7] = [
+            ("settings.ini", "upscaler_mode", "ultra performance"),
+            ("settings.ini", "frame_generation", "4x"),
+            ("settings.ini", "neural_rendering", "on"),
+            ("settings.ini", "ray_reconstruction", "on"),
+            ("settings.ini", "reflex", "boost"),
+            ("menu_style.ini", "full_reflections", "1"),
+            ("menu_style.ini", "thin_scheduler", "cmac"),
+        ];
+        let write = |title: &Path, file: &str, key: &str, value: &str| {
+            let file = title.join(file);
+            let mut lines: Vec<String> = fs::read_to_string(&file).unwrap().lines().filter(|l| l.split('=').next().unwrap().trim() != key).map(str::to_owned).collect();
+            lines.push(format!("{key} = {value}"));
+            fs::write(&file, lines.join("\r\n") + "\r\n").unwrap();
+        };
+        for card in [Card::Rtx4050WithDll, Card::Radeon] {
+            for n in [LOW, MEDIUM, ULTRA] {
+                let what = format!("{card:?} {n}");
+                let (home, title) = played_home("");
+                LIST.with_borrow_mut(|l| *l = List::default());
+                let mut c = card.choices(dir.path());
+                (c.fsr, c.framegen, c.ray_tracing) = (0, false, false);
+                cmac::started(&c, home.path());
+                for (file, key, value) in REFUSED {
+                    write(&title, file, key, value);
+                }
+                picked(home.path(), &mut c, Action::Pick(n), n);
+                let chosen = c.clone();
+                assert!(!cmac::follow_menu(&mut c, home.path()), "{what}");
+                assert_eq!(c, chosen, "{what}");
+                // The player's own, changed in F1, is followed all the same, and the pick still waits.
+                write(&title, "menu_style.ini", "yellow_cast", "50");
+                assert!(cmac::follow_menu(&mut c, home.path()), "{what}");
+                assert_eq!(extra(&c, "start.yellow_cast"), Some("50"), "{what}");
+                assert_eq!(c.fsr, chosen.fsr, "{what}");
+                assert!(waits(home.path()), "{what}");
+                // After the start: nothing to follow, then F1's next change is.
+                cmac::started(&c, home.path());
+                let started = c.clone();
+                assert!(!cmac::follow_menu(&mut c, home.path()), "{what}");
+                assert_eq!(c, started, "{what}");
+                write(&title, "settings.ini", "upscaler_mode", "ultra performance");
+                write(&title, "menu_style.ini", "full_reflections", "1");
+                assert!(cmac::follow_menu(&mut c, home.path()), "{what}");
+                assert_eq!((c.fsr, extra(&c, "start.full_reflections")), (ULTRA_PERFORMANCE, Some("1")), "{what}");
+            }
+        }
+        forget_undo();
+    }
+
+    /// 2026-12-29: while a pick waits, Settings shows what the preset gives a row of F1's, not F1's
+    /// old value, and a value chosen there reaches F1's file, the old one too.
+    #[test]
+    fn settings_shows_the_preset_and_keeps_a_choice_while_a_pick_waits() {
+        use settings::{Id, catalog};
+        let dir = tempfile::tempdir().unwrap();
+        let field = |key: &str| cmac::experimental::field(key).unwrap();
+        let (home, title) = played_home("reflection_quality = ultra\r\nmirror_quality = low\r\nray_reconstruction = on\r\n");
+        let root = home.path();
+        cmac::F1_FOR_TEST.set(Some(root.to_owned()));
+        LIST.with_borrow_mut(|l| *l = List::default());
+        let mut c = Card::Rtx4050WithDll.choices(dir.path());
+        set(&mut c, "ini.mirror_quality", "");
+        cmac::started(&c, root);
+        let shown = |c: &Choices, key: &'static str| field(key).values[catalog::options(Id::Ini(key), c).1];
+        let at = |key: &str, value: &str| field(key).values.iter().position(|v| *v == value).unwrap();
+        assert_eq!((shown(&c, "reflection_quality"), shown(&c, "mirror_quality")), ("ultra", "low"), "F1's");
+
+        settle(root, &mut c, Action::Pick(MEDIUM), None).unwrap();
+        let own = field("reflection_quality").values[cmac::experimental::own_at("reflection_quality")];
+        assert!(own != "ultra");
+        assert_eq!(shown(&c, "reflection_quality"), own, "the game's own, as Balanced has it");
+        assert!(!in_use_now(&c).1);
+        // Balanced's own value of it chosen is no change; F1's old one is, and it is kept.
+        catalog::set(Id::Ini("reflection_quality"), at("reflection_quality", own), &mut c);
+        assert_eq!(extra(&c, "ini.reflection_quality"), None);
+        catalog::set(Id::Ini("reflection_quality"), at("reflection_quality", "ultra"), &mut c);
+        assert_eq!((extra(&c, "ini.reflection_quality"), shown(&c, "reflection_quality")), (Some("ultra"), "ultra"));
+        // Chosen a second time it stays.
+        catalog::set(Id::Ini("reflection_quality"), at("reflection_quality", "ultra"), &mut c);
+        assert_eq!(extra(&c, "ini.reflection_quality"), Some("ultra"));
+        // Ray Reconstruction off, whatever F1 had.
+        catalog::set(Id::Ini("ray_reconstruction"), at("ray_reconstruction", "off"), &mut c);
+        assert!(!more_better::ray_reconstruction_on(&c));
+        cmac::started(&c, root);
+        let rows = rows_of(&title);
+        assert_eq!(rows["settings.ini:reflection_quality"], "ultra");
+        assert_ne!(rows["settings.ini:mirror_quality"], "low");
+        assert_ne!(rows["settings.ini:ray_reconstruction"], "on");
+
+        // Best picture's levels that the launcher has no value for.
+        settle(root, &mut c, Action::Pick(ULTRA), None).unwrap();
+        assert_eq!((extra(&c, "ini.bvh_quality"), shown(&c, "bvh_quality")), (None, "ultra"));
+        // After the start F1's file says it again.
+        cmac::started(&c, root);
+        assert_eq!(shown(&c, "bvh_quality"), "ultra");
+        let text = fs::read_to_string(title.join("settings.ini")).unwrap();
+        fs::write(title.join("settings.ini"), text.replace("bvh_quality = ultra", "bvh_quality = low")).unwrap();
+        assert_eq!(shown(&c, "bvh_quality"), "low");
+        cmac::F1_FOR_TEST.set(None);
+        forget_undo();
+    }
+
+    /// 2026-12-29: a file or the settings store that can not be written at a start leaves the pick
+    /// waiting, and the next start writes it all.
+    #[test]
+    fn a_pick_that_could_not_be_written_waits_for_the_next_start() {
+        use mudskipper_menu::store::{CMAC, Store};
+        let dir = tempfile::tempdir().unwrap();
+        for n in [LOW, ULTRA] {
+            let mut c = on(Card::Radeon, dir.path(), n);
+            c.preset = IDS[n];
+            let (clean, clean_title) = played_home("");
+            cmac::started(&c, clean.path());
+            let first = rows_of(&clean_title);
+            for held in ["settings.ini", "menu_style.ini"] {
+                let (home, title) = played_home("");
+                fs::write(title.join("settings.ini"), "motion_blur = f1s\r\nreflection_test = f1s\r\nupscaler_mode = f1s\r\n").unwrap();
+                fs::write(title.join("menu_style.ini"), "full_reflections = f1s\r\nray_tracing = f1s\r\n").unwrap();
+                cmac::preset_picked(home.path(), true);
+                let file = title.join(held);
+                let read_only = |on: bool| {
+                    let mut p = fs::metadata(&file).unwrap().permissions();
+                    p.set_readonly(on);
+                    fs::set_permissions(&file, p).unwrap();
+                };
+                read_only(true);
+                cmac::started(&c, home.path());
+                read_only(false);
+                assert!(waits(home.path()), "{n}: {held}");
+                cmac::started(&c, home.path());
+                assert!(!waits(home.path()), "{n}: {held}");
+                let now = rows_of(&title);
+                assert!(!now.values().any(|v| v == "f1s"), "{n} {held}: {now:?}");
+                for (key, value) in first.iter().filter(|(k, _)| cmac::presets_row(k.split_once(':').unwrap().1)) {
+                    assert_eq!(now.get(key), Some(value), "{n} {held}: {key}");
+                }
+            }
+            // The store: its new file can not be made while a folder has the name.
+            let (home, _title) = played_home("");
+            let store = Store::at(home.path());
+            store.write(CMAC, "upscaler_mode = f1s\r\n").unwrap();
+            cmac::preset_picked(home.path(), true);
+            let fresh = store.path().with_extension("ini.new");
+            fs::create_dir(&fresh).unwrap();
+            cmac::started_in_store(&c, home.path(), &store);
+            fs::remove_dir(&fresh).unwrap();
+            assert!(waits(home.path()) && store.read(CMAC).unwrap().contains("f1s"), "{n}: the store");
+            cmac::started_in_store(&c, home.path(), &store);
+            assert!(!waits(home.path()) && !store.read(CMAC).unwrap().contains("f1s"), "{n}: the store");
         }
     }
 

@@ -343,8 +343,8 @@ pub(super) fn set_beer_row(c: &mut Choices, on: bool) {
 /// the launcher has no choice of its own.
 pub(super) fn ray_reconstruction_on(c: &Choices) -> bool {
     match typed(c, RR) {
-        // (The tests read no file of the PC they run on.)
-        "" => !cfg!(test) && cmac::menu_value("ray_reconstruction").is_some_and(|v| v.eq_ignore_ascii_case("on")),
+        // (Not while a picked preset waits for the next start: F1 has its old value until then.)
+        "" => !cmac::pick_waits() && cmac::menu_value("ray_reconstruction").is_some_and(|v| v.eq_ignore_ascii_case("on")),
         v => v.eq_ignore_ascii_case("on"),
     }
 }

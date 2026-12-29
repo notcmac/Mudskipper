@@ -1898,6 +1898,57 @@ fn write_mark(own: &Path, last: &BTreeMap<String, String>) {
     if let Err(e) = std::fs::write(own.join(MENU_MARK), text) {
         tracing::warn!("{} not written ({e})", own.join(MENU_MARK).display());
     }
+    forget_waiting();
+}
+
+/// What [`pick_waits`] read last, and when.
+static WAITING: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+
+fn forget_waiting() {
+    *WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Whether a picked preset waits for the next start to be written whole ([`preset_picked`]): F1's
+/// files hold what was there before it until then. Read at most every two seconds, as
+/// [`menu_value`]: the page asks at every paint.
+pub(super) fn pick_waits() -> bool {
+    let mut kept = WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, waits)) = *kept
+        && !cfg!(test)
+        && at.elapsed() <= std::time::Duration::from_secs(2)
+    {
+        return waits;
+    }
+    let waits = f1_home().is_some_and(|home| written_last(&home.join("cmac")).get(PICKED).is_some_and(|v| v == "1"));
+    *kept = Some((std::time::Instant::now(), waits));
+    waits
+}
+
+/// What the next start gives F1's row `key` with the choices `c` while a picked preset waits for it,
+/// `default` where that is the game's own. `None` where nothing waits, or the row is the player's:
+/// F1's file says it then.
+pub(super) fn waiting_value(c: &Choices, key: &str) -> Option<String> {
+    // (The page asks for a row at a time, for the choices, the preset's own and the defaults.)
+    type Handed = (Choices, Vec<(&'static str, String)>);
+    thread_local! { static LAST: std::cell::RefCell<Vec<Handed>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    if !pick_waits() || !presets_row(key) {
+        return None;
+    }
+    // (As Play names the preset in use.)
+    let c = Choices { preset: super::window::profiles::preset_for_start(c), ..c.clone() };
+    LAST.with_borrow_mut(|last| {
+        let at = last.iter().position(|(of, _)| *of == c).unwrap_or_else(|| {
+            let none = PathBuf::new();
+            let menu = cmac_env(&c, &Cmac { exe: none.clone(), shaders: none.clone() }, &none, &none).2;
+            if last.len() == 4 {
+                last.remove(0);
+            }
+            last.push((c.clone(), menu.into_iter().map(|m| (m.key, m.value)).collect()));
+            last.len() - 1
+        });
+        // (Named twice, the last counts: [`hand_to_menu`].)
+        Some(last[at].1.iter().rev().find(|(k, _)| *k == key).map_or_else(|| "default".to_owned(), |(_, v)| v.clone()))
+    })
 }
 
 /// The options CMAC puts into the settings file it makes at a first start,
@@ -1973,6 +2024,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
     let picked = last.remove(PICKED).as_deref() == Some("1");
+    let mut failed = false;
     // Graphics presets set many rows of F1's files the launcher has none for: what those
     // held is kept when one is chosen, and comes back when it is left
     // ([`PRESET_BEFORE`]).
@@ -1991,6 +2043,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             (Some(from), None) => {
                 for place in places {
                     if let Err(e) = leave_preset(from, menu, &last, store.as_ref(), &files, place) {
+                        failed = true;
                         said.push(format!("the {} preset's values not all taken back ({e})", from.name));
                     }
                 }
@@ -2022,7 +2075,10 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             if ini_value(&text, key).is_some_and(|now| now.eq_ignore_ascii_case(&wrote)) {
                 match write_kept(store.as_ref(), place, MenuFile::Settings, &set_ini(&text, key, "default")) {
                     Ok(()) => said.push(format!("{key} back at the game's own (no longer chosen in the launcher)")),
-                    Err(e) => said.push(format!("{key} not put back at the game's own ({e})")),
+                    Err(e) => {
+                        failed = true;
+                        said.push(format!("{key} not put back at the game's own ({e})"));
+                    }
                 }
             }
         }
@@ -2047,6 +2103,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                     said.push(format!("{key} back at the game's own, F1 had {now} (a preset picked in the launcher)"));
                 }
                 if text != was && let Err(e) = write_kept(store.as_ref(), place, file, &text) {
+                    failed = true;
                     said.push(format!("CMAC's {} not written ({e})", file.name()));
                 }
             }
@@ -2087,6 +2144,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
             if let Err(e) = store.write(ns, &new) {
+                failed = true;
                 said.push(format!("{} not written to {} ({e})", m.key, store.path().display()));
             }
             said.push(format!("{} = {} ({}) written to the settings store's [{ns}]", m.key, m.value, m.why));
@@ -2106,6 +2164,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
             if let Err(e) = std::fs::write(&file, new) {
+                failed = true;
                 said.push(format!("{} not written to {} ({e})", m.key, file.display()));
             }
         }
@@ -2115,6 +2174,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
     for (place, kept) in entered {
         let text = set_line(&read_kept(store.as_ref(), &files, place, MenuFile::Menu), PRESET_BEFORE, &kept);
         if let Err(e) = write_kept(store.as_ref(), place, MenuFile::Menu, &text) {
+            failed = true;
             said.push(format!("what was there before the graphics preset is not kept ({e})"));
         }
     }
@@ -2146,10 +2206,17 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
         }
     }
+    // (A preset picked and one of the files not written: the mark stays as it was, so the pick still
+    // waits and the next start writes all of it again, 2026-12-29.)
+    if picked && failed {
+        said.push("the preset picked is not all in CMAC's files: the next start writes it again".to_owned());
+        return said;
+    }
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
     if let Err(e) = std::fs::write(&mark, text) {
         said.push(format!("{} not written ({e})", mark.display()));
     }
+    forget_waiting();
     said
 }
 
@@ -2408,7 +2475,13 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     let first = c.clone();
     // (The rows of `test_build` first, their groups before all: what Beer RR's row and the
     // others rest at goes by them. 2026-12-22.)
+    // (A preset picked and not written yet, 2026-12-29: what F1's files hold of its rows is from
+    // before it, no change made since.)
+    let waits = last.get(PICKED).is_some_and(|v| v == "1");
     for (key, file) in test_build::ROWS.iter().map(|r| (r.key, MenuFile::Menu)).chain(FOLLOWED) {
+        if waits && presets_row(key) {
+            continue;
+        }
         let now = ini_value(if file == MenuFile::Settings { &settings } else { &menu }, key);
         // (Beer RR on is no line in F1's file, nor what any row of `test_build` rests at, 2026-12-22.)
         let now = if (key == "rr_raw" || test_build::row(key).is_some()) && !menu.trim().is_empty() {
@@ -2737,6 +2810,25 @@ fn cap_of_rate(rate: &str) -> Option<String> {
     Some(if r == 0.0 { super::choices::UNCAPPED.to_owned() } else { format!("{:.3}", 1000.0 / r) })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The launcher's folder whose F1 files a test's Settings show; none: no file of the PC the
+    /// tests run on is read.
+    pub(super) static F1_FOR_TEST: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The launcher's folder, for what F1's files hold ([`menu_value`], [`pick_waits`]).
+fn f1_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        F1_FOR_TEST.with_borrow(Clone::clone)
+    }
+    #[cfg(not(test))]
+    {
+        super::home().ok()
+    }
+}
+
 /// What F1 holds for `key` in cmac's settings file, for the launcher's F1 rows
 /// that have no value of their own (2026-12-20: no Auto row). The file is read at
 /// most every two seconds: the page asks at every paint.
@@ -2753,9 +2845,8 @@ pub(crate) fn menu_start(key: &str) -> Option<String> {
 
 fn held_value(text: &std::sync::Mutex<Option<(std::time::Instant, String)>>, file: MenuFile, key: &str) -> Option<String> {
     let mut kept = text.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
-        let text = super::home()
-            .ok()
+    if cfg!(test) || kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+        let text = f1_home()
             .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()))
             .unwrap_or_default();
         *kept = Some((std::time::Instant::now(), text));
