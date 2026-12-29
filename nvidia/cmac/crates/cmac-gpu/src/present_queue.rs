@@ -672,6 +672,10 @@ impl PresentQueue {
     /// in the order it is sent. With `resolve`, the two stamps are resolved
     /// into it at byte `at * 8` in the same list (the probe's own read-back,
     /// L04). False: nothing was sent.
+    ///
+    /// Only under Mud-Vision's master (`mudvision::probe::effective`): its
+    /// wait holds back every present sent after it, which only the slides,
+    /// which wait for the same value, can afford (review 2026-12-29).
     pub(crate) fn probe(
         &self,
         device: &ID3D12Device,
@@ -680,7 +684,7 @@ impl PresentQueue {
         at: u32,
         resolve: Option<&ID3D12Resource>,
     ) -> bool {
-        if self.is_quarantined() {
+        if self.is_quarantined() || !crate::gdfg::mudvision::on() {
             return false;
         }
         let mut slot = self.probe.lock().unwrap_or_else(|e| e.into_inner());
@@ -846,6 +850,15 @@ pub(crate) struct Present<'a> {
 }
 
 impl Present<'_> {
+    /// Inside this present's turn, before its list: the queue waits on the
+    /// GPU for `value` of `fence` (a signal already sent), Mud-Vision's
+    /// slide made on another queue (`mudvision::queue::run_slide`, QUEUE=
+    /// compute|graphics). The order rule of [`PresentQueue::wait_other`].
+    #[allow(dead_code)] // (Called by `dlssfg`'s slide show at the integration.)
+    pub(crate) fn wait_other(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        self.queue.wait_other(fence, value)
+    }
+
     /// Sends this queue the list that copies `staging` into `buffer`, the
     /// swap chain's current one, behind a wait for everything sent to
     /// `graphics` so far (the list that drew `staging` among it). False if
