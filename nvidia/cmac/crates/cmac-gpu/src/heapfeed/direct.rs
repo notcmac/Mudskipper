@@ -766,6 +766,10 @@ pub(super) fn place<R>(
 pub(super) fn look((from, to): (usize, usize)) -> Option<Looked> {
     let marks = MARKS.get().filter(|_| to - from >= crate::same::LEAST)?;
     if marks.amd {
+        // (Off for the run: nothing is compared any more; the forget way sends it whole.)
+        if super::amdsame::off() {
+            return None;
+        }
         let at = std::time::Instant::now();
         let looked = Looked::at(marks.same.as_ref()?, marks.title, (from, to));
         LOOK_NS.with(|ns| ns.set(at.elapsed().as_nanos() as u64));

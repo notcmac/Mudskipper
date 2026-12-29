@@ -5018,10 +5018,11 @@ event_kinds! {
     /// 2 off and all sent); bytes sent; bytes left out (checked: that would have been);
     /// `pack_u32x2(blocks proved, blocks that differed)`; `pack_u32x2(compare us, writers' wait us)`.
     AmdHeapSame = 918, "amd.heap_same", ["sent", "left_out", "proved_differed", "compare_wait_us"];
-    /// Speed plan waste hunt item 1 (`CMAC_AMD_HEAP_SAME`): the skip went off for the run, once. `aux`
-    /// 1 its check found a left-out block that differs from its newest send, 2 the card's read back
-    /// (`CMAC_SAME_CHECK`) did; the block (`u64::MAX` for 2); blocks proved; blocks that differed;
-    /// frames since the heap was made.
+    /// Speed plan waste hunt item 1 (`CMAC_AMD_HEAP_SAME`): the skip went off for the run, once, and the
+    /// whole heap is sent once more. `aux` 1 the compare found a left-out block that differs from its
+    /// newest send, 2 the card's read back of the heap did (two looks running), 3 the self-check ended
+    /// with fewer than two clean read backs; the block (`u64::MAX` for 2 and 3); blocks compared;
+    /// blocks that differed; frames since the heap was made.
     AmdHeapSameOff = 919, "amd.heap_same_off", ["block", "proved", "differed", "frames"];
     /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
     /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both

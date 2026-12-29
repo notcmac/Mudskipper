@@ -70,7 +70,7 @@ mod direct;
 mod kept;
 /// `CMAC_AMD_HEAP_SAME` (AMD only): unchanged blocks left out on the copy-queue way.
 mod amdsame;
-pub(crate) use amdsame::{card_found_other as amd_same_card_found_other, waited as amd_same_waited};
+pub(crate) use amdsame::{card_look as amd_same_card_look, reads_back as amd_same_reads_back, waited as amd_same_waited};
 
 pub(crate) use direct::ListNames;
 
@@ -2231,7 +2231,8 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
     }
     let (index, shard) = my_shard(shards);
     let limit = if shard_coalesce_on() { scratch_limit(crate::host::scatter::on()) } else { 0 };
-    if direct::in_use() {
+    // (`CMAC_AMD_HEAP_SAME` gone off: fed as without it, no stripes' locks, `amdsame::off`.)
+    if direct::in_use() && !amdsame::off() {
         let refused = written_in_place(shard, index, start, (from, to), event, limit);
         if refused > 0 {
             count(REFUSED, 1);
@@ -2835,6 +2836,13 @@ pub fn written(address: usize, len: usize, event: Event) {
     let end = address.saturating_add(len);
     // Outside the heap, once its range is known: no lock.
     let (start, stop) = range();
+    // (`CMAC_AMD_HEAP_SAME` went off: the whole heap once more, on a title thread's own
+    // announcement, which holds no lock of the layer's (a write of ours may come from inside a
+    // submission: not there), so that a block left out before is repaired. One load otherwise.)
+    if stop != 0 && event != Event::Layer && amdsame::resend_due() {
+        tracing::info!("{}: the whole fed graphics heap sent once more", amdsame::SWITCH);
+        written(start, stop - start, Event::Layer);
+    }
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
