@@ -51,6 +51,8 @@ pub(crate) struct SlideInputs<'a> {
 pub(crate) struct Extra<'a> {
     pub shadow: Option<crate::gdfg::mudvision::shadow::Maps<'a>>,
     pub surfaces: Option<[&'a ID3D12Resource; 2]>,
+    /// A reflection layer the caller has already checked (tests, the offline harness). Mud-Vision's own slides
+    /// leave it None: the slide pass asks for N+1's layer itself ([`reflect_layer`], M3 `CMAC_AMD_MUDVISION_REFLECT`).
     pub reflect: Option<&'a ID3D12Resource>,
     pub rot: Option<[f32; 2]>,
 }
@@ -409,6 +411,36 @@ impl Passes {
     }
 }
 
+/// What tells one frame's N+1 copies from another's (`inputs::next_motion`): the motion and depth textures and the
+/// ready fence value (raw pointers compared, never read).
+fn next_key(n: &crate::gdfg::mudvision::inputs::NextMotion) -> (*mut std::ffi::c_void, *mut std::ffi::c_void, usize, u64) {
+    (n.motion.as_raw(), n.depth.as_raw(), n.ready.queue, n.ready.value)
+}
+
+/// M3 reflections (PLAN.md M3, `reflect.rs`'s research note): the slide pass's own call for N+1's ray-traced
+/// reflection layer. Only for a mode-0 slide of the newest presented N (the motion handed in must be N+1's own
+/// copy, so a slide of an older N never reads a newer frame's layer), and only when `reflect::usable` finds the
+/// layer stamped final before this slide's record point. Otherwise None: N's reflections slide with their surface
+/// (today's look). With `CMAC_AMD_MUDVISION_REFLECT` off (or on another card) nothing is locked, read or counted.
+fn reflect_layer(i: &SlideInputs) -> Option<ID3D12Resource> {
+    use super::frame::FrameId;
+    if !super::reflect::wanted() || i.mode != MODE_NEXT {
+        return None;
+    }
+    let next = i.next?;
+    let (n, shown) = {
+        let ring = super::frame::ring();
+        let n = ring.last();
+        (n, ring.get(n).and_then(|f| f.shown_at.or(f.presented_at)))
+    };
+    let n1 = FrameId(n.0 + 1);
+    let ours = super::inputs::next_motion(n1).is_some_and(|m| next_key(&m) == next_key(next));
+    if !ours {
+        return None;
+    }
+    super::reflect::for_slide(n1, shown?, std::time::Instant::now())
+}
+
 /// A texture's size.
 fn size_of_tex(r: &ID3D12Resource) -> ([u32; 2], D3D12_RESOURCE_DESC) {
     // SAFETY: a live resource's description.
@@ -494,7 +526,9 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         srvs[12] = Some((normal, size_of_tex(normal).1.Format));
         flags |= flag::FILL;
     }
-    if let Some(r) = i.extra.reflect {
+    // (Held for the record: the descriptor is made from it below.)
+    let own_reflect = if i.extra.reflect.is_none() { reflect_layer(i) } else { None };
+    if let Some(r) = i.extra.reflect.or(own_reflect.as_ref()) {
         srvs[13] = Some((r, size_of_tex(r).1.Format));
         flags |= flag::REFLECT;
     }
@@ -574,6 +608,11 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     }
     true
 }
+
+/// Card tests that stash GDFG motion into the shared stash ring's slot 0 (frame numbers 0 mod 4) take this, one
+/// at a time: this file's and `twin.rs`'s comparison with the card.
+#[cfg(test)]
+pub(crate) static CARD_STASH: Mutex<()> = Mutex::new(());
 
 /// The root constants of the last slide recorded while a capture is asked (`capture.rs`, L27).
 static LAST_CONSTANTS: Mutex<Option<[u32; CONSTANTS]>> = Mutex::new(None);
@@ -819,8 +858,7 @@ mod tests {
     fn slide_on_card(kind: Kind, a: f32, game: u64) -> Option<Vec<u8>> {
         // (GDFG's stash ring is shared: a slot by the frame's number mod 4. Ours are 0 mod 4, one test at a
         // time; the gap frames' tests take 1 to 3. Another stash in our slot meanwhile: made again.)
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = CARD_STASH.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(game % 4, 0);
         for attempt in 0..8u64 {
             let bytes = slide_once(kind, a, game + 4 * 1000 * attempt)?;
@@ -963,7 +1001,7 @@ mod tests {
                     Kind::Next { stash } => (MODE_NEXT, stash.then(copy), Some(&next)),
                     Kind::Gap => (MODE_GAP, Some(copy()), None),
                 };
-                record(&SlideInputs {
+                let inputs = SlideInputs {
                     list: &list,
                     n_hudless: (&hudless, common),
                     n_final: (&fin, common),
@@ -974,7 +1012,10 @@ mod tests {
                     mode,
                     cam_override: None,
                     extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None },
-                })
+                };
+                // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
+                assert!(reflect_layer(&inputs).is_none());
+                record(&inputs)
             });
             let Some(made) = made else {
                 // (N's stash taken by another test's since: an empty picture, made again.)

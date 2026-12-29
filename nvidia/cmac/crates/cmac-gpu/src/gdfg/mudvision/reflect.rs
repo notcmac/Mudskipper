@@ -28,6 +28,8 @@
 //! slide with their surface" (today's look). This module carries the plumbing so one flight can show whether
 //! slide 3 ever gets the layer in time: a layer is only used when the hook that sees the combine's dispatch
 //! reports it ([`at_combine`]), [`usable`] finds it final before the slide's record point, and the switch is on.
+//! The slide pass asks for it itself (`slide.rs` `reflect_layer`, through [`for_slide`]) for mode-0 slides
+//! of the newest N, and binds it at t13 with flag 4 only when it comes back.
 //! Event 1013 `mudvision_reflect` (layer_found, used, frames) says how often; the detector warns on
 //! layer_found 0 while the switch is on.
 //!
@@ -48,7 +50,6 @@ pub(crate) const COMBINE_PROGRAM: u64 = 0x5772_4872_8544_d74b;
 
 /// The layer must be final this long before a slide's record point (the card's queue start delay plus the
 /// copy of the slide's own inputs) [estimate].
-#[allow(dead_code)] // (Used by `in_time`.)
 pub(crate) const MARGIN_US: u32 = 300;
 
 /// How often 1013 is emitted.
@@ -66,9 +67,14 @@ pub(crate) fn is_combine(program: u64) -> bool {
 
 /// Whether a layer final at `final_us` (µs from the frame's Start stamp) is usable by a slide recorded at
 /// `record_us` (µs from the same Start). Pure.
-#[allow(dead_code)] // (Used by `usable`.)
 pub(crate) fn in_time(final_us: u32, record_us: u32) -> bool {
     final_us.checked_add(MARGIN_US).is_some_and(|ready| ready <= record_us)
+}
+
+/// Whether a held layer of frame `id`, final at `final_us` (None: not stamped), serves frame `n`'s slide recorded at
+/// `record_us`: the same frame, stamped, and in time. Pure.
+fn serves(id: FrameId, final_us: Option<u32>, n: FrameId, record_us: u32) -> bool {
+    id == n && final_us.is_some_and(|f| in_time(f, record_us))
 }
 
 /// One remembered layer.
@@ -76,7 +82,6 @@ struct Held {
     id: FrameId,
     layer: ID3D12Resource,
     /// µs from the frame's Start stamp when the layer is final (the combine's dispatch), if stamped.
-    #[allow(dead_code)] // (Read by `usable`.)
     final_us: Option<u32>,
     used: bool,
 }
@@ -151,18 +156,30 @@ pub(crate) fn layer_for(n: FrameId) -> Option<ID3D12Resource> {
 
 /// Frame `n`'s layer for a slide recorded at `record_us` (µs from `n`'s Start stamp): only when the layer is
 /// stamped final in time ([`in_time`]). Marks the frame as used (for 1013). `None` while off.
-#[allow(dead_code)] // (Wired once `at_combine` has a call site: L24 note 3.)
 pub(crate) fn usable(n: FrameId, record_us: u32) -> Option<ID3D12Resource> {
     if !wanted() {
         return None;
     }
     let mut s = state();
-    let h = s.held[slot(n)].as_mut().filter(|h| h.id == n)?;
-    if !h.final_us.is_some_and(|f| in_time(f, record_us)) {
-        return None;
-    }
+    let h = s.held[slot(n)].as_mut().filter(|h| serves(h.id, h.final_us, n, record_us))?;
     h.used = true;
     Some(h.layer.clone())
+}
+
+/// Where a slide recorded at `now` sits in N+1's card frame, µs from N+1's Start stamp, taking N's shown time
+/// as that Start (as `present.rs` plans N+1's motion: shown_n + GbufEnd). The slide runs on the card after it is
+/// recorded, so this is early, never late: the layer test errs toward "not in time". [estimate] Pure.
+pub(crate) fn record_us(shown_n: Instant, now: Instant) -> u32 {
+    u32::try_from(now.saturating_duration_since(shown_n).as_micros()).unwrap_or(u32::MAX)
+}
+
+/// The slide pass's call (`slide.rs` `reflect_layer`): N+1's layer (`n1`) for a slide of N recorded `now`, N
+/// shown at `shown_n`; only when stamped final in time ([`usable`]). `None` while off.
+pub(crate) fn for_slide(n1: FrameId, shown_n: Instant, now: Instant) -> Option<ID3D12Resource> {
+    if !wanted() {
+        return None;
+    }
+    usable(n1, record_us(shown_n, now))
 }
 
 /// Once per real frame `n` (after its slides): counts the frame and emits 1013 every 5 s. Nothing while off.
@@ -227,6 +244,32 @@ mod tests {
         assert_eq!(w, Window { start: Some(t0 + Duration::from_secs(5)), ..Window::default() });
         assert_eq!(w.frame(false, false, t0 + Duration::from_secs(9)), None);
         assert_eq!(w.frame(false, false, t0 + Duration::from_secs(10)), Some([0, 0, 2, 0]));
+    }
+
+    #[test]
+    fn record_point_from_ns_shown_time() {
+        let t0 = Instant::now();
+        assert_eq!(record_us(t0, t0 + Duration::from_micros(15_300)), 15_300);
+        assert_eq!(record_us(t0 + Duration::from_millis(1), t0), 0, "before N was shown: 0, never wraps");
+        assert_eq!(record_us(t0, t0 + Duration::from_secs(100_000)), u32::MAX, "saturates");
+        // A slide 9 ms after N was shown never gets a layer final at 15 ms; one at 15.3 ms does.
+        assert!(!in_time(15_000, record_us(t0, t0 + Duration::from_millis(9))));
+        assert!(in_time(15_000, record_us(t0, t0 + Duration::from_micros(15_300))));
+    }
+
+    #[test]
+    fn a_layer_serves_only_its_own_frame_stamped_in_time() {
+        assert!(serves(FrameId(9), Some(14_000), FrameId(9), 14_300));
+        assert!(!serves(FrameId(5), Some(14_000), FrameId(9), 14_300), "another frame's layer (ring slot reused)");
+        assert!(!serves(FrameId(9), None, FrameId(9), u32::MAX), "unstamped: never trusted");
+        assert!(!serves(FrameId(9), Some(14_000), FrameId(9), 14_299), "inside the margin");
+    }
+
+    #[test]
+    fn for_slide_is_none_while_off() {
+        let t0 = Instant::now();
+        assert!(for_slide(FrameId(8), t0, t0 + Duration::from_secs(1)).is_none());
+        assert_eq!(state().window, Window::default(), "nothing counted while off");
     }
 
     #[test]
