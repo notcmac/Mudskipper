@@ -844,6 +844,8 @@ pub mod reserved_events {
         (750..758, "speed plan: loader-title"),
         (721..729, "speed plan: translator-tune"),
         (704..712, "speed plan: translator-pipeline"),
+        // (2026-12-29, waste hunt #11, `CMAC_AMD_XR3_60AA`: 913 used, 914 held.)
+        (913..915, "speed plan: waste hunt"),
     ];
 
     /// The speed plan's lane a code belongs to, if one of [`SPEED_PLAN`]'s.
@@ -4987,6 +4989,11 @@ event_kinds! {
     /// operation-select folds << 48, programs | narrowed in all << 32, instructions fewer (as i32
     /// bits) | runs << 32.
     AmdTtXr3Combine = 728, "amd_tt_xr3_combine", ["program", "folds", "programs_narrowed_all", "fewer_runs"];
+    /// Speed plan waste hunt #11 (`CMAC_AMD_XR3_60AA`, 2026-12-29, AMD only, off by default):
+    /// forwarding blocks that hold phis (the one-latch form's latches) removed as LLVM's
+    /// simplifycfg removes them. `aux` 0 armed (once), 1 a program's forwarders removed; the
+    /// program's hash, removed | their phis << 32, left | programs << 32, removed in all | runs << 32.
+    AmdTtXr360aa = 913, "amd_tt_xr3_60aa", ["program", "removed_phis", "left_programs", "removed_all_runs"];
     /// Speed plan shader-replace, translator plan phase 3 (`CMAC_AMD_HAND`, AMD only; 2026-12-28): one
     /// program asked for, at the replacement folder's reading. `aux` the outcome (1 taken, 2 not both
     /// heaps' builds, 3 refused, 4 named with no build); the program's hash; its stage (0 compute,
@@ -5768,7 +5775,8 @@ mod tests {
         }
         // 15 lanes of 8, the registry's 8, its 20 spares, two overflows of 7 and 8.
         // (And shader-replace's second range, 733-736, translator plan phase 3, 2026-12-28.)
-        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8 + 4);
+        // (And the waste hunt's 913-914, 2026-12-29.)
+        assert_eq!(codes, 14 * 8 + 8 + 20 + 7 + 8 + 4 + 2);
         assert_eq!(speed_plan_lane(975), None);
         assert_eq!(speed_plan_lane(729), None);
     }

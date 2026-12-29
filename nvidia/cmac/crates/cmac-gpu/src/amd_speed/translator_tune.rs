@@ -7,7 +7,8 @@
 //! 723 `amd_tt_wave_count` (sc-gpu-07's counter, [`wave_count`]); 724 `amd_tt_half_fma` (p05-a5,
 //! [`half_fma_note`]); 725 `amd_tt_fma_fuse` (translator round 1, lane "fma", [`fma_fuse_note`]); 727
 //! `amd_tt_forwarders` (translator phase 3 follow-up, [`forwarders_note`]); 728
-//! `amd_tt_xr3_combine` (translator phase 3 reopt, [`xr3_combine_note`]). 726 is free.
+//! `amd_tt_xr3_combine` (translator phase 3 reopt, [`xr3_combine_note`]). 726 is free. 913
+//! `amd_tt_xr3_60aa` (waste hunt #11, [`xr3_60aa_note`]; the waste hunt's range 913-914).
 //!
 //! p02-g2 (`CMAC_AMD_39F0_HOIST_BOUND`, `cmac_shader::emit::amd_speed::translator_tune`): the
 //! translator reads 39f0's loop bound through the first lane on an AMD host; it tells this module
@@ -37,6 +38,7 @@ pub fn start(is_amd: bool) {
     fma_fuse_start(is_amd);
     forwarders_start(is_amd);
     xr3_combine_start(is_amd);
+    xr3_60aa_start(is_amd);
     overhaul_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
@@ -364,6 +366,71 @@ fn xr3_combine_note(n: &xc::CombineNote) {
             ),
         };
         mudskipper_blackbox::set_meta("amd.xr3_combine", &meta);
+    }
+}
+
+/// Event 913: waste hunt #11, forwarding blocks that hold phis removed as LLVM's simplifycfg
+/// removes them (`CMAC_AMD_XR3_60AA`). `aux` = [`x6::X60Kind::code`] (0 armed: a program keyed
+/// with the switch on, once; 1 a program's forwarders removed); words: program hash, its
+/// forwarders removed | their phis << 32, its forwarders left | programs << 32, removed in all |
+/// runs << 32.
+pub const EVENT_XR3_60AA: u16 = 913;
+
+use cmac_shader::emit::amd_speed::translator_tune::xr3_60aa as x6;
+
+/// The switch at the host's start: on an AMD card with it on (every program or a list), the
+/// translator's note is registered and the switch said once in the log and the meta
+/// `amd.xr3_60aa`. Nothing on another card (the switch is not even read) or with it off.
+fn xr3_60aa_start(is_amd: bool) {
+    if !is_amd {
+        return;
+    }
+    let sel = x6::sel();
+    if !start_plan(is_amd, sel != x6::Sel::Off) {
+        return;
+    }
+    x6::set_note(xr3_60aa_note);
+    let what = forwarders_sel_text(&sel);
+    tracing::info!(switch = x6::SWITCH, "xr3 60aa: armed for {what} (forwarding blocks that hold phis removed as LLVM simplifycfg does; CFG only, exact)");
+    mudskipper_blackbox::set_meta("amd.xr3_60aa", &format!("armed for {what}, none removed yet"));
+}
+
+/// The log line's words for a note.
+pub fn xr3_60aa_text(n: &x6::X60Note) -> String {
+    match n.kind {
+        x6::X60Kind::Armed => format!("xr3 60aa: program {:016x} keyed with the switch on", n.program),
+        x6::X60Kind::Removed => format!(
+            "xr3 60aa: program {:016x} removed {} forwarders ({} phis), left {}, programs {}, {} removed in all, runs {}",
+            n.program, n.removed, n.phis, n.left, n.counts.programs, n.counts.removed, n.counts.runs
+        ),
+    }
+}
+
+/// Event 913's words for a note.
+pub fn xr3_60aa_words(n: &x6::X60Note) -> [u64; 4] {
+    let c = |x: u64| x.min(u64::from(u32::MAX));
+    [
+        n.program,
+        u64::from(n.removed) | u64::from(n.phis) << 32,
+        u64::from(n.left) | c(n.counts.programs) << 32,
+        c(n.counts.removed) | c(n.counts.runs) << 32,
+    ]
+}
+
+/// The translator's note (`x6::set_note`): a log line, event 913 and the meta.
+fn xr3_60aa_note(n: &x6::X60Note) {
+    let text = xr3_60aa_text(n);
+    tracing::info!(program = format!("{:016x}", n.program), "{text}");
+    if mudskipper_blackbox::running() {
+        super::event(EVENT_XR3_60AA, n.kind.code(), xr3_60aa_words(n));
+        let meta = match n.kind {
+            x6::X60Kind::Armed => "armed, none removed yet".to_owned(),
+            x6::X60Kind::Removed => format!(
+                "programs {}, removed {}, phis {}, left {}, runs {}",
+                n.counts.programs, n.counts.removed, n.counts.phis, n.counts.left, n.counts.runs
+            ),
+        };
+        mudskipper_blackbox::set_meta("amd.xr3_60aa", &meta);
     }
 }
 
@@ -774,6 +841,22 @@ mod tests {
         assert_eq!((ff::FuseKind::Armed.code(), ff::FuseKind::Fused.code()), (0, 1));
         assert_eq!(fma_fuse_sel_text(&ff::Sel::All), "every program");
         assert_eq!(fma_fuse_sel_text(&ff::parse(Some("3a087a87f2a2ad3c"))), "1 programs: 3a087a87f2a2ad3c");
+    }
+
+    #[test]
+    fn xr3_60aa_is_off_on_nvidia_and_its_event_is_the_waste_hunts() {
+        assert!(!start_plan(false, true));
+        assert!(!x6::takes_for(&x6::Sel::All, false, 1));
+        assert!(crate::amd_speed::plan_code(EVENT_XR3_60AA));
+        assert_eq!(mudskipper_blackbox::schema::reserved_events::speed_plan_lane(EVENT_XR3_60AA), Some("speed plan: waste hunt"));
+        assert_eq!(mudskipper_blackbox::schema::EventKind::from_code(EVENT_XR3_60AA), Some(mudskipper_blackbox::schema::EventKind::AmdTtXr360aa));
+        const P: u64 = 0x60aa_3af5_24b8_e3d4;
+        let counts = x6::X60Counts { armed: true, programs: 1, removed: 13, phis: 79, left: 3, runs: 2 };
+        let n = x6::X60Note { program: P, kind: x6::X60Kind::Removed, removed: 13, phis: 79, left: 3, counts };
+        assert_eq!(xr3_60aa_text(&n), "xr3 60aa: program 60aa3af524b8e3d4 removed 13 forwarders (79 phis), left 3, programs 1, 13 removed in all, runs 2");
+        assert_eq!(xr3_60aa_words(&n), [P, 13 | 79 << 32, 3 | 1 << 32, 13 | 2 << 32]);
+        assert_eq!((x6::X60Kind::Armed.code(), x6::X60Kind::Removed.code()), (0, 1));
+        assert_eq!(x6::parse(None), x6::Sel::Off, "off unset");
     }
 
     #[test]
