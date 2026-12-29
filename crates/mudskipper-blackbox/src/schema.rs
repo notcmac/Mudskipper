@@ -4884,6 +4884,15 @@ event_kinds! {
     /// 3 conservative, 4 front face read); the mesh program's hash (0 when not hex);
     /// `pack_u32x2(mesh pipelines, provable)`, `(two-sided, wireframe)`, `(conservative, front face read)`.
     AmdMeshCullProof = 706, "amd.mesh_cull_proof", ["program", "pipelines_provable", "two_sided_wireframe", "conservative_front_face"];
+    /// Speed plan waste hunt item 2 (`CMAC_AMD_LOADING_CARD_COUNT`, 2026-12-29; translator-pipeline spare 707,
+    /// `cmac-gpu`'s `overlay::loading::card_count`): the loading watch's looks counted on the card, at
+    /// the watch's end (`aux` 0) or where the card's count went off for the run (`aux` 1): looks
+    /// counted on the card; bytes not read back; looks checked (`=check`); checks that differed.
+    AmdLoadingCardCount = 707, "amd.loading_count_on_card", ["looks", "bytes_not_read_back", "checks", "mismatches"];
+    /// Speed plan waste hunt item 2 (`CMAC_AMD_LOADING_CARD_COUNT=check`, spare 708), one per checked look: `aux`
+    /// 1 where the two counts differ; lit texels counted on the card; lit by the processor;
+    /// `pack_u32x2(seen on the card, seen by the processor)`; the DXGI format.
+    AmdLoadingCountCheck = 708, "amd.loading_count_check", ["card_lit", "cpu_lit", "seen_card_cpu", "format"];
     /// Speed plan registry sc-everything-06 (`CMAC_CARD_TIMES` + `CMAC_AMD_W0_COUNTERS`, spare
     /// 712): one row of the title sleep role tag's report, heaviest first. `aux` the role (0
     /// recording, 1 render, 2 jobs, 3 other, 4 unknown); `place` the offset in the title's image + 1
