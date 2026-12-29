@@ -61,7 +61,7 @@ fn rdna3_values_start(is_amd: bool) {
     }
     for &(name, _) in tr::AMD_DEFAULT_VALUES_RDNA3 {
         let Some(value) = rdna3_value_taken(name, std::env::var_os(name).is_some()) else { continue };
-        tracing::info!(value, "{name}: the AMD speed plan's translator switch, on by the translator's AMD RDNA 3 defaults (phase 3 bundle; =0 turns it off, a list replaces it)");
+        tracing::info!(value, "{name}: the AMD speed plan's translator switch, on by the translator's AMD RDNA 3 defaults (=0 turns it off, a list replaces it)");
         crate::blackbox::note_speed_switch(name, true);
     }
 }

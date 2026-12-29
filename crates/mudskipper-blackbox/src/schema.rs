@@ -5005,7 +5005,7 @@ event_kinds! {
     /// operation-select folds << 48, programs | narrowed in all << 32, instructions fewer (as i32
     /// bits) | runs << 32.
     AmdTtXr3Combine = 728, "amd_tt_xr3_combine", ["program", "folds", "programs_narrowed_all", "fewer_runs"];
-    /// Speed plan waste hunt #11 (`CMAC_AMD_XR3_60AA`, 2026-12-29, AMD only, off by default):
+    /// Speed plan waste hunt #11 (`CMAC_AMD_XR3_60AA`, 2026-12-29, AMD only; the AMD RDNA 3 default for 60aa only since 2026-12-29):
     /// forwarding blocks that hold phis (the one-latch form's latches) removed as LLVM's
     /// simplifycfg removes them. `aux` 0 armed (once), 1 a program's forwarders removed; the
     /// program's hash, removed | their phis << 32, left | programs << 32, removed in all | runs << 32.
