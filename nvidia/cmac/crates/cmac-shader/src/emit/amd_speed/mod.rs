@@ -20,6 +20,8 @@ pub mod overhaul_pin;
 pub mod root_views;
 pub mod translator_pipeline;
 pub mod translator_tune;
+// (2026-12-29, translator round 2 items 5 and 6: two default lists extended by switch.)
+pub mod xr2_more;
 
 /// The prefix every switch of the plan takes.
 pub const PREFIX: &str = "CMAC_AMD_";
@@ -145,9 +147,12 @@ pub fn default_value_for(name: &str, amd: bool, rdna3: bool) -> Option<&'static 
     AMD_DEFAULT_VALUES_RDNA3.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
 }
 
-/// [`default_value_for`] on this host ([`host_amd`], [`host_rdna3`]: two atomic loads).
+/// [`default_value_for`] on this host ([`host_amd`], [`host_rdna3`]: two atomic loads), with the
+/// round-2 extensions ([`xr2_more`], 2026-12-29: off unless their switch is set; on, an AMD host's
+/// helper-own or forwarders list takes the round-2 programs too).
 pub fn default_value(name: &str) -> Option<&'static str> {
-    default_value_for(name, host_amd(), host_rdna3())
+    let amd = host_amd();
+    xr2_more::default_for(name, amd, default_value_for(name, amd, host_rdna3()), xr2_more::asked)
 }
 
 /// `name`'s value in this process: the environment's where set, else `default` (a reader passes
@@ -310,6 +315,14 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
     ("CMAC_AMD_XR1_GUARD_WIDE", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
     ("CMAC_AMD_XR1_MED3_TRIM", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, every program while armed)"),
     ("CMAC_AMD_XR2_GUARD", "new-work part Tune (`new_work_code`, emit/new_work/guard_sel.rs, the programs it adds)"),
+    (
+        "CMAC_AMD_XR2_HELPER_MORE",
+        "the programs it adds to `CMAC_AMD_HELPER_OWN`'s default list key through that pass's feed: new-work part Tune (`new_work_code`, emit/new_work/helper_own.rs); emit/amd_speed/xr2_more.rs",
+    ),
+    (
+        "CMAC_AMD_XR2_FWD_MORE",
+        "the programs it adds to `CMAC_AMD_XR3_FORWARDERS`'s default list key through that pass's own per-program feed (its tag, emit/amd_speed/tt_forwarders.rs); emit/amd_speed/xr2_more.rs",
+    ),
     ("CMAC_AMD_MESH_ONE_SITE", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_MESH_ONE_SITE_VGPRS", "new-work part MeshOneSite (`new_work_code`, emit/new_work/mesh_one_site.rs)"),
     ("CMAC_AMD_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`, emit/bitcode/opt/zero_sign.rs)"),

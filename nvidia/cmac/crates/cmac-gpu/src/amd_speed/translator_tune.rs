@@ -40,6 +40,7 @@ pub fn start(is_amd: bool) {
     xr3_combine_start(is_amd);
     xr3_60aa_start(is_amd);
     overhaul_start(is_amd);
+    xr2_start(is_amd);
     if !start_plan(is_amd, crate::amd_speed::translator_switch(tt::HOIST_BOUND)) {
         return;
     }
@@ -62,6 +63,40 @@ fn rdna3_values_start(is_amd: bool) {
         let Some(value) = rdna3_value_taken(name, std::env::var_os(name).is_some()) else { continue };
         tracing::info!(value, "{name}: the AMD speed plan's translator switch, on by the translator's AMD RDNA 3 defaults (phase 3 bundle; =0 turns it off, a list replaces it)");
         crate::blackbox::note_speed_switch(name, true);
+    }
+}
+
+/// 2026-12-29 (translator round 2 items 5 and 6, `cmac_shader::emit::amd_speed::xr2_more`): each
+/// round-2 switch set to an on word says once what it does, a line and the meta `speed.<name>`, and
+/// the meta `amd.xr2_more` lists them; the passes' own notes (events 997 and 727) tell each program.
+/// Nothing on another card or with every round-2 switch off.
+fn xr2_start(is_amd: bool) {
+    use cmac_shader::emit::amd_speed::xr2_more as x2;
+    if !is_amd {
+        return;
+    }
+    let mut said = Vec::new();
+    for e in x2::EXTENSIONS {
+        if !x2::asked(e.switch) {
+            continue;
+        }
+        let text = xr2_text(e, std::env::var_os(e.base).is_some());
+        tracing::info!(switch = e.switch, "{text}");
+        crate::blackbox::note_speed_switch(e.switch, true);
+        said.push(text);
+    }
+    if !said.is_empty() {
+        mudskipper_blackbox::set_meta("amd.xr2_more", &said.join("; "));
+    }
+}
+
+/// A round-2 switch's words, on, with its pass set by hand (`base_set`) or not. Pure.
+pub fn xr2_text(e: &cmac_shader::emit::amd_speed::xr2_more::Extension, base_set: bool) -> String {
+    let n = cmac_shader::emit::amd_speed::xr2_more::programs(e.alone).len();
+    if base_set {
+        format!("{}: on, but {} is set by hand and wins whole: no program added (AMD cards only)", e.switch, e.base)
+    } else {
+        format!("{}: on, {}'s default list takes {n} more programs (translator round 2; exact by its pass's construction; AMD cards only)", e.switch, e.base)
     }
 }
 
@@ -804,6 +839,21 @@ mod tests {
         let a = tt::HoistNote { kind: tt::HoistKind::Armed, ..n };
         assert!(hoist_text(&a).contains("39f0e9aeb156a61c"));
         assert_eq!((tt::HoistKind::Armed.code(), tt::HoistKind::Wrapped.code()), (0, 1));
+    }
+
+    /// 2026-12-29 (translator round 2): a round-2 switch's words name its pass and its count, and
+    /// say when a hand-set pass value leaves it nothing to add (typed values, no log is read).
+    #[test]
+    fn the_round2_words_name_the_pass_and_the_programs() {
+        use cmac_shader::emit::amd_speed::xr2_more as x2;
+        let h = x2::extension(x2::HELPER_MORE).expect("helper more");
+        assert!(xr2_text(h, false).contains("CMAC_AMD_HELPER_OWN's default list takes 29 more programs"));
+        assert!(xr2_text(h, true).contains("set by hand and wins whole"));
+        let f = x2::extension(x2::FWD_MORE).expect("fwd more");
+        assert!(xr2_text(f, false).contains("CMAC_AMD_XR3_FORWARDERS's default list takes"));
+        // Off by default, and nothing is said on another card.
+        assert!(!x2::asked(x2::HELPER_MORE) && !x2::asked(x2::FWD_MORE));
+        xr2_start(false);
     }
 
     /// scale-2 / risk-1: the start's facts, typed (no log text is read; review finding 7).
