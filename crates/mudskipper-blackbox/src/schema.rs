@@ -807,7 +807,7 @@ pub mod reserved_events {
     /// texture-ahead step.
     pub const LIBRARY: Range<u16> = 897..910;
     /// Mud-Vision (the CMAC engine's AMD-only frame generator, `CMAC_AMD_MUDVISION`, 2026-12-29;
-    /// `cmac-gpu`'s `gdfg::mudvision::events`): 1002-1020 named in [`super::EventKind`], 1021-1023
+    /// `cmac-gpu`'s `gdfg::mudvision::events`): 1002-1022 named in [`super::EventKind`], 1023
     /// spare. Also in [`SPEED_PLAN`] as `"speed plan: mud-vision"`, so `amd_speed::event` accepts
     /// its codes.
     pub const MUDVISION: Range<u16> = 1002..1024;
@@ -4913,7 +4913,10 @@ event_kinds! {
     /// at the 99th percentile, a slide's card time at the 50th and 99th (µs), the frames.
     MudvisionQueue = 1007, "mudvision_queue", ["wait_us_p99", "slide_card_us_p50", "slide_card_us_p99", "frames"];
     /// Speed plan mud-vision (`mudvision_target`): frames whose copied motion and depth were the
-    /// targets the upscaler read, the frames cut at the G-buffer's end phase, the frames.
+    /// targets the upscaler read, the frames cut at the G-buffer's end phase, the frames (`aux` 0).
+    /// `aux` 1, every window, the copy's skips instead (note "skips: ..."): p again (the slot
+    /// already held the frame), sizes_refused (depth and vectors at different sizes), surfaces_dropped,
+    /// remake_wait (remade, failed or waiting on a change seen once).
     MudvisionTarget = 1008, "mudvision_target", ["motion_matches_fsr", "depth_matches_fsr", "cut_at_phase", "frames"];
     /// Speed plan mud-vision (`mudvision_present`): the pacer's present call at the 99th percentile
     /// (µs), the presents that blocked, the back buffers, 1 when the frame latency was set.
@@ -4934,7 +4937,8 @@ event_kinds! {
     /// mille, the frames.
     MudvisionFill = 1014, "mudvision_fill", ["revealed_px_permille", "filled_permille", "frames", ""];
     /// Speed plan mud-vision (`mudvision_inputcam`, M4): slides turned by the mouse, turns capped, the
-    /// snap-back at the 99th percentile (pixels), the frames.
+    /// snap-back at the 99th percentile (pixels), the frames. `aux` the slides with no tie for their
+    /// N+1 (u16).
     MudvisionInputcam = 1015, "mudvision_inputcam", ["turns", "capped", "snapback_px_p99", "frames"];
     /// Speed plan mud-vision (`mudvision_gates`): frames gated, by gate: `pack_u16x4(cut, jump, no
     /// velocity, paused)`, `pack_u16x4(fast real, remaking, unfocused, memory)`, no picture, the frames.
@@ -4951,6 +4955,14 @@ event_kinds! {
     /// Speed plan mud-vision (`mudvision_capture`, `CMAC_AMD_MUDVISION_CAPTURE`): frames of slide
     /// inputs written for the offline shader test, their bytes.
     MudvisionCapture = 1020, "mudvision_capture", ["frames_written", "bytes", "", ""];
+    /// Speed plan mud-vision (`mudvision_slide1`): slide 1 over the window: made in camera mode, made
+    /// in gap mode, fell back (from N+1's motion to slide 1), not made (also the slides with N+1's
+    /// motion that were not made).
+    MudvisionSlide1 = 1021, "mudvision_slide1", ["made_camera", "made_gap", "fell_back", "not_made"];
+    /// Speed plan mud-vision (`mudvision_pace`): the pacer over the window (`aux` 1 with
+    /// `CMAC_AMD_MUDVISION_FRAC=fence`): N+1's picture held for a minimum step after the last slide,
+    /// the grid anchor moved to the card's run of N, anchor moves given up, slides sent in fence mode.
+    MudvisionPace = 1022, "mudvision_pace", ["kept_held", "anchor_moved", "anchor_gave_up", "frac_slides"];
     /// The next plan's c11 (the CMAC engine's compiler guard, `pipeline::guard` and `make`,
     /// 2026-12-27; every card, `CMAC_COMPILER_GUARD` on by default): a pipeline the driver's compiler
     /// hung or crashed on, or one left out for it (`warm-bad.txt`), and the draws and dispatches
@@ -5901,7 +5913,7 @@ mod tests {
     }
 
     /// Mud-Vision's range (2026-12-29): 1002-1023 is the speed plan's (so `amd_speed::event`
-    /// accepts every code), 1001 and 1024 are not; 1002-1020 are named in order, 1021-1023 spare.
+    /// accepts every code), 1001 and 1024 are not; 1002-1022 are named in order, 1023 spare.
     #[test]
     fn mudvision_range_is_in_the_speed_plan() {
         use reserved_events::{MUDVISION, lane_of, speed_plan_lane};
@@ -5932,13 +5944,15 @@ mod tests {
             "mudvision_memory",
             "mudvision_guard",
             "mudvision_capture",
+            "mudvision_slide1",
+            "mudvision_pace",
         ];
         for (i, name) in names.iter().enumerate() {
             let k = EventKind::from_code(1002 + i as u16).unwrap_or_else(|| panic!("{} not named", 1002 + i));
             assert_eq!(k.name(), *name);
             assert!(k.help().starts_with(" Speed plan mud-vision "), "{k:?}");
         }
-        for code in 1021..1024 {
+        for code in 1023..1024 {
             assert_eq!(EventKind::from_code(code), None, "{code} is spare");
         }
     }

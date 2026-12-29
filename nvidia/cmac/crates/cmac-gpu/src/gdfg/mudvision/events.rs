@@ -16,7 +16,8 @@ pub(crate) const CAMERA_AHEAD: u16 = 1005;
 pub(crate) const SLIDES: u16 = 1006;
 /// aux queue; p wait_us_p99, slide_card_us_p50, slide_card_us_p99, frames.
 pub(crate) const QUEUE: u16 = 1007;
-/// p motion_matches_fsr, depth_matches_fsr, cut_at_phase, frames.
+/// aux 0: p motion_matches_fsr, depth_matches_fsr, cut_at_phase, frames; aux 1 (the copy's skips, `inputs`): p again,
+/// sizes_refused, surfaces_dropped, remake_wait.
 pub(crate) const TARGET: u16 = 1008;
 /// p present_us_p99, blocked, buffers, latency_set.
 pub(crate) const PRESENT: u16 = 1009;
@@ -30,7 +31,7 @@ pub(crate) const SHADOW: u16 = 1012;
 pub(crate) const REFLECT: u16 = 1013;
 /// p revealed_px_permille, filled_permille, frames, 0.
 pub(crate) const FILL: u16 = 1014;
-/// p turns, capped, snapback_px_p99, frames.
+/// aux slides with no tie for their N+1 (u16); p turns, capped, snapback_px_p99, frames.
 pub(crate) const INPUTCAM: u16 = 1015;
 /// p pack_u16x4(cut, jump, no_velocity, paused), pack_u16x4(fast_real, remaking, unfocused, memory), no_picture, frames.
 pub(crate) const GATES: u16 = 1016;
@@ -42,9 +43,13 @@ pub(crate) const MEMORY: u16 = 1018;
 pub(crate) const GUARD: u16 = 1019;
 /// p frames_written, bytes, 0, 0.
 pub(crate) const CAPTURE: u16 = 1020;
+/// Slide 1 (`present`): p made_camera, made_gap, fell_back, not_made (also slides with N+1's motion not made).
+pub(crate) const SLIDE1: u16 = 1021;
+/// The pacer (`present`; aux 1 in FRAC=fence): p kept_held, anchor_moved, anchor_gave_up, frac_slides.
+pub(crate) const PACE: u16 = 1022;
 /// Spare, reserved.
-#[allow(dead_code)] // (1021-1023 reserved.)
-pub(crate) const SPARE: [u16; 3] = [1021, 1022, 1023];
+#[allow(dead_code)] // (1023 reserved.)
+pub(crate) const SPARE: [u16; 1] = [1023];
 
 /// A Mud-Vision event (`crate::amd_speed::event`); nothing when the black box is not running.
 pub(crate) fn emit(code: u16, aux: u16, p: [u64; 4]) {
@@ -102,7 +107,7 @@ mod tests {
     #[test]
     fn codes_in_range() {
         for c in [STATE, STAMPS, PROBE, CAMERA_AHEAD, SLIDES, QUEUE, TARGET, PRESENT, SPACING, SIMSTEP, SHADOW, REFLECT,
-            FILL, INPUTCAM, GATES, ANTILAG, MEMORY, GUARD, CAPTURE]
+            FILL, INPUTCAM, GATES, ANTILAG, MEMORY, GUARD, CAPTURE, SLIDE1, PACE]
         {
             assert!(RANGE.contains(&c));
         }

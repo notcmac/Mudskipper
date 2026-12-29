@@ -1,5 +1,5 @@
 //! Mud-Vision (2026-12-29): the CMAC engine's AMD-only frame generator (`gdfg::mudvision`,
-//! `CMAC_AMD_MUDVISION`), from its events 1002-1020 (`schema::reserved_events::MUDVISION`). Every
+//! `CMAC_AMD_MUDVISION`), from its events 1002-1022 (`schema::reserved_events::MUDVISION`). Every
 //! event is recorded on an AMD card only; nothing recorded (every switch off, any other card): no
 //! verdict. Windows are about 5 s: counts are summed over them, `_p99` fields taken at their worst.
 //! The report shows these verdicts as their own "Mud-Vision" group (`report::md`).
@@ -17,6 +17,8 @@
 //!   (1008 copies that were not the upscaler's targets, 1012 no shadow maps, 1013 no reflection
 //!   layer, 1014 nothing filled, 1015 no turns).
 //! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
+//! - `mudvision_slides_made` (1021, with 1022): info with slide 1's counts and the pacer's; a warning when
+//!   more than [`NOT_MADE_WARN_PCT`] % of the slides asked for were not made.
 //! - `mudvision_guard` (1019): an error on any fence or waitable timeout, or lists left unsent
 //!   after an idle drain (the hang guard); a warning on idle drains over 1 s alone.
 
@@ -53,6 +55,9 @@ pub const STEP_ERR_WARN_US: u64 = 1_000;
 pub const CONTENT_ERR_WARN_US: u64 = 500;
 /// The share of frames gated past which the gates are a storm, per cent.
 pub const GATE_STORM_PCT: u64 = 30;
+
+/// The share of slides not made (1021) past which it warns, per cent.
+pub const NOT_MADE_WARN_PCT: u64 = 5;
 
 /// The off reason's words.
 pub fn off_reason(aux: u16) -> &'static str {
@@ -284,7 +289,8 @@ pub fn spacing(view: &View<'_>) -> Vec<Verdict> {
 pub fn inputs_missing(view: &View<'_>) -> Vec<Verdict> {
     let mut missing = Vec::new();
     let mut cited = Vec::new();
-    let target = of(view, EventKind::MudvisionTarget);
+    // (1008 aux 1 is the copy's skips, not the target check: only aux 0 is summed.)
+    let target: Vec<&EventRec> = of(view, EventKind::MudvisionTarget).into_iter().filter(|e| e.aux == 0).collect();
     if !target.is_empty() {
         let frames = sum(&target, 3);
         let (motion, depth) = (sum(&target, 0), sum(&target, 1));
@@ -371,6 +377,37 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
     };
     v.what = what;
     vec![cite(v, &gates, "gate_storm")]
+}
+
+/// `mudvision_slides_made` (1021 `mudvision_slide1`, with 1022 `mudvision_pace`).
+pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
+    let s1 = of(view, EventKind::MudvisionSlide1);
+    let pace = of(view, EventKind::MudvisionPace);
+    if s1.is_empty() && pace.is_empty() {
+        return Vec::new();
+    }
+    let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
+    let asked = camera + gap + not_made;
+    let what = format!(
+        "slide 1: made camera {camera}, made gap {gap}, fell back {fell_back}, not made {not_made}; pacer: kept held {}, anchor moved {}, anchor gave up {}, fence-mode slides {}",
+        sum(&pace, 0),
+        sum(&pace, 1),
+        sum(&pace, 2),
+        sum(&pace, 3)
+    );
+    let mut v = if asked > 0 && not_made * 100 > asked * NOT_MADE_WARN_PCT {
+        warning(
+            format!("Mud-Vision did not make {not_made} of {asked} slides"),
+            "a slide's inputs were missing at record time (no HUD-less copy with N+1's motion, or slide 1 refused)",
+            "the log's slide lines; CMAC_AMD_MUDVISION_SLIDE1=gap",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's slides made")
+    };
+    v.what = what;
+    let mut cited = s1;
+    cited.extend(pace);
+    vec![cite(v, &cited, "slides_made")]
 }
 
 /// `mudvision_guard` (1019).
@@ -523,6 +560,26 @@ mod tests {
         }
         // (Nothing revealed: nothing to fill.)
         assert!(inputs_missing(&view(&[ev(1, EventKind::MudvisionFill, 0, [0, 0, 300, 0])])).is_empty());
+        // (1008 aux 1 is the copy's skips: not summed into the target check.)
+        let skips = [
+            ev(1, EventKind::MudvisionTarget, 0, [300, 300, 300, 300]),
+            ev(2, EventKind::MudvisionTarget, 1, [4, 0, 0, 900]),
+        ];
+        assert!(inputs_missing(&view(&skips)).is_empty());
+    }
+
+    #[test]
+    fn slides_made_warns_past_five_percent_not_made() {
+        assert!(slides_made(&view(&[])).is_empty());
+        let e = [ev(1, EventKind::MudvisionSlide1, 0, [0, 200, 0, 5]), ev(2, EventKind::MudvisionPace, 1, [3, 7, 1, 50])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("not made 5") && v[0].what.contains("anchor moved 7"), "{}", v[0].what);
+        assert_eq!(v[0].events.len(), 2);
+        let e = [ev(1, EventKind::MudvisionSlide1, 0, [10, 80, 2, 20])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("20 of 110"), "{}", v[0].title);
     }
 
     #[test]

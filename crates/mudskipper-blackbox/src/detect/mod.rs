@@ -866,7 +866,7 @@ pub const DETECTORS: &[Detector] = &[
     // failed saves, the core meter (events 704-978, AMD cards only).
     Detector { id: 970, name: "speed_plan", run: speed_plan::speed_plan },
     // Mud-Vision (2026-12-29): the AMD-only frame generator's state, cost, presents, spacing, inputs, gates and
-    // hang guard (events 1002-1020, AMD cards only); the report groups them as "Mud-Vision".
+    // hang guard, slides made and pacer (events 1002-1022, AMD cards only); the report groups them as "Mud-Vision".
     Detector { id: 1002, name: "mudvision_state", run: mudvision::state },
     Detector { id: 1007, name: "mudvision_cost", run: mudvision::cost },
     Detector { id: 1009, name: "mudvision_blocking", run: mudvision::blocking },
@@ -874,6 +874,7 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 1012, name: "mudvision_inputs_missing", run: mudvision::inputs_missing },
     Detector { id: 1016, name: "mudvision_gate_storm", run: mudvision::gate_storm },
     Detector { id: 1019, name: "mudvision_guard", run: mudvision::guard },
+    Detector { id: 1021, name: "mudvision_slides_made", run: mudvision::slides_made },
 ];
 
 /// How bad a verdict is (stored as its number in the Verdict event).
