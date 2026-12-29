@@ -81,7 +81,7 @@ static TO_SAVE: AtomicUsize = AtomicUsize::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static WHOLE: AtomicBool = AtomicBool::new(false);
 /// The recording's frame lines so far ([`shown`]).
-static FRAMES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Some list holds a copy not yet submitted.
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The recording's file and its start, while it runs.
@@ -135,7 +135,7 @@ fn exposure_of(value: Option<&str>) -> Option<f32> {
 }
 
 /// Beside the recording `log`: a folder of its name ending `-pictures`.
-fn folder_of(log: &Path) -> PathBuf {
+pub(crate) fn folder_of(log: &Path) -> PathBuf {
     let stem = log.file_stem().map_or_else(|| "recording".into(), |s| s.to_string_lossy());
     log.with_file_name(format!("{stem}-pictures"))
 }
@@ -841,7 +841,7 @@ fn frame_of(line: &str) -> Option<u64> {
 
 /// Of the recording `log`: its lines from a few before the first of
 /// `frames` to a few after the last, and which of them is each frame's.
-fn lines_of<'a>(log: &'a str, frames: &[u64]) -> (Vec<&'a str>, Vec<Option<usize>>) {
+pub(crate) fn lines_of<'a>(log: &'a str, frames: &[u64]) -> (Vec<&'a str>, Vec<Option<usize>>) {
     let lines: Vec<&str> = log.lines().collect();
     let at: HashMap<u64, usize> = lines.iter().enumerate().filter_map(|(n, l)| Some((frame_of(l)?, n))).collect();
     let found: Vec<Option<usize>> = frames.iter().map(|f| at.get(f).copied()).collect();
@@ -883,7 +883,7 @@ fn listed(kept: &VecDeque<Picture>, names: &[String]) -> String {
 }
 
 /// `s` as a JavaScript string, safe inside a script element.
-fn js(s: &str) -> String {
+pub(crate) fn js(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -929,7 +929,7 @@ fn flipbook(title: &str, kept: &VecDeque<Picture>, names: &[String], log: &str) 
     out
 }
 
-const FLIPBOOK_HEAD: &str = "</title>
+pub(crate) const FLIPBOOK_HEAD: &str = "</title>
 <style>
 body{margin:0;background:#111;color:#ddd;font:13px Consolas,ui-monospace,monospace}
 #top{padding:6px 10px;display:flex;gap:10px;align-items:center}
@@ -947,7 +947,7 @@ body{margin:0;background:#111;color:#ddd;font:13px Consolas,ui-monospace,monospa
 <script>
 ";
 
-const FLIPBOOK_SCRIPT: &str = "const $=id=>document.getElementById(id);
+pub(crate) const FLIPBOOK_SCRIPT: &str = "const $=id=>document.getElementById(id);
 const pic=$('pic'),log=$('log'),at=$('at'),nm=$('name'),play=$('play');
 at.max=Math.max(0,PICS.length-1);
 let i=0,timer=0;
@@ -984,7 +984,7 @@ fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 /// An 8-bit RGB picture as a PNG file's bytes (each row filtered by the
 /// row above it).
-fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+pub(crate) fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     let row = width as usize * 3;
     let mut raw = Vec::with_capacity((row + 1) * height as usize);
     for y in 0..height as usize {

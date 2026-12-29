@@ -3202,6 +3202,7 @@ impl Presenting {
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
+            mudvision::slidecap::record(&host.device, list, &back, shown == Shown::Kept, matches!(shown, Shown::Slide(_)), slide_made);
         });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not). Where it may
@@ -3236,6 +3237,7 @@ impl Presenting {
         }
         let entered = Instant::now();
         let hr = self.present(host, generated, turn);
+        mudvision::slidecap::presented(&self.fence, self.sent, entered, hr);
         if kept {
             if hr != 0 {
                 UNDELIVERED.fetch_add(1, Relaxed);
