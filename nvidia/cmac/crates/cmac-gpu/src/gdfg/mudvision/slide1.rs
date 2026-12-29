@@ -26,7 +26,7 @@ use crate::gdfg::gapframe::{self, CameraOverride};
 // The states `dlssfg`'s pictures (kept, generated[k]) and its HUD-less copy are in while a slide records.
 use crate::dlssfg::{SLIDE_HUDLESS_STATE as HUDLESS_REST, SLIDE_KEPT_STATE as PICTURE_REST};
 
-/// What slide 1 did, for the present side's `mudvision_slides` (1006): [`counts`].
+/// What slide 1 did, for the present side's `mudvision_slide1` (1021): [`counts`].
 static MADE_CAMERA: AtomicU64 = AtomicU64::new(0);
 static MADE_GAP: AtomicU64 = AtomicU64::new(0);
 /// Camera mode asked, but a camera was missing: made as a gap frame.
@@ -34,8 +34,8 @@ static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// Slide 1 counts since the start: (made with the camera, made as a plain gap frame, of those camera mode
-/// asked but fell back to gap, not made).
-#[allow(dead_code)] // (No 1006 field carries them yet; L13 note 6.)
+/// asked but fell back to gap, not made). The present side says them per window as 1021 `mudvision_slide1`
+/// (1006's four words are taken).
 pub(crate) fn counts() -> [u64; 4] {
     [MADE_CAMERA.load(Relaxed), MADE_GAP.load(Relaxed), FELL_BACK.load(Relaxed), NOT_MADE.load(Relaxed)]
 }

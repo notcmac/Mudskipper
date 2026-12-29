@@ -13,7 +13,9 @@
 //!   `a_k = (target_k − shown_n) / sim_step`, capped at `1 + gapframe::MOST_AHEAD`. It is never predicted
 //!   from N+1's card time.
 //! - N+1 early: slides whose target is less than one minimum step before N+1's display are dropped
-//!   ([`kept_when_early`]). N+1 late: one more slide on the grid ([`late_slide`]); past 2 sim steps none.
+//!   ([`kept_when_early`]); from the present side, N+1's picture goes one minimum step after the last slide
+//!   ([`kept_at`]). N+1 late (past [`overdue_at`]): one more slide on the grid ([`late_slide`]); past 2 sim
+//!   steps none.
 
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,8 @@ const SPIN: Duration = Duration::from_micros(300);
 const VBLANK_SLACK: f64 = 1e-3;
 /// Past this many sim steps after N, no slide (late or planned).
 const LATE_LIMIT_STEPS: f64 = 2.0;
+/// N+1 counts as late only this long after its expected display (its title present's jitter).
+pub(crate) const LATE_GRACE: Duration = Duration::from_micros(500);
 
 #[derive(Clone, Copy, Debug)]
 #[allow(dead_code)] // (`vsync`, `tearing`: carried for the plan's rules; `plan` reads `vrr` and the refresh.)
@@ -86,10 +90,28 @@ fn period(d: &Display) -> Option<Duration> {
 }
 
 /// The least time between two shown pictures on this display.
-#[allow(dead_code)] // (Used by `kept_when_early`.)
-fn min_step(d: &Display) -> Option<Duration> {
+pub(crate) fn min_step(d: &Display) -> Option<Duration> {
     let p = period(d)?;
     Some(if d.vrr { p + VRR_MARGIN } else { p })
+}
+
+/// The early-N+1 rule from the present side: N+1's own picture goes no sooner than one minimum step after the
+/// last slide was let go (`last_slide`), on a display that shows a picture the moment it is presented (VRR or
+/// tearing). With VSync the flip queue already holds it to the next refresh: at once (`now`).
+pub(crate) fn kept_at(d: &Display, last_slide: Option<Instant>, now: Instant) -> Instant {
+    if !(d.vrr || d.tearing) {
+        return now;
+    }
+    match (last_slide, min_step(d)) {
+        (Some(at), Some(step)) => now.max(at + step),
+        _ => now,
+    }
+}
+
+/// When N+1 is overdue: its expected display (`shown_n + real_interval_ema`) plus [`LATE_GRACE`]. Before
+/// this no late slide is offered.
+pub(crate) fn overdue_at(t: &FrameTimes) -> Instant {
+    t.shown_n + t.real_interval_ema + LATE_GRACE
 }
 
 fn grid(t: &FrameTimes, d: &Display, cap: u8) -> Option<Grid> {
@@ -165,15 +187,24 @@ pub(crate) fn kept_when_early(p: &Plan, d: &Display, next_real_at: Instant) -> u
 /// N+1 came early: the slides of `plan` not yet presented are dropped. Late: one more slide at the grid,
 /// a ≤ 1 + gapframe::MOST_AHEAD; past 2 sim steps none.
 ///
-/// `shown` is how many slides of this N are already presented. The late slide is offered only once all
-/// planned slides are shown, and only once (`shown` above the full grid count is past it). Its target is
-/// the first grid point at or after N+1's expected display (`shown_n + real_interval_ema`) that is not
-/// already past `now`. The grid is the full one (`MAX_SLIDES`); a plan capped lower still lands on it.
-pub(crate) fn late_slide(t: &FrameTimes, d: &Display, now: Instant, shown: usize) -> Option<(Instant, f32)> {
+/// `shown` is how many slides of this N are already presented. The late slide is offered only once N+1 is
+/// really late (`now` at or past [`overdue_at`]), after all planned slides are shown, and only once (`shown`
+/// above the full grid count is past it). Its target is the first grid point at or after N+1's expected
+/// display (`shown_n + real_interval_ema`) that is not before `earliest` (the caller's: `now` plus the record
+/// lead, and one minimum step after the last slide). The grid is the full one (`MAX_SLIDES`); a plan capped
+/// lower still lands on it.
+pub(crate) fn late_slide(
+    t: &FrameTimes,
+    d: &Display,
+    now: Instant,
+    shown: usize,
+    earliest: Instant,
+) -> Option<(Instant, f32)> {
     let g = grid(t, d, MAX_SLIDES)?;
-    if shown == 0 || shown > g.count as usize {
+    if shown == 0 || shown > g.count as usize || now < overdue_at(t) {
         return None;
     }
+    let now = now.max(earliest);
     let limit = t.sim_step.mul_f64(LATE_LIMIT_STEPS);
     let mut k = shown as u32 + 1;
     loop {
@@ -444,31 +475,56 @@ mod tests {
         assert_eq!(kept_when_early(&p, &vrr(0.0), t.shown_n + ms(19.0)), 0);
     }
 
+    /// `late_slide` with `earliest` = `now` (no lead, no slide before).
+    fn late(t: &FrameTimes, d: &Display, now: Instant, shown: usize) -> Option<(Instant, f32)> {
+        late_slide(t, d, now, shown, now)
+    }
+
     #[test]
     fn late_adds_one_slide_on_the_grid() {
         let t = times(19.0);
         let d = vrr(244.0);
-        // N+1 not here at 19.5 ms: the next grid point, 23.75 ms, a = 1.25.
-        let (at, a) = late_slide(&t, &d, t.shown_n + ms(19.5), 3).unwrap();
+        // N+1 not here at 19.5 ms (overdue): the next grid point, 23.75 ms, a = 1.25.
+        let (at, a) = late(&t, &d, t.shown_n + ms(19.5), 3).unwrap();
         assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 23.75));
         assert!((a - 1.25).abs() < 1e-4 && a <= 1.0 + MOST_AHEAD);
-        // Before the grid point after the plan: that grid point itself.
-        let (at, a) = late_slide(&t, &d, t.shown_n + ms(18.0), 3).unwrap();
-        assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 19.0));
-        assert!((a - 1.0).abs() < 1e-4);
         // Only once.
-        assert!(late_slide(&t, &d, t.shown_n + ms(24.0), 4).is_none());
-        // Never inside the planned frame, even with a capped plan.
-        let (at, _) = late_slide(&t, &d, t.shown_n + ms(10.0), 1).unwrap();
-        assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 19.0));
+        assert!(late(&t, &d, t.shown_n + ms(24.0), 4).is_none());
         // Past 2 sim steps: none.
-        assert!(late_slide(&t, &d, t.shown_n + ms(38.5), 3).is_none());
+        assert!(late(&t, &d, t.shown_n + ms(38.5), 3).is_none());
         // Nothing shown (no slides at this refresh): no late slide either.
-        assert!(late_slide(&times(19.6), &fixed(60.0), t.shown_n, 0).is_none());
+        assert!(late(&times(19.6), &fixed(60.0), t.shown_n + ms(30.0), 0).is_none());
         // Paused.
         let mut p = times(19.0);
         p.sim_step = Duration::ZERO;
-        assert!(late_slide(&p, &d, p.shown_n + ms(19.5), 3).is_none());
+        assert!(late(&p, &d, p.shown_n + ms(19.5), 3).is_none());
+    }
+
+    /// Review 21: no late slide while N+1 is merely due (the plan ran out before its expected display).
+    #[test]
+    fn late_only_once_next_is_overdue() {
+        let t = times(19.0);
+        let d = vrr(244.0);
+        assert_eq!(overdue_at(&t), t.shown_n + ms(19.0) + LATE_GRACE);
+        // Right after slide 3 (13.5 ms), at 18 ms, and on N+1's expected display: none.
+        for now in [13.5, 18.0, 19.0, 19.4] {
+            assert!(late(&t, &d, t.shown_n + ms(now), 3).is_none(), "{now} ms");
+        }
+        // Never inside the planned frame, even with a capped plan, once overdue.
+        let (at, _) = late(&t, &d, t.shown_n + ms(19.6), 1).unwrap();
+        assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 23.75));
+    }
+
+    /// The caller's earliest (lead, one minimum step after the last slide) moves the target along the grid.
+    #[test]
+    fn late_keeps_to_the_earliest() {
+        let t = times(19.0);
+        let d = vrr(244.0);
+        let now = t.shown_n + ms(19.6);
+        let (at, _) = late_slide(&t, &d, now, 3, t.shown_n + ms(24.0)).unwrap();
+        assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 28.5));
+        // Past 2 sim steps by the earliest: none.
+        assert!(late_slide(&t, &d, now, 3, t.shown_n + ms(38.5)).is_none());
     }
 
     #[test]
@@ -477,8 +533,30 @@ mod tests {
         // point after now.
         let t = times(19.0);
         let d = vrr(244.0);
-        let (at, _) = late_slide(&t, &d, t.shown_n + ms(19.2), 1).unwrap();
+        let (at, _) = late(&t, &d, t.shown_n + ms(19.6), 1).unwrap();
         assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 23.75));
+    }
+
+    /// Review 22: N+1's own picture one minimum step after the last slide on VRR/tearing; at once with VSync.
+    #[test]
+    fn kept_waits_one_step_after_the_last_slide() {
+        let t0 = Instant::now();
+        let d = vrr(244.0);
+        let step = min_step(&d).unwrap();
+        // Slide at 13.45 ms, N+1 at 15 ms: held to 13.45 + 4.4 ms.
+        let slide = t0 + ms(13.45);
+        assert_eq!(kept_at(&d, Some(slide), t0 + ms(15.0)), slide + step);
+        // Long enough after: at once.
+        assert_eq!(kept_at(&d, Some(slide), t0 + ms(19.0)), t0 + ms(19.0));
+        // No slide before it: at once.
+        assert_eq!(kept_at(&d, None, t0 + ms(15.0)), t0 + ms(15.0));
+        // VSync on a fixed display: the flip queue holds it, not the pacer.
+        assert_eq!(kept_at(&fixed(144.0), Some(slide), t0 + ms(15.0)), t0 + ms(15.0));
+        // Tearing without VRR still holds (a picture shows the moment it is presented).
+        let tear = Display { refresh_hz: 144.0, vrr: false, vsync: false, tearing: true };
+        assert_eq!(kept_at(&tear, Some(slide), t0 + ms(15.0)), slide + min_step(&tear).unwrap());
+        // Unknown refresh: at once.
+        assert_eq!(kept_at(&vrr(0.0), Some(slide), t0 + ms(15.0)), t0 + ms(15.0));
     }
 
     #[test]

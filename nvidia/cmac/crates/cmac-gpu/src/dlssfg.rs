@@ -2587,6 +2587,9 @@ struct Presenting {
     /// while Mud-Vision is off.
     mv: mudvision::present::Side,
     mv_n: MvFrameN,
+    /// Mud-Vision was on at the last title present: when it turns off (memory, a failure, another
+    /// generator) what it learned is let go once ([`Presenting::mv_follow`]).
+    mv_was_on: bool,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -2810,16 +2813,20 @@ impl Presenting {
             gdfg: gdfg_side::Side::default(),
             mv: Default::default(),
             mv_n: MvFrameN::default(),
+            mv_was_on: false,
         })
     }
 
     /// Mud-Vision (on only): the frames it knows of start anew (a resize, a remade chain, a
     /// generator change); its slides not yet shown are let go.
+    /// Runs whenever the master switch is set (AMD only), on or not now: what was learned while it was on
+    /// (the title's motion and depth, our copies) is let go even after it turned off (review 18). With
+    /// the master off, nothing.
     fn mv_reset(&mut self) {
-        if !mudvision::on() {
+        if !mudvision::config().master {
             return;
         }
-        self.mv.catch_up();
+        self.mv.reset();
         self.mv_n = MvFrameN::default();
         let _ = take_slide_stage();
         mudvision::frame::ring().reset();
@@ -2827,6 +2834,15 @@ impl Presenting {
         mudvision::inputs::reset();
         mudvision::reflect::reset();
         mudvision::capture::reset();
+    }
+
+    /// At each title present: Mud-Vision on then off since the last lets go of what it learned and
+    /// copied (review 18). Never true with the master off.
+    fn mv_follow(&mut self) {
+        let on = mudvision::on();
+        if std::mem::replace(&mut self.mv_was_on, on) && !on {
+            self.mv_reset();
+        }
     }
 
     /// With the card's time summed (`crate::cardzones::times`): every list
@@ -3070,6 +3086,9 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // (Mud-Vision's slide: whether it was made; one not made shows N's own picture and is neither
+        // counted nor marked as generated.)
+        let mut slide_made = true;
         let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
             // Mud-Vision's slide: recorded into its picture first, in this list; where it is not
             // made, N's own picture is shown in its place.
@@ -3094,6 +3113,7 @@ impl Presenting {
                 unsafe { list.ResourceBarrier(&[transition(out, SLIDE_OUT_STATE, PICTURE_REST)]) };
                 if !made {
                     source = &pictures.kept;
+                    slide_made = false;
                 }
             }
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
@@ -3148,7 +3168,8 @@ impl Presenting {
         // (A gap frame is neither the title's nor generated: never counted
         // as frame generation, `gdfg_side`.)
         // (Mud-Vision's slide is a generated picture in the counts.)
-        let generated = matches!(shown, Shown::Generated(_) | Shown::Slide(_));
+        let slide = matches!(shown, Shown::Slide(_)) && slide_made;
+        let generated = matches!(shown, Shown::Generated(_)) || slide;
         // (Under Mud-Vision, GDFG's own Anti-Lag 2 frame types and pacing lines are not its:
         // Anti-Lag 2's side of it is `antilag`'s, lane L18.)
         let gdfg = running() == Some(Generator::Gdfg) && !mudvision::on();
@@ -3156,7 +3177,7 @@ impl Presenting {
             crate::antilag::gdfg_frame_type(generated);
         } else if mudvision::on() && matches!(shown, Shown::Kept | Shown::Slide(_)) {
             // (Its marks variant only; plain sends nothing.)
-            crate::antilag::mudvision_frame_type(matches!(shown, Shown::Slide(_)));
+            crate::antilag::mudvision_frame_type(slide);
         }
         let entered = Instant::now();
         let hr = self.present(host, generated, turn);
@@ -4176,6 +4197,7 @@ pub(crate) fn present(
     }
     let generator = target.0;
     let Some(p) = presenting.as_mut() else { return false };
+    p.mv_follow();
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
         // Its queue goes with the swap chain (`crate::present_queue`,
@@ -4907,6 +4929,14 @@ fn pacer() {
                 p.show(host, shown);
             }
             if let Some(wait) = mudvision::present::tick(p, host) {
+                // (Its spin to a record point and the frame-latency wait are made without this lock, so
+                // the title's present never waits behind them: reviews 25/32.)
+                if mudvision::present::wants_outside() {
+                    drop(presenting);
+                    mudvision::present::wait_outside();
+                    presenting = held(&PRESENTING);
+                    continue;
+                }
                 let wait = sooner(wait, p.waiting.front().map(|&(at, _)| at), Instant::now());
                 presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
                 continue;
