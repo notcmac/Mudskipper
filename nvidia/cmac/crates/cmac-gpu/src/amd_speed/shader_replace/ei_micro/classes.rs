@@ -12,16 +12,29 @@
 //! debug-layer errors) [measured]: direct 0.117-0.126 us a draw, today 0.27-0.45, merged with root
 //! arguments 0.61-1.0 a record at every run length (worse than today), merged-z 0.18-0.29 a
 //! drawn-or-dropped draw (0.44-0.76x of today, so about 0.33-0.42 us a record it still issues).
-//! The build gate stayed closed in every run.
+//!
+//! **What that result covers, and what it does not.** Each draw is one triangle of about 3 px, so
+//! every row is limited by command-processor and indirect-fetch overhead: direct costs 0.117-0.118
+//! us a draw for `tiny`, `depth` and `heavy` alike, and today / merged / merged-z match cell for
+//! cell across those classes [measured]. The stand-ins do NOT copy the slow streams' cost (in game
+//! about 0.09 us a draw fast, 0.26-0.72 us slow [measured in the T09 pool]); no shader, group
+//! memory, attribute or depth cost shows. So the result is about the merge mechanism's own
+//! overhead on cheap draws (worse than today with root arguments; compaction wins only by dropping
+//! empties), and it is NOT evidence about the slow classes, the pipelines they stand in for, or
+//! "every class". The verdict says so: a gate class counts only when its `direct` cost is at least
+//! [`SLOW_FACTOR`] times `tiny`'s ([`slowness`]); otherwise it prints a "stand-in not slow" warning
+//! and the gate reads "not decided" (nothing is built either way). With the first result's rows the
+//! gate is not decided.
 //!
 //! What it adds to `ei_micro_rdna3` (whose rows stay as they were):
-//! - **Pipeline classes** (synthetic stand-ins; no title program is held here). `tiny`: the
-//!   parent's 32-thread mesh + pixel. `depth`: a position-only mesh with no pixel stage into a D32
-//!   depth target (the depth-prepass class of the slow phase 65 streams). `heavy`: a 128-thread
-//!   mesh with 13,824 B of group memory and 64 / 126 declared outputs with four attribute rows, a
-//!   pixel stage and a depth test (the g-buffer mesh + pixel class of phases 69 / 70 / 75; the LDS
-//!   is the driver's figure for the phase 70 LOD mesh). `vertex`: a vertex + pixel pipeline drawn
-//!   with `DrawInstanced` and `DRAW` records, the control for a non-mesh indirect draw.
+//! - **Pipeline classes** (synthetic, named for the classes they were meant to stand for; no title
+//!   program is held here; measured cost-alike, see above). `tiny`: the parent's 32-thread mesh +
+//!   pixel. `depth`: a position-only mesh with no pixel stage into a D32 depth target (meant for
+//!   the depth-prepass class of the slow phase 65 streams). `heavy`: a 128-thread mesh with 13,824
+//!   B of group memory and 64 / 126 declared outputs with four attribute rows, a pixel stage and a
+//!   depth test (meant for the g-buffer mesh + pixel class of phases 69 / 70 / 75; the LDS is the
+//!   driver's figure for the phase 70 LOD mesh). `vertex`: a vertex + pixel pipeline drawn with
+//!   `DrawInstanced` and `DRAW` records, the control for a non-mesh indirect draw.
 //! - **The real record shape** (`kv`): root constants and a root SRV that changes on every draw,
 //!   as the title's streams set them (root views change on 96-100 % of calls, T09
 //!   architecture-2). `k` is the parent's constants-only shape.
@@ -39,9 +52,12 @@
 //! (colour and depth read back) must equal `today`'s at the same class, shape and load.
 //!
 //! Lines: `ei classes: <class> <shape> <load> <way> run R: cpu .., card .., gather .., total ..,
-//! vs today X`, then one `ei classes verdict: ...` line per class and the build gate: the exact
-//! form (`kv`, `empty`, best of `merged` / `merged-z`) at most 0.5x today's card time at every run
-//! of 4-16, on both mesh classes that stand for the slow streams (`depth`, `heavy`).
+//! vs today X`, then one `ei classes verdict: ...` line per class (tagged with its `direct` cost
+//! over `tiny`'s, or "command-processor bound" when that is under [`SLOW_FACTOR`]), a `warning`
+//! line per gate class whose stand-in is not slow, and the build gate: the exact form (`kv`,
+//! `empty`, best of `merged` / `merged-z`) at most 0.5x today's card time at every run of 4-16 on
+//! the gate classes (`depth`, `heavy`) - `open` only when both are measured slow and pass,
+//! `closed` when a slow one fails or a picture differs, `not decided` when a stand-in is not slow.
 
 use super::{GATE_RATIO, GATE_RUNS, REPS, RUNS, SCATTER, SIDE, Sub, WORDS, buffer, code, dxc, median, mesh_arg, pick, signature, upload, words};
 use windows::Win32::Foundation::{CloseHandle, RECT, WAIT_OBJECT_0};
@@ -62,6 +78,9 @@ const BLOCK_BYTES: u32 = WORDS * 4;
 const EMPTY_OF_FIVE: u32 = 2;
 /// The heavy class's group memory, in 32-bit words (13,824 B).
 const HEAVY_LDS_WORDS: u32 = 3456;
+/// How much slower than `tiny` a gate class's `direct` draws must be before its rows count as the
+/// slow class (in game the slow streams cost about 3-8x the fast ones a draw).
+const SLOW_FACTOR: f64 = 2.0;
 
 /// A pipeline class (synthetic stand-ins for the title's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +122,8 @@ impl Class {
         if self.mesh() { 3 } else { 4 }
     }
 
-    /// The mesh classes that stand for the slow streams (the build gate reads them).
+    /// The mesh classes meant to stand for the slow streams (the build gate reads them, but only
+    /// once [`slowness`] shows the stand-in really is slow).
     fn gates_build(self) -> bool {
         matches!(self, Class::Depth | Class::Heavy)
     }
@@ -940,11 +960,68 @@ fn premium(rows: &[Row], class: Class, shape: Shape, load: Load) -> Option<f64> 
     worst
 }
 
-/// One verdict line per class, then the build gate: the exact form (`kv`, `empty`) passes on every
-/// class that [`Class::gates_build`], and every picture equals today's.
+/// How much slower `class`'s `direct` draws are than `tiny`'s in one (shape, load): the smallest
+/// `direct(class) / direct(tiny)` card ratio over the gate's runs. A stand-in counts as the slow
+/// class only at [`SLOW_FACTOR`] or more; below that its rows are command-processor bound.
+fn slowness(rows: &[Row], class: Class, shape: Shape, load: Load) -> Option<f64> {
+    let mut least: Option<f64> = None;
+    for run in GATE_RUNS {
+        let at = |c| rows.iter().find(|r| r.class == c && r.shape == shape && r.load == load && r.run == run && r.way == Way::Direct);
+        let (Some(c), Some(t)) = (at(class), at(Class::Tiny)) else { return None };
+        if t.card <= 0.0 {
+            return None;
+        }
+        let x = c.card / t.card;
+        least = Some(least.map_or(x, |l: f64| l.min(x)));
+    }
+    least
+}
+
+/// The build gate's three outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    /// Every gate class is measured slow and its exact form passes; pictures equal.
+    Open,
+    /// A measured-slow gate class fails its exact form, or a picture differs.
+    Closed,
+    /// No slow class failed, but a gate class's stand-in is not slow: the rows speak only for the
+    /// merge mechanism's own overhead, not for the slow streams.
+    NotDecided,
+}
+
+impl Gate {
+    fn name(self) -> &'static str {
+        match self {
+            Gate::Open => "open",
+            Gate::Closed => "closed",
+            Gate::NotDecided => "not decided (stand-in not slow: command-processor bound rows measure the merge's own overhead only)",
+        }
+    }
+}
+
+/// The build gate over `rows`: the exact form (`kv`, `empty`) on every class that
+/// [`Class::gates_build`], counted only where [`slowness`] reaches [`SLOW_FACTOR`].
+fn gate(rows: &[Row], same: bool) -> Gate {
+    if !same {
+        return Gate::Closed;
+    }
+    let mut out = Gate::Open;
+    for class in Class::ALL.into_iter().filter(|c| c.gates_build()) {
+        let slow = slowness(rows, class, Shape::Kv, Load::Empty).is_some_and(|s| s >= SLOW_FACTOR);
+        if !slow {
+            out = if out == Gate::Closed { Gate::Closed } else { Gate::NotDecided };
+        } else if !cell_gate(rows, class, Shape::Kv, Load::Empty).1 {
+            out = Gate::Closed;
+        }
+    }
+    out
+}
+
+/// One verdict line per class (tagged with its stand-in's [`slowness`]), a warning per gate class
+/// whose stand-in is not slow, then the build gate ([`gate`]).
 fn verdict_lines(rows: &[Row], same: bool) -> Vec<String> {
     let mut out = Vec::new();
-    let mut open = same;
+    let mut warnings = Vec::new();
     for class in Class::ALL {
         let mut parts = Vec::new();
         for shape in Shape::ALL {
@@ -953,17 +1030,28 @@ fn verdict_lines(rows: &[Row], same: bool) -> Vec<String> {
                 let w = worst.map_or_else(|| "-".to_owned(), |w| format!("{w:.2}x"));
                 let p = premium(rows, class, shape, load).map_or_else(|| "-".to_owned(), |p| format!("{p:.2}x"));
                 parts.push(format!("{} {} merged worst {w} {} (today/direct {p})", shape.name(), load.name(), if pass { "pass" } else { "fail" }));
-                if class.gates_build() && shape == Shape::Kv && load == Load::Empty {
-                    open &= pass;
-                }
             }
         }
-        out.push(format!("ei classes verdict: {}: {}", class.name(), parts.join("; ")));
+        let slow = slowness(rows, class, Shape::Kv, Load::Empty);
+        let s = slow.map_or_else(|| "-".to_owned(), |s| format!("{s:.2}x"));
+        let tag = match class {
+            Class::Tiny => "reference".to_owned(),
+            _ if slow.is_some_and(|s| s >= SLOW_FACTOR) => format!("stand-in slow, direct {s} tiny's"),
+            _ => format!("command-processor bound, direct {s} tiny's"),
+        };
+        if class.gates_build() && !slow.is_some_and(|s| s >= SLOW_FACTOR) {
+            warnings.push(format!(
+                "ei classes: warning: {} stand-in not slow (kv empty direct {s} tiny's, needs >= {SLOW_FACTOR}x): its rows do not stand for the slow streams",
+                class.name()
+            ));
+        }
+        out.push(format!("ei classes verdict: {} [{tag}]: {}", class.name(), parts.join("; ")));
     }
+    out.extend(warnings);
     out.push(format!(
-        "ei classes verdict: picture {}; CMAC_AMD_MESH_STREAM build gate (kv empty, depth + heavy, <= {GATE_RATIO}x at runs 4-16) {}",
+        "ei classes verdict: picture {}; CMAC_AMD_MESH_STREAM build gate (kv empty, depth + heavy measured >= {SLOW_FACTOR}x tiny, <= {GATE_RATIO}x at runs 4-16) {}",
         if same { "same" } else { "DIFFERS" },
-        if open { "open" } else { "closed" }
+        gate(rows, same).name()
     ));
     out
 }
@@ -1082,8 +1170,9 @@ fn the_empty_share_is_the_titles_and_the_records_follow_it() {
     assert!(RUNS.iter().all(|r| 64 % r == 0));
 }
 
-#[test]
-fn the_build_gate_needs_both_slow_classes_in_the_exact_form() {
+/// Synthetic rows: today 1.0 everywhere; direct `tiny_direct` for `tiny` and `slow_direct` for the
+/// rest; depth passes by merged-z only, heavy by merged, vertex fails.
+fn gate_rows(tiny_direct: f64, slow_direct: f64) -> Vec<Row> {
     let mut rows = Vec::new();
     let row = |class, shape, load, way, run, card, gather| Row { class, shape, load, way, run, cpu: 0.0, card, gather };
     for class in Class::ALL {
@@ -1091,7 +1180,8 @@ fn the_build_gate_needs_both_slow_classes_in_the_exact_form() {
             for load in Load::ALL {
                 for run in RUNS {
                     rows.push(row(class, shape, load, Way::Today, run, 1.0, 0.0));
-                    rows.push(row(class, shape, load, Way::Direct, run, 0.5, 0.0));
+                    let direct = if class == Class::Tiny { tiny_direct } else { slow_direct };
+                    rows.push(row(class, shape, load, Way::Direct, run, direct, 0.0));
                     // Depth passes by merged-z only; heavy by merged; vertex fails.
                     let (m, z) = match class {
                         Class::Depth => (0.7, 0.4),
@@ -1106,20 +1196,64 @@ fn the_build_gate_needs_both_slow_classes_in_the_exact_form() {
             }
         }
     }
+    rows
+}
+
+/// Makes `class`'s exact-form merged rows at run 8 fail (0.9x today).
+fn fail_exact(rows: &mut [Row], class: Class) {
+    for r in rows.iter_mut().filter(|r| r.class == class && r.shape == Shape::Kv && r.load == Load::Empty && r.run == 8 && r.way.merged()) {
+        r.card = 0.9;
+    }
+}
+
+#[test]
+fn the_build_gate_needs_both_slow_classes_in_the_exact_form() {
+    // depth and heavy direct 2.5x tiny's: measured slow, so their rows count.
+    let mut rows = gate_rows(0.2, 0.5);
     let (w, pass) = cell_gate(&rows, Class::Depth, Shape::Kv, Load::Empty);
     assert!(pass && (w.unwrap() - 0.45).abs() < 1e-9);
     let (w, pass) = cell_gate(&rows, Class::Depth, Shape::Kv, Load::Full);
     assert!(!pass && (w.unwrap() - 0.75).abs() < 1e-9, "no compaction on a full load");
     assert!(cell_gate(&rows, Class::Heavy, Shape::Kv, Load::Empty).1);
     assert!(!cell_gate(&rows, Class::Vertex, Shape::Kv, Load::Empty).1);
-    assert!((premium(&rows, Class::Tiny, Shape::K, Load::Full).unwrap() - 2.0).abs() < 1e-9);
+    assert!((premium(&rows, Class::Tiny, Shape::K, Load::Full).unwrap() - 5.0).abs() < 1e-9);
+    assert!((slowness(&rows, Class::Heavy, Shape::Kv, Load::Empty).unwrap() - 2.5).abs() < 1e-9);
+    assert_eq!(gate(&rows, true), Gate::Open);
     let v = verdict_lines(&rows, true);
     assert!(v.last().unwrap().ends_with("open"), "{v:?}");
+    assert!(!v.iter().any(|l| l.contains("warning")), "{v:?}");
+    assert!(v.iter().any(|l| l.starts_with("ei classes verdict: depth [stand-in slow, direct 2.50x tiny's]: ")), "{v:?}");
+    assert_eq!(gate(&rows, false), Gate::Closed);
     assert!(verdict_lines(&rows, false).last().unwrap().ends_with("closed"));
     // Heavy failing its exact cell closes the gate, whatever depth does.
-    for r in rows.iter_mut().filter(|r| r.class == Class::Heavy && r.shape == Shape::Kv && r.load == Load::Empty && r.run == 8 && r.way.merged()) {
-        r.card = 0.9;
-    }
+    fail_exact(&mut rows, Class::Heavy);
+    assert_eq!(gate(&rows, true), Gate::Closed);
     assert!(verdict_lines(&rows, true).last().unwrap().ends_with("closed"));
     assert!(line(&rows, &rows[0]).starts_with("ei classes: tiny k full today run 1: "));
+}
+
+#[test]
+fn a_stand_in_that_is_not_slow_leaves_the_gate_undecided() {
+    // The first RDNA 3 result's shape: direct the same for every mesh class (command-processor
+    // bound), so neither pass nor fail speaks for the slow streams.
+    let mut rows = gate_rows(0.5, 0.5);
+    assert!((slowness(&rows, Class::Depth, Shape::Kv, Load::Empty).unwrap() - 1.0).abs() < 1e-9);
+    assert_eq!(gate(&rows, true), Gate::NotDecided, "a pass on cost-alike stand-ins does not open the gate");
+    let v = verdict_lines(&rows, true);
+    assert!(v.last().unwrap().contains("not decided"), "{v:?}");
+    assert!(v.iter().any(|l| l.starts_with("ei classes: warning: depth stand-in not slow")), "{v:?}");
+    assert!(v.iter().any(|l| l.starts_with("ei classes: warning: heavy stand-in not slow")), "{v:?}");
+    assert!(v.iter().any(|l| l.starts_with("ei classes verdict: heavy [command-processor bound, direct 1.00x tiny's]: ")), "{v:?}");
+    assert!(v.iter().any(|l| l.starts_with("ei classes verdict: tiny [reference]: ")), "{v:?}");
+    fail_exact(&mut rows, Class::Heavy);
+    assert_eq!(gate(&rows, true), Gate::NotDecided, "a fail on cost-alike stand-ins does not close it either");
+    assert_eq!(gate(&rows, false), Gate::Closed, "a picture that differs always closes it");
+    // One slow class failing closes it even when the other stand-in is not slow.
+    let mut rows = gate_rows(0.2, 0.5);
+    for r in rows.iter_mut().filter(|r| r.class == Class::Heavy && r.way == Way::Direct) {
+        r.card = 0.2;
+    }
+    assert_eq!(gate(&rows, true), Gate::NotDecided);
+    fail_exact(&mut rows, Class::Depth);
+    assert_eq!(gate(&rows, true), Gate::Closed);
 }
