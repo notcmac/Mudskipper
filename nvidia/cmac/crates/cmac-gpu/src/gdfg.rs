@@ -49,6 +49,8 @@ pub(crate) mod costs;
 /// Gap frames (`CMAC_GDFG_GAPS`; ported from Mudskipper's AMD engine, its `gapframe.rs`).
 pub(crate) mod gapframe;
 pub(crate) mod live;
+/// Mud-Vision (`CMAC_AMD_MUDVISION`, AMD only, off by default): slides of N toward N+1 between real frames.
+pub(crate) mod mudvision;
 mod shim;
 
 use std::sync::Mutex;
@@ -2261,6 +2263,14 @@ static LAST_STASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// [`LAST_STASHED`].
 pub(crate) fn last_stashed() -> u64 {
     LAST_STASHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The `cuts` pass's verdict for prepare pass `game` (a camera cut the game does not flag), for
+/// Mud-Vision's gates (`mudvision::gates`); `None`: not known. The skeleton knows none.
+#[allow(dead_code)] // (Until the gates lane reads it.)
+pub(crate) fn last_cut(game: u64) -> Option<bool> {
+    let _ = game;
+    None
 }
 
 /// What `crate::dlssfg` gives GDFG for one of the title's frames: what it
