@@ -4459,6 +4459,15 @@ mod pix_table_tests {
         assert!(list.earlier.is_empty());
         assert!(!log0.ops.lock().unwrap().contains(&MockListPixOp::Close));
     }
+
+    #[test]
+    fn a_detached_part_hands_its_span_to_its_host_list_only_when_marked() {
+        let (host, _log) = mock_host_list();
+        handed(&host, Span::default());
+        assert_eq!(host.phase_span().bits, [0; 4]);
+        handed(&host, marked());
+        assert_eq!(host.phase_span().bits, marked().bits);
+    }
 }
 
 #[cfg(test)]

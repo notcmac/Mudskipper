@@ -954,5 +954,18 @@ mod tests {
         assert!(!side.live);
         say();
         assert_eq!(current(), None);
+        // (Every switch off: the title-present hook has nothing to do, and the ring is not moved.)
+        let before = frame::ring().last();
+        assert!(!switches::measuring() && !switches::config().master);
+        assert_eq!(frame::ring().last(), before);
+    }
+
+    #[test]
+    fn the_stamps_end_frame_maps_onto_the_rings_ids() {
+        // N = 10 just presented; the stamps moved on to their frame 5, so N is their 4.
+        assert_eq!(end_frame_id(FrameId(10), 5, 4), Some(FrameId(10)));
+        assert_eq!(end_frame_id(FrameId(10), 5, 2), Some(FrameId(8)));
+        // Before the ring's first frame: none.
+        assert_eq!(end_frame_id(FrameId(1), 10, 2), None);
     }
 }

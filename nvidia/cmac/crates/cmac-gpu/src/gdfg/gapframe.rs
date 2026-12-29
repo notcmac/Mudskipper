@@ -955,7 +955,8 @@ mod tests {
     fn the_camera_mode_moves_the_scene_by_the_next_camera() {
         let Some(plain) = gap_frame(false, 0.5, 900_011) else { return };
         let still = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0), &cam(0.0)).unwrap();
-        let Some(same) = gap_frame_by(false, 0.5, 900_012, Some(still)) else { return };
+        // (Never a game of 0 mod 4: that stash slot is the slide pass tests' own, L12 note 9.)
+        let Some(same) = gap_frame_by(false, 0.5, 900_014, Some(still)) else { return };
         assert!(plain.iter().zip(&same).all(|(a, b)| a.abs_diff(*b) <= 1), "no camera move: the gap frame");
         let panned = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0625), &cam(0.0)).unwrap();
         let Some(out) = gap_frame_by(false, 0.5, 900_013, Some(panned)) else { return };
