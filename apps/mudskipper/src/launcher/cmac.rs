@@ -1704,8 +1704,15 @@ fn preset_before(preset: &mudskipper_menu::lmb_presets::Preset, settings: &str, 
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
 
 /// The line of [`MENU_MARK`] that says a preset was picked since the last start: `1`, or `0` where
-/// another profile was picked after it ([`preset_picked`]). A start takes it out.
+/// another profile was picked after it ([`preset_picked`]). A start takes it out; one that could not
+/// write all of it leaves [`TRIED`], and the start after it is the last to try.
 const PICKED: &str = "preset_picked";
+const TRIED: &str = "2";
+
+/// Whether the mark `last` says that a picked preset waits to be written whole.
+fn waits_in(last: &BTreeMap<String, String>) -> bool {
+    last.get(PICKED).is_some_and(|v| v == "1" || v == TRIED)
+}
 
 /// The rows of F1's files that change the picture or the speed, beside the game's own levels and
 /// what the launcher hands over by itself ([`presets_rows`]), with what each rests at: the
@@ -1856,12 +1863,18 @@ pub(super) fn preset_picked(home: &Path, on: bool) -> bool {
         return false;
     }
     let mut last = written_last(&own);
+    let waited = waits_in(&last);
     let now = if on { "1" } else { "0" };
-    let was = last.insert(PICKED.to_owned(), now.to_owned());
-    if was.as_deref() != Some(now) {
+    if last.insert(PICKED.to_owned(), now.to_owned()).as_deref() != Some(now) {
         write_mark(&own, &last);
     }
-    was.as_deref() == Some("1")
+    waited
+}
+
+/// Whether no start came since a button last said whether a preset is written whole
+/// ([`preset_picked`]).
+pub(super) fn pick_untried(home: &Path) -> bool {
+    written_last(&home.join("cmac")).get(PICKED).is_some_and(|v| v != TRIED)
 }
 
 /// Undo of a pick: whether a preset is to be written whole is again as it was before it (`was`).
@@ -1907,7 +1920,7 @@ pub(super) fn pick_waits() -> bool {
     {
         return waits;
     }
-    let waits = f1_home().is_some_and(|home| written_last(&home.join("cmac")).get(PICKED).is_some_and(|v| v == "1"));
+    let waits = f1_home().is_some_and(|home| waits_in(&written_last(&home.join("cmac"))));
     *kept = Some((std::time::Instant::now(), waits));
     waits
 }
@@ -2011,8 +2024,11 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
-    let picked = last.remove(PICKED).as_deref() == Some("1");
+    let picked = waits_in(&last);
+    let tried = last.remove(PICKED).as_deref() == Some(TRIED);
+    // (What could not be written, 2026-12-29: a row no title's file took is not kept as written.)
     let mut failed = false;
+    let mut left = true;
     // Graphics presets set many rows of F1's files the launcher has none for: what those
     // held is kept when one is chosen, and comes back when it is left
     // ([`PRESET_BEFORE`]).
@@ -2032,6 +2048,8 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 for place in places {
                     if let Err(e) = leave_preset(from, menu, &last, store.as_ref(), &files, place) {
                         failed = true;
+                        // (A pick's second start leaves it again, by what the mark still has of it.)
+                        left = !picked || tried;
                         said.push(format!("the {} preset's values not all taken back ({e})", from.name));
                     }
                 }
@@ -2040,7 +2058,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             _ => {}
         }
         // (All of a preset newly chosen is written, whatever was written before.)
-        if from != to {
+        if from != to && left {
             for (key, _) in from.into_iter().chain(to).flat_map(preset_rows) {
                 last.remove(key);
             }
@@ -2058,6 +2076,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
     for key in gone {
         let wrote = last.insert(key.to_owned(), "default".to_owned()).unwrap_or_default();
         let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
+        let (all, mut refused) = (places.len(), 0);
         for place in places {
             let text = read_kept(store.as_ref(), &files, place, MenuFile::Settings);
             if ini_value(&text, key).is_some_and(|now| now.eq_ignore_ascii_case(&wrote)) {
@@ -2065,24 +2084,24 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                     Ok(()) => said.push(format!("{key} back at the game's own (no longer chosen in the launcher)")),
                     Err(e) => {
                         failed = true;
+                        refused += 1;
                         said.push(format!("{key} not put back at the game's own ({e})"));
                     }
                 }
             }
+        }
+        if refused == all {
+            last.insert(key.to_owned(), wrote);
         }
     }
     // A preset picked: a row of the picture or the speed that neither it nor the launcher gives a
     // value is the engine's own in it, so what F1 has there goes back too (2026-12-29).
     if picked {
         let rests: Vec<_> = presets_rows().filter(|(key, ..)| menu.iter().all(|m| m.key != *key)).collect();
-        for (key, _, rest) in &rests {
-            if let Some(wrote) = last.get_mut(*key) {
-                (*rest).clone_into(wrote);
-            }
-        }
         let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
-        for place in places {
-            for file in [MenuFile::Settings, MenuFile::Menu] {
+        for file in [MenuFile::Settings, MenuFile::Menu] {
+            let mut refused = 0;
+            for &place in &places {
                 let was = read_kept(store.as_ref(), &files, place, file);
                 let mut text = was.clone();
                 for (key, _, rest) in rests.iter().filter(|r| r.1 == file) {
@@ -2092,7 +2111,16 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 }
                 if text != was && let Err(e) = write_kept(store.as_ref(), place, file, &text) {
                     failed = true;
+                    refused += 1;
                     said.push(format!("CMAC's {} not written ({e})", file.name()));
+                }
+            }
+            if refused == places.len() {
+                continue;
+            }
+            for (key, _, rest) in rests.iter().filter(|r| r.1 == file) {
+                if let Some(wrote) = last.get_mut(*key) {
+                    (*rest).clone_into(wrote);
                 }
             }
         }
@@ -2118,6 +2146,9 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             said.push(format!("{} kept as the game's F1 menu has it (the launcher's choice, {}, is unchanged)", m.key, m.value));
             continue;
         }
+        // (The graphics preset's name even if it was not written: what was there before it is taken
+        // once, never from files that hold some of it. Not over one that was not left yet.)
+        let named = m.key == "graphics_preset";
         if let Some(store) = &store {
             use mudskipper_menu::store::{CMAC, CMAC_MENU};
             let ns = match m.file {
@@ -2131,14 +2162,20 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 MenuFile::Menu if m.value.is_empty() => without_key(&text, m.key).unwrap_or(text),
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
+            let mut kept = true;
             if let Err(e) = store.write(ns, &new) {
                 failed = true;
+                kept = false;
                 said.push(format!("{} not written to {} ({e})", m.key, store.path().display()));
+            } else {
+                said.push(format!("{} = {} ({}) written to the settings store's [{ns}]", m.key, m.value, m.why));
             }
-            said.push(format!("{} = {} ({}) written to the settings store's [{ns}]", m.key, m.value, m.why));
-            last.insert(m.key.to_owned(), m.value.clone());
+            if if named { left } else { kept } {
+                last.insert(m.key.to_owned(), m.value.clone());
+            }
             continue;
         }
+        let mut refused = 0;
         for settings in &files {
             let file = settings.with_file_name(m.file.name());
             let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -2153,11 +2190,17 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             };
             if let Err(e) = std::fs::write(&file, new) {
                 failed = true;
+                refused += 1;
                 said.push(format!("{} not written to {} ({e})", m.key, file.display()));
             }
         }
-        said.push(format!("{} = {} ({}) written to CMAC's {}", m.key, m.value, m.why, m.file.name()));
-        last.insert(m.key.to_owned(), m.value.clone());
+        let kept = refused < files.len();
+        if kept {
+            said.push(format!("{} = {} ({}) written to CMAC's {}", m.key, m.value, m.why, m.file.name()));
+        }
+        if if named { left } else { kept } {
+            last.insert(m.key.to_owned(), m.value.clone());
+        }
     }
     for (place, kept) in entered {
         let text = set_line(&read_kept(store.as_ref(), &files, place, MenuFile::Menu), PRESET_BEFORE, &kept);
@@ -2194,11 +2237,15 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
         }
     }
-    // (A preset picked and one of the files not written: the mark stays as it was, so the pick still
-    // waits and the next start writes all of it again, 2026-12-29.)
+    // (A preset picked and one of the files not written, 2026-12-29: it waits for one more start.
+    // Not for ever: the other file's rows, changed in F1, would go back at every start.)
     if picked && failed {
-        said.push("the preset picked is not all in CMAC's files: the next start writes it again".to_owned());
-        return said;
+        if tried {
+            said.push("the preset picked is again not all in CMAC's files: not tried any more until one is picked".to_owned());
+        } else {
+            last.insert(PICKED.to_owned(), TRIED.to_owned());
+            said.push("the preset picked is not all in CMAC's files: the next start writes it again".to_owned());
+        }
     }
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
     if let Err(e) = std::fs::write(&mark, text) {
@@ -2465,7 +2512,7 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     // others rest at goes by them. 2026-12-22.)
     // (A preset picked and not written yet, 2026-12-29: what F1's files hold of its rows is from
     // before it, no change made since.)
-    let waits = last.get(PICKED).is_some_and(|v| v == "1");
+    let waits = waits_in(&last);
     for (key, file) in test_build::ROWS.iter().map(|r| (r.key, MenuFile::Menu)).chain(FOLLOWED) {
         if waits && presets_row(key) {
             continue;

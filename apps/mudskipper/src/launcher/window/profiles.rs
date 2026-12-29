@@ -1002,8 +1002,9 @@ struct Undo {
     /// it is). `None` after every other action, which leaves DLSS 5 as the
     /// player has it.
     neural: Option<usize>,
-    /// Whether a preset picked before was still to be written whole ([`cmac::preset_picked`]),
-    /// where this action picked one; `None` after every other action, which leaves that alone.
+    /// Whether a preset still waited to be written whole ([`cmac::preset_picked`]) before what is
+    /// taken back: a preset or a saved profile picked, an import, or a Reset all after this
+    /// action ([`reset_all`]). `None`: nothing of these, and Undo leaves what waits alone.
     whole: Option<bool>,
 }
 
@@ -1885,13 +1886,15 @@ fn imported(root: &Path, c: &mut Choices, picture: &Picture) {
 }
 
 /// Reset all, once asked: written whole at the next start as a preset is. It keeps no Undo of its
-/// own: the one there is, of an action before it, takes that back too (2026-12-29).
+/// own: the one there is, of an action before it, takes that back too (2026-12-29). What waited
+/// before that action counts then, or before this Reset where a start came between.
 fn reset_all(root: &Path, c: &mut Choices) -> Result<()> {
     settings::reset(c, None)?;
+    let same_start = cmac::pick_untried(root);
     let whole = mark_whole(root, Action::ResetAll);
     LIST.with_borrow_mut(|l| {
         if let Some(undo) = &mut l.undo {
-            undo.whole.get_or_insert(whole);
+            undo.whole = undo.whole.filter(|_| same_start).or(Some(whole));
         }
     });
     Ok(())
@@ -3580,7 +3583,7 @@ mod tests {
     /// engine's own two tables and the menu's layout. (Buttons, and three rows that stand for
     /// another row or are kept outside F1's files, are left out.)
     fn f1_keys() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
-        // (`frame_pacing`: always on, not a setting any more.)
+        // (`frame_pacing`: its row goes with the smooth frame pacing change, which has it always on.)
         const NO_ROW: [&str; 9] = ["recommend", "export", "import", "restart", "exit", "frame_cap_typed", "keyboard_driving", "heap", "frame_pacing"];
         let table = |source: &str, from: &str, marks: &[&str]| {
             let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
@@ -3659,6 +3662,10 @@ mod tests {
             assert!(cmac::presets_row(key) && !cmac::PLAYERS_ROWS.contains(&key), "{key}");
             let name = if key == "thin_threads" { "CMAC_THIN_THREADS".to_owned() } else { format!("start.{key}") };
             set(&mut c, &name, "0");
+            let mut own = Choices { maker: Maker::Amd, ..Choices::default() };
+            preset(&mut own, MEDIUM);
+            set(&mut own, &name, "0");
+            assert_eq!(look_word(&own), "own", "{name}: a change of the preset");
         }
         for key in KEPT {
             assert!(!cmac::presets_row(key) && cmac::PLAYERS_ROWS.contains(&key), "{key}");
@@ -4026,6 +4033,13 @@ mod tests {
         press(&mut c, Action::ResetAll);
         press(&mut c, Action::Undo);
         assert!(waits(root) && look_word(&c) == IDS[LOW]);
+        // Two picks, written by a start, then Reset all: what waited before the start is over.
+        press(&mut c, Action::Pick(LOW));
+        press(&mut c, Action::Pick(MEDIUM));
+        cmac::started(&c, root);
+        press(&mut c, Action::ResetAll);
+        press(&mut c, Action::Undo);
+        assert!(!waits(root), "a start came between");
         LIST.with_borrow_mut(|l| *l = List::default());
     }
 
@@ -4135,8 +4149,105 @@ mod tests {
         let text = fs::read_to_string(title.join("settings.ini")).unwrap();
         fs::write(title.join("settings.ini"), text.replace("bvh_quality = ultra", "bvh_quality = low")).unwrap();
         assert_eq!(shown(&c, "bvh_quality"), "low");
+
+        // Custom while a pick waits: a row's Reset and Reset all take the player's own choice off.
+        settle(root, &mut c, Action::Pick(MEDIUM), None).unwrap();
+        settle(root, &mut c, Action::Pick(CUSTOM), None).unwrap();
+        let id = Id::Ini("reflection_quality");
+        for all in [false, true] {
+            catalog::set(id, at("reflection_quality", "ultra"), &mut c);
+            assert!(cmac::pick_waits() && extra(&c, "ini.reflection_quality") == Some("ultra"));
+            let rest = catalog::default_of(id, &catalog::defaults(&c));
+            assert_eq!(field("reflection_quality").values[rest], own, "the default");
+            if all {
+                settings::reset(&mut c, None).unwrap();
+            } else {
+                catalog::set(id, rest, &mut c);
+            }
+            assert_eq!((extra(&c, "ini.reflection_quality"), shown(&c, "reflection_quality")), (None, own), "all: {all}");
+        }
         cmac::F1_FOR_TEST.set(None);
         forget_undo();
+    }
+
+    fn read_only(file: &Path, on: bool) {
+        let mut p = fs::metadata(file).unwrap().permissions();
+        p.set_readonly(on);
+        fs::set_permissions(file, p).unwrap();
+    }
+
+    /// 2026-12-29: a pick one of whose files could not be written, then a saved profile: no level of
+    /// the preset stays in F1's files, after one start or two, and whichever was in use before.
+    #[test]
+    fn a_pick_half_written_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = Picture::capture(&on(Card::Radeon, dir.path(), MEDIUM));
+        // F1's rows at the end, where `held` can not be written at the first start.
+        let ends = |before: Option<usize>, n: usize, held: Option<&str>, starts: usize| {
+            let (home, title) = played_home("");
+            let root = home.path();
+            LIST.with_borrow_mut(|l| {
+                *l = List::default();
+                l.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: mine.clone() });
+            });
+            let mut c = Card::Radeon.choices(dir.path());
+            if let Some(before) = before {
+                settle(root, &mut c, Action::Pick(before), None).unwrap();
+                cmac::started(&c, root);
+            }
+            settle(root, &mut c, Action::Pick(n), None).unwrap();
+            for start in 0..starts {
+                let held = held.filter(|_| start == 0);
+                if let Some(held) = held {
+                    read_only(&title.join(held), true);
+                }
+                cmac::started(&c, root);
+                if let Some(held) = held {
+                    read_only(&title.join(held), false);
+                }
+                assert_eq!(waits(root), held.is_some(), "{n} {held:?}");
+            }
+            settle(root, &mut c, Action::Pick(CUSTOM + 1), None).unwrap();
+            cmac::started(&c, root);
+            let mut rows = rows_of(&title);
+            // (Two rows a saved profile leaves as they are when every file was written, too.)
+            const STAY: [&str; 2] = ["settings.ini:frame_generator", "settings.ini:motion_blur"];
+            rows.retain(|k, v| !STAY.contains(&k.as_str()) && v != "default" && !v.is_empty());
+            rows
+        };
+        for (before, n) in [(None, ULTRA), (None, POTATO), (Some(ULTRA), POTATO)] {
+            let clean = ends(before, n, None, 1);
+            for held in ["settings.ini", "menu_style.ini"] {
+                for starts in [1, 2] {
+                    assert_eq!(ends(before, n, Some(held), starts), clean, "{before:?} {n} {held} {starts}");
+                }
+            }
+        }
+        LIST.with_borrow_mut(|l| *l = List::default());
+    }
+
+    /// 2026-12-29: a file kept read-only: the start after the pick and one more write the preset,
+    /// then F1's changes in the other file stay.
+    #[test]
+    fn a_file_kept_read_only_ends_the_pick_after_two_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        for (held, free, key) in [("settings.ini", "menu_style.ini", "occlusion_avx512"), ("menu_style.ini", "settings.ini", "reflection_test")] {
+            for n in [POTATO, ULTRA] {
+                let c = on(Card::Radeon, dir.path(), n);
+                let (home, title) = played_home("");
+                cmac::preset_picked(home.path(), true);
+                read_only(&title.join(held), true);
+                for start in 0..5 {
+                    let text = fs::read_to_string(title.join(free)).unwrap();
+                    let other: Vec<&str> = text.lines().filter(|l| !l.starts_with(key)).collect();
+                    fs::write(title.join(free), other.join("\r\n") + &format!("\r\n{key} = f1s\r\n")).unwrap();
+                    cmac::started(&c, home.path());
+                    let stays = rows_of(&title).get(&format!("{free}:{key}")).is_some_and(|v| v == "f1s");
+                    assert_eq!((stays, waits(home.path())), (start > 1, start == 0), "{n} {held}: start {start}");
+                }
+                read_only(&title.join(held), false);
+            }
+        }
     }
 
     /// 2026-12-29: a file or the settings store that can not be written at a start leaves the pick
