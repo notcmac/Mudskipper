@@ -2,8 +2,10 @@
 //! move a shadow that moved between N and N+1 (a car's shadow on still ground) instead of carrying N's.
 //!
 //! How it works, behind `CMAC_AMD_MUDVISION_SHADOW` (off by default; only under the master, so AMD only):
-//! - **Edges.** `phase::edge` tells [`at_cascade_edge`] the phase now entered on the translating thread; while it
-//!   is one of the cascade phases (23-26) the thread's draws are looked at.
+//! - **Phase.** A draw's phase is the render phase its recording was made in (`crate::cardzones::scope`, which
+//!   the thin lists' chunk hand-off puts on whichever thread translates the chunk). While it is one of the
+//!   cascade phases (23-26) the draw is looked at. (Not a thread-local set at phase words: a chunk moves to
+//!   another thread with no phase word, and would carry that thread's last phase.)
 //! - **Draws.** `draw.rs` calls [`cascade_draw`] for a draw with a depth target bound: the depth texture, the
 //!   first viewport and the draw's constants (root constants, root views, the first views of its tables). The
 //!   first constants that hold a sun cascade's view-projection ([`find_matrix`]: an orthographic, affine matrix,
@@ -30,7 +32,8 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
     D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_STATE_COPY_DEST,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_FLAGS,
+    D3D12_RESOURCE_STATE_COPY_DEST,
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER,
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
@@ -45,6 +48,11 @@ use super::Config;
 use super::frame::{FrameId, Sent};
 use super::phase::CASCADES;
 
+/// The title's screen shadow mask, copied (`CMAC_AMD_MUDVISION_SHADOW_MASK`; a child of this module so it shares the
+/// copy helpers).
+#[path = "shadowmask.rs"]
+pub(crate) mod mask;
+
 pub(crate) struct Maps<'a> {
     /// N+1's first two cascades (the second is the first again when only one was found).
     pub n1: [&'a ID3D12Resource; 2],
@@ -55,6 +63,10 @@ pub(crate) struct Maps<'a> {
     /// N+1's NDC → N's first cascade map texels, the same way.
     pub n_matrix: [[f32; 4]; 4],
     pub ready: crate::gdfg::mudvision::frame::Sent,
+    /// N+1's and N's screen shadow masks (`[n1, n]`, t14 and t15, flags bit 2), only with SHADOW_MASK and N+1's
+    /// copy already finished on the card ([`mask::masks_for`]); None: the slide uses the cascades.
+    #[allow(dead_code)] // (Read by slide.rs once the integrator binds t14/t15: see `mask`'s notes.)
+    pub mask: Option<[&'a ID3D12Resource; 2]>,
 }
 
 /// Ring slots of our copies: N's and N+1's maps are read while N+2's are copied.
@@ -329,10 +341,10 @@ static GAVE_UP: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static READS: AtomicU64 = AtomicU64::new(0);
 static MAPS_GIVEN: AtomicU64 = AtomicU64::new(0);
+/// Copies refused because the slot already held the frame or a later one ([`slot_use`]).
+static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
-    /// The cascade phase the thread's translation is in (0: none).
-    static CURRENT: Cell<u8> = const { Cell::new(0) };
     /// (phase, generation, tries) of the thread's last looks.
     static DONE: Cell<(u8, u64, u8)> = const { Cell::new((0, u64::MAX, 0)) };
 }
@@ -346,12 +358,16 @@ fn now_us() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
 }
 
-/// Via `phase::edge`: the phase the translating thread now enters (`to`; 0 when none). Only while [`wanted`].
-pub(crate) fn at_cascade_edge(_list: &crate::host::HostList, phase: u8) {
-    if !wanted() {
-        return;
-    }
-    CURRENT.with(|c| c.set(if CASCADES.contains(&phase) { phase } else { 0 }));
+/// Via `phase::edge`. Nothing to do: [`cascade_draw`] takes the phase of the recording it translates
+/// (`crate::cardzones::scope`), which moves with a chunk to another thread; a per-thread value set here did not
+/// (review 2026-12-29). Kept so the edge hook stays one line; the integrator may drop the call.
+#[inline]
+pub(crate) fn at_cascade_edge(_list: &crate::host::HostList, _phase: u8) {}
+
+/// The cascade phase (23-26) of the phase name `scope` (the recording's render phase), 0 for any other. Pure
+/// but for `phase::number_of`'s per-thread cache.
+pub(crate) fn cascade_of(scope: Option<&'static str>) -> u8 {
+    scope.and_then(super::phase::number_of).filter(|p| CASCADES.contains(p)).unwrap_or(0)
 }
 
 /// draw.rs: a draw with a depth target `depth` (the depth view's title resource) and the first viewport
@@ -359,7 +375,7 @@ pub(crate) fn at_cascade_edge(_list: &crate::host::HostList, phase: u8) {
 /// tables `tables` (first handles). While the thread is in a cascade phase, the first constants that hold a
 /// cascade matrix name the phase's cascade. Call only while [`wanted`]; cheap after the phase's first find.
 pub(crate) fn cascade_draw(depth: crate::object::This, viewport: [f32; 4], tables: &[u64], views: &[(u64, u64)], roots: &[&[u32]]) {
-    let phase = CURRENT.with(Cell::get);
+    let phase = cascade_of(crate::cardzones::scope());
     if phase == 0 || !wanted() {
         return;
     }
@@ -440,6 +456,38 @@ fn transition(list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, from: 
     unsafe { list.ResourceBarrier(&[barrier]) };
 }
 
+/// The flags of our copy of a texture with `flags`: the title's, less "no shader reads" (the slide reads ours). Pure.
+pub(crate) fn copy_flags(flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_FLAGS {
+    D3D12_RESOURCE_FLAGS(flags.0 & !D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0)
+}
+
+/// Whether a cascade texture of `desc` can be copied for the slide: one plain 2D level with a depth format. Pure.
+pub(crate) fn copyable(desc: &D3D12_RESOURCE_DESC) -> bool {
+    desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && desc.DepthOrArraySize == 1
+        && desc.MipLevels == 1
+        && desc.SampleDesc.Count == 1
+        && srv_format(desc.Format) != DXGI_FORMAT_UNKNOWN
+}
+
+/// What a copy of frame `id` into a ring slot that holds `held` does: write it, or leave it (the slot already
+/// holds `id`: a second copy point for the same frame would rewrite textures a slide may be reading with no wait
+/// against it; or it holds a later frame: this copy is out of order). Pure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotUse {
+    Write,
+    Again,
+    Older,
+}
+
+pub(crate) fn slot_use(held: Option<FrameId>, id: FrameId) -> SlotUse {
+    match held {
+        Some(h) if h == id => SlotUse::Again,
+        Some(h) if h > id => SlotUse::Older,
+        _ => SlotUse::Write,
+    }
+}
+
 /// The copy set for textures like `desc`, made now if none is (at most [`MOST_SETS`] in a run).
 fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<usize> {
     let same = |d: &D3D12_RESOURCE_DESC| {
@@ -451,6 +499,7 @@ fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12D
     if s.sets.len() >= MOST_SETS {
         return None;
     }
+    let ours = D3D12_RESOURCE_DESC { Flags: copy_flags(desc.Flags), ..*desc };
     let made: Option<Vec<ID3D12Resource>> = (0..SLOTS)
         .map(|_| {
             let mut texture: Option<ID3D12Resource> = None;
@@ -459,7 +508,7 @@ fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12D
                 device.CreateCommittedResource(
                     &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
                     D3D12_HEAP_FLAG_NONE,
-                    desc,
+                    &ours,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                     None,
                     &mut texture,
@@ -481,7 +530,10 @@ fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12D
 /// first two cascade textures (`id`'s, N+1's) into slot `id % 3`, bracketing the title's textures with
 /// `crate::barriers::bracket(.., ACCESS_COPY_SOURCE)` and putting them back. False: nothing to copy (no
 /// cascade matrix found this frame, an array or multi-level map, no room for another copy set) → no slide
-/// uses shadows against this frame.
+/// uses shadows against this frame; or (review 2026-12-29) the slot already holds `id` or a later frame: a
+/// second copy point of one frame is refused (counted in [`refused`]) rather than rewrite textures a slide may
+/// be reading on the present queue with no wait against it. Everything is checked before anything is recorded,
+/// so the tracked states only change on true (the list is submitted only then).
 pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, id: FrameId) -> bool {
     if !wanted() {
         return false;
@@ -490,10 +542,16 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     let mut guard = store();
     let s = guard.get_or_insert_with(Store::default);
     let pending = std::mem::take(&mut s.pending);
+    let slot = (id.0 % SLOTS as u64) as usize;
+    if slot_use(s.copied[slot].map(|c| c.id), id) != SlotUse::Write {
+        REFUSED.fetch_add(1, Relaxed);
+        return false;
+    }
     let first = pending.iter().find(|c| c.phase == CASCADES[0]);
     s.gate.frame(first.is_some());
     s.window.frames += 1;
     s.window.found += u64::from(first.is_some());
+    mask::cascade_frame();
     say(s);
     if s.gate.gave_up() {
         if !GAVE_UP.swap(true, Relaxed) {
@@ -504,26 +562,25 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     }
     let Some(first) = first else { return false };
     let second = pending.iter().find(|c| c.phase == CASCADES[1]).unwrap_or(first);
-    let slot = (id.0 % SLOTS as u64) as usize;
+    // (First every check and the copy sets: nothing is recorded, and no state noted, unless both can be copied.)
+    let mut plan: Vec<(&Cascade, usize)> = Vec::with_capacity(2);
+    for cascade in [first, second] {
+        // SAFETY: the title's texture is held by the Arc.
+        let desc = unsafe { cascade.texture.texture.GetDesc() };
+        if !copyable(&desc) {
+            return false;
+        }
+        let Some(i) = set_for(s, &host.device, &desc) else { return false };
+        plan.push((cascade, i));
+    }
     let mut textures: Vec<&'static ID3D12Resource> = Vec::with_capacity(2);
     let mut done: Vec<(*const crate::resource::HostTexture, &'static ID3D12Resource)> = Vec::new();
-    for cascade in [first, second] {
+    for (cascade, i) in plan {
         let key = Arc::as_ptr(&cascade.texture);
         if let Some(&(_, t)) = done.iter().find(|(k, _)| *k == key) {
             textures.push(t);
             continue;
         }
-        // SAFETY: the title's texture is held by the Arc.
-        let desc = unsafe { cascade.texture.texture.GetDesc() };
-        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
-            || desc.DepthOrArraySize != 1
-            || desc.MipLevels != 1
-            || desc.SampleDesc.Count != 1
-            || srv_format(desc.Format) == DXGI_FORMAT_UNKNOWN
-        {
-            return false;
-        }
-        let Some(i) = set_for(s, &host.device, &desc) else { return false };
         let ours: &'static ID3D12Resource = &s.sets[i].slots[slot];
         let (there, back) = crate::barriers::bracket(&cascade.texture, crate::barriers::ACCESS_COPY_SOURCE);
         crate::barriers::record_textures(list, &there);
@@ -575,6 +632,7 @@ pub(crate) fn maps_for(n: FrameId) -> Option<Maps<'static>> {
         n1_matrix: screen_to_shadow(&camera, &next.texels)?,
         n_matrix: screen_to_shadow(&camera, &now.texels)?,
         ready,
+        mask: mask::masks_for(n),
     };
     MAPS_GIVEN.fetch_add(1, Relaxed);
     Some(maps)
@@ -594,13 +652,18 @@ fn say(s: &mut Store) {
 }
 
 fn emit(s: &Store) {
-    // Copies only: the maps are never read in place (the title draws N+1's into N's textures); no mask source yet.
-    super::events::emit(super::events::SHADOW, 0, [s.window.found, 0, 0, s.window.frames]);
+    // Copies only: the maps are never read in place (the title draws N+1's into N's textures). mask_in_time: slides
+    // given the screen masks since the last 1012 (`mask::masks_for`).
+    let (in_time, late) = mask::take_counts();
+    super::events::emit(super::events::SHADOW, 0, [s.window.found, 0, in_time, s.window.frames]);
     tracing::debug!(
         reads = READS.load(Relaxed),
         given = MAPS_GIVEN.load(Relaxed),
         found = s.window.found,
         frames = s.window.frames,
+        mask_in_time = in_time,
+        mask_late = late,
+        refused = REFUSED.load(Relaxed) + mask::refused(),
         "mud-vision: shadow maps"
     );
 }
@@ -792,11 +855,102 @@ mod tests {
             include_str!("common.hlsl"),
             include_str!("shadow.hlsl"),
             "[RootSignature(RS)] [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n",
-            "  MvOut[id.xy] = float4(mv_shadow_adjust(MvN[id.xy].rgb, int2(id.xy), MvNextDepth[id.xy]), 1);\n}\n"
+            "  float3 c = mv_shadow_adjust(MvN[id.xy].rgb, int2(id.xy), MvNextDepth[id.xy]);\n",
+            "  c = mv_shadow_adjust_at(c, float2(0.25, 0.5), float2(0.3, 0.5), MvNextDepth[id.xy]);\n",
+            "  MvOut[id.xy] = float4(c, 1);\n}\n"
         );
         crate::host::compile(KERNEL, s!("main"), s!("cs_5_1")).expect("shadow.hlsl compiles");
         // And the whole slide source still compiles with the fragment in it.
         crate::host::compile(super::super::slide::SOURCE, s!("slide"), s!("cs_5_1")).expect("slide source compiles");
+    }
+
+    /// `shadow.hlsl`'s `mv_shadow_factor`, line for line (the shader is not run in tests).
+    fn factor(now: f32, next: f32, t: f32) -> f32 {
+        const SHADE: f32 = 0.45;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let l = lerp(now, next, t.max(0.0)).clamp(0.0, 1.0);
+        lerp(SHADE, 1.0, l) / lerp(SHADE, 1.0, now)
+    }
+
+    #[test]
+    fn the_shadow_change_follows_the_slide_fraction() {
+        let shade = 0.45f32;
+        // A shadow moving off a lit point: none of N+1's change at a = 0, half at 0.5, all at 1.
+        assert!((factor(0.0, 1.0, 0.0) - 1.0).abs() < 1e-6);
+        assert!((factor(0.0, 1.0, 0.5) - (shade + 0.5 * (1.0 - shade)) / shade).abs() < 1e-6);
+        assert!((factor(0.0, 1.0, 1.0) - 1.0 / shade).abs() < 1e-6);
+        // Carried on past N+1: kept at fully lit, never brighter.
+        assert!((factor(0.0, 1.0, 1.5) - 1.0 / shade).abs() < 1e-6);
+        assert!((factor(1.0, 0.0, 1.5) - shade).abs() < 1e-6);
+        // No change between the frames: no change at any a.
+        for t in [0.0, 0.3, 1.0, 1.4] {
+            assert!((factor(0.6, 0.6, t) - 1.0).abs() < 1e-6);
+        }
+        let src = include_str!("shadow.hlsl");
+        assert!(src.contains("saturate(lerp(now, next, max(t, 0.0)))"), "the mirror above matches the shader");
+        assert!(src.contains("mv_shadow_factor(now, next, a)"), "the step uses the slide's own fraction");
+    }
+
+    #[test]
+    fn the_world_point_comes_from_the_landing_and_its_own_depth() {
+        let src = include_str!("shadow.hlsl");
+        // The NDC is built from q (N+1's point), not the output pixel.
+        assert!(src.contains("float4(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, depth_n1, 1.0)"));
+        // Without the slide's landing, the depth is read at the landing found here, not taken from the caller.
+        assert!(src.contains("MvNextDepth.Load(int3(at, 0)).r"));
+        assert!(src.contains("return mv_shadow_adjust_at(c, q, saturate(q + m), d);"));
+    }
+
+    #[test]
+    fn a_draw_takes_its_recordings_cascade_phase() {
+        assert_eq!(cascade_of(Some("phase 23: cascade shadows 0")), 23);
+        assert_eq!(cascade_of(Some("phase 26: cascade shadows 3")), 26);
+        assert_eq!(cascade_of(Some("phase 22: cascade shadows")), 0, "the parent phase draws no cascade");
+        assert_eq!(cascade_of(Some("phase 67: g-buffer, opaque")), 0);
+        assert_eq!(cascade_of(None), 0);
+    }
+
+    #[test]
+    fn a_draw_on_a_thread_that_last_translated_a_cascade_is_not_a_cascade() {
+        // The review's case: a thread whose last chunk was in cascade 23 now translates a G-buffer chunk. The
+        // chunk hand-off sets the recording's phase (`cardzones::title_records`); the draw takes that one.
+        let before = crate::cardzones::title_records(Some("phase 23: cascade shadows 0"));
+        assert_eq!(cascade_of(crate::cardzones::scope()), 23);
+        crate::cardzones::title_records(Some("phase 67: g-buffer, opaque"));
+        assert_eq!(cascade_of(crate::cardzones::scope()), 0);
+        crate::cardzones::title_records(before);
+    }
+
+    #[test]
+    fn a_frame_is_copied_once_and_never_over_a_later_one() {
+        assert_eq!(slot_use(None, FrameId(5)), SlotUse::Write);
+        assert_eq!(slot_use(Some(FrameId(2)), FrameId(5)), SlotUse::Write);
+        assert_eq!(slot_use(Some(FrameId(5)), FrameId(5)), SlotUse::Again, "a second copy point of one frame");
+        assert_eq!(slot_use(Some(FrameId(8)), FrameId(5)), SlotUse::Older);
+    }
+
+    #[test]
+    fn copies_are_readable_and_only_plain_depth_maps_are_taken() {
+        use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        let flags = D3D12_RESOURCE_FLAGS(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0);
+        assert_eq!(copy_flags(flags), D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        let map = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 2048,
+            Height: 2048,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_D32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        assert!(copyable(&map));
+        assert!(!copyable(&D3D12_RESOURCE_DESC { DepthOrArraySize: 4, ..map }), "an array");
+        assert!(!copyable(&D3D12_RESOURCE_DESC { MipLevels: 2, ..map }));
+        assert!(!copyable(&D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..map }));
+        assert!(!copyable(&D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D, ..map }));
+        assert!(!copyable(&D3D12_RESOURCE_DESC { SampleDesc: DXGI_SAMPLE_DESC { Count: 4, Quality: 0 }, ..map }));
     }
 
     #[test]
