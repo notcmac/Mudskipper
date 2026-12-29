@@ -1711,7 +1711,7 @@ const PICKED: &str = "preset_picked";
 /// what the launcher hands over by itself ([`presets_rows`]), with what each rests at: the
 /// engine's own default (empty: no line). Never one of the player's own ([`PLAYERS_ROWS`]). A new
 /// row of F1's goes into one of the two lists (`every_row_of_f1_is_a_presets_or_the_players`).
-const PRESET_SETS: [(&str, MenuFile, &str); 45] = [
+const PRESET_SETS: [(&str, MenuFile, &str); 44] = [
     ("reflection_test", MenuFile::Settings, "default"),
     ("vignette", MenuFile::Settings, "default"),
     ("film_grain", MenuFile::Settings, "default"),
@@ -1744,7 +1744,6 @@ const PRESET_SETS: [(&str, MenuFile, &str); 45] = [
     ("aniso16", MenuFile::Menu, ""),
     ("texture_sharpness", MenuFile::Menu, ""),
     ("hair_tile_shadows", MenuFile::Menu, ""),
-    ("yellow_cast", MenuFile::Menu, ""),
     // (With `frame_generation`: another generator beside it.)
     ("xess_fg", MenuFile::Menu, ""),
     // (The console mode: each preset names its own on the command line, [`console_named`].)
@@ -1785,8 +1784,8 @@ pub(super) const PLAYERS_ROWS: &[&str] = &[
     // The frame cap and how frames come to the screen; the output, the window and its shape.
     "frame_rate", "background_fps", "desired_fps", "vsync", "sync_interval", "frame_pacing",
     "resolution", "scaling_mode", "display_mode", "ultrawide", "no_letterbox", "stretch",
-    // The screen's own brightness.
-    "gamma", "exposure",
+    // The screen's own brightness, and the picture's warm tint, which is taste.
+    "gamma", "exposure", "yellow_cast",
     // How aiming feels (Reflex 2), and how frames are generated.
     "frame_warp", "frame_warp_reach", "fg_backend", "fg_camera", "mfg_unlocker", "sl_hudless",
     // The budgets.

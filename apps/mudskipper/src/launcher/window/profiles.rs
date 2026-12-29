@@ -403,10 +403,29 @@ const LOW_RT: usize = 1;
 const PERFORMANCE_KEYS: [(&str, &str); 4] =
     [("CMAC_TEXTURE_DETAIL", "1"), ("CMAC_MOTION_BLUR", "0"), ("CMAC_DEPTH_OF_FIELD", "0"), ("ini.directional_shadow_quality", "medium")];
 
-/// The texture rows of Custom's menu kept as start rows (`cmac::test_build`): 16x anisotropic
-/// filtering and the texture sharpness, with an older launcher's sharpness. A preset takes
-/// them off with the rest ([`LAYERED`]): its view does not show them.
-const START_LAYERED: [&str; 3] = ["start.aniso16", "start.texture_sharpness", cmac::test_build::OLD_SHARPNESS];
+/// The picture's rows kept in Extra as F1's own (`cmac::test_build`, `cmac::experimental::PLAYER`)
+/// that no profile carries, with an older launcher's sharpness. A preset takes them off with the
+/// rest ([`LAYERED`]), also what was changed in F1 and followed from there (2026-12-29); one of
+/// them set after it is a change of the preset ([`same_layers`]).
+const START_LAYERED: [&str; 7] = [
+    "start.aniso16",
+    "start.texture_sharpness",
+    cmac::test_build::OLD_SHARPNESS,
+    "start.full_reflections",
+    "start.hair_tile_shadows",
+    "ini.vignette",
+    "ini.rain_fix",
+];
+
+/// Whether `a` and `b` hold the same of [`START_LAYERED`].
+fn same_layers(a: &Choices, b: &Choices) -> bool {
+    START_LAYERED.iter().all(|key| extra(a, key).unwrap_or("") == extra(b, key).unwrap_or(""))
+}
+
+/// What a preset takes off in Extra beside the levels a profile carries, for [`Undo`].
+fn layers() -> impl Iterator<Item = &'static str> {
+    LAYERED.into_iter().chain(START_LAYERED).chain(["ini.ray_reconstruction"])
+}
 
 thread_local! {
     /// The card a test's presets are made for: a small one or not ([`small_card`]).
@@ -960,6 +979,8 @@ struct Named {
 struct Undo {
     picture: Picture,
     pro: Vec<String>,
+    /// What [`layers`] held (2026-12-29): no profile's picture has all of them.
+    layers: Vec<String>,
     /// What was there before one of the graphics presets, where one was chosen
     /// (2026-12-22, `Choices::before_preset`).
     before: String,
@@ -980,6 +1001,7 @@ impl Undo {
         Undo {
             picture: Picture::capture(c),
             pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect(),
+            layers: layers().map(|k| extra(c, k).unwrap_or("").to_owned()).collect(),
             before: c.before_preset.clone(),
             base: None,
             neural: None,
@@ -997,6 +1019,11 @@ impl Undo {
         c.before_preset.clone_from(&self.before);
         for ((k, _), v) in PRO.iter().zip(&self.pro) {
             set(c, &pro_key(k), v);
+        }
+        for (k, v) in layers().zip(&self.layers) {
+            if extra(c, k).unwrap_or("") != v {
+                set(c, k, v);
+            }
         }
         if let Some(neural) = self.neural {
             c.neural = neural;
@@ -1101,11 +1128,12 @@ fn put(l: &List, c: &mut Choices, index: usize) {
 
 /// Whether `c` is the profile `index` to the letter. (From 2026-12-24 to 25 a preset's
 /// upscaler, ray tracing and frame generation did not count: they alone could be changed in it.
-/// Now every setting can, and each that was is said to be.)
+/// Now every setting can, and each that was is said to be. A saved profile has no
+/// [`START_LAYERED`]: they are no change of it.)
 fn is_exactly(l: &List, c: &Choices, index: usize) -> bool {
     let mut copy = c.clone();
     put(l, &mut copy, index);
-    Picture::capture(&copy) == Picture::capture(c)
+    Picture::capture(&copy) == Picture::capture(c) && (index >= CUSTOM || same_layers(&copy, c))
 }
 
 /// Keeps which profile is in use, for the next start too.
@@ -1249,7 +1277,7 @@ pub(in crate::launcher) fn look_word(c: &Choices) -> &'static str {
     let is = |n: usize| {
         let mut copy = c.clone();
         preset(&mut copy, n);
-        Picture::capture(&copy) == Picture::capture(c)
+        Picture::capture(&copy) == Picture::capture(c) && same_layers(&copy, c)
     };
     (0..CUSTOM).find(|&n| is(n)).map_or("own", |n| IDS[n])
 }
@@ -2722,13 +2750,15 @@ mod tests {
     /// and leaves them alone.
     #[test]
     fn profiles_are_edited_in_place_and_carry_the_experimental_levels() {
-        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "SECRET=test; ini.rain_fix=on".into(), ..Choices::default() };
+        let mut c = Choices { maker: Maker::NvidiaRtx, extra: "SECRET=test".into(), ..Choices::default() };
         let mut list = List::default();
         put(&list, &mut c, HIGH);
         assert_eq!(in_use(&list, &c), (HIGH, false));
         assert_eq!(extra(&c, "ini.mirror_quality"), Some("high"));
         list.base = key_at(&list, HIGH);
         set(&mut c, "ini.mirror_quality", "low");
+        // (After the pick, which takes it off since 2026-12-29.)
+        set(&mut c, "ini.rain_fix", "on");
         c.fsr = BALANCED;
         assert_eq!(in_use(&list, &c), (HIGH, true), "changed, and still High");
         // Custom from there: the same settings, now the player's own.
@@ -3674,6 +3704,152 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// 2026-12-29: the real way of the launcher: rows changed in F1 are followed into the launcher's
+    /// choices, a preset is picked, the game started. F1's files are those of the same pick with
+    /// nothing changed, but for the player's own rows; Undo brings back what was followed.
+    #[test]
+    fn a_pick_takes_off_what_was_followed_from_f1_and_undo_brings_it_back() {
+        // Changed in F1, each to a value of its own; the launcher follows the first ones, and the
+        // two after them are its own rows.
+        const FOLLOWED: [(&str, &str, &str); 4] =
+            [("start.full_reflections", "full_reflections", "1"), ("start.hair_tile_shadows", "hair_tile_shadows", "0"), ("start.aniso16", "aniso16", "0"), ("start.texture_sharpness", "texture_sharpness", "soft")];
+        const CHOSEN: [(&str, &str, &str); 2] = [("ini.vignette", "vignette", "off"), ("ini.rain_fix", "rain_fix", "off")];
+        const OTHERS: [(&str, &str); 14] = [
+            ("rr_raw", "0"),
+            ("dlss_int8", "m-int8"),
+            ("xess_fg", "2"),
+            ("neural_rendering", "on"),
+            ("neural_rendering_style", "f1s"),
+            ("upscaler_mode", "ultra_performance"),
+            ("upscaler_sharpening", "0.5"),
+            ("frame_generation", "off"),
+            ("reflex", "boost"),
+            ("ray_reconstruction", "on"),
+            ("ray_tracing", "0"),
+            ("mirror_quality", "ultra"),
+            ("film_grain", "off"),
+            ("motion_blur", "off"),
+        ];
+        let (settings, _) = f1_keys();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |title: &Path, key: &str, value: &str| {
+            let file = title.join(if settings.contains(key) { "settings.ini" } else { "menu_style.ini" });
+            let mut lines: Vec<String> = fs::read_to_string(&file).unwrap().lines().filter(|l| l.split('=').next().unwrap().trim() != key).map(str::to_owned).collect();
+            lines.push(format!("{key} = {value}"));
+            fs::write(&file, lines.join("\r\n") + "\r\n").unwrap();
+        };
+        let picture = |title: &Path| {
+            let mut rows = rows_of(title);
+            rows.retain(|k, v| {
+                let key = k.split_once(':').unwrap().1;
+                key != "preset_before" && !cmac::PLAYERS_ROWS.contains(&key) && v != "default" && !(key == "texture_detail" && v == "full")
+            });
+            rows
+        };
+        for card in [Card::Rtx4050WithDll, Card::Radeon] {
+            for from in [LOW, HIGH] {
+                for n in [LOW, MEDIUM, ULTRA] {
+                    let what = format!("{card:?} {from} > {n}");
+                    // One start with `from`; F1 changed or not; the launcher opened; then the pick.
+                    let played = |changed: bool| {
+                        let (home, title) = played_home("");
+                        LIST.with_borrow_mut(|l| *l = List::default());
+                        let mut c = card.choices(dir.path());
+                        picked(home.path(), &mut c, Action::Pick(from), from);
+                        cmac::started(&c, home.path());
+                        if changed {
+                            for (_, key, value) in FOLLOWED {
+                                write(&title, key, value);
+                            }
+                            for (key, value) in OTHERS {
+                                write(&title, key, value);
+                            }
+                            write(&title, "yellow_cast", "50");
+                            assert!(cmac::follow_menu(&mut c, home.path()), "{what}");
+                            for (row, key, value) in CHOSEN {
+                                set(&mut c, row, value);
+                                write(&title, key, value);
+                            }
+                            for (row, _, value) in FOLLOWED.into_iter().chain(CHOSEN) {
+                                assert_eq!(extra(&c, row), Some(value), "{what}: {row}");
+                            }
+                        }
+                        (home, title, c)
+                    };
+                    let (home, title, mut c) = played(false);
+                    picked(home.path(), &mut c, Action::Pick(n), n);
+                    cmac::started(&c, home.path());
+                    let clean = picture(&title);
+
+                    let (home, title, mut c) = played(true);
+                    let before = c.clone();
+                    picked(home.path(), &mut c, Action::Pick(n), n);
+                    LIST.with_borrow(|l| assert_eq!(in_use(l, &c), (n, false), "{what}"));
+                    assert_eq!(look_word(&c), IDS[n], "{what}");
+                    cmac::started(&c, home.path());
+                    assert_eq!(picture(&title), clean, "{what}");
+                    assert_eq!((extra(&c, "start.yellow_cast"), rows_of(&title)["menu_style.ini:yellow_cast"].as_str()), (Some("50"), "50"), "{what}: the player's own");
+                    // Undo after that start: each is there again, in the launcher and in F1's files.
+                    assert!(undone(home.path(), &mut c), "{what}");
+                    for key in layers() {
+                        assert_eq!(extra(&c, key).unwrap_or(""), extra(&before, key).unwrap_or(""), "{what}: {key}");
+                    }
+                    cmac::started(&c, home.path());
+                    for (_, key, value) in FOLLOWED.into_iter().chain(CHOSEN) {
+                        assert!(rows_of(&title).iter().any(|(k, v)| k.split_once(':').unwrap().1 == key && v == value), "{what}: {key} after Undo");
+                    }
+                    // Undo before any start leaves them as F1 had them.
+                    let (home, title, mut c) = played(true);
+                    picked(home.path(), &mut c, Action::Pick(n), n);
+                    assert!(undone(home.path(), &mut c), "{what}");
+                    cmac::started(&c, home.path());
+                    for (_, key, value) in FOLLOWED.into_iter().chain(CHOSEN).chain([("", "mirror_quality", "ultra"), ("", "film_grain", "off")]) {
+                        assert!(rows_of(&title).iter().any(|(k, v)| k.split_once(':').unwrap().1 == key && v == value), "{what}: {key} kept by Undo");
+                    }
+                }
+            }
+        }
+        forget_undo();
+    }
+
+    /// 2026-12-29: a preset takes off every row of the picture that is kept in Extra as F1's own, and
+    /// one of them set after it is a change of the preset, never of a saved profile; the warm tint
+    /// is the player's own.
+    #[test]
+    fn a_row_kept_as_f1s_own_is_a_change_of_the_preset() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd] {
+            for n in 0..CUSTOM {
+                let mut plain = Choices { maker, ..Choices::default() };
+                let mut list = List::default();
+                preset(&mut plain, n);
+                list.base = key_at(&list, n);
+                assert_eq!(in_use(&list, &plain), (n, false), "{maker:?} {n}: untouched");
+                for key in cmac::picked_rows() {
+                    let (name, value) = match (cmac::test_build::row(key), cmac::experimental::field(key)) {
+                        (Some(row), _) => (format!("start.{key}"), row.values[1].0),
+                        (_, Some(f)) if key != "ray_reconstruction" => (pro_key(key), *f.values.iter().find(|v| extra(&plain, &pro_key(key)) != Some(**v)).unwrap()),
+                        _ => continue,
+                    };
+                    let mut c = plain.clone();
+                    set(&mut c, &name, value);
+                    assert_eq!((in_use(&list, &c), look_word(&c)), ((n, true), "own"), "{maker:?} {n}: {name}");
+                    preset(&mut c, n);
+                    assert_eq!(extra(&c, &name), extra(&plain, &name), "{maker:?} {n}: {name}");
+                }
+                let mut c = plain.clone();
+                set(&mut c, "start.yellow_cast", "50");
+                assert_eq!(in_use(&list, &c), (n, false), "{maker:?} {n}");
+                preset(&mut c, n);
+                assert_eq!(extra(&c, "start.yellow_cast"), Some("50"), "{maker:?} {n}");
+                // A saved profile, in use with one of them set.
+                list.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: Picture::capture(&plain) });
+                list.base = key_at(&list, CUSTOM + 1);
+                set(&mut c, "start.full_reflections", "1");
+                assert_eq!(in_use(&list, &c), (CUSTOM + 1, false), "{maker:?} {n}");
             }
         }
     }
