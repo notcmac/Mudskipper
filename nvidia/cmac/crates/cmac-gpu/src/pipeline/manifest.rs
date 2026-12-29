@@ -990,6 +990,12 @@ const RUNTIME_ONLY_CUT_DIAG: [&str; 2] = ["CMAC_CUT_DIAG", "CMAC_TWIN_READERS"];
 /// Nor does the sums' marks by name (cut plan T2 for `CMAC_CARD_TIMES`, 2026-12-25;
 /// `crate::cardzones::marks_by_name`): fewer timestamps, never a pipeline's description.
 const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
+/// Nor do the AMD parts that may be tried on another card (2026-12-29; `crate::amd_speed::NVIDIA_TRIAL`):
+/// when tile mappings go to the queue, a lock left out where freed view slots are given back, a depth
+/// texture's copy out left out, and where the loading picture's lit texels are counted. Never a
+/// pipeline's description, so a trial flight keeps the warm manifest.
+const RUNTIME_ONLY_NVIDIA_TRIAL: [&str; 4] =
+    ["CMAC_AMD_TILES_FIRST", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder: read at the present, no pipeline's
 // description.
@@ -2010,6 +2016,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CUT_DIAG.contains(&key.as_str())
         // (The sums' marks by name, cut plan T2, 2026-12-25.)
         && !RUNTIME_ONLY_CUT_TIMER.contains(&key.as_str())
+        // (The AMD parts that may be tried on another card, 2026-12-29.)
+        && !RUNTIME_ONLY_NVIDIA_TRIAL.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2710,6 +2718,7 @@ mod tests {
             .chain(RUNTIME_ONLY_IDLE2_MEASURE)
             .chain(RUNTIME_ONLY_CUT_DIAG)
             .chain(RUNTIME_ONLY_CUT_TIMER)
+            .chain(RUNTIME_ONLY_NVIDIA_TRIAL)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
