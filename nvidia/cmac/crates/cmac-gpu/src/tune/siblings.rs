@@ -433,7 +433,7 @@ fn xr2_words_line(extra: &[super::forced::Forced], taken: &[super::forced::Force
         })
         .collect();
     format!(
-        "round 2 exact words (xr2, ray-tracing programs): {} (list only; made/used: the 862/863 notes forced by {})",
+        "round 2 words (xr2, ray-tracing programs; exact passes, vector not yet checked): {} (list only; made/used: the 862/863 notes forced by {})",
         if took.is_empty() { "no entry".to_owned() } else { took.join(", ") },
         super::forced::XR2_WORDS
     )
@@ -2301,7 +2301,7 @@ mod tests {
     fn xr2_words_line_names_each_entry() {
         let extra = super::super::forced::parse(super::super::forced::XR2_WORDS_ENTRIES).0;
         let line = xr2_words_line(&extra, &extra[..1]);
-        assert!(line.starts_with("round 2 exact words (xr2, ray-tracing programs): 36f04a4ed0ad1d9b=0x60400000 in the forced list, "), "{line}");
+        assert!(line.starts_with("round 2 words (xr2, ray-tracing programs; exact passes, vector not yet checked): 36f04a4ed0ad1d9b=0x60400000 in the forced list, "), "{line}");
         assert!(line.contains("9938c251a313fe28=0x60000000 NOT in the forced list"), "{line}");
         assert!(line.ends_with("forced by CMAC_AMD_XR2_WORDS)"), "{line}");
         assert!(xr2_words_line(&[], &[]).contains(": no entry ("));

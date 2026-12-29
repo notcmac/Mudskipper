@@ -165,8 +165,9 @@ pub const XR1_MOST: usize = 40;
 /// [`XR1_MOST`] up to [`XR2_MOST`], for one flight pair.
 pub const XR2_WORDS: &str = "CMAC_AMD_XR2_WORDS";
 
-/// Round 2's entries: exact knob words (the place knob's one-dword form `0x400000`, the guard-side
-/// pass set `0x60000000`, wave-uniform reads `0x8000000`; no split joins, no hoist) for the
+/// Round 2's entries: knob words of exact passes, vector not yet checked (the place knob's
+/// one-dword form `0x400000`, the guard-side pass set `0x60000000`, wave-uniform reads
+/// `0x8000000`; no split joins, no hoist) for the
 /// ray-tracing compute programs and one older program no earlier list forces, each kept only
 /// where RGA gfx1100 counted fewer instructions on the current translation (the AMD RDNA 3
 /// defaults on) with no VGPR allocation step, SGPRs at most 100, no scratch and VALU up at most 13
@@ -176,6 +177,20 @@ pub const XR2_WORDS: &str = "CMAC_AMD_XR2_WORDS";
 /// is the same in every sibling. Left out: f22a and b58e (`CMAC_AMD_XR1_PLACE`'s already), a3d1
 /// (flown 2026-12-26, no change), 3811 and 17e7 (no exact word changed them but split joins per
 /// lane, the larp-amd form, which this list does not take).
+///
+/// What is not shown (2026-12-29, the lane's review). No word here is exact by construction
+/// (`cmac_shader::emit::new_work::tune`'s module doc): each pass has its own argument, but the wide
+/// pass set `0x500E08FF`, which holds the guard side's INT_RANGE, GUARDS and SELECTS, still
+/// changed results on an AMD card once, so every vector needs its own check. `0x60000000` is
+/// `OptSet::GuardSide`, a whole pass word in place of the AMD process word `0x7f`. Forced entries
+/// skip the tuning's proof compares and duel, and the black box counts them as choices without a
+/// proof. The offline evidence (RGA instruction counts; the stock translations byte-identical)
+/// says the six siblings compile and are smaller, not that they compute the same values; and
+/// 3592's new DXIL shape (a program whose replacement once hung AMD cards) and 0873's have never
+/// run on the card. Before any of them joins a default: an off/on picture pair at the noon fixed
+/// exposure (`PICXR2OFF` / `PICXR2ON`, round 1's PICOFF / PICEX route) judged the same, and no
+/// TDR or hang in the on flight (36f0 and 3592 watched); or a twin of each sibling against stock
+/// on live inputs (B3's shadow check).
 pub const XR2_WORDS_ENTRIES: &str = "
 36f04a4ed0ad1d9b=0x60400000
 3592426e3e9142d8=0x60400000
@@ -724,12 +739,13 @@ mod tests {
         assert_eq!(switch_of(extra[0].program), SWITCH);
     }
 
-    /// 2026-12-29 (round 2): its entries are exact knob words (place one dword, the guard-side
-    /// pass set, wave-uniform reads; never split joins, hoist or a chain) for programs no other
-    /// list forces, taken after all of them past [`XR1_MOST`] up to [`XR2_MOST`]; the switch is AMD
-    /// only and off by default, and the unit tests' entries hold none of them.
+    /// 2026-12-29 (round 2): its entries are knob words of exact passes, the vectors not yet
+    /// checked (place one dword, the guard-side pass set, wave-uniform reads; never split joins,
+    /// hoist or a chain) for programs no other list forces, taken after all of them past
+    /// [`XR1_MOST`] up to [`XR2_MOST`]; the switch is AMD only and off by default, and the unit
+    /// tests' entries hold none of them.
     #[test]
-    fn xr2_words_add_exact_entries_after_every_other_list() {
+    fn xr2_words_add_entries_after_every_other_list() {
         use cmac_shader::emit::TunePlace;
         let (extra, bad) = parse(XR2_WORDS_ENTRIES);
         assert!(bad.is_empty(), "{bad:?}");
