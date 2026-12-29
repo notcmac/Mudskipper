@@ -22,4 +22,5 @@
 # (2026-12-29, waste hunt / round 2: zero (CMAC_AMD_XR2_LIST_FOLD's hand transform and its lowering hook moved the code digest), still 2.2.5)
 # (2026-12-29, waste hunt / round 2: other (xr2_more.rs joined the AMD speed sources the overhaul code reads), still 2.2.5)
 # (2026-12-29, waste hunt / round 2: integration wh/all, every lane cherry-picked together, still 2.2.5)
-2.2.5 98f30b0c6680ae3bc5f19022cdf7a9cdf673868c14b1cc571292ce5f3fe6cc24
+# (2026-12-29, waste hunt defaults on for amd; the move now takes CMAC_AMD_XR2_SCALAR's default programs and CMAC_AMD_XR2_LIST_FOLD's copy fold)
+2.2.5 1254049b41fbd537de627d9991619a527be7d7063a0c1709f575e9298f7a5fae

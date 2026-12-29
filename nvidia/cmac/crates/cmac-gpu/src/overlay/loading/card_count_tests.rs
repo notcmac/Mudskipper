@@ -313,14 +313,15 @@ fn the_card_reads_the_formats_the_processor_reads() {
 }
 
 #[test]
-fn the_switch_is_off_by_default_off_on_any_other_card_and_check_is_a_mode() {
-    // (2026-12-29 review: held out of the AMD defaults until its hardware check flight.)
-    assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
+fn the_switch_is_an_amd_default_off_on_any_other_card_and_check_is_a_mode() {
+    // (2026-12-29, waste hunt defaults on for amd: its hardware check flight showed 96 checked,
+    // 0 differed, so it is in the AMD defaults table, every AMD card.)
+    assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
     assert!(!crate::amd_speed::AMD_DEFAULT_ON_RDNA3.contains(&SWITCH));
     assert_eq!(switch().name(), SWITCH);
     crate::amd_speed::test_card(false, || assert!(!switch().on(), "NVIDIA: off, whatever is set"));
     if std::env::var_os(SWITCH).is_none() {
-        crate::amd_speed::test_card(true, || assert!(!switch().on(), "AMD: off unless asked"));
+        crate::amd_speed::test_card(true, || assert!(switch().on(), "AMD: on by the defaults table"));
     }
     assert_eq!(mode_for(false, Some("check")), Mode::Read);
     assert_eq!(mode_for(false, None), Mode::Read);

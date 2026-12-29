@@ -131,7 +131,8 @@ pub const LIST_FOLD: &str = "list_fold";
 /// s<word>`, the console code's 64-bit address pair of a second table: cbuffer row 1 `.y` in
 /// 34fb, 28 reads, ~85 SALU [estimate, research/translator/phase3/h34fb.md]). The same bits as the
 /// word, so the same dword of `t252` for every word the host writes, by the round-1 proof
-/// (`overhaul_xlate`). A hand transform, off unless set; it runs only beside [`LIST_FOLD`]
+/// (`overhaul_xlate`). A hand transform, unset on an AMD RDNA 3 card on since 2026-12-29 (waste
+/// hunt defaults on for amd, `super::AMD_DEFAULT_ON_RDNA3`; `=0` off); it runs only beside [`LIST_FOLD`]
 /// ([`runnable`] keeps it out of a key whose transforms lack the fold), in armed programs alone.
 pub const LIST_COPY: &str = "list_fold_copy";
 
@@ -573,7 +574,8 @@ pub fn armed_now() -> Vec<u64> {
 // `CMAC_AMD_XR2_SCALAR` arms the list fold ([`LIST_FOLD`], P2) and the shared bounds
 // ([`SHARED_BOUNDS`], P3) in programs past [`DEFAULT_ARMED`]: the programs it names (or every
 // program, `all`) are armed as by [`SWITCH`] and take [`SB_LF`] (or the form named) where
-// [`TRANSFORMS`] has no row for them; a program with a row keeps its row. AMD only, off unless set
+// [`TRANSFORMS`] has no row for them; a program with a row keeps its row. AMD only; unset, the on
+// word on an AMD RDNA 3 card since 2026-12-29 (waste hunt defaults on for amd), else off
 // ([`parse_xr2_scalar`]); whatever [`SWITCH`] says, the programs it names are armed besides (a
 // switch of its own, set by hand). Exact by the two transforms' own proofs, which hold for every
 // program (`overhaul_xlate`: the fold for every table word the host writes, checked by `cmac-gpu`
@@ -716,7 +718,9 @@ pub(crate) fn test_xr2<R>(x: Xr2Scalar, f: impl FnOnce() -> R) -> R {
 }
 
 /// [`XR2_SCALAR`] as this process has it: the environment's (read once), on an AMD host alone
-/// ([`super::host_amd`], asked each call); [`Xr2Scalar::Off`] on any other card.
+/// ([`super::host_amd`], asked each call); [`Xr2Scalar::Off`] on any other card. Unset on an AMD
+/// RDNA 3 card, the on word ([`XR2_SCALAR_LIST`]: `super::AMD_DEFAULT_VALUES_RDNA3`, 2026-12-29,
+/// waste hunt defaults on for amd), one parse per answer as the phase 3 switches read theirs.
 pub fn xr2_scalar() -> &'static Xr2Scalar {
     static OFF: Xr2Scalar = Xr2Scalar::Off;
     if !super::host_amd() {
@@ -728,8 +732,9 @@ pub fn xr2_scalar() -> &'static Xr2Scalar {
     }
     #[cfg(not(test))]
     {
-        static READ: OnceLock<Xr2Scalar> = OnceLock::new();
-        READ.get_or_init(|| parse_xr2_scalar(std::env::var(XR2_SCALAR).ok().as_deref()))
+        static READ: [OnceLock<Xr2Scalar>; 2] = [const { OnceLock::new() }; 2];
+        let default = super::default_value(XR2_SCALAR);
+        READ[usize::from(default.is_some())].get_or_init(|| parse_xr2_scalar(super::value_or(XR2_SCALAR, default).as_deref()))
     }
 }
 

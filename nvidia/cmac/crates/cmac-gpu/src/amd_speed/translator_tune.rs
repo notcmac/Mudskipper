@@ -505,8 +505,9 @@ fn overhaul_start(is_amd: bool) {
         mudskipper_blackbox::set_meta("amd.xr1_list_fold", &text);
     }
     // (2026-12-29, translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`: said once when set, a line
-    // and the meta `speed.<name>`; its per-program line is [`list_copy_text`]'s.)
-    if std::env::var_os(XR2_LIST_FOLD).is_some() {
+    // and the meta `speed.<name>`; its per-program line is [`list_copy_text`]'s. Since 2026-12-29,
+    // waste hunt defaults on for amd: also when on by the translator's RDNA 3 default.)
+    if std::env::var_os(XR2_LIST_FOLD).is_some() || start.hand.contains(&oh::LIST_COPY) {
         let on = start.hand.contains(&oh::LIST_COPY);
         let text = list_copy_start_text(on, start.list_fold());
         tracing::info!(switch = XR2_LIST_FOLD, on, "{text}");

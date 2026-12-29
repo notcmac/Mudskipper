@@ -114,9 +114,13 @@ pub const AMD_DEFAULT_ON: &[&str] = &["CMAC_AMD_HALF_ALU_FMA"];
 /// The next plan's risk-1 (2026-12-27, `research/next-plan/PLAN.md` 4a and 4c rung 4): the area-2
 /// translator defaults (the overhaul's and the register-pressure rows'), on when unset only on an
 /// AMD RDNA 3 card ([`host_rdna3`]); every other generation keeps stock until it is compiled
-/// clean there. Set by hand to an on word, such a switch is on on any AMD card. Empty: no area-2
-/// default yet.
-pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[];
+/// clean there. Set by hand to an on word, such a switch is on on any AMD card.
+pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
+    // (2026-12-29, waste hunt defaults on for amd: round 2 items 6 and 6b, exact by construction,
+    // measured -0.011 and -0.008 ms a frame; RGA gfx1100's gate, so RDNA 3 alone.)
+    "CMAC_AMD_XR2_FWD_MORE",
+    "CMAC_AMD_XR2_LIST_FOLD",
+];
 
 /// The translator plan's phase 3 bundle (2026-12-28, made the AMD default after the user's picture
 /// look of its flights): the translator switches read with a value of their own (a program list,
@@ -136,6 +140,11 @@ pub const AMD_DEFAULT_VALUES_RDNA3: &[(&str, &str)] = &[
     ("CMAC_AMD_XR1_MED3_TRIM", "1"),
     ("CMAC_AMD_XR3_FORWARDERS", "982f3cccd5c04294,8cb27ccf2d50c606,a9a0b814cd938ec0,b58eb3ca6ee46427"),
     ("CMAC_AMD_XR3_COMBINE", "982f3cccd5c04294,8bbcbda6008eaa37,915ed81ea580a276"),
+    // (2026-12-29, waste hunt defaults on for amd: #11's flight value, 60aa 242/252 -> 192 VGPRs on
+    // RGA gfx1100, CFG only, exact; and round 2 item 2's on word, its gated list of clean G5
+    // passes, exact, measured -0.011 ms a frame.)
+    ("CMAC_AMD_XR3_60AA", "60aa3af524b8e3d4"),
+    ("CMAC_AMD_XR2_SCALAR", "1"),
 ];
 
 /// The value `name` takes when unset on a host that is AMD's (`amd`) and RDNA 3 (`rdna3`) or not
@@ -547,8 +556,16 @@ mod tests {
         assert!(default_in("CMAC_AMD_HALF_ALU_FMA", false, every, rdna3_only), "an every-card default stays");
         assert!(!default_in("CMAC_AMD_OTHER", true, every, rdna3_only));
         assert!(!on_for(default_in(X, true, every, rdna3_only), false), "never on another maker");
-        // The real tables: no area-2 default yet; the every-card one the same on both.
-        assert!(AMD_DEFAULT_ON_RDNA3.is_empty());
+        // The real tables: the every-card one the same on both. (2026-12-29, waste hunt defaults on
+        // for amd: the round 2 items' two RDNA 3 defaults; the rest of round 2 stays off.)
+        assert_eq!(AMD_DEFAULT_ON_RDNA3, ["CMAC_AMD_XR2_FWD_MORE", "CMAC_AMD_XR2_LIST_FOLD"]);
+        for name in AMD_DEFAULT_ON_RDNA3 {
+            assert!(default_asked(name, true) && !default_asked(name, false), "{name}: RDNA 3 alone");
+            assert!(!asked_value_for(name, Some("0"), true), "{name}: an off word wins");
+        }
+        for name in ["CMAC_AMD_XR2_HELPER_MORE", "CMAC_AMD_XR2_ZERO_SIGN", "CMAC_AMD_XR2_GUARD", "CMAC_AMD_XR2_WORDS"] {
+            assert!(!default_asked(name, true), "{name}: left off");
+        }
         for rdna3 in [false, true] {
             assert!(default_asked("CMAC_AMD_HALF_ALU_FMA", rdna3));
             assert!(asked_value_for("CMAC_AMD_SOMETHING_ELSE", Some("1"), rdna3), "by hand on any generation");
@@ -577,6 +594,8 @@ mod tests {
                 "CMAC_AMD_XR1_MED3_TRIM",
                 "CMAC_AMD_XR3_FORWARDERS",
                 "CMAC_AMD_XR3_COMBINE",
+                "CMAC_AMD_XR3_60AA",
+                "CMAC_AMD_XR2_SCALAR",
             ]
         );
         for &(name, value) in AMD_DEFAULT_VALUES_RDNA3 {
@@ -591,6 +610,10 @@ mod tests {
             }
             assert!(!AMD_DEFAULT_ON.contains(&name) && !AMD_DEFAULT_ON_RDNA3.contains(&name), "{name}: one table");
         }
+        // (2026-12-29, waste hunt defaults on for amd: XR2_SCALAR's default is its on word's gated list.)
+        let xr2 = overhaul::parse_xr2_scalar(default_value_for(overhaul::XR2_SCALAR, true, true));
+        assert_eq!(xr2, overhaul::parse_xr2_scalar(Some("1")));
+        assert!(matches!(xr2, overhaul::Xr2Scalar::Programs(_)));
         assert_eq!(default_value_for("CMAC_AMD_XR3B_WAVE", true, true), None, "left out of the bundle");
         assert_eq!(default_value_for("CMAC_AMD_XR1_F16_RTZ", true, true), None, "left out of the bundle");
         for rdna3 in [false, true] {
@@ -621,7 +644,7 @@ mod tests {
                             assert_eq!(Switch::new(X).on(), amd && rdna3, "{at}: a new Switch");
                             assert_eq!(switch(X), amd && rdna3, "{at}: switch");
                         });
-                        // The real (empty) table: off everywhere.
+                        // The real table (X not in it): off everywhere.
                         assert!(!S.on() && !switch(X), "{at}: not in the real table");
                     })
                 });

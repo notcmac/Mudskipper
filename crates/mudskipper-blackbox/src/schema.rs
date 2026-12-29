@@ -1512,7 +1512,7 @@ event_kinds! {
     /// overwrites by others.
     RtaccUnbuiltReads = 164, "rtacc_unbuilt_reads", ["drops", "armed_none", "fresh_after", "dropped_over"];
     /// RT drop bug (2026-12-29, the GPU crate's `amd_speed::rt_unbuilt_view`,
-    /// `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY`, AMD only): once per leak-plug
+    /// `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY`, AMD only, an AMD default since 2026-12-29): once per leak-plug
     /// distant-shadow program, the first time its never-built structure view
     /// is bound to the empty top level instead of its dispatch being dropped
     /// (text its hash): `program` its hash; `title` the view's title address;
@@ -4906,7 +4906,7 @@ event_kinds! {
     /// `cmac-gpu`'s `overlay::loading::card_count`): the loading watch's looks counted on the card, at
     /// the watch's end (`aux` 0) or where the card's count went off for the run (`aux` 1): looks
     /// counted on the card; bytes not read back; looks checked (`=check`, and the count's own check
-    /// at a run's start with `=1`); checks that differed.
+    /// at a run's start with `=1`, or unset: an AMD default since 2026-12-29); checks that differed.
     AmdLoadingCardCount = 707, "amd.loading_count_on_card", ["looks", "bytes_not_read_back", "checks", "mismatches"];
     /// Speed plan waste hunt item 2 (`CMAC_AMD_LOADING_CARD_COUNT=check`, spare 708), one per checked look: `aux`
     /// bit 0 where the two counts differ, bit 1 a look of the count's own check at a run's start

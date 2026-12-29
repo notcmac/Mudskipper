@@ -1,6 +1,8 @@
 //! Translator round 2, items 5 and 6 (2026-12-29, the waste hunt's round 2, lane "other"): two
 //! switches that add programs to the default lists of two passes that are exact by construction,
-//! AMD only and off by default.
+//! AMD only. `CMAC_AMD_XR2_HELPER_MORE` is off by default; `CMAC_AMD_XR2_FWD_MORE` is on by default
+//! on an AMD RDNA 3 card since 2026-12-29 (waste hunt defaults on for amd, measured -0.011 ms a
+//! frame: `amd_speed::AMD_DEFAULT_ON_RDNA3`; an off word turns it off).
 //!
 //! - `CMAC_AMD_XR2_HELPER_MORE` adds [`HELPER_MORE_PROGRAMS`] to `CMAC_AMD_HELPER_OWN`'s list (the
 //!   pixel helper-select fold, `emit/new_work/helper_own.rs`): a select `isHelperLane ? own :
@@ -110,8 +112,18 @@ pub(crate) fn test_on<R>(on: &[&'static str], f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Whether the round-2 switch `switch` is set to an on word in this process (the environment read
-/// once per switch; the maker is the caller's to ask).
+/// Whether the round-2 switch `switch`, set to `value` (`None`: unset), is asked for on a card that
+/// is RDNA 3 (`rdna3`) or not (pure): set, an on word ([`value_on`]); unset, the translator's AMD
+/// defaults (`super::default_asked`: `CMAC_AMD_XR2_FWD_MORE` on RDNA 3 since 2026-12-29).
+pub fn asked_for(switch: &str, value: Option<&str>, rdna3: bool) -> bool {
+    match value {
+        Some(v) => value_on(Some(v)),
+        None => super::default_asked(switch, rdna3),
+    }
+}
+
+/// Whether the round-2 switch `switch` is asked for in this process ([`asked_for`]: the environment
+/// read once per switch, the generation asked each call; the maker is the caller's to ask).
 pub fn asked(switch: &str) -> bool {
     #[cfg(test)]
     {
@@ -120,11 +132,11 @@ pub fn asked(switch: &str) -> bool {
     #[cfg(not(test))]
     {
         use std::sync::OnceLock;
-        static READ: [OnceLock<bool>; 2] = [const { OnceLock::new() }; 2];
+        static READ: [OnceLock<Option<String>>; 2] = [const { OnceLock::new() }; 2];
         let Some(k) = EXTENSIONS.iter().position(|e| e.switch == switch) else {
             return false;
         };
-        *READ[k].get_or_init(|| value_on(std::env::var(switch).ok().as_deref()))
+        asked_for(switch, READ[k].get_or_init(|| std::env::var(switch).ok()).as_deref(), super::host_rdna3())
     }
 }
 
@@ -168,7 +180,15 @@ mod tests {
         for on in ["1", "on", " ON ", "true", "yes"] {
             assert!(value_on(Some(on)), "{on}");
         }
-        assert!(!asked(HELPER_MORE) && !asked(FWD_MORE), "off by default");
+        assert!(!asked(HELPER_MORE) && !asked(FWD_MORE), "off on a test thread unless a test turns it on");
+        // (2026-12-29, waste hunt defaults on for amd: FWD_MORE unset is on on RDNA 3 alone,
+        // HELPER_MORE stays off; a value set wins.)
+        for rdna3 in [false, true] {
+            assert_eq!(asked_for(FWD_MORE, None, rdna3), rdna3, "rdna3 {rdna3}");
+            assert!(!asked_for(HELPER_MORE, None, rdna3), "rdna3 {rdna3}");
+            assert!(!asked_for(FWD_MORE, Some("0"), rdna3) && asked_for(FWD_MORE, Some("1"), rdna3));
+            assert!(asked_for(HELPER_MORE, Some("1"), rdna3));
+        }
         test_on(&[HELPER_MORE], || assert!(asked(HELPER_MORE) && !asked(FWD_MORE)));
     }
 

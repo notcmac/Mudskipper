@@ -1,5 +1,7 @@
-//! The RT drop bug (2026-12-29, `research/rt/drop-bug-2026-12-29.md`): two switches, both off by
-//! default and on only on an AMD card (vendor 0x1002, [`super::Switch`]); NVIDIA never takes them.
+//! The RT drop bug (2026-12-29, `research/rt/drop-bug-2026-12-29.md`): two switches, on only on an
+//! AMD card (vendor 0x1002, [`super::Switch`]); NVIDIA never takes them. The fix is in the AMD
+//! defaults table since 2026-12-29 (DROP1: drops stop after world entry, no hang in ~9 min, the
+//! user approved its pictures; `=0` off); the measure is off by default.
 //!
 //! - `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY` ([`takes`]): on native Windows AMD a structure view whose
 //!   title address maps to no host top level drops the whole dispatch (`crate::rt::structure`,
@@ -250,10 +252,11 @@ mod tests {
     }
 
     #[test]
-    fn off_on_another_card_and_by_default() {
+    fn off_on_another_card_the_fix_an_amd_default() {
         assert!(!super::super::on_for(true, false));
         assert!(!super::super::on_for(false, true));
-        assert!(!super::super::default_for(SWITCH, true));
+        // (2026-12-29, waste hunt defaults on for amd: the fix on every AMD card, the measure off.)
+        assert!(super::super::default_for(SWITCH, true) && super::super::default_for(SWITCH, false));
         assert!(!super::super::default_for(WHERE_SWITCH, true));
         assert!(super::super::test_card(false, || !takes(LEAK_PLUG[0])));
     }

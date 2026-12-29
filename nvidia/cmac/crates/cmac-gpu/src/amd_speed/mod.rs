@@ -139,6 +139,14 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // key touched): part of the translator plan's phase 3 bundle, flown as P3TOS3 on s3 and as the
     // PICP3 picture flight, made the AMD default after the user's picture look (2026-12-28).
     "CMAC_AMD_TWIN_OUT_SKIP",
+    // The loading watch's look counted on the card, 8 bytes read back instead of the 4K copy (waste
+    // hunt item 2): its hardware check flight showed 96 checked, 0 differed, and its own check at a
+    // run's start (kept with the default) passed with a lit picture (2026-12-29).
+    "CMAC_AMD_LOADING_CARD_COUNT",
+    // The leak-plug programs' not-built view bound to the empty top level after world entry (the RT
+    // drop bug): DROP1 showed the drops stop after world entry, 2.00 bound empty a frame and no hang
+    // in ~9 min; the user approved its pictures (2026-12-29).
+    "CMAC_AMD_RT_UNBUILT_VIEW_EMPTY",
 ];
 
 /// The AMD defaults asked for only on an AMD RDNA 3 card (the translator's generation gate,

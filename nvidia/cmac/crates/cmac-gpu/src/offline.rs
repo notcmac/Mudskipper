@@ -414,6 +414,9 @@ mod tests {
         // (2026-12-29, translator plan round 2 items 4 and 6b)
         ("CMAC_AMD_XR2_ZERO_SIGN", "all"),
         ("CMAC_AMD_XR2_LIST_FOLD", "1"),
+        // (2026-12-29, waste hunt defaults on for amd: the two translator defaults this list lacked)
+        ("CMAC_AMD_XR3_60AA", "all"),
+        ("CMAC_AMD_XR2_FWD_MORE", "1"),
         ("CMAC_AMD_INDIRECT_SIBLINGS", "1"),
     ];
 
@@ -455,6 +458,12 @@ mod tests {
             }
             Arm::AmdDefaultsOff => {
                 for name in crate::amd_speed::AMD_DEFAULT_ON {
+                    c.env(name, "0");
+                }
+                // (2026-12-29, waste hunt defaults on for amd: the translator's tables too)
+                use cmac_shader::emit::amd_speed as tr;
+                let valued = tr::AMD_DEFAULT_VALUES_RDNA3.iter().map(|(n, _)| n);
+                for name in tr::AMD_DEFAULT_ON.iter().chain(tr::AMD_DEFAULT_ON_RDNA3).chain(valued) {
                     c.env(name, "0");
                 }
             }
@@ -530,6 +539,10 @@ mod tests {
                 ("mesh one site", emit::mesh_one_site_armed()),
                 ("promote cbvs", emit::amd_promote_armed()),
                 ("root views", emit::amd_speed::root_views::armed()),
+                // (2026-12-29, waste hunt defaults on for amd)
+                ("xr3 60aa", emit::amd_speed::translator_tune::xr3_60aa::armed()),
+                ("xr2 fwd more", emit::amd_speed::xr2_more::on(emit::amd_speed::xr2_more::FWD_MORE)),
+                ("overhaul hand transforms", !emit::amd_speed::overhaul::hand_on().is_empty()),
             ];
             let armed: Vec<&str> = armed.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
             assert!(armed.is_empty(), "armed in NVIDIA's form: {armed:?}");

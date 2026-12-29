@@ -7,8 +7,8 @@
 //! against 0.08-0.115 ms outside them, its longest stretch 2.41-2.50 ms, and 26 of the 27 slowest
 //! 1% frames of a Benchmark flight fell in its first 6 s [measured, waste hunt list item 2].
 //!
-//! With `CMAC_AMD_LOADING_CARD_COUNT=1` (AMD cards only; off by default, held out of the AMD
-//! defaults table until a hardware check flight shows no count that differs) the picture is copied into a buffer in the card's own memory (the same footprint), a
+//! With `CMAC_AMD_LOADING_CARD_COUNT=1` (AMD cards only; on by default since 2026-12-29, in the
+//! AMD defaults table after its hardware check flight showed 96 checked, 0 differed; `=0` off) the picture is copied into a buffer in the card's own memory (the same footprint), a
 //! dispatch tests the texels of the same rows with the same integer tests as [`super::lit_texel`]
 //! ([`COUNT`]), and only the two counts, lit and seen, come back: 8 bytes. The share is then
 //! [`super::share`] of the same two numbers, so every cover and watch-end decision is the one the

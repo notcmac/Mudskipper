@@ -1,6 +1,8 @@
 //! Waste hunt #11 (2026-12-29, `research/wastehunt/list.md`): forwarding blocks that hold phis
-//! removed as LLVM's `simplifycfg` removes them (`CMAC_AMD_XR3_60AA`). Off by default (no AMD
-//! default value); an AMD host only; a list of program hashes (or `1` / `all`).
+//! removed as LLVM's `simplifycfg` removes them (`CMAC_AMD_XR3_60AA`). Since 2026-12-29 (waste hunt
+//! defaults on for amd) 60aa by default on an AMD RDNA 3 card (`amd_speed::AMD_DEFAULT_VALUES_RDNA3`;
+//! a value set wins whole, an off word turns it off); an AMD host only; a list of program hashes
+//! (or `1` / `all`).
 //!
 //! `CMAC_AMD_XR3_FORWARDERS` (`tt_forwarders`) removes the forwarders that hold nothing but an
 //! unconditional branch. LLVM 3.7's `TryToSimplifyUncondBranchFromEmptyBlock` (what dxc's
@@ -88,7 +90,7 @@ pub fn sel() -> Sel {
     }
     #[cfg(not(test))]
     {
-        // (no AMD default value: `amd_speed::default_value` says none for this name; one parse
+        // (2026-12-29: the AMD RDNA 3 default value 60aa, `amd_speed::default_value`; one parse
         // per answer, as the phase 3 switches read theirs)
         static READ: [OnceLock<Sel>; 2] = [const { OnceLock::new() }; 2];
         let default = crate::emit::amd_speed::default_value(SWITCH);
@@ -438,7 +440,7 @@ mod tests {
     const P: u64 = 0x60aa_3af5_24b8_e3d4;
 
     #[test]
-    fn the_switch_reads_a_list_all_or_off_and_has_no_amd_default() {
+    fn the_switch_reads_a_list_all_or_off_and_60aa_is_the_amd_rdna3_default() {
         assert_eq!(parse(None), Sel::Off);
         for off in ["", "0", "off", "no"] {
             assert_eq!(parse(Some(off)), Sel::Off, "{off:?}");
@@ -446,9 +448,12 @@ mod tests {
         assert_eq!(parse(Some("all")), Sel::All);
         assert_eq!(parse(Some("60aa3af524b8e3d4")), Sel::Programs(vec![P]));
         assert_eq!(parse(Some("60aa")), Sel::Off, "a short word turns it off");
-        for (amd, rdna3) in [(false, false), (false, true), (true, false), (true, true)] {
+        // (2026-12-29, waste hunt defaults on for amd: 60aa unset on an AMD RDNA 3 card alone.)
+        for (amd, rdna3) in [(false, false), (false, true), (true, false)] {
             assert_eq!(crate::emit::amd_speed::default_value_for(SWITCH, amd, rdna3), None, "off by default");
         }
+        let default = crate::emit::amd_speed::default_value_for(SWITCH, true, true);
+        assert_eq!(parse(default), Sel::Programs(vec![P]));
     }
 
     #[test]

@@ -178,7 +178,15 @@ fn run_as(run: &str) {
         assert_eq!(emit::amd_code_key(), None, "an NVIDIA card's global key");
     }
     let by_default: &[u64] = if run == "amd-rdna3" { overhaul::DEFAULT_ARMED } else { &[] };
-    assert_eq!(overhaul::armed_now(), if armed { vec![ARMED] } else { by_default.to_vec() }, "{run}");
+    // (2026-12-29, waste hunt defaults on for amd: on an RDNA 3 card `CMAC_AMD_XR2_SCALAR`'s gated
+    // list is armed past the default list by default too.)
+    let mut want = if armed { vec![ARMED] } else { by_default.to_vec() };
+    if run == "amd-rdna3"
+        && let overhaul::Xr2Scalar::Programs(list) = overhaul::parse_xr2_scalar(Some("1"))
+    {
+        want.extend(list.iter().map(|p| p.0).filter(|h| !by_default.contains(h)));
+    }
+    assert_eq!(overhaul::armed_now(), want, "{run}");
     // (the default list's programs: keyed on an RDNA 3 card alone, never on NVIDIA)
     for &hash in overhaul::DEFAULT_ARMED {
         assert_eq!(overhaul::overhaul_key_for(hash).is_some(), by_default.contains(&hash), "{run} {hash:016x}");
