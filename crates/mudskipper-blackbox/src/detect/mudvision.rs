@@ -71,6 +71,12 @@ pub const ANCHOR_LATENCY: u16 = 1;
 /// The title's present held over 2 ms behind the pacer's presents in more than this share of frames, per cent:
 /// a warning.
 pub const TITLE_HELD_WARN_PCT: u64 = 10;
+/// 1022's `aux` for the picture ring's line (`CMAC_AMD_MUDVISION_RING`, 2026-12-29): frames queued behind an earlier
+/// one's slides, slides lost because their pictures were made again, presents that waited for a gate first, and title
+/// presents that went another way with slides still queued.
+pub const PACE_RING: u16 = 3;
+/// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
+pub const RING_LOST_WARN_PCT: u64 = 2;
 
 /// The off reason's words.
 pub fn off_reason(aux: u16) -> &'static str {
@@ -419,8 +425,9 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
 /// `mudvision_slides_made` (1021 `mudvision_slide1`, with 1022 `mudvision_pace`).
 pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     let s1 = of(view, EventKind::MudvisionSlide1);
-    let pace = of(view, EventKind::MudvisionPace);
-    if s1.is_empty() && pace.is_empty() {
+    let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) =
+        of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux != PACE_RING);
+    if s1.is_empty() && pace.is_empty() && ring.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -432,7 +439,23 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
         sum(&pace, 2),
         sum(&pace, 3)
     );
-    let mut v = if asked > 0 && not_made * 100 > asked * NOT_MADE_WARN_PCT {
+    let mut what = what;
+    let (lost, shown) = (sum(&ring, 1), sum(&of(view, EventKind::MudvisionSlides), 0));
+    if !ring.is_empty() {
+        what.push_str(&format!(
+            "; picture ring: frames queued {}, slides lost {lost}, presents that waited for a gate {}, let go at a title present {}",
+            sum(&ring, 0),
+            sum(&ring, 2),
+            sum(&ring, 3)
+        ));
+    }
+    let mut v = if lost > 0 && lost * 100 > shown.max(1) * RING_LOST_WARN_PCT {
+        warning(
+            format!("Mud-Vision's picture ring lost {lost} slides ({shown} shown)"),
+            "a frame's slides were still unsent when its pictures were needed again three frames later (the pacer or the card's gates far behind)",
+            "1022 aux 3; 1010 aux 1; CMAC_AMD_MUDVISION_RING=0",
+        )
+    } else if asked > 0 && not_made * 100 > asked * NOT_MADE_WARN_PCT {
         warning(
             format!("Mud-Vision did not make {not_made} of {asked} slides"),
             "a slide's inputs were missing at record time (no HUD-less copy with N+1's motion, or slide 1 refused)",
@@ -444,6 +467,7 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     v.what = what;
     let mut cited = s1;
     cited.extend(pace);
+    cited.extend(ring);
     vec![cite(v, &cited, "slides_made")]
 }
 
@@ -711,6 +735,19 @@ mod tests {
         let v = slides_made(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("20 of 110"), "{}", v[0].title);
+        // The picture ring's line (1022 aux 3) is apart from the pacer's: info, then a warning past 2 % lost.
+        let e = [
+            ev(1, EventKind::MudvisionPace, 2, [0, 0, 0, 300]),
+            ev(2, EventKind::MudvisionPace, PACE_RING, [240, 1, 600, 0]),
+            ev(3, EventKind::MudvisionSlides, 0, [600, 1, 0, 0]),
+        ];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("fence-mode slides 300") && v[0].what.contains("frames queued 240, slides lost 1"), "{}", v[0].what);
+        let e = [ev(1, EventKind::MudvisionPace, PACE_RING, [240, 30, 600, 2]), ev(2, EventKind::MudvisionSlides, 0, [600, 30, 0, 0])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("lost 30 slides (600 shown)"), "{}", v[0].title);
     }
 
     #[test]

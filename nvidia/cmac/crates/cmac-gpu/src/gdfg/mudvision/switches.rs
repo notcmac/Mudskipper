@@ -2,7 +2,7 @@
 //!
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
-//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE) are on only
+//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
@@ -37,6 +37,7 @@ pub(crate) const INPUT_CAM: &str = "CMAC_AMD_MUDVISION_INPUT_CAM";
 pub(crate) const LOWMEM: &str = "CMAC_AMD_MUDVISION_LOWMEM";
 pub(crate) const CAPTURE: &str = "CMAC_AMD_MUDVISION_CAPTURE";
 pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
+pub(crate) const RING: &str = "CMAC_AMD_MUDVISION_RING";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -120,6 +121,9 @@ pub(crate) struct Config {
     pub input_cam: bool,
     pub lowmem: LowMem,
     pub capture: u32,
+    /// The card grid's picture ring (`CMAC_AMD_MUDVISION_RING`, 1 under the master; `present::ring_on`): N's
+    /// slides sent one at a time, each once the gates before it have gone, from a ring of 3 frames' pictures.
+    pub ring: bool,
 }
 
 
@@ -150,12 +154,13 @@ const OFF: Config = Config {
     input_cam: false,
     lowmem: LowMem::Auto,
     capture: 0,
+    ring: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 24] = [
+const ALL: [&str; 25] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
-    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID,
+    LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -316,6 +321,8 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
             LowMem::Auto,
         ),
         capture: if master { number(CAPTURE, get(CAPTURE).as_deref(), 0, 0..=u32::MAX) } else { 0 },
+        // (The card grid's only: without it there is nothing for the ring to pace.)
+        ring: card && under(RING, true),
     }
 }
 
@@ -589,6 +596,7 @@ mod tests {
         assert_eq!(c.jump_m, 8.0);
         assert!(!c.shadow && !c.shadow_mask && !c.reflect && !c.fill && !c.input_cam);
         assert_eq!((c.lowmem, c.capture), (LowMem::Auto, 0));
+        assert!(c.ring);
     }
 
     #[test]
@@ -619,6 +627,10 @@ mod tests {
         // (Without the master: the processor's grid and the plain defaults, whatever is set.)
         let off = cfg(&[(GRID, "card")], true);
         assert_eq!((off.grid, off.latency, off.buffers), (Grid::Cpu, 8, 6));
+        // The ring: on with the card grid, off with RING=0, never on the processor's grid or without the master.
+        assert!(!cfg(&[(MASTER, "1"), (RING, "0")], true).ring);
+        assert!(!cpu.ring && !off.ring && !cfg(&[(RING, "1")], true).ring);
+        assert!(cfg(&[(MASTER, "1"), (RING, "1")], true).ring);
     }
 
     #[test]

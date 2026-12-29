@@ -76,6 +76,9 @@ pub(crate) struct SlideSources<'a> {
 /// The narrow view of `dlssfg`'s `Presenting` that [`present`] uses (interfaces §1.9); `dlssfg.rs` implements it.
 pub(crate) trait PresentingMv {
     fn sources(&self) -> Option<SlideSources<'_>>;
+    /// The frame the next [`PresentingMv::show_kept`] / [`PresentingMv::show_slide`] / [`PresentingMv::sources`] are of
+    /// (the card grid's picture ring keeps 3 frames' pictures; None: the latest, as without it).
+    fn use_frame(&mut self, n: Option<frame::FrameId>);
     fn show_slide(&mut self, host: &crate::host::Host, k: u8) -> Option<(std::time::Instant, i32)>;
     fn show_kept(&mut self, host: &crate::host::Host) -> Option<(std::time::Instant, i32)>;
     /// `fence`, `sent`.

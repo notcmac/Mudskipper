@@ -397,6 +397,14 @@ pub(crate) fn release_unsent(value: u64) {
     });
 }
 
+/// Every gate handed out has gone (none yet: true). The picture ring (`present::ring_on`) sends a present only then,
+/// so at most one of ours waits behind a gate when DXGI takes it (2026-12-29: with 2 or more queued behind a gate
+/// the Present call blocked, with 1 or none it never did).
+pub(crate) fn all_let_go() -> bool {
+    let held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_ref().and_then(|l| l.gates.as_ref()).is_none_or(|g| g.signalled >= g.sent)
+}
+
 /// A reset (a remade chain, the generator changed, Mud-Vision's side dropped): every gate goes, nothing is kept.
 pub(crate) fn reset() {
     let mut held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -457,12 +465,18 @@ fn run() {
             // SAFETY: our live fence.
             let completed = unsafe { fence.GetCompletedValue() };
             let t = l.core.turn(Instant::now(), completed);
+            let mut let_go = false;
             if let (Some(v), Some(g)) = (t.release, l.gates.as_mut()) {
+                let_go = v > g.signalled;
                 g.signal(v);
             }
-            (t, fence)
+            (t, fence, let_go)
         };
-        let (t, fence) = turn;
+        let (t, fence, let_go) = turn;
+        // (The picture ring: the pacer sends the next present the moment a gate goes, not at its next look.)
+        if let_go && super::switches::config().ring {
+            crate::dlssfg::wake_pacer();
+        }
         let now = Instant::now();
         let until = t.wake.map(|w| w.saturating_duration_since(now));
         if until.is_some_and(|u| u <= SPIN) {
@@ -803,6 +817,237 @@ mod tests {
             // (With N's slides queued at N, every later present waits behind a gate: the risk is the design's.)
             assert!(deepest >= slides as usize, "slides {slides}: deepest {deepest}");
             assert!(cpu.behind_gate.iter().all(|&d| d == 0));
+        }
+    }
+
+    // ---- The lock model (2026-12-29 late, the picture ring): the title's present and the pacer's presents share
+    // `dlssfg`'s presenting lock; a pacer Present call blocks while 2 or more presents of ours are already queued
+    // behind gates not yet let go, until the next gate goes (the 22:09 flight: blocked calls returned 0.9-1.1 ms
+    // before a flip, i.e. at a gate's release; 1 or none behind a gate never blocked). ----
+
+    /// What a lock-model flight measured.
+    struct Locked {
+        /// Display steps after the first second (ms).
+        steps: Vec<f64>,
+        /// The title's wait for the presenting lock at each of its presents (ms).
+        title_wait: Vec<f64>,
+        /// The title's present intervals (ms).
+        title_interval: Vec<f64>,
+        /// Slides planned but never sent (the ring full).
+        lost: usize,
+        /// Pacer Present calls that blocked.
+        blocked: usize,
+        /// Title present to N on the screen (ms).
+        latency: Vec<f64>,
+    }
+
+    /// One present of ours the pacer still has to send, in order.
+    #[derive(Clone, Copy)]
+    struct ToSend {
+        frame: usize,
+        /// 0: N's own picture; k: slide k.
+        k: u32,
+    }
+
+    /// Flies the card grid with the lock: `ring` 0 = the 48990b3a pacer (N's presents sent at once after the
+    /// title's present, the lock held through all of them), else the ring of that depth (each present sent once
+    /// every gate before it has gone, the lock held for that present alone; at the title's present a frame whose
+    /// pictures the ring needs again loses the slides it has not sent). The title presents every `interval` ms
+    /// unless held: its next present comes `cpu` ms after its last returned at the soonest.
+    fn fly_locked(frames: usize, interval: f64, lag: f64, slides: u32, ring: usize) -> Locked {
+        let step = interval / f64::from(slides + 1);
+        let (kept_cost, slide_cost, send_cost, title_hold, cpu) = (0.3, 1.0, 0.3, 0.5, 0.7 * interval);
+        let t0 = Instant::now();
+        let at = |m: f64| t0 + ms(m);
+        let jitter = |n: usize| [0.0, 0.4, -0.3, 0.6, -0.5, 0.2, -0.1][n % 7];
+        let cost_swing = |n: usize| [1.0, 0.6, 1.5, 0.8, 1.2, 0.9, 1.4, 0.7][n % 8];
+        let mut core = Core::default();
+        let mut q: Vec<Q> = Vec::new();
+        let (mut value, mut gate_sent, mut signalled) = (0u64, 0u64, 0u64);
+        let mut released_at: Vec<(u64, f64)> = Vec::new();
+        // Per frame: its title present (when it returned), its anchor value once its own picture was sent.
+        let mut title_at: Vec<f64> = Vec::new();
+        // (When it came: the latency starts there, whatever it then waited.)
+        let mut title_came: Vec<f64> = Vec::new();
+        let mut anchor_of: Vec<Option<u64>> = Vec::new();
+        let mut todo: std::collections::VecDeque<ToSend> = std::collections::VecDeque::new();
+        let mut out = Locked { steps: Vec::new(), title_wait: Vec::new(), title_interval: Vec::new(), lost: 0, blocked: 0, latency: Vec::new() };
+        // The pacer: busy sending until `busy_until`; blocked on a gate's release first when `blocked_on`.
+        let mut busy_until = 0.0f64;
+        let mut blocked_on: Option<ToSend> = None;
+        // Old pacer: holds the lock from the first send of a frame's train to its last.
+        let mut train_holds = false;
+        // The title: wants to present at `title_wants`, waits for the lock since `title_since`.
+        let mut title_wants = 0.0f64;
+        let mut title_since: Option<f64> = None;
+        let mut last_return: Option<f64> = None;
+        let end = frames as f64 * interval + 300.0;
+        let dt = 0.05;
+        let mut now = 0.0;
+        while now < end {
+            // The present queue, in order (as `fly`).
+            let mut free = 0.0f64;
+            for e in q.iter_mut() {
+                if let Some(d) = e.done {
+                    free = free.max(d);
+                    continue;
+                }
+                let ready = match e.gate {
+                    Some(g) => released_at.iter().find(|(v, _)| *v >= g).map_or(f64::INFINITY, |&(_, t)| t),
+                    None => e.ready,
+                };
+                let start = ready.max(free);
+                if start + e.cost <= now {
+                    e.done = Some(start + e.cost);
+                    free = start + e.cost;
+                } else {
+                    break;
+                }
+            }
+            let completed = q.iter().take_while(|e| e.done.is_some()).last().map_or(0, |e| e.value);
+            let t = core.turn(at(now), completed);
+            if let Some(v) = t.release
+                && v > signalled
+            {
+                signalled = v;
+                released_at.push((v, now));
+            }
+            let gates_open = signalled >= gate_sent;
+            let pacer_free = now >= busy_until && blocked_on.is_none();
+            // The title's present: it takes the lock when the pacer does not hold it.
+            if title_at.len() < frames && now >= title_wants && title_since.is_none() {
+                title_since = Some(now);
+            }
+            let lock_held_by_pacer = !pacer_free || (ring == 0 && train_holds);
+            if let Some(since) = title_since
+                && !lock_held_by_pacer
+            {
+                let n = title_at.len();
+                let ret = now + title_hold;
+                out.title_wait.push(now - since);
+                if let Some(l) = last_return {
+                    out.title_interval.push(ret - l);
+                }
+                last_return = Some(ret);
+                title_since = None;
+                title_wants = (ret + cpu - title_hold).max((n + 1) as f64 * interval);
+                // The ring: the frames still sending need their pictures; past the depth the oldest loses its
+                // unsent slides (its own picture is kept).
+                if ring > 0 {
+                    let alive = |todo: &std::collections::VecDeque<ToSend>| {
+                        let mut f: Vec<usize> = todo.iter().map(|s| s.frame).collect();
+                        f.dedup();
+                        f
+                    };
+                    while alive(&todo).len() + 1 > ring {
+                        let oldest = todo.front().map(|s| s.frame).unwrap_or(usize::MAX);
+                        let before = todo.len();
+                        todo.retain(|s| s.frame != oldest || s.k == 0);
+                        out.lost += before - todo.len();
+                        if todo.len() == before {
+                            break;
+                        }
+                    }
+                }
+                title_at.push(ret);
+                title_came.push(since);
+                anchor_of.push(None);
+                for k in 0..=slides {
+                    todo.push_back(ToSend { frame: n, k });
+                }
+                // (Its presents may go once the title's present has let the lock go.)
+                busy_until = busy_until.max(ret);
+            }
+            // The pacer: the next present, if it may go.
+            let pacer_free = now >= busy_until && blocked_on.is_none();
+            if let Some(s) = blocked_on
+                && released_at.last().is_some_and(|&(_, t)| t >= now - dt)
+            {
+                blocked_on = None;
+                busy_until = now + send_cost;
+                let _ = s;
+            }
+            if pacer_free {
+                if ring == 0 {
+                    train_holds = todo.front().is_some_and(|s| title_at.get(s.frame).is_some_and(|&t| t <= now));
+                }
+                let next = todo.front().copied().filter(|s| title_at.get(s.frame).is_some_and(|&t| t <= now));
+                let may = next.is_some() && (ring == 0 || gates_open);
+                if let (Some(s), true) = (next, may) {
+                    todo.pop_front();
+                    let behind = behind_gate(&q, &released_at);
+                    let p = (s.frame as f64) * interval;
+                    value += 1;
+                    if s.k == 0 {
+                        q.push(Q { ready: (p + lag + jitter(s.frame)).max(now), cost: kept_cost, gate: None, done: None, value, title: Some(title_came[s.frame]) });
+                        core.kept(value, at(now), ms(interval));
+                        anchor_of[s.frame] = Some(value);
+                    } else if let Some(anchor) = anchor_of[s.frame] {
+                        gate_sent += 1;
+                        q.push(Q {
+                            ready: f64::INFINITY,
+                            cost: slide_cost * cost_swing(gate_sent as usize),
+                            gate: Some(gate_sent),
+                            done: None,
+                            value,
+                            title: None,
+                        });
+                        core.slide(anchor, value, ms(step * f64::from(s.k)), Some(gate_sent), at(now), ms(interval));
+                    }
+                    if behind >= 2 {
+                        out.blocked += 1;
+                        blocked_on = Some(s);
+                    } else {
+                        busy_until = now + send_cost;
+                    }
+                }
+            }
+            now += dt;
+        }
+        let mut shown: Vec<f64> = q.iter().filter_map(|e| e.done).collect();
+        shown.sort_by(f64::total_cmp);
+        out.steps = steps(&shown);
+        out.latency = q.iter().filter_map(|e| Some(e.done? - e.title.filter(|&t| t > 1_000.0)?)).collect();
+        out.title_wait.drain(..out.title_wait.len().min(50));
+        out.title_interval.drain(..out.title_interval.len().min(50));
+        out
+    }
+
+    #[test]
+    fn the_ring_frees_the_title_and_keeps_the_spacing() {
+        for (slides, lag, fps) in [(3u32, 29.0, 46.0), (3, 31.0, 49.0), (1, 29.0, 49.0), (1, 31.0, 46.0), (2, 30.0, 47.0)] {
+            let interval = 1_000.0 / fps;
+            let want = interval / f64::from(slides + 1);
+            let mut row = Vec::new();
+            for ring in [0usize, 2, 3] {
+                let mut l = fly_locked(200, interval, lag, slides, ring);
+                let (s50, s95) = (pct(&mut l.steps, 0.5), pct(&mut l.steps, 0.95));
+                let (w95, w99) = (pct(&mut l.title_wait, 0.95), pct(&mut l.title_wait, 0.99));
+                let (i50, i95) = (pct(&mut l.title_interval, 0.5), pct(&mut l.title_interval, 0.95));
+                let lat = pct(&mut l.latency, 0.5);
+                let long = l.title_wait.iter().filter(|&&w| w > 2.0).count();
+                eprintln!(
+                    "{slides} slides, card {lag} ms behind, {fps} fps, ring {ring}: step p50 {s50:.2} p95 {s95:.2} ms; title lock wait p95 {w95:.2} p99 {w99:.2} ms, over 2 ms {long} of {}; title interval p50 {i50:.2} p95 {i95:.2} ms; blocked {}; lost slides {}; latency p50 {lat:.2} ms",
+                    l.title_wait.len(),
+                    l.blocked,
+                    l.lost
+                );
+                row.push((s50, s95, w95, i95, l.lost, l.blocked, lat));
+            }
+            let (old, r3) = (row[0], row[2]);
+            // The ring: the title's wait is gone, nothing lost, the steps as before (p50/p95 within 0.3 ms).
+            assert!(r3.2 < 1.0, "slides {slides}: ring 3 title wait p95 {}", r3.2);
+            assert_eq!(r3.4, 0, "slides {slides}: ring 3 lost slides");
+            assert_eq!(r3.5, 0, "slides {slides}: ring 3 blocked presents");
+            assert!((r3.0 - want).abs() < 0.3 && (r3.0 - old.0).abs() < 0.3, "slides {slides}: step p50 {} old {}", r3.0, old.0);
+            assert!((r3.1 - old.1).abs() < 0.3, "slides {slides}: step p95 {} old {}", r3.1, old.1);
+            // (Latency: the held title was back pressure, it came later against the card; free, it comes as soon as
+            // its own work allows, so N's latency is the card's lag again, as with 1 slide in the flights.)
+            assert!((r3.6 - lag).abs() < 1.0 && r3.6 >= old.6 - 0.5, "slides {slides}: latency {} old {} lag {lag}", r3.6, old.6);
+            // (Depth 2 is too shallow with the card 31 ms behind: the title's present after next comes before N's last
+            // slide may go, and N loses it. So no 2-deep ring: below the depth's memory the old pacer.)
+            let r2 = row[1];
+            assert!(r2.2 < 1.0, "slides {slides}: ring 2 {r2:?}");
         }
     }
 

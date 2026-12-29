@@ -28,6 +28,15 @@
 //!   (2026-12-29: on the processor's grid the card ran N ~31 ms after its Present call and every slide flipped
 //!   within 4 ms after N). No stale skip, no late slide, no anchor move there; FRAC is not used. Only with our
 //!   present queue and enough back buffers (`cardgrid::buffers_enough`), else the processor's grid for that N.
+//! - `CMAC_AMD_MUDVISION_RING` (1 under the master, with the card grid; [`ring_on`]): the picture ring. `dlssfg` keeps 3
+//!   frames' pictures ([`RING_DEPTH`]), so N's slides need not all be sent before N+1's present: each present of
+//!   ours (N's own and each slide) is sent only once every gate sent before it has gone (`cardgrid::all_let_go`), just
+//!   in time, so at most one present of ours waits behind a gate when DXGI takes it and the Present call does not
+//!   block (2026-12-29: with 2 or more behind a gate it blocked, holding `dlssfg`'s presenting lock, and the title's
+//!   present waited behind it in over half the frames). N+1 waits in [`State::later`] until N's slides are sent;
+//!   N's are let go only when their pictures are made again (N+3's present, [`ring_reused`]) or when a title
+//!   present goes another way ([`Side::catch_up`] then no [`Side::at_title_present`]). The gates and their timeouts
+//!   are the card grid's, unchanged; a reset lets them all go as before. Lock model: `cardgrid`'s tests.
 //! - `CMAC_AMD_MUDVISION_FRAC=fence` (off by default): a slide's list and its Present are sent
 //!   [`FENCE_AHEAD`] before its record point, behind a GPU wait on a CPU fence of ours; the pacer signals
 //!   that fence at the record point, so the card starts the slide on time whatever the CPU's record and
@@ -86,6 +95,14 @@ const FENCE_AHEAD: Duration = Duration::from_millis(2);
 const FRAC_TIMEOUT: Duration = Duration::from_millis(2);
 /// Fence mode: how often the guard thread looks.
 const GUARD_EVERY: Duration = Duration::from_millis(1);
+/// The picture ring's frames (`dlssfg`'s `mv_ring` plus the latest): 2 lost slides in the lock model with the card
+/// 31 ms behind at 49 fps (`cardgrid`'s `the_ring_frees_the_title_and_keeps_the_spacing`), 3 none.
+pub(crate) const RING_DEPTH: usize = 3;
+/// The picture ring: the pacer's longest sleep while a gate is held (the card grid's thread wakes it when one goes;
+/// this only bounds a wake missed between its look and its sleep).
+const RING_LOOK: Duration = Duration::from_micros(500);
+/// 1022 aux 3: the picture ring's line.
+const PACE_RING: u16 = 3;
 
 /// A slide of this N: when it should reach the screen, its fraction, and its motion source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -349,6 +366,13 @@ struct Window {
     pending_at_next: u64,
     /// Frames planned with no slide while the slide passes were still being built ([`passes_warm`]).
     warming: u64,
+    /// The picture ring (1022 aux 3): frames queued behind an earlier one's slides, slides let go because their
+    /// pictures were made again, presents that waited for a gate first, title presents that went another way
+    /// with slides still queued (those let go).
+    ring_queued: u64,
+    ring_lost: u64,
+    ring_gate_waits: u64,
+    ring_let_go: u64,
 }
 
 /// The lines of one window: 1006, 1009, 1010, 1019's `p`, 1022 (`pace`) and 1023 (`anchor`).
@@ -363,6 +387,8 @@ struct Lines {
     anchor: [u64; 4],
     /// 1023 aux 1 (latency): the title's present to N on the card p50, p95, the title's lock wait p95, long waits.
     latency: [u64; 4],
+    /// 1022 aux 3 (the picture ring): queued, lost, gate waits, let go.
+    ring: [u64; 4],
 }
 
 impl Window {
@@ -411,6 +437,7 @@ impl Window {
             pace: [w.kept_held, w.anchor_moved, w.anchor_gave_up, w.frac_slides + w.card_slides],
             anchor: [u64::from(lag[1]), u64::from(lag[2]), w.pending_at_next, w.warming],
             latency: [u64::from(title_lag[1]), u64::from(title_lag[2]), u64::from(title_wait[2]), w.title_waits_long],
+            ring: [w.ring_queued, w.ring_lost, w.ring_gate_waits, w.ring_let_go],
         })
     }
 }
@@ -554,6 +581,74 @@ fn card_grid_for(cfg: &switches::Config, has_queue: bool, buffers: u32, made: u8
         && super::cardgrid::buffers_enough(buffers, made)
 }
 
+/// The picture ring is asked for and may run here: RING under the master (with the card grid), a full memory level
+/// (a reduced one, 8 GB cards: off, as 2 deep loses slides and 3 sets are ~330 MB at 4K) and none of the lanes that
+/// keep per-frame things outside the ring (SHADOW, REFLECT, FILL). Fixed for the run once the level is decided.
+pub(crate) fn ring_wanted() -> bool {
+    let cfg = switches::config();
+    cfg.ring && !cfg.shadow && !cfg.reflect && !cfg.fill && super::memory::current() == Some(super::memory::Level::Full)
+}
+
+/// The picture ring runs now: Mud-Vision on, [`ring_wanted`], the card grid not broken, N+1's copies 3 deep.
+pub(crate) fn ring_on() -> bool {
+    switches::on()
+        && ring_wanted()
+        && !CARD_BROKEN.load(std::sync::atomic::Ordering::Relaxed)
+        && super::inputs::ring_safe()
+}
+
+/// `dlssfg` makes frame `n`'s pictures again for a newer frame: nothing more of `n` is sent (counted lost).
+pub(crate) fn ring_reused(n: FrameId) {
+    state(|s| {
+        if let Some(f) = s.frame.as_mut().filter(|f| f.n == n) {
+            let lost = u64::from(f.sched.drop_rest()) + if f.kept_pending { u64::from(f.made) } else { 0 };
+            s.window.ring_lost += lost;
+            s.window.dropped_early += lost;
+            close(f);
+        }
+        let mut lost = 0;
+        s.later.retain(|f| {
+            if f.n == n {
+                lost += u64::from(f.made);
+            }
+            f.n != n
+        });
+        s.window.ring_lost += lost;
+        s.window.dropped_early += lost;
+        advance(s);
+    });
+}
+
+/// N has nothing more to send: its own picture shown and its slides sent (or let go) (pure; tested).
+fn frame_done(f: &Frame) -> bool {
+    !f.kept_pending && f.sched.upcoming().is_none()
+}
+
+/// The next frame of the ring takes its turn once the one before is done.
+fn advance(s: &mut State) {
+    if s.later.is_empty() || s.frame.as_ref().is_some_and(|f| !frame_done(f)) {
+        return;
+    }
+    s.frame = s.later.pop_front();
+}
+
+/// A title present went another way with frames still queued: everything not yet sent is let go (as `catch_up`
+/// without the ring), so nothing of an earlier frame reaches the screen after the title's own picture.
+fn let_go_all(s: &mut State) {
+    let mut lost = 0;
+    if let Some(f) = s.frame.as_mut() {
+        lost += u64::from(f.sched.drop_rest());
+        close(f);
+    }
+    for f in s.later.drain(..) {
+        lost += u64::from(f.made);
+    }
+    if lost != 0 {
+        s.window.ring_let_go += 1;
+    }
+    s.window.dropped_early += lost;
+}
+
 /// A fence-mode slide sent, its fence not signalled yet.
 #[derive(Clone, Copy, Debug)]
 struct Armed {
@@ -581,6 +676,15 @@ struct State {
     slide1_said: [u64; 4],
     /// N's lists not yet seen run on the card, for 1023 (at most [`LAGS`]).
     lags: Vec<Lag>,
+    /// The picture ring ([`ring_on`]): frames the title presented whose turn comes once the frame before has sent
+    /// its slides, oldest first.
+    later: std::collections::VecDeque<Frame>,
+    /// A title present began ([`Side::catch_up`]) and Mud-Vision has not taken its frame ([`Side::at_title_present`]).
+    /// Seen by the pacer, that present went another way (its picture shown or presented by the title's thread): the
+    /// slides still queued are let go, as without the ring.
+    title_pending: bool,
+    /// The pacer waits for a gate before its next present (counted once per present).
+    gate_waiting: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -820,26 +924,39 @@ impl Side {
         let now = Instant::now();
         // (Counted in the ring by [`title_presented`], at the title's present, before this.)
         let n = frame::ring().last();
+        // (The latest pictures: N's, just made.)
+        p.use_frame(None);
         let stash_game = p.sources().map_or(0, |s| s.stash_game);
+        let ring = ring_on();
         // (`dlssfg` made N's slide pictures with this cap just before: `picture_count`.)
         let made = switches::slide_cap(crate::dlssfg::asked());
         state(|s| {
             lag_turn(s, now);
-            if let Some(old) = s.frame.as_mut() {
-                // (`catch_up` let these go already; a present without it lets them go here.)
-                s.window.dropped_early += u64::from(old.sched.drop_rest());
-                // (1023: N's list still not run on the card now that N+1 is here.)
-                let old_n = old.n;
-                if s.lags.iter().any(|l| l.n == old_n) {
-                    s.window.pending_at_next += 1;
+            s.title_pending = false;
+            // The picture ring: behind an earlier frame still sending its slides, N waits its turn.
+            let queue_it = ring && (!s.later.is_empty() || s.frame.as_ref().is_some_and(|f| f.card && !frame_done(f)));
+            // (1023: the frame before's list still not run on the card now that N is here.)
+            if let Some(old_n) = s.later.back().or(s.frame.as_ref()).map(|f| f.n)
+                && s.lags.iter().any(|l| l.n == old_n)
+            {
+                s.window.pending_at_next += 1;
+            }
+            if queue_it {
+                s.window.ring_queued += 1;
+            } else {
+                if let Some(old) = s.frame.as_mut() {
+                    // (`catch_up` let these go already; a present without it lets them go here.)
+                    s.window.dropped_early += u64::from(old.sched.drop_rest());
                 }
+                // (None queued unless the ring just went off.)
+                let_go_all(s);
             }
             if let Some(last) = s.last_title {
                 s.interval = Some(ema(s.interval, now - last));
             }
             s.last_title = Some(now);
             s.window.frames += 1;
-            s.frame = Some(Frame {
+            let frame = Frame {
                 n,
                 stash_game,
                 kept_pending: true,
@@ -851,7 +968,12 @@ impl Side {
                 anchor: None,
                 card: false,
                 kept_value: None,
-            });
+            };
+            if queue_it {
+                s.later.push_back(frame);
+            } else {
+                s.frame = Some(frame);
+            }
         });
     }
 
@@ -863,8 +985,14 @@ impl Side {
             return;
         }
         let _ = frac_release(None);
+        // (The picture ring: N's pictures stay, so its slides stay queued unless this present goes another way.)
+        let ring = ring_on();
         state(|s| {
             s.armed = None;
+            if ring {
+                s.title_pending = true;
+                return;
+            }
             if let Some(f) = s.frame.as_mut() {
                 s.window.dropped_early += u64::from(f.sched.drop_rest());
                 close(f);
@@ -885,6 +1013,11 @@ impl Side {
                 s.window.dropped_early += u64::from(f.sched.drop_rest());
             }
             s.frame = None;
+            for f in s.later.drain(..) {
+                s.window.dropped_early += u64::from(f.made);
+            }
+            s.title_pending = false;
+            s.gate_waiting = false;
             s.armed = None;
             s.lags.clear();
             s.last_slide = None;
@@ -1200,7 +1333,16 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     // (A capture's frames whose lists have run are written: `CMAC_AMD_MUDVISION_CAPTURE`.)
     super::capture::poll();
     let now = Instant::now();
-    state(|s| lag_turn(s, now));
+    state(|s| {
+        lag_turn(s, now);
+        // (The picture ring: a title present that went another way lets the queued slides go; then the next
+        // frame's turn, once the one before is done.)
+        if std::mem::take(&mut s.title_pending) {
+            let_go_all(s);
+        }
+        advance(s);
+    });
+    let ring = ring_on();
     // A fence-mode slide sent: its fence is signalled at its record point, before anything else.
     if let Some(wait) = frac_turn(now) {
         return Some(wait);
@@ -1208,6 +1350,10 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     let d = display();
     // N's own picture first: at once, or one minimum step after the last slide (review 22).
     if state(|s| s.frame.as_ref().is_some_and(|f| f.kept_pending)) {
+        // (The picture ring: sent once every gate before it has gone; the card grid's thread wakes the pacer then.)
+        if ring && gate_wait() {
+            return Some(RING_LOOK);
+        }
         let hold_to = state(|s| clock::kept_at(&d, s.last_slide.map(|(at, _)| at), now));
         let until = match step_for(now, hold_to) {
             Step::Sleep(w) => {
@@ -1226,7 +1372,9 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         if !state(|s| s.frame.as_mut().is_some_and(|f| std::mem::take(&mut f.kept_pending))) {
             return Some(Duration::ZERO);
         }
-        super::slidecap::next(state(|s| s.frame.as_ref().map(|f| f.n)), None, Some(hold_to));
+        let kept_n = state(|s| s.frame.as_ref().map(|f| f.n));
+        super::slidecap::next(kept_n, None, Some(hold_to));
+        p.use_frame(kept_n);
         if let Some((entered, _hr, took)) = timed_present(|| p.show_kept(host)) {
             state(|s| {
                 let hold = s.last_present.map(|l| entered.saturating_duration_since(l));
@@ -1299,6 +1447,10 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         }
         _ => return Some(IDLE),
     };
+    // (The picture ring: each slide sent just in time, once every gate before it has gone.)
+    if ring && card && gate_wait() {
+        return Some(RING_LOOK);
+    }
     let record_at = slide.target.checked_sub(lead).unwrap_or(slide.target);
     let send_at = if fence { record_at.checked_sub(FENCE_AHEAD).unwrap_or(record_at) } else { record_at };
     // (Card grid: sent now; its time is kept on the card by its gate.)
@@ -1374,6 +1526,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         after: None,
     });
     super::slidecap::next(Some(n), Some(index), Some(slide.target));
+    p.use_frame(Some(n));
     let shown_now = timed_present(|| p.show_slide(host, index));
     set_current(None);
     let made_it = MADE.with(Cell::take).unwrap_or(false) && shown_now.is_some();
@@ -1438,6 +1591,20 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         s.last_slide = Some((entered, slide.target));
     });
     Some(Duration::ZERO)
+}
+
+/// The picture ring: true while a gate sent before is still held (the next present waits; counted once per present).
+fn gate_wait() -> bool {
+    let held = !super::cardgrid::all_let_go();
+    state(|s| {
+        if held && !std::mem::replace(&mut s.gate_waiting, true) {
+            s.window.ring_gate_waits += 1;
+        }
+        if !held {
+            s.gate_waiting = false;
+        }
+    });
+    held
 }
 
 fn count_held(s: &mut State) {
@@ -1624,6 +1791,9 @@ pub(crate) fn say() {
     }
     if l.latency.iter().any(|&v| v != 0) {
         events::emit(events::ANCHOR, ANCHOR_LATENCY, l.latency);
+    }
+    if l.ring.iter().any(|&v| v != 0) {
+        events::emit(events::PACE, PACE_RING, l.ring);
     }
 }
 
@@ -1957,6 +2127,60 @@ mod tests {
             true,
         );
         assert!(!card_grid_for(&cpu, true, 12, 3, false));
+    }
+
+    fn ring_frame(n: u64, kept_pending: bool, slides_left: &[u64]) -> Frame {
+        let t0 = Instant::now();
+        Frame {
+            n: FrameId(n),
+            stash_game: 0,
+            kept_pending,
+            held: false,
+            times: None,
+            sched: Sched::from_plan(&plan_of(t0, slides_left)),
+            made: 3,
+            open: true,
+            anchor: None,
+            card: true,
+            kept_value: None,
+        }
+    }
+
+    /// The picture ring: the next frame takes its turn only once the one before has nothing left to send.
+    #[test]
+    fn the_ring_takes_frames_in_order() {
+        let mut s = State::default();
+        s.frame = Some(ring_frame(5, false, &[4, 8]));
+        s.later.push_back(ring_frame(6, true, &[]));
+        advance(&mut s);
+        assert_eq!(s.frame.as_ref().map(|f| f.n), Some(FrameId(5)), "N still sending: N+1 waits");
+        let f = s.frame.as_mut().unwrap();
+        f.sched.done_one(true);
+        f.sched.done_one(true);
+        assert!(frame_done(f));
+        advance(&mut s);
+        assert_eq!(s.frame.as_ref().map(|f| f.n), Some(FrameId(6)));
+        assert!(s.later.is_empty());
+        // (Its own picture still to show: not done.)
+        assert!(!frame_done(s.frame.as_ref().unwrap()));
+    }
+
+    /// A title present that went another way lets every queued slide go: nothing of N after the title's picture.
+    #[test]
+    fn the_ring_lets_go_when_the_title_shows_itself() {
+        let mut s = State::default();
+        s.frame = Some(ring_frame(5, false, &[4, 8, 12]));
+        s.later.push_back(ring_frame(6, true, &[]));
+        let_go_all(&mut s);
+        assert!(s.later.is_empty());
+        let f = s.frame.as_ref().unwrap();
+        assert!(frame_done(f) && !f.kept_pending);
+        // 3 slides of N and N+1's 3.
+        assert_eq!((s.window.dropped_early, s.window.ring_let_go), (6, 1));
+        // Nothing queued: nothing counted.
+        let mut empty = State::default();
+        let_go_all(&mut empty);
+        assert_eq!((empty.window.dropped_early, empty.window.ring_let_go), (0, 0));
     }
 
     #[test]

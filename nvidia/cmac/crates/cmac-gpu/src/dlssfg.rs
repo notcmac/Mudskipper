@@ -2178,6 +2178,19 @@ struct MvFrameN {
     stash_game: u64,
     /// The title laid planes over N's picture.
     has_ui_plane: bool,
+    /// Our fence's value behind the list that made N's pictures (the picture ring's presents wait for it).
+    made: u64,
+}
+
+/// The card grid's picture ring (`mudvision::present::ring_on`): an earlier frame's pictures, kept while its
+/// slides are still to be sent ([`Presenting::mv_ring`]).
+struct MvSet {
+    /// The frame (`mudvision::frame::FrameId`).
+    n: u64,
+    pictures: Arc<Pictures>,
+    mv_n: MvFrameN,
+    /// Its HUD-less copy as `gdfg_side` keeps it (taken from there and put back when the set is used again).
+    hudless: Option<(ID3D12Resource, (u64, u32, i32))>,
 }
 
 /// The stash numbers Mud-Vision gives N's motion: apart from GDFG's own (counted up from 1 in
@@ -2587,6 +2600,13 @@ struct Presenting {
     /// while Mud-Vision is off.
     mv: mudvision::present::Side,
     mv_n: MvFrameN,
+    /// The picture ring (`mudvision::present::ring_on`, empty otherwise): earlier frames' pictures, oldest first;
+    /// `mv_cur` the frame [`Presenting::pictures`] are (0: none named, the ring off); `mv_show` the frame the pacer's
+    /// next present is of; `mv_after` the value the present queue waits for before the list that shows it.
+    mv_ring: VecDeque<MvSet>,
+    mv_cur: u64,
+    mv_show: Option<u64>,
+    mv_after: Option<u64>,
     /// Mud-Vision was on at the last title present: when it turns off (memory, a failure, another
     /// generator) what it learned is let go once ([`Presenting::mv_follow`]).
     mv_was_on: bool,
@@ -2775,6 +2795,12 @@ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
 /// Told when [`Presenting::waiting`] gains a picture.
 static WAITING: Condvar = Condvar::new();
 
+/// Mud-Vision's picture ring: a card grid gate went, so the pacer may send its next present now
+/// (`mudvision::cardgrid`'s thread).
+pub(crate) fn wake_pacer() {
+    WAITING.notify_one();
+}
+
 impl Presenting {
     fn new(
         host: &Host,
@@ -2813,6 +2839,10 @@ impl Presenting {
             gdfg: gdfg_side::Side::default(),
             mv: Default::default(),
             mv_n: MvFrameN::default(),
+            mv_ring: VecDeque::new(),
+            mv_cur: 0,
+            mv_show: None,
+            mv_after: None,
             mv_was_on: false,
         })
     }
@@ -2828,6 +2858,7 @@ impl Presenting {
         }
         self.mv.reset();
         self.mv_n = MvFrameN::default();
+        self.mv_ring_clear();
         let _ = take_slide_stage();
         mudvision::frame::ring().reset();
         // (What the lanes hold per frame goes with the ring: N+1 copies, reflection layers, a capture.)
@@ -2847,6 +2878,64 @@ impl Presenting {
         let on = mudvision::on();
         if std::mem::replace(&mut self.mv_was_on, on) && !on {
             self.mv_reset();
+        }
+    }
+
+    /// The picture ring let go: its sets once our lists sent so far have run; the current pictures stay the
+    /// latest frame's, as without the ring.
+    fn mv_ring_clear(&mut self) {
+        self.mv_cur = 0;
+        self.mv_show = None;
+        self.mv_after = None;
+        if !self.mv_ring.is_empty() {
+            let sets = std::mem::take(&mut self.mv_ring);
+            self.retire(Box::new(sets));
+        }
+    }
+
+    /// The title presents frame `n` under Mud-Vision, before its pictures are made (`pictures_for`): with the ring on,
+    /// the last frame's pictures go into the ring and the oldest set (frame n − 3) is made again for `n` (its
+    /// slides not yet sent are let go first, `mudvision::present::ring_reused`); off, the ring is let go.
+    fn mv_rotate(&mut self, n: u64) {
+        if !mudvision::present::ring_on() {
+            if self.mv_cur != 0 || !self.mv_ring.is_empty() {
+                self.mv_ring_clear();
+            }
+            return;
+        }
+        if n == 0 || n == self.mv_cur {
+            return;
+        }
+        if self.mv_cur != 0
+            && let Some(pictures) = self.pictures.take()
+        {
+            let hudless = self.gdfg.swap_hudless_copy(None);
+            self.mv_ring.push_back(MvSet { n: self.mv_cur, pictures, mv_n: std::mem::take(&mut self.mv_n), hudless });
+        }
+        self.mv_cur = n;
+        self.mv_n = MvFrameN::default();
+        while self.mv_ring.len() >= mudvision::present::RING_DEPTH {
+            let Some(old) = self.mv_ring.pop_front() else { break };
+            mudvision::present::ring_reused(mudvision::frame::FrameId(old.n));
+            // (Its lists sent so far are behind our fence's last value: the list that makes `n`'s pictures waits for
+            // them, `present_queue::wait_before`.)
+            if let Some(spare) = self.pictures.replace(old.pictures) {
+                self.retire(Box::new(spare));
+            }
+            if let Some(spare) = self.gdfg.swap_hudless_copy(old.hudless) {
+                self.retire(Box::new(spare));
+            }
+        }
+    }
+
+    /// The pictures and what Mud-Vision keeps of frame `of` (None: the latest, as without the ring); None when the
+    /// ring no longer holds that frame.
+    fn mv_set(&self, of: Option<u64>) -> Option<(&Arc<Pictures>, &MvFrameN)> {
+        match of {
+            Some(n) if self.mv_cur != 0 && n != self.mv_cur => {
+                self.mv_ring.iter().find(|s| s.n == n).map(|s| (&s.pictures, &s.mv_n))
+            }
+            _ => Some((self.pictures.as_ref()?, &self.mv_n)),
         }
     }
 
@@ -2888,7 +2977,12 @@ impl Presenting {
     ) -> bool {
         use crate::present_queue::{On, Ran};
         let on = if turn.is_some() { On::Present } else { On::Graphics };
-        let after = crate::present_queue::wait_before(self.own.is_some(), self.last_on, on, self.sent);
+        // (Mud-Vision's picture ring: a present of an earlier frame's pictures waits for the list that made them
+        // only; the next list that makes pictures still waits for every one of ours sent, as before. Else None.)
+        let after = match self.mv_after.take() {
+            Some(made) if turn.is_some() => (made != 0).then_some(made),
+            _ => crate::present_queue::wait_before(self.own.is_some(), self.last_on, on, self.sent),
+        };
         let finished = self.reap();
         // (Behind the fence's reading: the list taken below has landed.)
         self.land();
@@ -3042,12 +3136,22 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) -> Option<(Instant, i32)> {
+        self.show_of(host, shown, None)
+    }
+
+    /// [`Presenting::show`] of frame `of`'s pictures (Mud-Vision's picture ring, [`Presenting::mv_set`]; None: the
+    /// latest, as always without the ring); nothing shown when the ring no longer holds that frame.
+    fn show_of(&mut self, host: &Host, shown: Shown, of: Option<u64>) -> Option<(Instant, i32)> {
         // (Mud-Vision's slide: what was staged for it, taken whether or not it is shown.)
         let slide = match shown {
             Shown::Slide(k) => Some((k, take_slide_stage().unwrap_or_default())),
             _ => None,
         };
-        let Some(pictures) = self.pictures.clone() else { return None };
+        let Some((pictures, mv_n)) = self.mv_set(of) else { return None };
+        let pictures = pictures.clone();
+        let (mv_hudless, mv_stash, mv_ui, mv_made) = (mv_n.hudless.clone(), mv_n.stash_game, mv_n.has_ui_plane, mv_n.made);
+        // (The ring's present waits for the list that made these pictures only: [`Presenting::run`].)
+        let ring_after = (of.is_some() && self.mv_cur != 0).then_some(mv_made);
         let gap = match shown {
             Shown::Gap => Some(self.gdfg.gap_texture()?),
             _ => None,
@@ -3081,7 +3185,7 @@ impl Presenting {
                 }
             }
             slide_record = stage.record;
-            slide_sources = Some((k, self.mv_n.hudless.clone(), self.mv_n.stash_game, self.mv_n.has_ui_plane));
+            slide_sources = Some((k, mv_hudless.clone(), mv_stash, mv_ui));
             // Mud-Vision QUEUE=graphics (under the master; `queue::slide_queue`): the slide is made on our own
             // graphics-queue ring, behind the present queue's last show (it may still read `generated[k]`), and
             // the present queue waits for it inside this turn. QUEUE=present (the default), or no present queue:
@@ -3094,13 +3198,13 @@ impl Presenting {
                 let out = &pictures.generated[usize::from(k)];
                 let sources = SlideSources {
                     kept: &pictures.kept,
-                    hudless: self.mv_n.hudless.as_ref(),
+                    hudless: mv_hudless.as_ref(),
                     out,
                     out_index: k,
                     size: [pictures.made_for.0, pictures.made_for.1],
                     format: DXGI_FORMAT(pictures.made_for.2),
-                    has_ui_plane: self.mv_n.has_ui_plane,
-                    stash_game: self.mv_n.stash_game,
+                    has_ui_plane: mv_ui,
+                    stash_game: mv_stash,
                 };
                 let last_show = mudvision::frame::Sent { queue: usize::MAX, value: self.sent };
                 let after_last = [(&self.fence, last_show)];
@@ -3144,6 +3248,7 @@ impl Presenting {
         // (Mud-Vision's slide: whether it was made; one not made shows N's own picture and is neither
         // counted nor marked as generated.)
         let mut slide_made = !slide_not_made;
+        self.mv_after = ring_after;
         let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
             // Mud-Vision's slide: recorded into its picture first, in this list; where it is not
             // made, N's own picture is shown in its place.
@@ -3448,25 +3553,29 @@ impl Presenting {
 impl PresentingMv for Presenting {
     /// N's pictures; `out` is the first slide's (`show_slide` hands each slide its own).
     fn sources(&self) -> Option<SlideSources<'_>> {
-        let pictures = self.pictures.as_deref()?;
+        let (pictures, mv_n) = self.mv_set(self.mv_show)?;
         Some(SlideSources {
             kept: &pictures.kept,
-            hudless: self.mv_n.hudless.as_ref(),
+            hudless: mv_n.hudless.as_ref(),
             out: pictures.generated.first()?,
             out_index: 0,
             size: [pictures.made_for.0, pictures.made_for.1],
             format: DXGI_FORMAT(pictures.made_for.2),
-            has_ui_plane: self.mv_n.has_ui_plane,
-            stash_game: self.mv_n.stash_game,
+            has_ui_plane: mv_n.has_ui_plane,
+            stash_game: mv_n.stash_game,
         })
     }
 
+    fn use_frame(&mut self, n: Option<mudvision::frame::FrameId>) {
+        self.mv_show = n.map(|n| n.0);
+    }
+
     fn show_slide(&mut self, host: &Host, k: u8) -> Option<(Instant, i32)> {
-        self.show(host, Shown::Slide(k))
+        self.show_of(host, Shown::Slide(k), self.mv_show)
     }
 
     fn show_kept(&mut self, host: &Host) -> Option<(Instant, i32)> {
-        self.show(host, Shown::Kept)
+        self.show_of(host, Shown::Kept, self.mv_show)
     }
 
     fn our_fence(&self) -> (&ID3D12Fence, u64) {
@@ -4392,6 +4501,10 @@ pub(crate) fn present(
         return aside(p, failed);
     }
     let count = picture_count(mv, each, if mv { mudvision::switches::slide_cap(asked()) } else { 0 });
+    // (Mud-Vision's picture ring: N's pictures are the oldest set's, made again; off, as before.)
+    if mv {
+        p.mv_rotate(mudvision::frame::ring().last().0);
+    }
     let Some(pictures) = p.pictures_for(size, format, count, over) else {
         give_up(
             generator,
@@ -4760,7 +4873,7 @@ pub(crate) fn present(
     // slides are planned from there. (N was counted in its frame ring at the title's present,
     // `mudvision::present::title_presented`.)
     if mv {
-        p.mv_n = MvFrameN { hudless: hudless_copy.clone(), stash_game: mv_stash, has_ui_plane: !over.is_empty() };
+        p.mv_n = MvFrameN { hudless: hudless_copy.clone(), stash_game: mv_stash, has_ui_plane: !over.is_empty(), made: p.sent };
         p.anchor = None;
         // (Anti-Lag 2's end of N's rendering, its marks variant only.)
         crate::antilag::mudvision_end_of_rendering();

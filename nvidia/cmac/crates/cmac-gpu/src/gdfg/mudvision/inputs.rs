@@ -144,9 +144,22 @@ fn used_size(d: &Details, motion_tex: [u32; 2], depth_tex: [u32; 2]) -> Option<[
     (!render.contains(&0) && render == depth).then_some(render)
 }
 
-/// The ring slot of frame `id`.
-fn slot_of(id: FrameId) -> usize {
-    (id.0 % 2) as usize
+/// The ring slot of frame `id` with `depth` slots in use.
+fn slot_of(id: FrameId, depth: usize) -> usize {
+    (id.0 % depth.max(1) as u64) as usize
+}
+
+/// The slots made: 2 (N+1's and N+2's copies), 3 with the card grid's picture ring (`present::ring_wanted`), whose
+/// slides of N may still be sent after N+2's present, so N+1's copy must outlive N+3's (written into slot N % 3).
+const MOST_SLOTS: usize = 3;
+fn depth_wanted() -> usize {
+    if super::present::ring_wanted() { MOST_SLOTS } else { 2 }
+}
+
+/// Whether the picture ring may run on these copies: none made yet, or made 3 deep.
+pub(crate) fn ring_safe() -> bool {
+    let c = copies_lock();
+    c.made_for.is_none() || c.depth >= MOST_SLOTS
 }
 
 /// What matters of a title texture's description to a copy of the whole resource.
@@ -346,10 +359,12 @@ struct Slot {
     surfaces_copied: bool,
 }
 
-/// Our textures (ring of 2 slots × {depth, motion} made like the title's (same size and format, so a whole-resource
+/// Our textures (ring of 2 slots, 3 with the picture ring, × {depth, motion} made like the title's (same size and format, so a whole-resource
 /// copy holds), at render size; + surfaces with FILL), resting in a shader-readable state.
 pub(crate) struct Copies {
-    slots: [Slot; 2],
+    slots: [Slot; MOST_SLOTS],
+    /// The slots in use (made at the last remake): [`slot_of`].
+    depth: usize,
     made_for: Option<Key>,
     /// A key seen once that differs from `made_for` ([`plan`]).
     pending: Option<Key>,
@@ -358,14 +373,15 @@ pub(crate) struct Copies {
     /// The texture sizes the slots were made at: motion, depth (whole textures; the used part is [`used_size`]).
     sizes: [[u32; 2]; 2],
     /// Sets replaced by a remake, kept until no list can still name them.
-    retired: Vec<[Slot; 2]>,
+    retired: Vec<[Slot; MOST_SLOTS]>,
 }
 
 const SLOT_NONE: Slot =
     Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false };
 
 static COPIES: Mutex<Copies> = Mutex::new(Copies {
-    slots: [SLOT_NONE, SLOT_NONE],
+    slots: [SLOT_NONE, SLOT_NONE, SLOT_NONE],
+    depth: 2,
     made_for: None,
     pending: None,
     failed_for: None,
@@ -421,7 +437,8 @@ impl Copies {
             super::memory::made(placed_bytes(&d));
             Some(t)
         };
-        for slot in &mut self.slots {
+        self.depth = depth_wanted();
+        for slot in self.slots.iter_mut().take(self.depth) {
             let (Some(motion), Some(depth)) = (make(descs[0]), make(descs[1])) else {
                 self.slots = Default::default();
                 return false;
@@ -539,7 +556,8 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     if !with_surfaces && !key.surfaces.is_empty() {
         SURFACES_DROPPED.fetch_add(1, Relaxed);
     }
-    let slot = &mut copies.slots[slot_of(id)];
+    let slots_used = copies.depth;
+    let slot = &mut copies.slots[slot_of(id, slots_used)];
     // A second phase-82 end of the same frame: the first copy is kept (slides of N may be reading this slot on the
     // present queue already; writing it again on the graphics queue would race them).
     if !may_write(slot.frame, id) {
@@ -583,7 +601,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     {
         let mut ring = super::frame::ring();
         if let Some(f) = ring.get_mut(id) {
-            f.slot = slot_of(id) as u8;
+            f.slot = slot_of(id, slots_used) as u8;
         }
     }
     learned().verdicts.cut_at_phase += 1;
@@ -594,7 +612,8 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
 pub(crate) fn copied(id: FrameId, sent: Sent) {
     {
         let mut copies = copies_lock();
-        let slot = &mut copies.slots[slot_of(id)];
+        let depth = copies.depth;
+        let slot = &mut copies.slots[slot_of(id, depth)];
         if slot.frame != Some(id) {
             return;
         }
@@ -622,7 +641,7 @@ pub(crate) struct NextMotion {
 pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
     let details = learned().details?;
     let copies = copies_lock();
-    let slot = &copies.slots[slot_of(id)];
+    let slot = &copies.slots[slot_of(id, copies.depth)];
     if slot.frame != Some(id) {
         return None;
     }
@@ -642,7 +661,7 @@ pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
 /// [`NextMotion::ready`] covers them.
 pub(crate) fn surfaces(id: FrameId) -> Option<[ID3D12Resource; 2]> {
     let copies = copies_lock();
-    let slot = &copies.slots[slot_of(id)];
+    let slot = &copies.slots[slot_of(id, copies.depth)];
     if slot.frame != Some(id) || slot.ready.is_none() || !slot.surfaces_copied {
         return None;
     }
@@ -722,13 +741,15 @@ mod tests {
 
     #[test]
     fn slot_alternates() {
-        assert_eq!(slot_of(FrameId(0)), 0);
-        assert_eq!(slot_of(FrameId(1)), 1);
-        assert_eq!(slot_of(FrameId(2)), 0);
-        assert_eq!(slot_of(FrameId(u64::MAX)), 1);
-        // Frames N and N+1 never share a slot.
+        assert_eq!(slot_of(FrameId(0), 2), 0);
+        assert_eq!(slot_of(FrameId(1), 2), 1);
+        assert_eq!(slot_of(FrameId(2), 2), 0);
+        assert_eq!(slot_of(FrameId(u64::MAX), 2), 1);
+        // Frames N and N+1 never share a slot; with the ring's 3, nor N and N+2.
         for n in 0..100u64 {
-            assert_ne!(slot_of(FrameId(n)), slot_of(FrameId(n + 1)));
+            assert_ne!(slot_of(FrameId(n), 2), slot_of(FrameId(n + 1), 2));
+            assert_ne!(slot_of(FrameId(n), 3), slot_of(FrameId(n + 1), 3));
+            assert_ne!(slot_of(FrameId(n), 3), slot_of(FrameId(n + 2), 3));
         }
     }
 
