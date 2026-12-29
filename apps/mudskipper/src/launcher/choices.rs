@@ -636,6 +636,23 @@ pub(super) fn shown(name: &'static str) -> &'static str {
 /// ray tracing on or off, any level above Off being on, as before.
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 
+/// The place of Medium in [`RT_LEVELS`].
+pub(super) const RT_MEDIUM: usize = 2;
+
+/// The levels of [`RT_LEVELS`] a card of `maker` is offered: all four, but on an NVIDIA RTX card
+/// Off, Low and High. Medium and High are the same there (`cmac::NVIDIA_RT_SHADOWS` holds the only
+/// two settings they differ in at low), so one of them said nothing (2026-12-29, the owner).
+pub(super) fn rt_offered(maker: Maker) -> &'static [usize] {
+    if maker == Maker::NvidiaRtx { &[0, 1, 3] } else { &[0, 1, 2, 3] }
+}
+
+/// `level` as a card of `maker` has it: Medium is High on an NVIDIA RTX card ([`rt_offered`]),
+/// with the same picture. Every level read from a file goes through this.
+pub(super) fn rt_level_on(maker: Maker, level: usize) -> usize {
+    let level = level.min(RT_LEVELS.len() - 1);
+    if rt_offered(maker).contains(&level) { level } else { RT_LEVELS.len() - 1 }
+}
+
 /// What sort of ray tracing Mudskipper's engine (an AMD card) does with
 /// Ray tracing on (2026-12-13, the user: (words left out)
 /// 
@@ -956,7 +973,23 @@ impl Choices {
         // The game's own graphics levels where cmac plays. Mudskipper's default is the
         // same since 2026-12-12; a level chosen there stands.
         let graphics = CONSOLE_GRAPHICS;
-        Choices { cap, fsr, graphics, ..c }
+        let rt_level = rt_level_on(maker, c.rt_level);
+        Choices { cap, fsr, graphics, rt_level, ..c }
+    }
+
+    /// The Ray tracing row: the names of the levels this card is offered and the place of the
+    /// one chosen among them ([`rt_offered`]).
+    pub(super) fn rt_row(&self) -> (Vec<&'static str>, usize) {
+        let offered = rt_offered(self.maker);
+        let now = rt_level_on(self.maker, self.rt_level);
+        (offered.iter().map(|&n| RT_LEVELS[n].1).collect(), offered.iter().position(|&n| n == now).unwrap_or(0))
+    }
+
+    /// The choice `at` of that row taken.
+    pub(super) fn rt_pick(&mut self, at: usize) {
+        let offered = rt_offered(self.maker);
+        self.rt_level = offered[at.min(offered.len() - 1)];
+        self.ray_tracing = self.rt_level > 0;
     }
 
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
@@ -1118,9 +1151,13 @@ impl Choices {
     /// From the launcher's own file and the in-game menu's (`overlay.txt`),
     /// which holds what both can change.
     pub(super) fn read(own: &str, menu: &str) -> Choices {
-        let (own, menu) = (lines(own), lines(menu));
         // (The tests read against the plain defaults, whatever PC runs them.)
-        let mut c = if cfg!(test) { Choices::default() } else { Choices::for_this_pc() };
+        Choices::read_on(if cfg!(test) { Choices::default() } else { Choices::for_this_pc() }, own, menu)
+    }
+
+    /// [`Choices::read`] on a PC whose defaults are `c`.
+    pub(super) fn read_on(mut c: Choices, own: &str, menu: &str) -> Choices {
+        let (own, menu) = (lines(own), lines(menu));
         let on = |key: &str, unset: bool| match own.get(key).map(String::as_str) {
             Some("1") => true,
             Some("0") => false,
@@ -1278,6 +1315,8 @@ impl Choices {
             // (Medium since 2026-12-18, the launcher revamp's default;
             // High before. Off below 10.5 GB stays.)
             .unwrap_or(if small { 0 } else { 2 });
+        // (An RTX card's saved Medium is High, 2026-12-29.)
+        c.rt_level = rt_level_on(c.maker, c.rt_level);
         c.ray_tracing = c.rt_level > 0;
         c
     }

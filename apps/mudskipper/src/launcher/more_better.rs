@@ -13,7 +13,7 @@
 
 use mudskipper_menu::lmb_presets::{ALL, FIRST, Preset};
 
-use super::choices::{Choices, Maker, NEURAL_ROWS, PROFILE_SCALES};
+use super::choices::{Choices, Maker, NEURAL_ROWS, PROFILE_SCALES, RT_MEDIUM, rt_level_on};
 use super::cmac::{self, experimental};
 
 /// Beer RR's row in the Extra settings, by cmac's switch.
@@ -22,8 +22,6 @@ pub(super) const BEER: &str = "CMAC_RR_RAW";
 const RT_QUALITY: &str = "CMAC_RT_QUALITY";
 /// Ray Reconstruction's.
 const RR: &str = "ini.ray_reconstruction";
-/// The place of ray tracing's Medium, the launcher's default level.
-const RT_MEDIUM: usize = 2;
 
 /// The rows a preset sets that F1 has too and the launcher follows one by one
 /// (`cmac::follow_menu`).
@@ -95,7 +93,7 @@ fn set_typed(c: &mut Choices, key: &str, value: &str) {
 
 /// The Ray tracing level, 0 while it is off.
 fn rays(c: &Choices) -> usize {
-    if c.ray_tracing { c.rt_level } else { 0 }
+    if c.ray_tracing { rt_level_on(c.maker, c.rt_level) } else { 0 }
 }
 
 fn bit(b: bool) -> String {
@@ -147,7 +145,7 @@ fn hold(c: &mut Choices, row: &str, value: &str) {
         ("draw", Some(n)) => c.draw = n,
         ("ray_tracing", Some(n)) => {
             c.ray_tracing = n > 0;
-            c.rt_level = n;
+            c.rt_level = rt_level_on(c.maker, n);
         }
         ("series_s" | "fsr" | "dlss" | "xess_sr" | "framegen" | "framegen_times" | "reflex" | "sharpen" | "neural" | "draw" | "ray_tracing", _) => {}
         (key, _) => set_typed(c, key, value),
@@ -309,7 +307,8 @@ pub(super) fn keep_first(first: &Choices, c: &mut Choices, rt_quality: &str) {
 pub(super) fn rays_changed(c: &Choices) -> bool {
     let Some(preset) = of(c).filter(|_| !c.before_preset.is_empty()) else { return false };
     let before = was(&c.before_preset, "ray_tracing").parse().unwrap_or(0);
-    rays(c) != if before == 0 && preset.ray_reconstruction { RT_MEDIUM } else { before }
+    // (What an older file kept as Medium is High on an RTX card, 2026-12-29: no change.)
+    rays(c) != rt_level_on(c.maker, if before == 0 && preset.ray_reconstruction { RT_MEDIUM } else { before })
 }
 
 /// Whether the Extra setting `key` is Ray Reconstruction or the ray tracing quality that
@@ -344,8 +343,8 @@ pub(super) fn set_beer_row(c: &mut Choices, on: bool) {
 /// the launcher has no choice of its own.
 pub(super) fn ray_reconstruction_on(c: &Choices) -> bool {
     match typed(c, RR) {
-        // (The tests read no file of the PC they run on.)
-        "" => !cfg!(test) && cmac::menu_value("ray_reconstruction").is_some_and(|v| v.eq_ignore_ascii_case("on")),
+        // (Not while a picked preset waits for the next start: F1 has its old value until then.)
+        "" => !cmac::pick_waits() && cmac::menu_value("ray_reconstruction").is_some_and(|v| v.eq_ignore_ascii_case("on")),
         v => v.eq_ignore_ascii_case("on"),
     }
 }
@@ -484,7 +483,31 @@ mod tests {
         for (key, on) in [("ps5_pro", true), ("series_x", false)] {
             let mut c = Choices { ray_tracing: false, rt_level: 0, ..rtx() };
             choose(&mut c, at(key));
-            assert_eq!((c.ray_tracing, c.rt_level), (on, if on { RT_MEDIUM } else { 0 }), "{key}");
+            assert_eq!((c.ray_tracing, c.rt_level), (on, if on { rt_level_on(c.maker, RT_MEDIUM) } else { 0 }), "{key}");
+        }
+    }
+
+    /// 2026-12-29: an RTX card has no Medium rays: a preset, and an older file's Medium, are High (3)
+    /// there, and that is no change of the level; a Radeon keeps Medium (2).
+    #[test]
+    fn medium_rays_are_high_on_an_rtx_card() {
+        for (maker, level) in [(Maker::NvidiaRtx, 3), (Maker::Amd, 2)] {
+            // Turned on by the preset.
+            let mut c = Choices { maker, ray_tracing: false, rt_level: 0, ..rtx() };
+            choose(&mut c, at("ps5_pro"));
+            assert_eq!((c.ray_tracing, c.rt_level, rays_changed(&c)), (true, level, false), "{maker:?}");
+            // Kept as Medium by an older launcher, under the preset and before it.
+            let mut c = Choices { maker, ray_tracing: true, rt_level: 2, ..rtx() };
+            choose(&mut c, at("ps5_pro"));
+            assert_eq!(held(&c, "ray_tracing"), level.to_string(), "{maker:?}");
+            let rays = format!("ray_tracing:{level}");
+            assert!(c.before_preset.contains(&rays), "{maker:?}: {}", c.before_preset);
+            c.before_preset = c.before_preset.replace(&rays, "ray_tracing:2");
+            assert!(!rays_changed(&c), "{maker:?}");
+            c.rt_level = 1;
+            assert!(rays_changed(&c), "{maker:?}");
+            hold(&mut c, "ray_tracing", "2");
+            assert_eq!(c.rt_level, level, "{maker:?}");
         }
     }
 
@@ -535,7 +558,7 @@ mod tests {
         assert_eq!(c, first, "off already: nothing changes");
         beer(&mut c, true);
         assert!(beer_on(&c));
-        assert_eq!((c.fsr, c.dlss, c.xess_sr, c.ray_tracing, c.rt_level), (1, true, false, true, RT_MEDIUM));
+        assert_eq!((c.fsr, c.dlss, c.xess_sr, c.ray_tracing, c.rt_level), (1, true, false, true, rt_level_on(c.maker, RT_MEDIUM)));
         assert_eq!((typed(&c, RR), typed(&c, RT_QUALITY), typed(&c, BEER)), ("on", "crisp", ""));
         let on = c.clone();
         beer(&mut c, true);
