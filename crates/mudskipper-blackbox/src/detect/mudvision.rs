@@ -1,0 +1,551 @@
+//! Mud-Vision (2026-12-29): the CMAC engine's AMD-only frame generator (`gdfg::mudvision`,
+//! `CMAC_AMD_MUDVISION`), from its events 1002-1020 (`schema::reserved_events::MUDVISION`). Every
+//! event is recorded on an AMD card only; nothing recorded (every switch off, any other card): no
+//! verdict. Windows are about 5 s: counts are summed over them, `_p99` fields taken at their worst.
+//! The report shows these verdicts as their own "Mud-Vision" group (`report::md`).
+//!
+//! - `mudvision_state` (1002): info with the mode, the off reasons and the memory; a warning when it
+//!   was asked for but off for any reason but "not an AMD card".
+//! - `mudvision_cost` (1007): a warning when a slide's card time at the 50th percentile times the
+//!   slides each real frame passes 1 ms a frame (the in-run stand-in for "the real frame 1 ms
+//!   slower than the off control"; the A/B itself is the report's compare).
+//! - `mudvision_blocking` (1009): a warning on any `present_block` (921) without the Mud-Vision bit
+//!   while it was on (a submit-thread present), or a pacer present over 2 ms at the 99th percentile.
+//! - `mudvision_spacing` (1010): a warning when the shown steps are off their grid by more than 1 ms
+//!   or the content's time off its step by more than 0.5 ms, at the 99th percentile.
+//! - `mudvision_inputs_missing` (1012): a warning when a switch is on but its input was not found
+//!   (1008 copies that were not the upscaler's targets, 1012 no shadow maps, 1013 no reflection
+//!   layer, 1014 nothing filled, 1015 no turns).
+//! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
+//! - `mudvision_guard` (1019): an error on any fence or waitable timeout, or lists left unsent
+//!   after an idle drain (the hang guard); a warning on idle drains over 1 s alone.
+
+use super::{Severity, Verdict, View};
+use crate::payload::unpack_u16x4;
+use crate::schema::{EventKind, EventRec};
+
+/// `present_block`'s (921) `aux` bit for frame generation's present while Mud-Vision is on (the
+/// pacer's; the GPU crate's `host::PRESENT_MUDVISION`). Bits 0-3: `copy_waits::PRESENT_*` and AMD.
+pub const PRESENT_MUDVISION: u16 = 16;
+/// 1002's `mode` bit 0: Mud-Vision on.
+pub const MODE_ON: u64 = 1;
+/// The off reasons (1002's `aux`), by number.
+pub const OFF_REASONS: [&str; 9] = [
+    "none",
+    "not an AMD card",
+    "GDFG not chosen",
+    "no thin lists",
+    "memory",
+    "no present queue",
+    "its passes failed",
+    "the swap chain refused",
+    "XeSS FG chosen",
+];
+/// The off reason "not an AMD card" (never a warning).
+const OFF_NOT_AMD: u16 = 1;
+/// Slide card time a real frame past which the cost warns (µs).
+pub const COST_WARN_US: u64 = 1_000;
+/// A pacer present at the 99th percentile past which it is said to block (µs).
+pub const PRESENT_WARN_US: u64 = 2_000;
+/// Spacing: steps off their grid at the 99th percentile (µs).
+pub const STEP_ERR_WARN_US: u64 = 1_000;
+/// Spacing: the content's time off its step at the 99th percentile (µs).
+pub const CONTENT_ERR_WARN_US: u64 = 500;
+/// The share of frames gated past which the gates are a storm, per cent.
+pub const GATE_STORM_PCT: u64 = 30;
+
+/// The off reason's words.
+pub fn off_reason(aux: u16) -> &'static str {
+    OFF_REASONS.get(usize::from(aux)).copied().unwrap_or("unknown")
+}
+
+/// 1002's `mode` in words: on, the queue, the slide cap, the memory level.
+pub fn mode_text(mode: u64) -> String {
+    let queue = match (mode >> 1) & 3 {
+        0 => "the present queue",
+        1 => "a compute queue",
+        2 => "the graphics queue",
+        _ => "an unknown queue",
+    };
+    let level = match (mode >> 6) & 3 {
+        0 => "full",
+        1 => "reduced",
+        2 => "off",
+        _ => "not decided",
+    };
+    format!(
+        "{}, slides on {queue}, cap {}, memory level {level}",
+        if mode & MODE_ON != 0 { "on" } else { "off" },
+        (mode >> 3) & 7
+    )
+}
+
+fn of<'a>(view: &View<'a>, kind: EventKind) -> Vec<&'a EventRec> {
+    view.events_of(kind).collect()
+}
+
+fn sum(events: &[&EventRec], i: usize) -> u64 {
+    events.iter().map(|e| e.p[i]).sum()
+}
+
+fn most(events: &[&EventRec], i: usize) -> u64 {
+    events.iter().map(|e| e.p[i]).max().unwrap_or(0)
+}
+
+/// A verdict citing `events` (first and last by time).
+fn cite(mut v: Verdict, events: &[&EventRec], key: &str) -> Verdict {
+    if let (Some(a), Some(b)) = (events.iter().min_by_key(|e| e.us), events.iter().max_by_key(|e| e.us)) {
+        v.frames = (u64::from(a.frame), u64::from(b.frame));
+        v.us = (a.us, b.us);
+        v.events = if a.id == b.id { vec![a.id] } else { vec![a.id, b.id] };
+    }
+    v.key = format!("gpu:mudvision:{key}");
+    v
+}
+
+fn warning(title: String, cause: &str, next: &str) -> Verdict {
+    let mut v = Verdict::new(Severity::Warning, title);
+    v.cause = cause.into();
+    v.confidence = 0.5;
+    v.next.push(next.into());
+    v
+}
+
+/// `mudvision_state` (1002).
+pub fn state(view: &View<'_>) -> Vec<Verdict> {
+    let states = of(view, EventKind::MudvisionState);
+    let Some(last) = states.iter().max_by_key(|e| e.us) else { return Vec::new() };
+    let mut reasons: Vec<u16> = states.iter().map(|e| e.aux).filter(|&a| a != 0).collect();
+    reasons.sort_unstable();
+    reasons.dedup();
+    let on_frames: u64 = states.iter().filter(|e| e.p[0] & MODE_ON != 0).count() as u64;
+    let mut what = format!(
+        "last: {}, {} slides each real frame, {} MB made, {} frames; on in {on_frames} of {} reports",
+        mode_text(last.p[0]),
+        last.p[1],
+        last.p[2],
+        last.p[3],
+        states.len()
+    );
+    if !reasons.is_empty() {
+        what.push_str(&format!("; off for: {}", reasons.iter().map(|&a| off_reason(a)).collect::<Vec<_>>().join(", ")));
+    }
+    if let Some(m) = view.events_of(EventKind::MudvisionMemory).last() {
+        what.push_str(&format!(
+            "; memory: {} MB made, {} MB free of a {} MB budget on a {} GB card",
+            m.p[0] >> 20,
+            m.p[1],
+            m.p[2],
+            m.p[3]
+        ));
+    }
+    let bad: Vec<u16> = reasons.iter().copied().filter(|&a| a != OFF_NOT_AMD).collect();
+    let mut v = if bad.is_empty() {
+        Verdict::new(Severity::Info, "Mud-Vision's state: mode, off reasons and memory as reported")
+    } else {
+        warning(
+            format!(
+                "Mud-Vision was asked for but off: {}",
+                bad.iter().map(|&a| off_reason(a)).collect::<Vec<_>>().join(", ")
+            ),
+            "a condition it needs was missing (the off reason names it); GDFG ran as before",
+            "read the log's mud-vision lines for the reason; memory: CMAC_AMD_MUDVISION_LOWMEM",
+        )
+    };
+    v.what = what;
+    vec![cite(v, &states, "state")]
+}
+
+/// `mudvision_cost` (1007).
+pub fn cost(view: &View<'_>) -> Vec<Verdict> {
+    let queue = of(view, EventKind::MudvisionQueue);
+    if queue.is_empty() {
+        return Vec::new();
+    }
+    // (The slides each real frame: the most any state reported, at least 1.)
+    let slides = most(&of(view, EventKind::MudvisionState), 1).max(1);
+    let p50 = most(&queue, 1);
+    let per_frame = p50 * slides;
+    let what = format!(
+        "a slide's card time {:.2} ms at the 50th percentile ({:.2} ms at the 99th) × {slides} slides = {:.2} ms a real frame; wait before a slide {:.2} ms at the 99th",
+        p50 as f64 / 1e3,
+        most(&queue, 2) as f64 / 1e3,
+        per_frame as f64 / 1e3,
+        most(&queue, 0) as f64 / 1e3
+    );
+    let mut v = if per_frame > COST_WARN_US {
+        warning(
+            format!("Mud-Vision's slides cost {:.2} ms of card time a real frame", per_frame as f64 / 1e3),
+            "the slide pass is heavier than planned (its M3 parts on, or a large window)",
+            "fewer slides (CMAC_AMD_MUDVISION_SLIDES), or the M3 parts off, and compare against the off control",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's slide cost within 1 ms a real frame")
+    };
+    v.what = what;
+    vec![cite(v, &queue, "cost")]
+}
+
+/// Whether Mud-Vision was on at `us` (the last state report before it said so; on from the first
+/// state that was on when none came before).
+fn on_at(states: &[&EventRec], us: u64) -> bool {
+    match states.iter().filter(|e| e.us <= us).max_by_key(|e| e.us) {
+        Some(e) => e.p[0] & MODE_ON != 0,
+        None => false,
+    }
+}
+
+/// `mudvision_blocking` (1009).
+pub fn blocking(view: &View<'_>) -> Vec<Verdict> {
+    let mut states = of(view, EventKind::MudvisionState);
+    states.sort_by_key(|e| e.us);
+    let present = of(view, EventKind::MudvisionPresent);
+    if states.is_empty() && present.is_empty() {
+        return Vec::new();
+    }
+    let outside: Vec<&EventRec> = view
+        .events_of(EventKind::PresentBlock)
+        .filter(|e| e.aux & PRESENT_MUDVISION == 0 && on_at(&states, e.us))
+        .collect();
+    let p99 = most(&present, 0);
+    let mut cited: Vec<&EventRec> = present.clone();
+    cited.extend(outside.iter().copied());
+    if cited.is_empty() {
+        return Vec::new();
+    }
+    let what = format!(
+        "pacer presents {:.2} ms at the 99th percentile, {} blocked, {} back buffers, frame latency {}; {} presents of 8 ms or more off the pacer while on",
+        p99 as f64 / 1e3,
+        sum(&present, 1),
+        most(&present, 2),
+        if present.iter().any(|e| e.p[3] != 0) { "set" } else { "not set" },
+        outside.len()
+    );
+    let mut v = if !outside.is_empty() {
+        warning(
+            format!("{} presents blocked off Mud-Vision's pacer while it was on", outside.len()),
+            "a present from the submit thread (under Mud-Vision only the pacer presents)",
+            "the log's present lines; CMAC_AMD_MUDVISION=0 to compare",
+        )
+    } else if p99 > PRESENT_WARN_US {
+        warning(
+            format!("Mud-Vision's pacer presents took {:.1} ms at the 99th percentile", p99 as f64 / 1e3),
+            "the present waited for a back buffer (too few buffers, or the frame latency not set)",
+            "CMAC_AMD_MUDVISION_BUFFERS higher, or CMAC_AMD_MUDVISION_WAITABLE=1",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's presents: the pacer's alone, none blocking")
+    };
+    v.what = what;
+    vec![cite(v, &cited, "blocking")]
+}
+
+/// `mudvision_spacing` (1010).
+pub fn spacing(view: &View<'_>) -> Vec<Verdict> {
+    let sp = of(view, EventKind::MudvisionSpacing);
+    if sp.is_empty() {
+        return Vec::new();
+    }
+    let (step, content) = (most(&sp, 0), most(&sp, 1));
+    let slides = of(view, EventKind::MudvisionSlides);
+    let mut what = format!(
+        "steps off their grid {:.2} ms, content off its step {:.2} ms at the worst window's 99th percentile; longest hold {:.1} ms; {} frames",
+        step as f64 / 1e3,
+        content as f64 / 1e3,
+        most(&sp, 2) as f64 / 1e3,
+        sum(&sp, 3)
+    );
+    if !slides.is_empty() {
+        what.push_str(&format!(
+            "; slides: {} shown, {} dropped early, {} added late, {} skipped by a gate",
+            sum(&slides, 0),
+            sum(&slides, 1),
+            sum(&slides, 2),
+            sum(&slides, 3)
+        ));
+    }
+    let mut v = if step > STEP_ERR_WARN_US || content > CONTENT_ERR_WARN_US {
+        warning(
+            format!(
+                "Mud-Vision's spacing was uneven: steps {:.1} ms, content {:.1} ms off at the 99th percentile",
+                step as f64 / 1e3,
+                content as f64 / 1e3
+            ),
+            "slides made late against their due time (the card busy), or the real frames' times swinging",
+            "CMAC_AMD_MUDVISION_QUEUE to try another queue; the 1007 queue waits",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's spacing even")
+    };
+    v.what = what;
+    vec![cite(v, &sp, "spacing")]
+}
+
+/// `mudvision_inputs_missing` (1012): one verdict naming every input not found.
+pub fn inputs_missing(view: &View<'_>) -> Vec<Verdict> {
+    let mut missing = Vec::new();
+    let mut cited = Vec::new();
+    let target = of(view, EventKind::MudvisionTarget);
+    if !target.is_empty() {
+        let frames = sum(&target, 3);
+        let (motion, depth) = (sum(&target, 0), sum(&target, 1));
+        if motion < frames || depth < frames {
+            missing.push(format!(
+                "next-frame motion and depth: {} and {} of {frames} copies were the upscaler's targets",
+                motion, depth
+            ));
+            cited.extend(target.iter().copied());
+        }
+    }
+    let shadow = of(view, EventKind::MudvisionShadow);
+    if sum(&shadow, 3) > 0 && sum(&shadow, 0) == 0 {
+        missing.push(format!("shadow maps: none found in {} frames", sum(&shadow, 3)));
+        cited.extend(shadow.iter().copied());
+    }
+    let reflect = of(view, EventKind::MudvisionReflect);
+    if sum(&reflect, 2) > 0 && sum(&reflect, 0) == 0 {
+        missing.push(format!("reflection layer: not found in {} frames", sum(&reflect, 2)));
+        cited.extend(reflect.iter().copied());
+    }
+    let fill = of(view, EventKind::MudvisionFill);
+    if sum(&fill, 2) > 0 && most(&fill, 0) > 0 && most(&fill, 1) == 0 {
+        missing.push(format!("revealed fill: nothing filled in {} frames with revealed pixels", sum(&fill, 2)));
+        cited.extend(fill.iter().copied());
+    }
+    let cam = of(view, EventKind::MudvisionInputcam);
+    if sum(&cam, 3) > 0 && sum(&cam, 0) == 0 {
+        missing.push(format!("input camera: no turns in {} frames", sum(&cam, 3)));
+        cited.extend(cam.iter().copied());
+    }
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let mut v = warning(
+        format!("Mud-Vision switches on without their input: {}", missing.len()),
+        "the input was not where the switch looks for it (another phase, format or binding in this scene)",
+        "turn the switch off until its input is found; the capture (CMAC_AMD_MUDVISION_CAPTURE) shows the inputs",
+    );
+    v.what = missing.join("; ");
+    vec![cite(v, &cited, "inputs_missing")]
+}
+
+/// The gated frames of one 1016 window: (the sum of every gate, the frames).
+pub fn gated(e: &EventRec) -> (u64, u64) {
+    let a: u64 = unpack_u16x4(e.p[0]).iter().sum();
+    let b: u64 = unpack_u16x4(e.p[1]).iter().sum();
+    (a + b + e.p[2], e.p[3])
+}
+
+/// `mudvision_gate_storm` (1016).
+pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
+    let gates = of(view, EventKind::MudvisionGates);
+    if gates.is_empty() {
+        return Vec::new();
+    }
+    let (mut g, mut frames) = (0, 0);
+    let mut by = [0u64; 9];
+    for e in &gates {
+        let (a, b) = gated(e);
+        g += a;
+        frames += b;
+        for (i, n) in unpack_u16x4(e.p[0]).into_iter().chain(unpack_u16x4(e.p[1])).enumerate() {
+            by[i] += n;
+        }
+        by[8] += e.p[2];
+    }
+    // (A frame closes at one gate only: the first that holds.)
+    let g = g.min(frames);
+    let names = ["cut", "jump", "no velocity", "paused", "fast real", "remaking", "unfocused", "memory", "no picture"];
+    let list: Vec<String> = names.iter().zip(by).filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}")).collect();
+    let what = format!(
+        "{g} of {frames} frames gated{}",
+        if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) }
+    );
+    let mut v = if frames > 0 && g * 100 > frames * GATE_STORM_PCT {
+        warning(
+            format!("Mud-Vision gated {g} of {frames} frames ({:.0} %)", g as f64 * 100.0 / frames as f64),
+            "a gate held most of the run (the most counted names it): its input missing, or the scene outside what slides cover",
+            "the gate's switch or threshold (CMAC_AMD_MUDVISION_JUMP for jumps); a gated frame is shown as plain GDFG",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's gates within 30 % of the frames")
+    };
+    v.what = what;
+    vec![cite(v, &gates, "gate_storm")]
+}
+
+/// `mudvision_guard` (1019).
+pub fn guard(view: &View<'_>) -> Vec<Verdict> {
+    let ev = of(view, EventKind::MudvisionGuard);
+    if ev.is_empty() {
+        return Vec::new();
+    }
+    let (frac, waitable, drains, unsent) = (sum(&ev, 0), sum(&ev, 1), sum(&ev, 2), sum(&ev, 3));
+    let what = format!(
+        "fraction-fence timeouts {frac}, waitable timeouts {waitable}, idle drains over 1 s {drains}, lists left unsent {unsent}"
+    );
+    let mut v = if frac + waitable + unsent > 0 {
+        let mut v = Verdict::new(
+            Severity::Problem,
+            format!("Mud-Vision's hang guard fired: {} timeouts, {unsent} lists left unsent", frac + waitable),
+        );
+        v.cause = "a wait that should end within a frame did not (a fence never signalled, or the card hung)".into();
+        v.confidence = 0.7;
+        v.next.push("CMAC_AMD_MUDVISION=0 until the hang is found; the log's guard lines name the wait".into());
+        v
+    } else if drains > 0 {
+        warning(
+            format!("Mud-Vision's idle drains took over 1 s: {drains}"),
+            "the queues took long to empty at a pause or a menu",
+            "the log's guard lines",
+        )
+    } else {
+        Verdict::new(Severity::Info, "Mud-Vision's hang guard quiet")
+    };
+    v.what = what;
+    vec![cite(v, &ev, "guard")]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::Source;
+    use crate::payload::pack_u16x4;
+
+    fn ev(id: u64, kind: EventKind, aux: u16, p: [u64; 4]) -> EventRec {
+        EventRec { id, us: id * 1_000, frame: id as u32, kind: kind as u16, aux, p, ..Default::default() }
+    }
+
+    fn view<'a>(e: &'a [EventRec]) -> View<'a> {
+        View { frames: &[], events: e, history: &[], source: Source::None, online: false }
+    }
+
+    /// Mode bits as the memory lane writes them: on, compute queue, cap 2, full.
+    const MODE: u64 = 1 | (1 << 1) | (2 << 3);
+
+    #[test]
+    fn nothing_without_events() {
+        let none = view(&[]);
+        for run in [state, cost, blocking, spacing, inputs_missing, gate_storm, guard] {
+            assert!(run(&none).is_empty());
+        }
+        // (A present block alone, Mud-Vision never reported: not ours.)
+        let e = [ev(1, EventKind::PresentBlock, 4, [9_000, 0, 3, 0])];
+        assert!(blocking(&view(&e)).is_empty());
+    }
+
+    #[test]
+    fn state_info_and_asked_but_off() {
+        let v = state(&view(&[ev(1, EventKind::MudvisionState, 0, [MODE, 2, 90, 600])]));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("on, slides on a compute queue, cap 2, memory level full"), "{}", v[0].what);
+        // (Not an AMD card: info.)
+        let v = state(&view(&[ev(1, EventKind::MudvisionState, 1, [0, 0, 0, 0])]));
+        assert_eq!(v[0].severity, Severity::Info);
+        // (Memory: a warning naming it.)
+        let e = [ev(1, EventKind::MudvisionState, 0, [MODE, 2, 90, 600]), ev(2, EventKind::MudvisionState, 4, [3 << 6, 0, 0, 10])];
+        let v = state(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("memory"), "{}", v[0].title);
+        assert_eq!(off_reason(8), "XeSS FG chosen");
+        assert_eq!(off_reason(99), "unknown");
+    }
+
+    #[test]
+    fn cost_warns_past_a_millisecond_a_frame() {
+        let st = ev(1, EventKind::MudvisionState, 0, [MODE, 3, 90, 600]);
+        let ok = [st, ev(2, EventKind::MudvisionQueue, 1, [100, 300, 500, 600])];
+        assert_eq!(cost(&view(&ok))[0].severity, Severity::Info);
+        let bad = [st, ev(2, EventKind::MudvisionQueue, 1, [100, 400, 700, 600])];
+        let v = cost(&view(&bad));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("1.20 ms"), "{}", v[0].title);
+    }
+
+    #[test]
+    fn blocking_warns_on_a_submit_thread_present_or_a_slow_pacer() {
+        let on = ev(1, EventKind::MudvisionState, 0, [MODE, 2, 90, 600]);
+        let pacer = ev(2, EventKind::MudvisionPresent, 0, [500, 0, 4, 1]);
+        // (The pacer's block carries the bit: no warning.)
+        let e = [on, pacer, ev(3, EventKind::PresentBlock, 4 | PRESENT_MUDVISION, [9_000, 0, 4, 0])];
+        assert_eq!(blocking(&view(&e))[0].severity, Severity::Info);
+        let e = [on, pacer, ev(3, EventKind::PresentBlock, 4, [9_000, 0, 4, 0])];
+        let v = blocking(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("1 presents blocked off"), "{}", v[0].title);
+        // (Before it was on: not counted.)
+        let e = [ev(1, EventKind::PresentBlock, 4, [9_000, 0, 4, 0]), ev(2, EventKind::MudvisionState, 0, [MODE, 2, 90, 600]), pacer];
+        assert_eq!(blocking(&view(&e))[0].severity, Severity::Info);
+        let e = [on, ev(2, EventKind::MudvisionPresent, 0, [2_500, 3, 4, 0])];
+        let v = blocking(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].next[0].contains("CMAC_AMD_MUDVISION_BUFFERS"), "{:?}", v[0].next);
+    }
+
+    #[test]
+    fn spacing_warns_on_steps_or_content() {
+        assert_eq!(spacing(&view(&[ev(1, EventKind::MudvisionSpacing, 0, [800, 400, 9_000, 300])]))[0].severity, Severity::Info);
+        assert_eq!(spacing(&view(&[ev(1, EventKind::MudvisionSpacing, 0, [1_200, 400, 9_000, 300])]))[0].severity, Severity::Warning);
+        let e = [ev(1, EventKind::MudvisionSpacing, 0, [800, 600, 9_000, 300]), ev(2, EventKind::MudvisionSlides, 0, [600, 3, 1, 4])];
+        let v = spacing(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].what.contains("600 shown"), "{}", v[0].what);
+    }
+
+    #[test]
+    fn inputs_missing_names_each_input() {
+        // (Everything found: no verdict.)
+        let ok = [
+            ev(1, EventKind::MudvisionTarget, 0, [300, 300, 300, 300]),
+            ev(2, EventKind::MudvisionShadow, 0, [300, 0, 290, 300]),
+            ev(3, EventKind::MudvisionReflect, 0, [300, 300, 300, 0]),
+            ev(4, EventKind::MudvisionFill, 0, [20, 900, 300, 0]),
+            ev(5, EventKind::MudvisionInputcam, 0, [40, 0, 3, 300]),
+        ];
+        assert!(inputs_missing(&view(&ok)).is_empty());
+        let bad = [
+            ev(1, EventKind::MudvisionTarget, 0, [250, 300, 300, 300]),
+            ev(2, EventKind::MudvisionShadow, 0, [0, 0, 0, 300]),
+            ev(3, EventKind::MudvisionReflect, 0, [0, 0, 300, 0]),
+            ev(4, EventKind::MudvisionFill, 0, [20, 0, 300, 0]),
+            ev(5, EventKind::MudvisionInputcam, 0, [0, 0, 0, 300]),
+        ];
+        let v = inputs_missing(&view(&bad));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.ends_with(": 5"), "{}", v[0].title);
+        for word in ["motion", "shadow maps", "reflection", "fill", "input camera"] {
+            assert!(v[0].what.contains(word), "{word}: {}", v[0].what);
+        }
+        // (Nothing revealed: nothing to fill.)
+        assert!(inputs_missing(&view(&[ev(1, EventKind::MudvisionFill, 0, [0, 0, 300, 0])])).is_empty());
+    }
+
+    #[test]
+    fn gate_storm_past_thirty_percent() {
+        let e = [ev(1, EventKind::MudvisionGates, 0, [pack_u16x4(10, 5, 0, 0), pack_u16x4(0, 0, 10, 0), 5, 100])];
+        let v = gate_storm(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("30 of 100") && v[0].what.contains("unfocused 10"), "{}", v[0].what);
+        let e = [ev(1, EventKind::MudvisionGates, 0, [pack_u16x4(30, 0, 0, 1), 0, 0, 100])];
+        let v = gate_storm(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("31 of 100"), "{}", v[0].title);
+        assert_eq!(gated(&e[0]), (31, 100));
+    }
+
+    #[test]
+    fn guard_is_an_error_on_any_timeout() {
+        assert_eq!(guard(&view(&[ev(1, EventKind::MudvisionGuard, 0, [0, 0, 0, 0])]))[0].severity, Severity::Info);
+        assert_eq!(guard(&view(&[ev(1, EventKind::MudvisionGuard, 0, [0, 0, 2, 0])]))[0].severity, Severity::Warning);
+        for p in [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 3]] {
+            assert!(guard(&view(&[ev(1, EventKind::MudvisionGuard, 0, p)]))[0].severity >= Severity::Problem, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn mode_text_reads_the_memory_lanes_bits() {
+        assert_eq!(mode_text(0), "off, slides on the present queue, cap 0, memory level full");
+        assert_eq!(mode_text(1 | (2 << 1) | (3 << 3) | (1 << 6)), "on, slides on the graphics queue, cap 3, memory level reduced");
+        assert!(mode_text(3 << 6).ends_with("not decided"));
+    }
+}
