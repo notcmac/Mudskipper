@@ -4,7 +4,8 @@
 //!
 //! - [`switch`] / [`Switch`]: a `CMAC_AMD_*` switch, read once, on only where it is set to an on
 //!   word AND the card is AMD's (vendor 0x1002, [`crate::hwinfo::amd_card`]). Off by default; on
-//!   any other card always off, whatever is set.
+//!   any other card always off, whatever is set, but for the names of [`NVIDIA_TRIAL`] (on when
+//!   set to an on word) and [`NVIDIA_DEFAULT_ON`].
 //! - [`w0::on`]: whether the speed plan's counters count (`CMAC_AMD_W0_COUNTERS` on an AMD card).
 //! - [`event`], [`event_text`], [`event_note`]: a black-box event of a lane's own code
 //!   (`mudskipper_blackbox::schema::reserved_events::SPEED_PLAN`).
@@ -164,6 +165,38 @@ pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
     "CMAC_AMD_XR1_PLACE",
 ];
 
+/// The parts that may be tried on a card that is not AMD's (2026-12-29): one named here is on there
+/// when set to an on word (`CMAC_AMD_X=1`), and off unset, in [`AMD_DEFAULT_ON`] or not. An AMD
+/// card does not read this list. A name belongs here only if [`Switch`] or [`switch`] is all that
+/// holds its part to AMD cards (no `on_for`, `amd` or vendor check of its own) and it is no
+/// translator switch.
+pub const NVIDIA_TRIAL: &[&str] = &[
+    // `pieces_host::tiles_first`: the order of tile mappings on the graphics queue.
+    "CMAC_AMD_TILES_FIRST",
+    // `descriptors::SLOT_BATCH`: processor work alone, a lock left out where a bit says so.
+    "CMAC_AMD_SLOT_BATCH",
+    // `twin_frame::out_skip`: a flight must read 0 inexact, 0 raced and 0 uses after a cleared
+    // discard on its TWINOUT line, with DLSS and ray tracing on.
+    "CMAC_AMD_TWIN_OUT_SKIP",
+    // `overlay::loading::card_count`: checks itself against the processor's count at a run's start.
+    "CMAC_AMD_LOADING_CARD_COUNT",
+];
+
+/// The parts of [`NVIDIA_TRIAL`] whose flight proved them, moved here: on on a card that is not
+/// AMD's unless set to an off word. An AMD card does not read this list.
+pub const NVIDIA_DEFAULT_ON: &[&str] = &[];
+
+/// Whether switch `name` is on, the two lists counted: `set` in the environment or not, `asked` as
+/// [`asked_for`] answers. On an AMD card (`amd`) [`on_for`] alone; on any other a name of
+/// [`NVIDIA_TRIAL`] set to an on word, or one of [`NVIDIA_DEFAULT_ON`] not set to an off word. Pure.
+pub fn on_for_name(name: &str, set: bool, asked: bool, amd: bool) -> bool {
+    if amd {
+        return on_for(asked, amd);
+    }
+    let default = NVIDIA_DEFAULT_ON.contains(&name);
+    if set { asked && (default || NVIDIA_TRIAL.contains(&name)) } else { default }
+}
+
 /// Whether switch `name` is asked for: one in [`AMD_DEFAULT_ON`] (or in [`AMD_DEFAULT_ON_RDNA3`]
 /// on an RDNA 3 card) is on unless set to an off word (`cmac_core::switch::on_unless_off`), any
 /// other is on only when set to an on word (`cmac_core::switch::on`).
@@ -180,24 +213,56 @@ pub fn default_for(name: &str, rdna3: bool) -> bool {
     AMD_DEFAULT_ON.contains(&name) || (rdna3 && AMD_DEFAULT_ON_RDNA3.contains(&name))
 }
 
+/// What a switch answers on each kind of card ([`on_for_name`]), its environment read once.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// On an AMD card: [`asked_for`].
+    amd: bool,
+    /// On any other card.
+    other: bool,
+}
+
+impl Asked {
+    /// On on some card: else no card is looked at.
+    const fn any(self) -> bool {
+        self.amd || self.other
+    }
+
+    const fn on(self, amd: bool) -> bool {
+        if amd { self.amd } else { self.other }
+    }
+}
+
+/// What the log says of switch `name`, `set` or taken by default, `on` or not on a card that is
+/// AMD's (`amd`) or not. Pure.
+fn words(name: &str, set: bool, on: bool, amd: bool) -> &'static str {
+    let listed = !amd && (NVIDIA_TRIAL.contains(&name) || NVIDIA_DEFAULT_ON.contains(&name));
+    match (set, listed, on) {
+        (true, true, true) => "the AMD speed plan's switch, an NVIDIA trial (this card is not AMD's): on",
+        (true, true, false) => "the AMD speed plan's switch, an NVIDIA trial (this card is not AMD's): off",
+        (false, true, true) => "the AMD speed plan's switch, on by the NVIDIA defaults list (this card is not AMD's; =0 turns it off)",
+        (true, ..) => "the AMD speed plan's switch (AMD cards only)",
+        (false, ..) => "the AMD speed plan's switch, on by the AMD defaults table (AMD cards only; =0 turns it off)",
+    }
+}
+
 /// Reads `name` from the environment once: set to an on word (`cmac_core::switch::on`'s words;
 /// `CMAC_AMD_X=1`, `on`, `true`, `yes`), or unset and in [`AMD_DEFAULT_ON`]. Says so once in the
 /// log and as the black box's meta `speed.<name>` when set or taken by default; any other unset
 /// switch says nothing, so the off path's log is as it was.
-fn read_asked(name: &str) -> bool {
+fn read_asked(name: &str) -> Asked {
     debug_assert!(name.starts_with(PREFIX), "{name}: the speed plan's switches are CMAC_AMD_*");
     let set = std::env::var_os(name).is_some();
     let asked = asked_for(name);
-    if set {
+    let read = Asked { amd: on_for_name(name, set, asked, true), other: on_for_name(name, set, asked, false) };
+    // (Unset and in NVIDIA's defaults list alone, it says nothing on an AMD card.)
+    if set || asked || (read.other && !amd()) {
         let amd = amd();
-        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch (AMD cards only)");
-        crate::blackbox::note_speed_switch(name, on_for(asked, amd));
-    } else if asked {
-        let amd = amd();
-        tracing::info!(asked, amd, on = on_for(asked, amd), "{name}: the AMD speed plan's switch, on by the AMD defaults table (AMD cards only; =0 turns it off)");
-        crate::blackbox::note_speed_switch(name, on_for(asked, amd));
+        let on = read.on(amd);
+        tracing::info!(asked, amd, on, "{name}: {}", words(name, set, on, amd));
+        crate::blackbox::note_speed_switch(name, on);
     }
-    asked
+    read
 }
 
 /// A switch of the plan as a `static`, for a hot path: one atomic load a call once the host is made.
@@ -208,7 +273,7 @@ fn read_asked(name: &str) -> bool {
 /// ```
 pub struct Switch {
     name: &'static str,
-    asked: OnceLock<bool>,
+    asked: OnceLock<Asked>,
     on: OnceLock<bool>,
 }
 
@@ -221,35 +286,41 @@ impl Switch {
         self.name
     }
 
-    /// Set to an on word, whatever the card (read once).
-    pub fn asked(&self) -> bool {
+    fn read(&self) -> Asked {
         *self.asked.get_or_init(|| read_asked(self.name))
     }
 
-    /// On: [`Self::asked`] and an AMD card. Fixed once the host device is made; before it, the
-    /// card [`amd`] finds then.
+    /// Set to an on word, whatever the card (read once).
+    pub fn asked(&self) -> bool {
+        self.read().amd
+    }
+
+    /// On: [`Self::asked`] and an AMD card, or [`on_for_name`]'s lists on another. Fixed once the
+    /// host device is made; before it, the card [`amd`] finds then.
     pub fn on(&self) -> bool {
         if let Some(&on) = self.on.get() {
             return on;
         }
-        if !self.asked() {
+        let read = self.read();
+        if !read.any() {
             return false;
         }
         match card_final() {
             #[cfg(test)]
-            Some(amd) if TEST_AMD.get().is_some() => on_for(true, amd),
-            Some(amd) => *self.on.get_or_init(|| on_for(true, amd)),
-            None => on_for(true, crate::hwinfo::amd_card()),
+            Some(amd) if TEST_AMD.get().is_some() => read.on(amd),
+            Some(amd) => *self.on.get_or_init(|| read.on(amd)),
+            None => read.on(crate::hwinfo::amd_card()),
         }
     }
 }
 
-/// The switches [`switch`] has read: name and asked, read once each.
-static READ: Mutex<Vec<(&'static str, bool)>> = Mutex::new(Vec::new());
+/// The switches [`switch`] has read: name and answers, read once each.
+static READ: Mutex<Vec<(&'static str, Asked)>> = Mutex::new(Vec::new());
 
 /// Whether the plan's switch `name` (`CMAC_AMD_...`) is on: set to an on word AND an AMD card
-/// (vendor 0x1002). Off by default, and always off on another card. The environment is read once
-/// per name; each call takes a short lock, so a per-draw path keeps a [`Switch`] `static` instead.
+/// (vendor 0x1002). Off by default, and off on another card but for [`on_for_name`]'s lists. The
+/// environment is read once per name; each call takes a short lock, so a per-draw path keeps a
+/// [`Switch`] `static` instead.
 pub fn switch(name: &'static str) -> bool {
     let asked = {
         let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,7 +333,7 @@ pub fn switch(name: &'static str) -> bool {
             }
         }
     };
-    asked && amd()
+    asked.any() && asked.on(amd())
 }
 
 /// Whether the translator's switch `name`, set to `value` (`None`: unset), is on on a host that is
