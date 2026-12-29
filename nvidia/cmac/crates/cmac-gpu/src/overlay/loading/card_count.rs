@@ -7,8 +7,8 @@
 //! against 0.08-0.115 ms outside them, its longest stretch 2.41-2.50 ms, and 26 of the 27 slowest
 //! 1% frames of a Benchmark flight fell in its first 6 s [measured, waste hunt list item 2].
 //!
-//! With `CMAC_AMD_LOADING_CARD_COUNT` (AMD cards only, on by the AMD defaults table; `=0` as
-//! before) the picture is copied into a buffer in the card's own memory (the same footprint), a
+//! With `CMAC_AMD_LOADING_CARD_COUNT=1` (AMD cards only; off by default, held out of the AMD
+//! defaults table until a hardware check flight shows no count that differs) the picture is copied into a buffer in the card's own memory (the same footprint), a
 //! dispatch tests the texels of the same rows with the same integer tests as [`super::lit_texel`]
 //! ([`COUNT`]), and only the two counts, lit and seen, come back: 8 bytes. The share is then
 //! [`super::share`] of the same two numbers, so every cover and watch-end decision is the one the
@@ -20,6 +20,15 @@
 //! processor's count, and compares the two (black box event `amd.loading_count_check`).
 //! A count whose seen texels are not the picture's (a dispatch that did not run) turns the card's
 //! count off for the run: from the next look on the copy is read as before.
+//!
+//! Its own check, on every card that runs it (2026-12-29 review: the WARP proof does not see a
+//! card's driver, and a lit count that is wrong cannot be caught by the seen count alone): with
+//! `=1` the first [`SELF_CHECKS`] looks of a run, and further looks until one of them was of a lit
+//! picture (at most [`SELF_CHECKS_AT_MOST`]), are taken as `=check` takes them: the copy is read
+//! by the processor beside the card's count, and the processor's count decides. A count of the
+//! card that differs turns it off for the run ("the card's count differs from the processor's").
+//! So a driver's fault in the program's atomics or bit tests is caught on a dark and on a lit
+//! picture before the card's count decides anything [read in code].
 //!
 //! Black box: meta `speed.CMAC_AMD_LOADING_CARD_COUNT` (the switch), meta
 //! `amd.loading_count_on_card` and event 707 (`amd.loading_count_on_card`) at the watch's end or
@@ -42,10 +51,16 @@ static CARD_COUNT: crate::amd_speed::Switch = crate::amd_speed::Switch::new(SWIT
 /// 0 at the watch's end, 1 where the card's count went off; looks counted on the card, bytes not
 /// read back, checked looks, mismatches.
 pub(crate) const EV_COUNT: u16 = 707;
-/// Black box code `amd.loading_count_check` (spare 708), one per checked look: `aux` 1 where the
-/// two counts differ; lit on the card, lit by the processor, `pack(seen on the card, seen by the
+/// Black box code `amd.loading_count_check` (spare 708), one per checked look: `aux` bit 0 where
+/// the two counts differ, bit 1 a look of the count's own check at a run's start (`=1`, not
+/// `=check`); lit on the card, lit by the processor, `pack(seen on the card, seen by the
 /// processor)`, the format.
 pub(crate) const EV_CHECK: u16 = 708;
+
+/// With `=1`, the looks at a run's start taken as `=check` takes them (the count's own check).
+pub(crate) const SELF_CHECKS: u32 = 2;
+/// Further looks are checked until one was of a lit picture, at most so many in all.
+pub(crate) const SELF_CHECKS_AT_MOST: u32 = 10;
 
 /// The card's count went off for this run (a count that did not add up, or no pass).
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -54,6 +69,9 @@ static LOOKS: AtomicU32 = AtomicU32::new(0);
 static CHECKS: AtomicU32 = AtomicU32::new(0);
 static MISMATCHES: AtomicU32 = AtomicU32::new(0);
 static SAVED: AtomicU64 = AtomicU64::new(0);
+/// The count's own check: looks checked that agreed, and whether one of them was of a lit picture.
+static SELF_CHECKED: AtomicU32 = AtomicU32::new(0);
+static SELF_LIT: AtomicBool = AtomicBool::new(false);
 
 /// How the look is taken on this run's card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,13 +93,31 @@ pub(crate) fn mode_for(on: bool, value: Option<&str>) -> Mode {
     }
 }
 
-/// This run's mode, the card's count gone off counted.
-pub(crate) fn mode() -> Mode {
+/// The mode the switch asks for this run (the card's count gone off not counted).
+fn asked_mode() -> Mode {
     static VALUE: OnceLock<Option<String>> = OnceLock::new();
-    if OFF.load(Relaxed) {
-        return Mode::Read;
-    }
     mode_for(CARD_COUNT.on(), VALUE.get_or_init(|| std::env::var(SWITCH).ok()).as_deref())
+}
+
+/// Whether the next look of `Card` is still one of the count's own check: `checked` looks agreed
+/// so far, `lit` one of them was of a lit picture. Pure.
+pub(crate) fn self_check_due(checked: u32, lit: bool) -> bool {
+    checked < SELF_CHECKS || (!lit && checked < SELF_CHECKS_AT_MOST)
+}
+
+/// The mode of a look for the mode asked, the card's count gone off (`off`) and the count's own
+/// check so far (`checked`, `lit`). Pure.
+pub(crate) fn look_mode(asked: Mode, off: bool, checked: u32, lit: bool) -> Mode {
+    match asked {
+        _ if off => Mode::Read,
+        Mode::Card if self_check_due(checked, lit) => Mode::Check,
+        asked => asked,
+    }
+}
+
+/// This run's mode for the next look: the card's count gone off and its own check counted.
+pub(crate) fn mode() -> Mode {
+    look_mode(asked_mode(), OFF.load(Relaxed), SELF_CHECKED.load(Relaxed), SELF_LIT.load(Relaxed))
 }
 
 /// The kind of test the count's program makes for `format`, as [`super::lit_texel`]: 0 the
@@ -347,32 +383,80 @@ impl CardCopy {
     }
 }
 
-/// A look counted on the card: counted, and the first one said.
-pub(crate) fn counted(copy: &CardCopy) {
-    SAVED.fetch_add(copy.copy_bytes().saturating_sub(COUNTS), Relaxed);
+/// A look counted on the card: counted, and the first one said. `alone`: no read-back copy beside
+/// it (not a checked look), so its copy's bytes were not read back.
+pub(crate) fn counted(copy: &CardCopy, alone: bool) {
+    if alone {
+        SAVED.fetch_add(copy.copy_bytes().saturating_sub(COUNTS), Relaxed);
+    }
     if LOOKS.fetch_add(1, Relaxed) == 0 {
         let f = copy.footprint.Footprint;
         tracing::info!(
             width = f.Width,
             height = f.Height,
             format = f.Format.0,
-            "loading picture: the look counts its copy on the card and reads back 8 bytes (AMD card; {SWITCH}=0: the copy is read back as before)"
+            "loading picture: the look counts its copy on the card and reads back 8 bytes, checked against the processor's count at a run's start (=check: every look) (AMD card; {SWITCH}=0: the copy is read back as before)"
         );
         crate::amd_speed::meta("amd.loading_count_on_card", "on: the look counts on the card");
     }
 }
 
-/// A checked look (`=check`): the card's counts against the processor's.
-pub(crate) fn compared(card: Option<(u32, u32)>, cpu: Option<(usize, usize)>, format: DXGI_FORMAT) {
+/// What a checked look found: the two counts differ; the processor saw a lit picture; and, for a
+/// look of the count's own check (`own`), whether the card's count goes off for the run (it
+/// differs). Pure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub(crate) differ: bool,
+    pub(crate) lit: bool,
+    pub(crate) off: bool,
+}
+
+/// The verdict of a checked look: the card's counts `card` against the processor's `cpu`. Pure.
+pub(crate) fn verdict(own: bool, card: Option<(u32, u32)>, cpu: Option<(usize, usize)>) -> Verdict {
+    let differ = card.map(|(l, s)| (l as usize, s as usize)) != cpu;
+    let lit = cpu.and_then(|(bright, seen)| super::share(bright, seen)).is_some_and(|share| share > super::LIT_AT_MOST);
+    Verdict { differ, lit, off: own && differ }
+}
+
+/// A checked look (`=check`, or the count's own check at a run's start with `=1`): the card's
+/// counts against the processor's (who decides the look). False where the card's count went off
+/// for the run here (its own check, and the counts differ): the caller lets go of its copy.
+pub(crate) fn compared(card: Option<(u32, u32)>, cpu: Option<(usize, usize)>, format: DXGI_FORMAT) -> bool {
     CHECKS.fetch_add(1, Relaxed);
-    let card = card.map(|(l, s)| (l as usize, s as usize));
-    let differ = card != cpu;
-    if differ {
+    let own = asked_mode() == Mode::Card;
+    let found = verdict(own, card, cpu);
+    if found.differ {
         MISMATCHES.fetch_add(1, Relaxed);
-        tracing::warn!(?card, ?cpu, format = format.0, "loading picture: the count on the card differs from the processor's ({SWITCH}=check)");
+        let how = if own { "=1, its own check" } else { "=check" };
+        tracing::warn!(?card, ?cpu, format = format.0, "loading picture: the count on the card differs from the processor's ({SWITCH}{how})");
     }
     let (c, p) = (card.unwrap_or_default(), cpu.unwrap_or_default());
-    crate::amd_speed::event(EV_CHECK, u16::from(differ), [c.0 as u64, p.0 as u64, mudskipper_blackbox::payload::pack_u32x2(c.1 as u64, p.1 as u64), format.0 as u64]);
+    let aux = u16::from(found.differ) | u16::from(own) << 1;
+    crate::amd_speed::event(EV_CHECK, aux, [u64::from(c.0), p.0 as u64, mudskipper_blackbox::payload::pack_u32x2(u64::from(c.1), p.1 as u64), format.0 as u64]);
+    if !own {
+        return true;
+    }
+    if found.off {
+        off("the card's count differs from the processor's");
+        return false;
+    }
+    if found.lit {
+        SELF_LIT.store(true, Relaxed);
+    }
+    let checked = SELF_CHECKED.fetch_add(1, Relaxed) + 1;
+    let lit = SELF_LIT.load(Relaxed);
+    if !self_check_due(checked, lit) {
+        let text = self_check_line(checked, lit);
+        tracing::info!("{text}");
+        crate::amd_speed::meta("amd.loading_count_self_check", &text);
+    }
+    true
+}
+
+/// The count's own check's line once it is over. Pure.
+pub(crate) fn self_check_line(checked: u32, lit: bool) -> String {
+    let pictures = if lit { "a lit picture among them" } else { "no lit picture among them" };
+    format!("loading picture ({SWITCH}): its own check is over, {checked} looks counted by the card as by the processor ({pictures}); the card's count decides from the next look")
 }
 
 /// The card's count goes off for the run (`why`); the copy is read as before from the next look.

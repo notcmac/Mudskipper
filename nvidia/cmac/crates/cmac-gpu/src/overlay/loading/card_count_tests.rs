@@ -313,12 +313,14 @@ fn the_card_reads_the_formats_the_processor_reads() {
 }
 
 #[test]
-fn the_switch_is_an_amd_default_off_on_any_other_card_and_check_is_a_mode() {
-    assert!(crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
+fn the_switch_is_off_by_default_off_on_any_other_card_and_check_is_a_mode() {
+    // (2026-12-29 review: held out of the AMD defaults until its hardware check flight.)
+    assert!(!crate::amd_speed::AMD_DEFAULT_ON.contains(&SWITCH));
+    assert!(!crate::amd_speed::AMD_DEFAULT_ON_RDNA3.contains(&SWITCH));
     assert_eq!(switch().name(), SWITCH);
     crate::amd_speed::test_card(false, || assert!(!switch().on(), "NVIDIA: off, whatever is set"));
     if std::env::var_os(SWITCH).is_none() {
-        crate::amd_speed::test_card(true, || assert!(switch().on(), "AMD: on by the defaults table"));
+        crate::amd_speed::test_card(true, || assert!(!switch().on(), "AMD: off unless asked"));
     }
     assert_eq!(mode_for(false, Some("check")), Mode::Read);
     assert_eq!(mode_for(false, None), Mode::Read);
@@ -328,4 +330,67 @@ fn the_switch_is_an_amd_default_off_on_any_other_card_and_check_is_a_mode() {
     assert!(line(3, 99_000_000, 1, 0, "the world shows").contains("3 looks counted on the card, 99.0 MB not read back, 1 checked, 0 differed"));
     assert_eq!((EV_COUNT, EV_CHECK), (707, 708));
     assert!(crate::amd_speed::plan_code(EV_COUNT) && crate::amd_speed::plan_code(EV_CHECK));
+}
+
+/// The count's own check (2026-12-29 review): with `=1` the first looks of a run are checked, and
+/// more until one was of a lit picture (at most [`SELF_CHECKS_AT_MOST`]); `=check` checks every
+/// look; off (or gone off) reads the copy alone.
+#[test]
+fn the_first_looks_of_a_run_check_the_cards_count() {
+    // Due: the first two whatever the picture, then until a lit one agreed, at most ten in all.
+    assert_eq!(SELF_CHECKS, 2);
+    assert!(SELF_CHECKS_AT_MOST > SELF_CHECKS);
+    for checked in 0..SELF_CHECKS {
+        assert!(self_check_due(checked, true) && self_check_due(checked, false), "{checked}");
+    }
+    assert!(!self_check_due(SELF_CHECKS, true), "two agreed, one of them lit: over");
+    for checked in SELF_CHECKS..SELF_CHECKS_AT_MOST {
+        assert!(self_check_due(checked, false), "{checked}: no lit picture yet");
+    }
+    assert!(!self_check_due(SELF_CHECKS_AT_MOST, false), "at most ten");
+    // The look's mode: `=1` checks while due, then counts on the card alone.
+    assert_eq!(look_mode(Mode::Card, false, 0, false), Mode::Check);
+    assert_eq!(look_mode(Mode::Card, false, 1, true), Mode::Check);
+    assert_eq!(look_mode(Mode::Card, false, 2, true), Mode::Card);
+    assert_eq!(look_mode(Mode::Card, false, 2, false), Mode::Check);
+    assert_eq!(look_mode(Mode::Card, false, SELF_CHECKS_AT_MOST, false), Mode::Card);
+    // `=check` checks every look; off, and gone off, read as before.
+    for checked in [0, 2, 50] {
+        assert_eq!(look_mode(Mode::Check, false, checked, true), Mode::Check);
+        assert_eq!(look_mode(Mode::Read, false, checked, false), Mode::Read);
+        for asked in [Mode::Card, Mode::Check, Mode::Read] {
+            assert_eq!(look_mode(asked, true, checked, false), Mode::Read, "{asked:?}: gone off");
+        }
+    }
+    assert!(self_check_line(2, true).contains("its own check is over, 2 looks counted by the card as by the processor (a lit picture among them)"));
+}
+
+/// A checked look's verdict: any difference in either count turns the card's count off in its own
+/// check (a lit count too low over a lit picture, too high over a dark one, a seen count wrong, no
+/// counts), never with `=check` (a measurement); lit as the processor's share says.
+#[test]
+fn a_count_that_differs_in_its_own_check_turns_the_cards_count_off() {
+    let seen = 1280 * 240;
+    let lit_share = (seen as f32 * LIT_AT_MOST) as usize + 1;
+    for own in [true, false] {
+        let agreed = verdict(own, Some((lit_share as u32, seen as u32)), Some((lit_share, seen)));
+        assert_eq!(agreed, Verdict { differ: false, lit: true, off: false }, "{own}");
+        let dark = verdict(own, Some((0, seen as u32)), Some((0, seen)));
+        assert_eq!(dark, Verdict { differ: false, lit: false, off: false }, "{own}");
+        // At the edge: lit at most LIT_AT_MOST is a dark picture.
+        let edge = (seen as f32 * LIT_AT_MOST) as usize;
+        assert!(!verdict(own, Some((edge as u32, seen as u32)), Some((edge, seen))).lit);
+        for (card, cpu) in [
+            (Some((0, seen as u32)), Some((lit_share, seen))),        // too low over a lit picture
+            (Some((lit_share as u32, seen as u32)), Some((0, seen))), // too high over a dark one
+            (Some((lit_share as u32 - 1, seen as u32)), Some((lit_share, seen))),
+            (Some((0, seen as u32 - 1)), Some((0, seen))),
+            (None, Some((0, seen))),
+            (Some((0, seen as u32)), None),
+        ] {
+            let found = verdict(own, card, cpu);
+            assert!(found.differ, "{card:?} {cpu:?}");
+            assert_eq!(found.off, own, "{card:?} {cpu:?}: off in its own check alone");
+        }
+    }
 }

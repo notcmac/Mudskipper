@@ -286,8 +286,8 @@ struct Watch {
     card: Option<card_count::CardCopy>,
     /// The copy has not been read yet.
     under_way: bool,
-    /// The read under way on a thread of its own ([`READ_ASIDE`]): its share when done.
-    aside: Option<std::sync::mpsc::Receiver<Option<f32>>>,
+    /// The read under way on a thread of its own ([`READ_ASIDE`]): its counts (lit, seen) when done.
+    aside: Option<std::sync::mpsc::Receiver<Option<(usize, usize)>>>,
     looked: Option<Instant>,
     drawn: u64,
     /// Since when the title's start is over.
@@ -323,7 +323,8 @@ pub(super) fn look(
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
-    // (With the count on the card the look may hold both copies, `=check`: both lists have run.)
+    // (With the count on the card the look may hold both copies, `=check` or the count's own check:
+    // both lists have run.)
     let ready = watch.under_way
         && (watch.copy.is_some() || watch.card.is_some())
         && watch.copy.as_ref().is_none_or(|c| Arc::strong_count(&c.token) == 1)
@@ -393,7 +394,8 @@ pub(super) fn look(
         crate::cardzones::layer_mark(list, TURN_ROW);
     }
     // AMD cards: counted on the card ([`card_count`]). The copy is read back as before where it is
-    // not (every other card, `=0`, or where the count cannot be made), and beside it with `=check`.
+    // not (every other card, `=0`, or where the count cannot be made), and beside it with `=check`
+    // and in the count's own check at a run's start (`=1`, [`card_count::SELF_CHECKS`]).
     let mode = card_count::mode();
     let by_card = mode != card_count::Mode::Read && card_look(host, list, back, &mut watch, size, format, split);
     if by_card && mode == card_count::Mode::Card {
@@ -460,21 +462,30 @@ fn card_look(
     // SAFETY: an open list; the back buffer is a copy's destination and of the copy's size and
     // format (`fits`); the copy's buffers are as each record leaves them.
     unsafe { card.record(pass, list, back, split.then_some((COPY_ROW, COUNT_ROW))) };
-    card_count::counted(card);
+    // (A checked look reads the copy back too: no bytes saved.)
+    card_count::counted(card, card_count::mode() == card_count::Mode::Card);
     true
 }
 
 /// The share of a look counted on the card, once its list has run: as [`Copy::read`] gives it
-/// (the same counts, [`share`]). With `=check` the processor's count of the copy taken beside it
-/// decides, and the two are compared. None where the card's counts do not add up: the card's count
-/// is then off for the run, and the next look is read back as before.
+/// (the same counts, [`share`]). With `=check`, and at a run's start with `=1` (the count's own
+/// check, [`card_count::SELF_CHECKS`]), the processor's count of the copy taken beside it decides
+/// (read on a thread of its own with [`READ_ASIDE`], as the copy alone is), and the two are
+/// compared: where its own check finds them differ the card's count is off for the run. None where
+/// the card's counts do not add up: the card's count is then off for the run, and the next look is
+/// read back as before. None too while the processor's read runs aside.
 fn card_share(watch: &mut Watch) -> Option<Option<f32>> {
-    let card = watch.card.as_ref()?;
-    if let Some(copy) = watch.copy.as_ref() {
-        let cpu = read_counts(&copy.buffer, &copy.footprint);
-        card_count::compared(card.counts(), cpu, card.footprint.Footprint.Format);
+    let format = watch.card.as_ref()?.footprint.Footprint.Format;
+    if watch.copy.is_some() {
+        let cpu = if READ_ASIDE.on() { read_aside_counts(watch)? } else { watch.copy.as_ref().and_then(|c| read_counts(&c.buffer, &c.footprint)) };
+        let card = watch.card.as_ref().and_then(card_count::CardCopy::counts);
+        if !card_count::compared(card, cpu, format) {
+            // (Its own check found the counts differ: from the next look the copy is read as before.)
+            watch.card = None;
+        }
         return Some(cpu.and_then(|(bright, seen)| share(bright, seen)));
     }
+    let card = watch.card.as_ref()?;
     match card.checked() {
         Some((bright, seen)) => Some(share(bright, seen)),
         None => {
@@ -488,10 +499,17 @@ fn card_share(watch: &mut Watch) -> Option<Option<f32>> {
 /// The copy's read on a thread of its own: starts it, or takes its share once it is done (none
 /// while it runs). A read that ended without a share reads as one that could not be read.
 fn read_aside(watch: &mut Watch) -> Option<Option<f32>> {
+    // (The thread sends the two counts, and the share is [`share`] of them: as [`read_buffer`].)
+    read_aside_counts(watch).map(|counts| counts.and_then(|(bright, seen)| share(bright, seen)))
+}
+
+/// [`read_aside`]'s counts (lit, seen), [`read_counts`] of the copy on a thread of its own: also the
+/// processor's side of a checked look counted on the card.
+fn read_aside_counts(watch: &mut Watch) -> Option<Option<(usize, usize)>> {
     use std::sync::mpsc::TryRecvError;
     if let Some(rx) = watch.aside.as_ref() {
         let got = match rx.try_recv() {
-            Ok(share) => Some(share),
+            Ok(counts) => Some(counts),
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Some(None),
         };
@@ -502,11 +520,11 @@ fn read_aside(watch: &mut Watch) -> Option<Option<f32>> {
     let (buffer, footprint) = (copy.buffer.clone(), copy.footprint);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("cmac-loading-look".into()).spawn(move || {
-        let _ = tx.send(read_buffer(&buffer, &footprint));
+        let _ = tx.send(read_counts(&buffer, &footprint));
     });
     if started.is_err() {
         // (No thread: read here, as before.)
-        return Some(watch.copy.as_ref().and_then(Copy::read));
+        return Some(watch.copy.as_ref().and_then(|c| read_counts(&c.buffer, &c.footprint)));
     }
     if ASIDE_READS.fetch_add(1, Relaxed) == 0 {
         tracing::info!("loading picture: the look reads its copy on a thread of its own (AMD card; CMAC_AMD_LOADING_READ_ASIDE=0: on the present)");

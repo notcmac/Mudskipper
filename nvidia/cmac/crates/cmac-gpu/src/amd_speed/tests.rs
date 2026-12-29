@@ -92,7 +92,10 @@ fn every_lane_code_is_the_plans() {
 /// it is still on only on an AMD card, so another card's path is as it was.
 #[test]
 fn the_amd_defaults_are_on_only_on_an_amd_card() {
-    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_RAYBIN_9D1D", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE", "CMAC_AMD_LOADING_READ_ASIDE", "CMAC_AMD_LOADING_FLIGHT_END", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT"]);
+    assert_eq!(AMD_DEFAULT_ON, ["CMAC_AMD_TLS_PLAN_PARALLEL", "CMAC_AMD_TILES_FIRST", "CMAC_AMD_KEPT_MIPS_DEFAULT", "CMAC_AMD_INDIRECT_SIBLINGS", "CMAC_AMD_RAYBIN_SCAN", "CMAC_AMD_RAYBIN_9D1D", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_39F0_HAND", "CMAC_AMD_KEPT_MIPS_LIVE", "CMAC_AMD_LOADING_READ_ASIDE", "CMAC_AMD_LOADING_FLIGHT_END", "CMAC_AMD_TWIN_OUT_SKIP"]);
+    // (2026-12-29, waste hunt item 2: CMAC_AMD_LOADING_CARD_COUNT is held off until its hardware
+    // check flight shows no count that differs; `=1` asks it, with its own check at a run's start.)
+    assert!(!AMD_DEFAULT_ON.contains(&"CMAC_AMD_LOADING_CARD_COUNT"));
     // (2026-12-28, phase 3 bundle: the RDNA 3 table, asked unset on an RDNA 3 card alone)
     assert_eq!(AMD_DEFAULT_ON_RDNA3, ["CMAC_AMD_XR1_PLACE"]);
     for name in AMD_DEFAULT_ON_RDNA3 {
