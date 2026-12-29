@@ -15831,14 +15831,24 @@ impl<'a> Lower<'a> {
         if !oh::takes(oh::LIST_FOLD) {
             return None;
         }
-        let own_word = self.params.get(&base) == Some(&(param, 0))
-            && self.x.native.layout.get(param).is_some_and(|p| p.root == RootType::Table);
-        let u = if no_soffset && own_word && xl::list_fold_applies(k) { self.i32_of(base).ok() } else { None };
+        let table = self.x.native.layout.get(param).is_some_and(|p| p.root == RootType::Table);
+        let own_word = self.params.get(&base) == Some(&(param, 0)) && table;
+        // (2026-12-29, translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`: the base a scalar copy
+        // of the table's own word, `s_mov_b32 sN, s<word>` as the console code makes for a table's
+        // 64-bit address pair; the same bits, so the same fold and the same proof.)
+        let copied = !own_word && table && oh::takes(oh::LIST_COPY) && self.list_word_copy(base, param);
+        let u = if no_soffset && (own_word || copied) && xl::list_fold_applies(k) { self.i32_of(base).ok() } else { None };
         let Some(u) = u else {
             xl::count_folded(false);
+            if copied {
+                xl::count_copied(false);
+            }
             return None;
         };
         xl::count_folded(true);
+        if copied {
+            xl::count_copied(true);
+        }
         let c = self.cur;
         let five = self.s.m.i32(5);
         let two = self.s.m.i32(2);
@@ -15855,6 +15865,37 @@ impl<'a> Lower<'a> {
         // `part <= 0x1fff_fffc` and `term < 0x10_0000`, so `byte < 0x7fff_ffc0` for every `u`.
         let r = self.s.raw_buffer_load_i32(c, h, byte, 1, 4, true);
         Some(self.s.m.extract(c, r, 0))
+    }
+
+    /// 2026-12-29 (translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`): whether `v` is a copy of
+    /// root parameter `param`'s dword 0 as the program has it on entry: an `s_mov_b32` of one
+    /// scalar register (up to four in a chain) whose source is that entry value. A move copies the
+    /// 32 bits as they are, so `v` holds the host's table word itself. Anything else (a phi, a
+    /// constant, a 64-bit move, any other instruction) is no copy.
+    fn list_word_copy(&self, mut v: Value, param: usize) -> bool {
+        for _ in 0..4 {
+            if self.phi_at.contains_key(&v) {
+                return false;
+            }
+            let Some(&b) = self.def_block.get(&v) else { return false };
+            let Some(inst) = self.x.p.blocks[b].insts.iter().find(|i| i.writes.iter().any(|w| w.1 == v)) else {
+                return false;
+            };
+            let Fields::Sop { src, .. } = &inst.fields else { return false };
+            if inst.name() != "s_mov_b32" || src.len() != 1 || inst.writes.len() != 1 {
+                return false;
+            }
+            let Operand::Scalar { code, .. } = src[0] else { return false };
+            if code == NULL {
+                return false;
+            }
+            let Some(from) = inst.read(Reg::S(code)) else { return false };
+            if self.params.get(&from) == Some(&(param, 0)) {
+                return true;
+            }
+            v = from;
+        }
+        false
     }
     // cmac-key:new-work-end
     // cmac-key:sibling-end

@@ -675,6 +675,15 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
         bb::set_meta("shader.amd_xr1_zero_sign", &list);
     }
     bb::set_meta("shader.zero_sign.list", &list);
+    // 2026-12-29 (translator plan round 2 item 4): the list widened past the top 40 by
+    // `CMAC_AMD_XR2_ZERO_SIGN`, said once when set: a line, the meta `shader.amd_xr2_zero_sign` and
+    // `speed.CMAC_AMD_XR2_ZERO_SIGN`.
+    if let Ok(v) = std::env::var(cmac_shader::emit::ZERO_SIGN_XR2_SWITCH) {
+        let words = xr2_words(&v, &cmac_shader::emit::zero_sign_xr2_switch(), std::env::var_os(cmac_shader::emit::ZERO_SIGN_SWITCH).is_some());
+        tracing::info!(switch = cmac_shader::emit::ZERO_SIGN_XR2_SWITCH, "translator: signed-zero drop list past the top 40: {words}");
+        bb::set_meta("shader.amd_xr2_zero_sign", &words);
+        note_speed_switch(cmac_shader::emit::ZERO_SIGN_XR2_SWITCH, armed && cmac_shader::emit::zero_sign_xr2_switch() != cmac_shader::emit::ZeroSignSwitch::Off);
+    }
     // (lane szero P2: the tight fix-up form, said once when armed)
     if cmac_shader::emit::zero_form_armed() {
         let form = zero_sign_switch_text(&cmac_shader::emit::zero_form_switch());
@@ -684,6 +693,17 @@ pub(crate) fn zero_sign_start(is_amd: bool) {
         );
         bb::set_meta("shader.amd_xr1_zero_form", &form);
     }
+}
+
+/// 2026-12-29 (round 2 item 4). `CMAC_AMD_XR2_ZERO_SIGN`'s words: what it adds, and that a
+/// `CMAC_AMD_ZERO_SIGN` value set (`base_set`) wins over it.
+fn xr2_words(value: &str, xr2: &cmac_shader::emit::ZeroSignSwitch, base_set: bool) -> String {
+    let added = match xr2 {
+        cmac_shader::emit::ZeroSignSwitch::Programs(l) => format!("{} programs added", l.len()),
+        other => zero_sign_switch_text(other),
+    };
+    let wins = if base_set { "; not taken: CMAC_AMD_ZERO_SIGN is set and wins" } else { "" };
+    format!("widened: CMAC_AMD_XR2_ZERO_SIGN={} ({added} past the top 40){wins}", value.trim())
 }
 
 /// 2026-12-28 (lane szero P1). The list meta's words where `CMAC_AMD_XR1_ZERO_SIGN` made it.
@@ -787,6 +807,15 @@ fn the_zero_sign_meta_names_its_programs() {
     assert_eq!(
         widen_words("all", &cmac_shader::emit::parse_zero_sign_widen(Some("all"))),
         "widened: CMAC_AMD_XR1_ZERO_SIGN=all (on (every program) to the AMD default)"
+    );
+    // (2026-12-29, round 2 item 4)
+    assert_eq!(
+        xr2_words(" 1", &cmac_shader::emit::parse_zero_sign_xr2(Some("1")), false),
+        format!("widened: CMAC_AMD_XR2_ZERO_SIGN=1 ({} programs added past the top 40)", cmac_shader::emit::ZERO_SIGN_XR2_MORE.len())
+    );
+    assert_eq!(
+        xr2_words("0", &cmac_shader::emit::parse_zero_sign_xr2(Some("0")), true),
+        "widened: CMAC_AMD_XR2_ZERO_SIGN=0 (off past the top 40); not taken: CMAC_AMD_ZERO_SIGN is set and wins"
     );
     assert_eq!(
         list_words("CMAC_AMD_HALF_ALU", false, Some("59b1ba494f18c894,71883e40620a567a")),

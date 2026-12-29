@@ -113,6 +113,7 @@ pub const HAND: &[(&str, &str)] = &[
     (SHARED_BOUNDS, "CMAC_AMD_SHARED_BOUNDS"),
     (LOOP_CAPS, "CMAC_AMD_LOOP_CAPS"),
     (LIST_FOLD, "CMAC_AMD_XR1_LIST_FOLD"),
+    (LIST_COPY, "CMAC_AMD_XR2_LIST_FOLD"),
 ];
 
 /// The translator-efficiency plan's round 1, lane "scalar" P2 (2026-12-28,
@@ -124,6 +125,15 @@ pub const HAND: &[(&str, &str)] = &[
 /// lowering takes (`overhaul_xlate::list_fold_applies`). A hand transform: in armed programs
 /// alone; since 2026-12-28 (phase 3 bundle) in every [`TRANSFORMS`] row, `=0` takes it out.
 pub const LIST_FOLD: &str = "list_fold";
+
+/// The translator plan's round 2 item 6b (2026-12-29, `CMAC_AMD_XR2_LIST_FOLD`): [`LIST_FOLD`]
+/// also where the load's base is a scalar copy of the table's user-data word (`s_mov_b32 sN,
+/// s<word>`, the console code's 64-bit address pair of a second table: cbuffer row 1 `.y` in
+/// 34fb, 28 reads, ~85 SALU [estimate, research/translator/phase3/h34fb.md]). The same bits as the
+/// word, so the same dword of `t252` for every word the host writes, by the round-1 proof
+/// (`overhaul_xlate`). A hand transform, off unless set; it runs only beside [`LIST_FOLD`]
+/// ([`runnable`] keeps it out of a key whose transforms lack the fold), in armed programs alone.
+pub const LIST_COPY: &str = "list_fold_copy";
 
 /// The next plan's dk-1 (wave N3, `PLAN.md` 2f, 2026-12-27): one bound for all raw reads of one
 /// view. A read through a raw view that begins `shift` bytes early, at an offset that may pass
@@ -149,11 +159,12 @@ pub const SHARED_BOUNDS: &str = "shared_bounds";
 pub const LOOP_CAPS: &str = "loop_caps";
 
 /// [`HAND`]'s switches, read once each (in [`HAND`]'s order).
-static HAND_SWITCHES: [super::Switch; 4] = [
+static HAND_SWITCHES: [super::Switch; 5] = [
     super::Switch::new(HAND[0].1),
     super::Switch::new(HAND[1].1),
     super::Switch::new(HAND[2].1),
     super::Switch::new(HAND[3].1),
+    super::Switch::new(HAND[4].1),
 ];
 
 #[cfg(test)]
@@ -252,10 +263,14 @@ pub fn transforms_now(hash: u64) -> Vec<&'static str> {
 
 /// `all` without the transforms a run with the loop report on (`CMAC_LOOP_REPORT`, a diagnostics
 /// build's) does not take: [`LOOP_CAPS`] (the report's own cap block stands at the back edge), so
-/// a key never names a transform its translation lacks (pure).
+/// a key never names a transform its translation lacks (pure). (2026-12-29, round 2 item 6b: nor
+/// [`LIST_COPY`] without [`LIST_FOLD`], which it extends: alone it rewrites nothing.)
 pub fn runnable(mut all: Vec<&'static str>, loop_report: bool) -> Vec<&'static str> {
     if loop_report {
         all.retain(|&t| t != LOOP_CAPS);
+    }
+    if !all.contains(&LIST_FOLD) {
+        all.retain(|&t| t != LIST_COPY);
     }
     all
 }
@@ -1100,6 +1115,29 @@ mod tests {
         assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], true), vec![SCALAR_WRAP]);
         assert_eq!(runnable(vec![SCALAR_WRAP, LOOP_CAPS], false), vec![SCALAR_WRAP, LOOP_CAPS]);
         assert_eq!(runnable(vec![], true), Vec::<&str>::new());
+    }
+
+    /// Round 2 item 6b (2026-12-29): the copy fold has its own hand switch, off unless set, and a
+    /// key names it only beside the list fold it extends (alone it would re-key for nothing).
+    #[test]
+    fn the_copy_fold_runs_beside_the_list_fold_alone() {
+        assert!(HAND.iter().any(|(n, s)| *n == LIST_COPY && *s == "CMAC_AMD_XR2_LIST_FOLD"));
+        assert!(TRANSFORMS.iter().all(|(_, t)| !t.contains(&LIST_COPY)), "in no default row");
+        assert_eq!(runnable(vec![LIST_COPY], false), Vec::<&str>::new());
+        assert_eq!(runnable(vec![SHARED_BOUNDS, LIST_COPY], true), vec![SHARED_BOUNDS]);
+        assert_eq!(runnable(vec![LIST_FOLD, LIST_COPY], false), vec![LIST_FOLD, LIST_COPY]);
+        super::super::test_host(true, || {
+            assert!(test_hand(&[], hand_on).is_empty(), "off unless set");
+            test_setting(Setting::Programs(vec![P_17AF, A]), || {
+                // 17af's row holds the fold: the copy fold joins it; A has no row: nothing.
+                assert_eq!(test_hand(&[LIST_COPY], || transforms_now(P_17AF)), [SHARED_BOUNDS, LIST_FOLD, LIST_COPY]);
+                assert_eq!(test_hand(&[LIST_COPY], || transforms_now(A)), Vec::<&str>::new());
+                assert_ne!(test_hand(&[LIST_COPY], || overhaul_key_for(P_17AF)), test_hand(&[], || overhaul_key_for(P_17AF)));
+                assert_eq!(test_hand(&[LIST_COPY], || overhaul_key_for(A)), test_hand(&[], || overhaul_key_for(A)));
+                assert_eq!(test_hand(&[LIST_FOLD, LIST_COPY], || transforms_now(A)), [LIST_FOLD, LIST_COPY]);
+            });
+        });
+        super::super::test_host(false, || assert!(test_hand(&[LIST_COPY], hand_on).is_empty(), "never off AMD"));
     }
 
     /// C11 (2026-12-27): the default rows are exactly the programs that won their flights (dk-1 on

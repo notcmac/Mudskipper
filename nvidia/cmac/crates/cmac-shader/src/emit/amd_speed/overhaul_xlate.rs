@@ -241,6 +241,39 @@ fn take_folded(hash: u64) -> (u32, u32) {
     })
 }
 
+// # Translator round 2 item 6b: the fold through a copy of the table's word (`CMAC_AMD_XR2_LIST_FOLD`)
+//
+// The console code often reads a second table through a register pair it makes first,
+// `s_mov_b32 sN, s<word>` and `s_mov_b32 sN+1, 0`, and loads at `s[N:N+1] + K`: the round-1 fold
+// left those reads (their base is not the table's own entry register). The lowering reads the same
+// low dword either way (`listed_index` takes `i32_of(base)` and adds `K`), and a move copies the 32
+// bits as they are, so the base holds the host's table word `u` itself: the same multiple of 32
+// below 2^26 the round-1 proof rests on (`cmac-gpu` checks every table's dword-0 word a draw binds,
+// this table's too), and the same dword of `t252` for every `K` the fold takes. Taken only where
+// the list fold is (`overhaul::runnable` keeps it out of a key without the fold).
+
+thread_local! {
+    /// The list reads through a copy of the table's word the fold took and left, this translation.
+    static COPIED: std::cell::Cell<(u64, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Counts one list read through a copy of the table's word (the lowering calls it).
+pub(in crate::emit) fn count_copied(folded: bool) {
+    let hash = crate::emit::by_hash::current_hash();
+    COPIED.with(|c| {
+        let (h, f, l) = c.get();
+        let (f, l) = if h == hash { (f, l) } else { (0, 0) };
+        c.set(if folded { (hash, f + 1, l) } else { (hash, f, l + 1) });
+    });
+}
+
+fn take_copied(hash: u64) -> (u32, u32) {
+    COPIED.with(|c| {
+        let (h, f, l) = c.replace((0, 0, 0));
+        if h == hash { (f, l) } else { (0, 0) }
+    })
+}
+
 /// The transforms at the end of `Shader::finish` (after the clean-up and the other late passes):
 /// each one the current translation's key named (`overhaul::takes`); nothing in any other.
 pub(in crate::emit) fn run_scoped(m: &mut Module) {
@@ -258,6 +291,13 @@ pub(in crate::emit) fn run_scoped(m: &mut Module) {
         let program = crate::emit::by_hash::current_hash();
         let (sites, left) = take_folded(program);
         oh::told(&oh::TransformNote { program, transform: oh::LIST_FOLD, sites, left });
+    }
+    // (Round 2 item 6b: the reads through a copy of the table's word, counted apart, once a
+    // translation.)
+    if oh::takes(oh::LIST_COPY) {
+        let program = crate::emit::by_hash::current_hash();
+        let (sites, left) = take_copied(program);
+        oh::told(&oh::TransformNote { program, transform: oh::LIST_COPY, sites, left });
     }
     if oh::takes(oh::SCALAR_WRAP) {
         let c = m.scalar_wrap();

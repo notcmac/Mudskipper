@@ -82,6 +82,14 @@
 //!   value (the same `r`, NaNs too, the same `a & b` / `a | b`). Keyed with its own tag in the
 //!   rules digest of each program it takes ([`feed`]). The survey counts the sites made tight
 //!   ([`ZeroSignCounts::tight`]).
+//!
+//! **Round 2 of the translator plan (2026-12-29, item 4), AMD only and off unless set:**
+//!
+//! - `CMAC_AMD_XR2_ZERO_SIGN` ([`XR2_SWITCH`], [`parse_xr2`]): widens the list past the top 40,
+//!   on top of what [`XR1_SWITCH`] adds ([`widen_union`]): an on word adds [`XR2_MORE`] (the
+//!   programs a Benchmark flight ran, past the existing list, where an offline translation with
+//!   `all` dropped at least one fix-up), `all` every program, a hash list those. The same pass,
+//!   proofs and key feed: only the programs it adds re-key.
 
 use super::super::{Bin, Cast, FxHashMap, Module, Op, Term, TypeDef, V, for_each_operand, pred};
 use std::collections::HashMap;
@@ -220,6 +228,134 @@ pub const XR1_TOP: [u64; 21] = [
     0xf22a_76fc_b967_ee59,
 ];
 
+// ---- round 2 (2026-12-29, translator plan item 4): past the top 40 ----
+
+/// The switch that widens the list past the top 40.
+pub const XR2_SWITCH: &str = "CMAC_AMD_XR2_ZERO_SIGN";
+
+/// 2026-12-29 (round 2 item 4). The programs past [`AMD_DEFAULT`] and [`XR1_TOP`] that the s3
+/// Benchmark flight of 2026-12-28 23:19 (MRG3B, exe d2021970) ran with a card time of at least
+/// 0.005 ms in its by-program rows (`CMAC_CARD_TIMES`, summed over the flight's rows) and in which
+/// `cmac translate --host amd-rdna3` with `CMAC_AMD_ZERO_SIGN=all` dropped at least one fix-up
+/// [measured offline: 307 programs, 7,413 fix-ups dropped of the 860 programs and 29,339 drops past
+/// the list in the 1,653 programs the flight ran], sorted; what an on word of [`XR2_SWITCH`] adds.
+pub const XR2_MORE: [u64; 307] = [
+    0x017e_20bf_5d2a_2258, 0x0199_9631_eaaf_e981, 0x0260_409b_066f_fdbe, 0x0275_bde6_a28e_48ad,
+    0x03e3_e267_83a5_799b, 0x052a_2316_a03b_9ba1, 0x05a8_a301_c000_3780, 0x05ef_21a2_132d_b12d,
+    0x0698_9306_fb3b_54c2, 0x06bb_6e72_8c7c_99bf, 0x06cf_47db_d768_27cd, 0x0873_f80d_d84a_3c5c,
+    0x0926_a680_fc26_dcba, 0x0979_c518_9155_cf3f, 0x09a7_3f5b_cb3e_e2e8, 0x0a5e_cfee_6b79_e13b,
+    0x0c02_8454_b585_43f0, 0x0d0e_7097_e89f_d890, 0x0d17_116c_ce6c_d5e3, 0x0d95_a0ce_b34f_c6f1,
+    0x0e36_6d15_868e_17bd, 0x0ee4_52e7_9fc5_b98c, 0x0efa_55e3_d495_2b26, 0x0f46_93d5_6bb6_3abc,
+    0x1126_0829_9bba_6140, 0x1127_6d0c_8bbe_180a, 0x1171_43a2_78e9_a631, 0x130d_3d04_172e_5456,
+    0x1407_289e_381d_f336, 0x1442_4944_0a4b_420e, 0x1782_9ac7_1aab_4e8d, 0x1870_bb96_33c3_0fc4,
+    0x18fa_17c2_44b1_043b, 0x191e_caed_66ee_a3b1, 0x19ac_d330_dacc_8f32, 0x19e7_72d8_58b4_a688,
+    0x19fa_793c_5888_7164, 0x1b0d_5fc0_4600_f31e, 0x1b14_318c_a02e_eada, 0x1cc6_73b9_ca0a_7f9b,
+    0x1cfc_0a25_5885_7e87, 0x1f7d_589e_25ac_7ae7, 0x1fa4_9769_1eb7_c266, 0x1fc4_87e9_f57b_d180,
+    0x20ed_134d_fe21_2910, 0x214c_ae4f_6e1e_f745, 0x2302_56e2_0bfd_61ab, 0x23d5_07cb_b6a2_2e86,
+    0x24da_8a76_ee9d_2bda, 0x2561_af95_77c4_7289, 0x25a7_7d8c_961f_70c3, 0x26f6_e6d8_6788_f3f1,
+    0x2918_22a2_79c0_7067, 0x29be_03cc_aa4e_353a, 0x2af1_5279_e972_b948, 0x2bf9_1065_944b_cff4,
+    0x2c8d_5098_0feb_b198, 0x2dee_c721_a63f_e8a5, 0x2f12_d0f6_39fb_7ed0, 0x2f1e_e626_aa93_09a9,
+    0x2f44_1e74_fcaa_1bcc, 0x2fe0_7814_6e70_45ff, 0x31bc_42e2_ea16_3a1a, 0x31d7_0320_7b51_549a,
+    0x3412_1970_d8a2_e435, 0x348e_1e8c_414c_7eca, 0x3499_2f2b_65a7_89a5, 0x355f_182e_b23a_2ccf,
+    0x3592_426e_3e91_42d8, 0x3866_8962_b61c_8464, 0x39f0_e9ae_b156_a61c, 0x3a59_b63b_97ad_1abd,
+    0x3ae2_5b11_290c_adde, 0x3b47_1c12_2be7_9b3e, 0x3b7b_226a_0af4_5f46, 0x3b9d_6c2d_daae_83d8,
+    0x3c19_6d81_eca7_ff15, 0x3c5e_dc27_25a3_9f30, 0x3f1c_61d9_54b4_6f31, 0x3fc3_a49c_f529_4684,
+    0x40de_ac5f_c988_f351, 0x413a_52a2_e694_f25c, 0x4284_8ef4_3117_d945, 0x43fb_a464_4854_c38e,
+    0x44df_b4c9_f4f5_8355, 0x4536_a8bd_7761_6602, 0x456f_02b5_2910_aabc, 0x45d9_a44b_8aaa_1a1e,
+    0x464f_5ba0_daa4_d1bb, 0x4674_77a1_9ec4_864e, 0x4799_75ca_9ff7_e370, 0x47ec_4323_5084_505f,
+    0x497f_59fd_986a_aebb, 0x49e7_7957_4d61_06dd, 0x4a06_c1fe_f188_3693, 0x4b3d_2c8f_7a15_e7a1,
+    0x4d8f_a15c_f978_e8a9, 0x4ee6_e34d_8e00_8c63, 0x5002_dc85_5d7c_1bdd, 0x51b2_cf55_e244_b3f5,
+    0x55e5_2a40_b5d7_9b20, 0x5661_fc67_ffee_fd94, 0x585e_cfc8_622d_ffca, 0x5862_5983_09ec_ead4,
+    0x5964_b734_c70b_91eb, 0x5a51_983c_7d66_607b, 0x5ad3_a82b_1c3c_c63a, 0x5dc3_b259_8662_2949,
+    0x5e69_b507_ec27_b789, 0x5ed7_7e9e_8f08_4dea, 0x5ed7_8af7_7dc3_f3e2, 0x5ff1_c28e_b259_04c0,
+    0x6000_9ff4_52b7_bb54, 0x6118_bc6c_af96_212f, 0x6297_43ca_4122_96d4, 0x6308_3c77_7948_927a,
+    0x631d_7f5b_c269_2fd2, 0x63dc_d493_61dd_8ec4, 0x64d9_a8c6_5c92_7eaf, 0x6578_e645_5aa7_bedc,
+    0x65ff_39a8_ba36_44f8, 0x6697_dff1_5287_e544, 0x677e_a27c_05f1_a634, 0x6802_9c67_dca0_1425,
+    0x68f0_5ab8_6267_6b0d, 0x6a20_509b_65f9_a5f1, 0x6bb4_93a3_9685_ddcc, 0x6c86_597c_4a6c_9c5a,
+    0x6e3d_d0a7_22db_7fbd, 0x6f22_5b64_1c5b_0708, 0x70f2_1bca_39f8_ad66, 0x715d_a27a_0501_263f,
+    0x7168_dd78_1ca7_efb9, 0x731a_3917_1b56_8298, 0x73ac_6748_2f6b_6a5d, 0x74d0_1663_4e50_b80e,
+    0x74f0_2289_c9df_5432, 0x7514_cdc5_4e3c_9502, 0x766d_52cd_7d61_4053, 0x76c4_1221_2231_2996,
+    0x7802_4f1b_6bbc_e527, 0x7837_71bb_40fc_c6c9, 0x785e_c243_9886_00c6, 0x78a7_a69c_077e_cfdc,
+    0x78ec_1a6c_ca5c_6b60, 0x7b2c_3c1d_b229_8f44, 0x7bde_fdfd_e461_f6e3, 0x7f05_ddab_7717_99a9,
+    0x804b_342c_b4b9_d1e9, 0x8174_9e9d_e9a4_8b7b, 0x84b8_a5a6_f75d_51ab, 0x85ed_05c1_914e_0874,
+    0x87e1_b24c_2ba5_f304, 0x8866_d7d1_9733_564c, 0x8ba0_1719_b71d_1d35, 0x8dbb_dc84_70b9_ab03,
+    0x901b_a025_a891_a67a, 0x9037_76ba_469c_8bac, 0x914e_8614_1fa3_b37f, 0x9198_0dc1_2cb0_969a,
+    0x9229_8455_bb30_ed0e, 0x922e_1d0e_e1e1_9a85, 0x9453_de2c_1f86_5e27, 0x9454_2f36_dc21_e7db,
+    0x94f4_fdd6_3217_f833, 0x9523_3550_c259_a69e, 0x9716_fb5c_1969_92bd, 0x9717_5c2c_1a21_4a2f,
+    0x9727_fc3c_51b2_f11c, 0x983a_4ff5_b7f5_e8b6, 0x9991_e29f_eaa2_6e3e, 0x99d4_1f03_ee28_41a5,
+    0x9a32_6171_ff14_4fc9, 0x9a33_a94e_2820_9a2f, 0x9a6e_b0b3_5e95_6927, 0x9ada_5cf0_1caf_fc72,
+    0x9ba8_6fa7_dcb9_f314, 0x9c10_0baa_9420_81c7, 0x9c15_f00b_c280_65f6, 0x9d49_62b0_3185_c07b,
+    0x9dc1_b864_9775_4e73, 0x9e34_f46b_ca16_1e5f, 0x9e67_b86c_ed35_7358, 0x9f01_7d90_1137_7efa,
+    0xa09d_cf11_2c93_45a7, 0xa0f0_a3c9_7bd2_074d, 0xa1f6_cdf8_8749_60a9, 0xa223_e485_dd82_47a3,
+    0xa2f4_056b_2111_5d43, 0xa36c_8b66_17d1_f517, 0xa3d1_a26a_d0c8_c2cd, 0xa416_9662_a354_9d17,
+    0xa47d_0bb7_c7e1_e8ca, 0xa4fc_ba22_59cd_aae0, 0xa5dc_db5a_b74b_eaeb, 0xa686_a374_bbf8_63c1,
+    0xa7ae_f9e1_57cc_c7fb, 0xa825_f7c6_be0d_e95c, 0xa852_22ef_f5bb_9244, 0xa885_ba5d_98ce_46bf,
+    0xa929_1095_52ce_1e84, 0xa99c_4c71_e599_0b90, 0xaac9_1f96_d755_5409, 0xab54_55fc_6abb_804f,
+    0xab61_9d0b_7b76_84d2, 0xab86_c58d_fc01_72fa, 0xabd7_a221_0689_8c66, 0xacf1_4a70_f37f_b012,
+    0xad87_67d2_da84_35b8, 0xadc5_c689_b055_2cc2, 0xae6c_afce_2e78_5964, 0xafee_a48b_bb99_13ad,
+    0xb009_5eb5_0222_e808, 0xb0b6_a262_2d6e_72f0, 0xb0e2_93b1_b8fa_5a77, 0xb335_d563_3b1e_d53f,
+    0xb375_6505_5f2f_7d3b, 0xb3fa_b6a7_f39d_1a6a, 0xb48d_48f8_304e_5bd3, 0xb538_852f_58c9_9307,
+    0xb74e_f432_b198_9b12, 0xb77c_96c8_aa16_87eb, 0xb80c_d30e_37e3_fa05, 0xb8ae_4f18_8396_efe2,
+    0xba08_53e3_33e6_0933, 0xba8d_7e91_86d1_3c60, 0xbad0_1f53_f532_48e5, 0xbc6c_a78d_5425_c179,
+    0xbd73_57cd_42c1_dd88, 0xbe87_288a_d49b_521b, 0xc0f0_db84_d228_f441, 0xc2c7_dc37_d15f_dcad,
+    0xc308_31f1_7a5e_4f49, 0xc37f_4bac_82b9_a6a2, 0xc381_deae_d1ad_b29e, 0xc3f6_5a5e_b6b8_cbb3,
+    0xc421_da89_dcdc_9cf2, 0xc478_48ab_e71e_05bb, 0xc4a2_69f4_eeba_3cac, 0xc4c7_0b24_fb9a_9e6f,
+    0xc60a_8cc2_6834_70c3, 0xc63d_5562_b559_c111, 0xc7fd_991b_910d_c7fe, 0xc7fe_ccae_4e01_e454,
+    0xc82b_7a0b_51f8_f8a9, 0xc89f_7bd3_8af4_f529, 0xc8a9_2fb8_6f31_447f, 0xc94c_4c7b_5775_cc2b,
+    0xc9da_71da_40af_2e28, 0xcaf9_6a32_2914_5fa6, 0xcb6a_dcc6_da26_13ff, 0xcb8a_f919_d9e2_512c,
+    0xcbf9_b65f_2249_ba96, 0xcd5a_af9c_a7c2_d8ee, 0xcdfe_fd6c_8bb5_dddd, 0xcf7a_9d32_8289_d2a8,
+    0xd2b1_69b8_2f67_ec5b, 0xd3bf_7d8d_c468_a3d7, 0xd432_89c1_1944_a7a1, 0xd45b_2b89_640b_f050,
+    0xd46d_fa0a_9022_64ca, 0xd4f7_cbbb_f181_e452, 0xd642_969b_6ff7_579e, 0xd6c4_91e1_d17d_60cb,
+    0xd7b9_7830_ede6_1511, 0xd846_45ae_bf8d_ca8f, 0xd997_8c76_c746_d809, 0xdbba_add2_8af3_826d,
+    0xdbda_d6ff_83aa_db1c, 0xdbdf_9f9d_f42b_2c69, 0xdf1c_34cb_6d9d_bcfa, 0xe070_816c_3b88_9df0,
+    0xe0ba_2701_5903_a5f3, 0xe10b_afd8_8a74_67ad, 0xe14f_4a9c_5aab_3a3e, 0xe359_4def_92bc_4514,
+    0xe4cb_62d9_6e50_bf06, 0xe5a6_ec76_5799_0b89, 0xe6f7_b6d9_e22c_d324, 0xe74c_876b_d581_859b,
+    0xe79d_d4bd_900b_4200, 0xe819_d0b3_1c21_3166, 0xe824_63da_e16a_79ee, 0xea86_89d4_263d_085e,
+    0xebe3_cfbb_7f58_9b5a, 0xec81_70ec_9787_5620, 0xed73_4c95_3c0e_ac78, 0xedd1_598d_58e3_3e4f,
+    0xee41_ebc3_eb3f_bbdc, 0xf0aa_2b1e_7927_5592, 0xf186_652c_a89d_233f, 0xf3c0_0fa8_63de_bb3b,
+    0xf3c7_5a86_47f7_60c7, 0xf4fa_58d1_24fd_c362, 0xf5e4_7a11_3186_781b, 0xf60e_a2c9_d69c_ac35,
+    0xf785_6b17_a664_eb79, 0xf798_2472_4d8e_2daf, 0xf9d0_d11b_ffca_1372, 0xfaf3_5727_25cb_7766,
+    0xfb3b_d6f6_259b_7335, 0xfb66_6fb1_2f33_7286, 0xfb93_cb23_cbe5_8dc0, 0xfc5e_66f8_f873_d3bb,
+    0xfce7_d2cb_ef0f_4a24, 0xfe66_0f2d_6d57_de76, 0xff6f_df23_ce0b_9048,
+];
+
+/// [`XR2_SWITCH`]'s value as the programs it adds (`None`: unset, off): an on word [`XR2_MORE`],
+/// else [`parse`]'s (`all`, a hash list, or off).
+pub fn parse_xr2(value: Option<&str>) -> Switch {
+    match value.map(str::trim) {
+        Some(v) if on_word(v) => Switch::Programs(XR2_MORE.to_vec()),
+        _ => parse(value),
+    }
+}
+
+/// The programs two widenings add together (pure): every program if either takes every one, else
+/// both lists (sorted, no repeats).
+pub fn widen_union(a: &Switch, b: &Switch) -> Switch {
+    match (a, b) {
+        (Switch::All, _) | (_, Switch::All) => Switch::All,
+        (Switch::Off, x) | (x, Switch::Off) => x.clone(),
+        (Switch::Programs(x), Switch::Programs(y)) => {
+            let mut list: Vec<u64> = x.iter().chain(y).copied().collect();
+            list.sort_unstable();
+            list.dedup();
+            Switch::Programs(list)
+        }
+    }
+}
+
+/// [`XR2_SWITCH`] as this process has it (read once; off in tests).
+pub fn xr2_switch() -> Switch {
+    #[cfg(test)]
+    {
+        Switch::Off
+    }
+    #[cfg(not(test))]
+    {
+        static XR2: OnceLock<Switch> = OnceLock::new();
+        XR2.get_or_init(|| parse_xr2(crate::emit::amd_speed::value_or(XR2_SWITCH, None).as_deref())).clone()
+    }
+}
+
 /// Whether `v` is an on word (`1`, `on`, `true`, `yes`).
 fn on_word(v: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w))
@@ -266,7 +402,10 @@ pub fn widen_switch() -> Switch {
         use crate::emit::amd_speed as sp;
         static WIDEN: [OnceLock<Switch>; 2] = [const { OnceLock::new() }; 2];
         let default = sp::default_value(XR1_SWITCH);
-        WIDEN[usize::from(default.is_some())].get_or_init(|| parse_widen(sp::value_or(XR1_SWITCH, default).as_deref())).clone()
+        // (2026-12-29, round 2 item 4: with `CMAC_AMD_XR2_ZERO_SIGN`'s programs, `widen_union`)
+        WIDEN[usize::from(default.is_some())]
+            .get_or_init(|| widen_union(&parse_widen(sp::value_or(XR1_SWITCH, default).as_deref()), &xr2_switch()))
+            .clone()
     }
 }
 
@@ -1673,6 +1812,37 @@ mod tests {
         assert!(!armed_for(false, &top), "never on an NVIDIA card");
         assert_eq!(widen_switch(), Switch::Off, "off in tests");
         assert!(!widened());
+    }
+
+    // ---- round 2 (2026-12-29, item 4) ----
+
+    /// Item 4: the list past the top 40 is sorted, apart from the lists before it, and joins the
+    /// widening only when set; the union keeps both widenings' programs.
+    #[test]
+    fn the_second_widening_adds_past_the_top_40_only_when_set() {
+        assert!(XR2_MORE.is_sorted() && XR2_MORE.windows(2).all(|w| w[0] < w[1]), "takes binary-searches the list");
+        assert!(XR2_MORE.iter().all(|h| !XR1_TOP.contains(h) && !AMD_DEFAULT.contains(h)), "past the lists before it");
+        for off in [None, Some(""), Some("0"), Some("off"), Some("fd46")] {
+            assert_eq!(parse_xr2(off), Switch::Off, "{off:?}");
+            let one = parse_widen(Some("1"));
+            assert_eq!(widen_union(&one, &parse_xr2(off)), one, "{off:?}: the round-1 widening as it was");
+            assert_eq!(widen_union(&Switch::Off, &parse_xr2(off)), Switch::Off);
+        }
+        for on in ["1", "on", " ON ", "true", "yes"] {
+            assert_eq!(parse_xr2(Some(on)), Switch::Programs(XR2_MORE.to_vec()), "{on:?}");
+        }
+        let both = combine(None, &widen_union(&parse_widen(Some("1")), &parse_xr2(Some("1"))));
+        let Switch::Programs(list) = &both else { panic!("{both:?}") };
+        assert_eq!(list.len(), 1 + XR1_TOP.len() + XR2_MORE.len());
+        assert!(list.is_sorted());
+        assert!(both.takes(AMD_DEFAULT[0]) && XR1_TOP.iter().chain(&XR2_MORE).all(|&h| both.takes(h)));
+        assert!(!both.takes(0x0123_4567_89ab_cdef), "a program on no list");
+        assert_eq!(widen_union(&parse_widen(Some("all")), &parse_xr2(Some("1"))), Switch::All);
+        assert_eq!(widen_union(&Switch::Off, &parse_xr2(Some("all"))), Switch::All);
+        // a base value set still wins, an off word too
+        assert_eq!(combine(Some("off"), &widen_union(&Switch::Off, &parse_xr2(Some("1")))), Switch::Off);
+        assert!(!armed_for(false, &both), "never on an NVIDIA card");
+        assert_eq!(xr2_switch(), Switch::Off, "off in tests");
     }
 
     /// P2: the tight form's switch: an on word or `all` every program, a hash list those, else

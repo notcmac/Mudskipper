@@ -332,6 +332,9 @@ pub use bitcode::opt::zero_sign::{
     FORM_SWITCH as ZERO_FORM_SWITCH, XR1_SWITCH as ZERO_SIGN_XR1_SWITCH, XR1_TOP as ZERO_SIGN_XR1_TOP,
     form_armed as zero_form_armed, form_switch as zero_form_switch, parse_form as parse_zero_form,
     parse_widen as parse_zero_sign_widen, widen_switch as zero_sign_widen_switch, widened as zero_sign_widened,
+    // (2026-12-29, translator plan round 2 item 4: the list past the top 40)
+    XR2_SWITCH as ZERO_SIGN_XR2_SWITCH, XR2_MORE as ZERO_SIGN_XR2_MORE, parse_xr2 as parse_zero_sign_xr2,
+    xr2_switch as zero_sign_xr2_switch,
 };
 // cmac-key:new-work-end
 // cmac-key:sibling-end

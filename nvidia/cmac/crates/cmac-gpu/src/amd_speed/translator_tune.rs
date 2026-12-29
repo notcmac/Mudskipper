@@ -469,6 +469,27 @@ fn overhaul_start(is_amd: bool) {
         mudskipper_blackbox::set_meta("amd.xr1_list_fold_host", "on: 0 table words broke the fact so far");
         mudskipper_blackbox::set_meta("amd.xr1_list_fold", &text);
     }
+    // (2026-12-29, translator round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`: said once when set, a line
+    // and the meta `speed.<name>`; its per-program line is [`list_copy_text`]'s.)
+    if std::env::var_os(XR2_LIST_FOLD).is_some() {
+        let on = start.hand.contains(&oh::LIST_COPY);
+        let text = list_copy_start_text(on, start.list_fold());
+        tracing::info!(switch = XR2_LIST_FOLD, on, "{text}");
+        crate::blackbox::note_speed_switch(XR2_LIST_FOLD, on);
+        mudskipper_blackbox::set_meta("amd.xr2_list_fold", &text);
+    }
+}
+
+/// Round 2 item 6b's switch (`oh::HAND`'s, `oh::LIST_COPY`).
+pub const XR2_LIST_FOLD: &str = "CMAC_AMD_XR2_LIST_FOLD";
+
+/// Round 2 item 6b's start words (pure): on or not, and whether a list fold runs for it to extend.
+pub fn list_copy_start_text(on: bool, fold: bool) -> String {
+    match (on, fold) {
+        (false, _) => format!("list fold through a table word's copy off ({XR2_LIST_FOLD})"),
+        (true, true) => format!("list fold through a table word's copy on ({XR2_LIST_FOLD}, armed programs whose transforms hold the list fold)"),
+        (true, false) => format!("list fold through a table word's copy on ({XR2_LIST_FOLD}) but no armed program holds the list fold: nothing taken"),
+    }
 }
 
 /// The overhaul's facts at the start (typed; its words are [`Self::text`]): the generation gate,
@@ -655,6 +676,11 @@ fn transform_note(n: &oh::TransformNote) {
         tracing::info!(program = format!("{:016x}", n.program), folded = n.sites, left = n.left, "{line}");
         mudskipper_blackbox::set_meta("amd.xr1_list_fold", &line);
     }
+    // (2026-12-29, round 2 item 6b, `CMAC_AMD_XR2_LIST_FOLD`: its own line and meta per program.)
+    if let Some(line) = list_copy_text(n) {
+        tracing::info!(program = format!("{:016x}", n.program), folded = n.sites, left = n.left, "{line}");
+        mudskipper_blackbox::set_meta("amd.xr2_list_fold", &line);
+    }
 }
 
 /// Round 1 lane "scalar" P2 (`CMAC_AMD_XR1_LIST_FOLD`) line of a program (pure): the list reads
@@ -663,6 +689,17 @@ pub fn list_fold_text(n: &oh::TransformNote) -> Option<String> {
     (n.transform == oh::LIST_FOLD).then(|| {
         format!(
             "list address folded: program {:016x}, {} fixed-offset table list reads at ((u >> 5) << 2) + constant, {} left (offset register, a word not the table's own, or an offset past the fold)",
+            n.program, n.sites, n.left
+        )
+    })
+}
+
+/// Round 2 item 6b (`CMAC_AMD_XR2_LIST_FOLD`) line of a program (pure): the list reads through a
+/// copy of the table's word whose address was folded and those left; `None` for any other transform.
+pub fn list_copy_text(n: &oh::TransformNote) -> Option<String> {
+    (n.transform == oh::LIST_COPY).then(|| {
+        format!(
+            "list address folded through a copy of the table word: program {:016x}, {} reads at ((u >> 5) << 2) + constant, {} left (offset register or an offset past the fold)",
             n.program, n.sites, n.left
         )
     })
@@ -838,6 +875,19 @@ mod tests {
             assert!(!list_word_holds(w), "{w:#x}");
         }
         assert!(!list_fold_on(), "off unless the overhaul's start saw the switch");
+    }
+
+    /// Round 2 item 6b: the copy fold has its own hand switch, start words and per-program line.
+    #[test]
+    fn the_copy_fold_note() {
+        assert!(oh::HAND.iter().any(|(name, switch)| *name == oh::LIST_COPY && *switch == XR2_LIST_FOLD));
+        let n = oh::TransformNote { program: 0x34fb_51b8_a031_2e82, transform: oh::LIST_COPY, sites: 28, left: 0 };
+        assert!(list_copy_text(&n).is_some_and(|t| t.contains("34fb51b8a0312e82") && t.contains(" 28 reads")));
+        assert!(list_copy_text(&oh::TransformNote { transform: oh::LIST_FOLD, ..n }).is_none());
+        assert!(list_fold_text(&n).is_none(), "the round-1 line stays its own");
+        assert!(list_copy_start_text(false, true).contains("off"));
+        assert!(list_copy_start_text(true, true).contains(" on "));
+        assert!(list_copy_start_text(true, false).contains("nothing taken"));
     }
 
     /// Review finding 2: the host decides a translator switch as the translator does, so a

@@ -333,6 +333,10 @@ pub const KEYED_ELSEWHERE: &[(&str, &str)] = &[
         "CMAC_AMD_XR2_SCALAR",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the programs it arms past the default list, `overhaul::xr2_scalar`), emit/amd_speed/overhaul.rs",
     ),
+        "CMAC_AMD_XR2_LIST_FOLD",
+        "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; only beside the list fold, `overhaul::runnable`), emit/amd_speed/overhaul.rs",
+    ),
+    ("CMAC_AMD_XR2_ZERO_SIGN", "new-work part ZeroSign (`new_work_code`; widens `CMAC_AMD_ZERO_SIGN`'s list past the top 40), emit/bitcode/opt/zero_sign.rs"),
     (
         "CMAC_AMD_LOOP_CAPS",
         "per armed program in the overhaul's key, its transforms named (`overhaul::key_of`; the default rows `overhaul::TRANSFORMS`), emit/amd_speed/overhaul.rs",

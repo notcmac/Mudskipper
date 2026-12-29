@@ -411,6 +411,9 @@ mod tests {
         // (2026-12-28, translator plan round 1, lane szero)
         ("CMAC_AMD_XR1_ZERO_SIGN", "all"),
         ("CMAC_AMD_XR1_ZERO_FORM", "all"),
+        // (2026-12-29, translator plan round 2 items 4 and 6b)
+        ("CMAC_AMD_XR2_ZERO_SIGN", "all"),
+        ("CMAC_AMD_XR2_LIST_FOLD", "1"),
         ("CMAC_AMD_INDIRECT_SIBLINGS", "1"),
     ];
 
