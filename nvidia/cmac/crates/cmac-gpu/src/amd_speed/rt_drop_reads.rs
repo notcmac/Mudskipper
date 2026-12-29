@@ -251,8 +251,8 @@ impl Tally {
 
     /// The window's line (`None` with nothing to say), its programs in drop order; then the window
     /// is cleared, and the armed textures of programs not dropped in it are let go.
-    fn close(&mut self, seconds: f64, frames: u64) -> Option<(String, Vec<Program>)> {
-        if self.programs.iter().all(|p| p.drops == 0) && self.armed.is_empty() {
+    fn close(&mut self, seconds: f64, frames: u64, empty_bound: u64) -> Option<(String, Vec<Program>)> {
+        if self.programs.iter().all(|p| p.drops == 0) && self.armed.is_empty() && empty_bound == 0 {
             return None;
         }
         let mut listed: Vec<Program> = self.programs.iter().filter(|p| p.drops > 0 || p.fresh + p.after_write > 0).cloned().collect();
@@ -283,7 +283,7 @@ impl Tally {
                 p.verdict(),
             );
         }
-        let _ = write!(line, " textures armed now {}, other programs' drops {}, arms over room {}", self.armed.len(), self.others, self.full);
+        let _ = write!(line, " textures armed now {}, other programs' drops {}, arms over room {}, unbuilt views bound empty {empty_bound} ({:.2} a frame)", self.armed.len(), self.others, self.full, per(empty_bound));
         let quiet: Vec<usize> = (0..self.programs.len()).filter(|&i| self.programs[i].drops == 0).collect();
         self.armed.retain(|a| !quiet.contains(&a.program));
         ARMED.store(self.armed.len(), Relaxed);
@@ -326,7 +326,8 @@ pub(crate) fn window() {
     };
     let presented = crate::queue::presented();
     let frames = presented.saturating_sub(FRAMES.swap(presented, Relaxed));
-    let Some((line, listed)) = tally().close(seconds, frames) else { return };
+    let empty_bound = super::rt_unbuilt_view::take_window();
+    let Some((line, listed)) = tally().close(seconds, frames, empty_bound) else { return };
     tracing::info!("{line}");
     for (rank, p) in listed.iter().enumerate() {
         mudskipper_blackbox::event_raw(
@@ -394,10 +395,10 @@ mod tests {
     #[test]
     fn the_window_closes_lists_and_lets_quiet_programs_go() {
         let mut t = Tally::new();
-        assert!(t.close(5.0, 300).is_none());
+        assert!(t.close(5.0, 300, 0).is_none());
         t.dropped(A, &[10]);
         t.used(10, READER, true, false);
-        let (line, listed) = t.close(5.0, 300).expect("a drop");
+        let (line, listed) = t.close(5.0, 300, 0).expect("a drop");
         assert!(line.contains("e8c962358d862e3f dropped 1"), "{line}");
         assert!(line.contains("read later 1 before another write"), "{line}");
         assert_eq!(listed.len(), 1);
@@ -406,9 +407,13 @@ mod tests {
         assert_eq!(t.programs[0].total, 1);
         assert_eq!(t.armed.len(), 1);
         // A window with no drop lets the armed texture go.
-        let _ = t.close(5.0, 300);
+        let _ = t.close(5.0, 300, 0);
         assert!(t.armed.is_empty());
-        assert!(t.close(5.0, 300).is_none());
+        assert!(t.close(5.0, 300, 0).is_none());
+        // `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY`: views bound empty and no drop still say the line.
+        let (line, listed) = t.close(5.0, 300, 600).expect("views bound empty");
+        assert!(line.contains("unbuilt views bound empty 600 (2.00 a frame)"), "{line}");
+        assert!(listed.is_empty());
     }
 
     #[test]

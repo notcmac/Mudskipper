@@ -6853,7 +6853,17 @@ impl State {
                         let k = u32::from(slot - cmac_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));
-                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
+                        // (The view's table, for `CMAC_AMD_RT_UNBUILT_WHERE`'s measure on an AMD
+                        // card only; else not looked up.)
+                        let table = if crate::amd_speed::rt_unbuilt_view::where_on() {
+                            plan.structure_user[k as usize].and_then(|(slot, _)| match self.roots_ref(compute).get(usize::from(slot)) {
+                                Some(&Root::Table(table)) => Some(table),
+                                _ => None,
+                            })
+                        } else {
+                            None
+                        };
+                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k, table) else {
                             return false;
                         };
                         // (its instance array, from the same look-up, for `u<SLOT_INSTANCES + k>`)

@@ -29,6 +29,7 @@ pub mod present_bars;
 pub mod readback;
 pub mod registry;
 pub mod rt_drop_reads;
+pub mod rt_unbuilt_view;
 pub mod shader_replace;
 pub mod soak;
 pub mod validate;

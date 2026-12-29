@@ -1511,6 +1511,22 @@ event_kinds! {
     /// reads after one; `dropped_over` uses by dropped programs << 32 |
     /// overwrites by others.
     RtaccUnbuiltReads = 164, "rtacc_unbuilt_reads", ["drops", "armed_none", "fresh_after", "dropped_over"];
+    /// RT drop bug (2026-12-29, the GPU crate's `amd_speed::rt_unbuilt_view`,
+    /// `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY`, AMD only): once per leak-plug
+    /// distant-shadow program, the first time its never-built structure view
+    /// is bound to the empty top level instead of its dispatch being dropped
+    /// (text its hash): `program` its hash; `title` the view's title address;
+    /// `frame` the frame; `view` the view's slot.
+    RtaccUnbuiltViewEmpty = 165, "rtacc_unbuilt_view_empty", ["program", "title", "frame", "view"];
+    /// RT drop bug measure (2026-12-29, `amd_speed::rt_unbuilt_view`,
+    /// `CMAC_AMD_RT_UNBUILT_WHERE`, AMD only, log only): once per program
+    /// whose structure view names a top level not built, where the title
+    /// address lies (text the hash; `aux` bits: 1 in a structure block of the
+    /// title's, 2 in a block the title made itself, 4 in a shadowed title
+    /// buffer, 8 its first 64 bytes read, 16 all of them zero): `program`;
+    /// `title` the address; `first` its first 8 bytes; `views` the first 8
+    /// bytes of the console view at table +0xA0.
+    RtaccUnbuiltWhere = 166, "rtacc_unbuilt_where", ["program", "title", "first", "views"];
     /// CPU lane (7a, the GPU crate's `host::present_wait`,
     /// `MUD_PRESENT_NO_WAIT`): the first present whose list on the queue of
     /// ours was not waited for on the CPU, at `frame`.
