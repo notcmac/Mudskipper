@@ -400,6 +400,9 @@ mod tests {
         // `CMAC_AMD_GUARD_SELECTS` is set as here, and the med3 NaN-select trim.)
         ("CMAC_AMD_XR1_GUARD_WIDE", "1"),
         ("CMAC_AMD_XR1_MED3_TRIM", "1"),
+        // (2026-12-29, translator round 2 items 2 and 3: every program past the default lists.)
+        ("CMAC_AMD_XR2_SCALAR", "all"),
+        ("CMAC_AMD_XR2_GUARD", "all"),
         // (Not `CMAC_AMD_SPLIT_JOINS`: by its own rule, larp-amd's, `1` turns the split joins on
         // for any host, NVIDIA's too (`cmac_shader::emit::amd_split_joins_enabled`); this test's
         // first corpus run found it changing 12 of 180 sampled compute programs in NVIDIA's form.
@@ -514,6 +517,8 @@ mod tests {
                 ("guard selects", emit::guard_sel_armed()),
                 ("xr1 guard wide", emit::xr1_guard_wide_armed()),
                 ("xr1 med3 trim", emit::xr1_med3_trim_armed()),
+                ("xr2 guard", emit::xr2_guard_armed()),
+                ("xr2 scalar", *emit::amd_speed::overhaul::xr2_scalar() != emit::amd_speed::overhaul::Xr2Scalar::Off),
                 ("gather hoist", emit::gather_hoist_armed()),
                 ("half value", emit::half_value_armed()),
                 ("xr1 f16 value", emit::f16_xr1_armed(emit::F16Xr1Form::Value)),

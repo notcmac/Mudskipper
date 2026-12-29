@@ -547,7 +547,8 @@ fn say_form(f: &Form) -> Result<()> {
     // as a run's start line says them, and a line per armed program keyed (its note).
     let start = cmac_gpu::amd_speed::translator_tune::OverhaulStart::now();
     println!("host form    {}", start.text());
-    if !start.armed.is_empty() {
+    // (2026-12-29, round 2 item 2: `CMAC_AMD_XR2_SCALAR=all` arms every program and names none.)
+    if !start.armed.is_empty() || start.xr2 != emit::amd_speed::overhaul::Xr2Scalar::Off {
         emit::amd_speed::overhaul::set_note(say_overhaul_keyed);
         // (Review of the next plan's dk-1, finding 5: the hand transforms' per-program lines, as
         // a run logs them, so an offline gate shows dk-1's "bounds shared" counts too.)

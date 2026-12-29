@@ -5579,6 +5579,19 @@ event_kinds! {
     /// a clear on its list, 1 a read with the order unknown, 2 a write after a clear, 3 a write with
     /// the order unknown, 4 a write after a write (0 for a writer); frames; 0.
     ClearReader = 912, "amd.w0.clear_reader", ["program", "phase_compute_uses", "frames", "zero"];
+    /// Translator round 2, item 2 (the CMAC engine's overhaul, `CMAC_AMD_XR2_SCALAR`, AMD cards,
+    /// 2026-12-29), once at the host's start when the switch arms programs past the overhaul's
+    /// setting: the programs it names (0 = `all`, every program); of them, those taking the list
+    /// fold and those taking the shared bounds; the programs the setting arms besides. Each armed
+    /// program's transform runs keep their own log lines. The note says it in words.
+    AmdXr2Scalar = 915, "amd_xr2_scalar", ["programs", "list_fold", "shared_bounds", "setting_armed"];
+    /// Translator round 2, item 3 (the CMAC engine's `guard_sel`, `CMAC_AMD_XR2_GUARD`, AMD cards,
+    /// 2026-12-29), once at the host's start when the switch adds programs to the guarded-write
+    /// selects' default: the programs it adds (0 = `all`, every program the default leaves out, form
+    /// `gs`); of them, those with the if-region form; 1 when it stands aside (`CMAC_AMD_GUARD_SELECTS`
+    /// set wins); the programs the default names before it. Each program it takes is then recorded
+    /// by `guard_selects` (982). The note says it in words.
+    AmdXr2Guard = 916, "amd_xr2_guard", ["programs", "if_form", "stood_aside", "default_programs"];
 }
 
 /// An interned string's id ([`crate::intern`]); 0 = none.

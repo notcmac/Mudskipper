@@ -453,6 +453,9 @@ fn overhaul_start(is_amd: bool) {
     tracing::info!(switch = oh::SWITCH, rdna3 = start.rdna3, armed = start.armed.len(), rung = start.rung.code(), "{text}");
     mudskipper_blackbox::set_meta("amd.overhaul", &text);
     super::overhaul_fallback::armed_event(&start.armed, start.unread.len(), start.rung, start.rdna3);
+    // (2026-12-29, round 2 item 2: `CMAC_AMD_XR2_SCALAR`'s own line, meta, switch note and event 915
+    // when it arms programs past the setting.)
+    xr2_scalar_start(&start);
     // (Round 1 lane "scalar" P2: with `CMAC_AMD_XR1_LIST_FOLD` on, the draws check the table words
     // its proof rests on; said once.)
     // (2026-12-28, phase 3 bundle: also where the default rows carry it, `oh::TRANSFORMS`.)
@@ -486,6 +489,9 @@ pub struct OverhaulStart {
     /// Each armed program's transforms (C11 default rows, 2026-12-27; with the hand switches in
     /// [`Self::now`]): which program carries which transform this run.
     pub rows: Vec<(u64, Vec<&'static str>)>,
+    /// 2026-12-29 (round 2 item 2): what `CMAC_AMD_XR2_SCALAR` arms past the setting (off in
+    /// [`Self::of`]; this process's in [`Self::now`], its programs among [`Self::armed`]).
+    pub xr2: oh::Xr2Scalar,
 }
 
 impl OverhaulStart {
@@ -495,7 +501,7 @@ impl OverhaulStart {
         let armed = oh::armed_list(&setting, amd, rdna3).to_vec();
         let rung = oh::Rung::of(&setting, amd, rdna3);
         let rows = armed.iter().map(|&h| (h, oh::transforms_for(h).to_vec())).collect();
-        Self { rdna3, setting, armed, unread, rung, hand: Vec::new(), off: Vec::new(), rows }
+        Self { rdna3, setting, armed, unread, rung, hand: Vec::new(), off: Vec::new(), rows, xr2: oh::Xr2Scalar::Off }
     }
 
     /// This process's facts (the translator's host and the environment's setting); also the
@@ -504,15 +510,21 @@ impl OverhaulStart {
         use cmac_shader::emit::amd_speed as tr;
         let (setting, unread) = oh::setting();
         let of = Self::of(setting.clone(), unread.clone(), tr::host_amd(), tr::host_rdna3());
-        let rows = of.armed.iter().map(|&h| (h, oh::transforms_now(h))).collect();
-        Self { hand: oh::hand_on(), off: oh::hand_off(), rows, ..of }
+        // (2026-12-29, round 2 item 2: the programs `CMAC_AMD_XR2_SCALAR` names, armed besides.)
+        let armed = oh::armed_now();
+        let rows = armed.iter().map(|&h| (h, oh::transforms_now(h))).collect();
+        Self { hand: oh::hand_on(), off: oh::hand_off(), rows, armed, xr2: oh::xr2_scalar().clone(), ..of }
     }
 
     /// Whether the list fold runs this process (pure): switched on by hand, or in an armed
     /// program's row (the phase 3 bundle's default rows, 2026-12-28), so the draws check the table
     /// words its proof rests on either way.
     pub fn list_fold(&self) -> bool {
-        self.hand.contains(&oh::LIST_FOLD) || self.rows.iter().any(|(_, t)| t.contains(&oh::LIST_FOLD))
+        // (2026-12-29, round 2 item 2: or `CMAC_AMD_XR2_SCALAR` gives it a program, `all` too, unless
+        // switched off by hand.)
+        self.hand.contains(&oh::LIST_FOLD)
+            || self.rows.iter().any(|(_, t)| t.contains(&oh::LIST_FOLD))
+            || (self.xr2.any_list_fold() && !self.off.contains(&oh::LIST_FOLD))
     }
 
     /// The line's words.
@@ -539,6 +551,9 @@ impl OverhaulStart {
         if !self.off.is_empty() {
             text.push_str(&format!("; transforms switched off (out of the default rows): {}", self.off.join(", ")));
         }
+        if let Some(words) = xr2_scalar_text(&self.xr2) {
+            text.push_str(&format!("; {}: {words}", oh::XR2_SCALAR));
+        }
         if !self.rows.is_empty() {
             let rows: Vec<String> = self
                 .rows
@@ -548,6 +563,50 @@ impl OverhaulStart {
             text.push_str(&format!("; transforms by program: {}", rows.join(", ")));
         }
         text
+    }
+}
+
+/// The numbers of event 915 `amd_xr2_scalar` (pure): the programs named (0 for `all`), those with
+/// the list fold, those with the shared bounds, and the programs the setting arms besides.
+pub fn xr2_scalar_event(x: &oh::Xr2Scalar, setting_armed: usize) -> Option<[u64; 4]> {
+    let with = |bit: u8, list: &[(u64, u8)]| list.iter().filter(|p| p.1 & bit != 0).count() as u64;
+    match x {
+        oh::Xr2Scalar::Off => None,
+        oh::Xr2Scalar::All => Some([0, 1, 1, setting_armed as u64]),
+        oh::Xr2Scalar::Programs(list) => {
+            Some([list.len() as u64, with(oh::XR2_LF, list), with(oh::XR2_SB, list), setting_armed as u64])
+        }
+    }
+}
+
+/// At the host's start on an AMD card (from [`overhaul_start`]): with `CMAC_AMD_XR2_SCALAR` on, one
+/// log line, the meta `amd.xr2_scalar`, the switch note `speed.CMAC_AMD_XR2_SCALAR` and event 915;
+/// nothing while it is off (unset: the black box as before).
+fn xr2_scalar_start(start: &OverhaulStart) {
+    let Some(words) = xr2_scalar_text(&start.xr2) else { return };
+    let setting_armed = oh::armed_list(&start.setting, true, start.rdna3).len();
+    let text = format!("translator round 2 scalar: {words}");
+    tracing::info!(switch = oh::XR2_SCALAR, "{text}");
+    mudskipper_blackbox::set_meta("amd.xr2_scalar", &text);
+    crate::blackbox::note_speed_switch(oh::XR2_SCALAR, true);
+    if let Some(p) = xr2_scalar_event(&start.xr2, setting_armed)
+        && mudskipper_blackbox::running()
+    {
+        mudskipper_blackbox::event_note(mudskipper_blackbox::EventKind::AmdXr2Scalar, mudskipper_blackbox::StrId::NONE, p, &text);
+    }
+}
+
+/// 2026-12-29 (round 2 item 2): `CMAC_AMD_XR2_SCALAR`'s words in the start line (pure): none
+/// while off, else what it arms (`all`, or each program and its transforms).
+pub fn xr2_scalar_text(x: &oh::Xr2Scalar) -> Option<String> {
+    match x {
+        oh::Xr2Scalar::Off => None,
+        oh::Xr2Scalar::All => Some("every program past the setting takes the list fold and the shared bounds".to_owned()),
+        oh::Xr2Scalar::Programs(list) => Some(format!(
+            "{} programs armed past the setting ({})",
+            list.len(),
+            list.iter().map(|&(h, f)| format!("{h:016x} {}", oh::xr2_row(Some(f)).join("+"))).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
@@ -890,5 +949,31 @@ mod tests {
         assert_eq!((xc::CombineKind::Armed.code(), xc::CombineKind::Folded.code()), (0, 1));
         assert_eq!(xr3_combine_sel_text(&xc::Sel::All), "every program");
         assert_eq!(xr3_combine_sel_text(&xc::parse(Some("5c1e0a3d77b29e41"))), "1 programs: 5c1e0a3d77b29e41");
+    }
+
+    /// Round 2 item 2 (2026-12-29): `CMAC_AMD_XR2_SCALAR`'s words and event 915, and the host's table
+    /// word check runs whenever it gives a program the list fold (switched off by hand: not).
+    #[test]
+    fn the_xr2_scalar_line_and_event_say_what_it_arms() {
+        const P: u64 = 0x1cd9_bc63_4417_a981;
+        const Q: u64 = 0x34fb_51b8_a031_2e82;
+        let x = oh::Xr2Scalar::Programs(vec![(P, oh::XR2_LF | oh::XR2_SB), (Q, oh::XR2_LF)]);
+        assert_eq!(xr2_scalar_text(&oh::Xr2Scalar::Off), None);
+        assert_eq!(xr2_scalar_event(&oh::Xr2Scalar::Off, 11), None, "off: no event");
+        assert_eq!(
+            xr2_scalar_text(&x).as_deref(),
+            Some("2 programs armed past the setting (1cd9bc634417a981 shared_bounds+list_fold, 34fb51b8a0312e82 list_fold)")
+        );
+        assert_eq!(xr2_scalar_event(&x, 11), Some([2, 2, 1, 11]));
+        assert_eq!(xr2_scalar_event(&oh::Xr2Scalar::All, 0), Some([0, 1, 1, 0]));
+        assert!(xr2_scalar_text(&oh::Xr2Scalar::All).is_some_and(|t| t.starts_with("every program")));
+        assert_eq!(mudskipper_blackbox::schema::EventKind::AmdXr2Scalar as u16, 915);
+        let none = OverhaulStart::of(oh::Setting::Unset, vec![], true, false);
+        assert!(!none.list_fold());
+        let with = OverhaulStart { xr2: x.clone(), ..none.clone() };
+        assert!(with.list_fold());
+        assert!(!OverhaulStart { off: vec![oh::LIST_FOLD], ..with.clone() }.list_fold(), "switched off by hand");
+        let sb = OverhaulStart { xr2: oh::Xr2Scalar::Programs(vec![(P, oh::XR2_SB)]), ..none };
+        assert!(!sb.list_fold(), "the bounds alone need no table word check");
     }
 }

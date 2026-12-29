@@ -1394,6 +1394,66 @@ pub(crate) fn xr1_guard_start(is_amd: bool) {
     }
     bb::set_meta("shader.amd_xr1_guard_wide", &wide);
     bb::set_meta("shader.amd_xr1_med3_trim", med3);
+    // (2026-12-29, round 2 item 3: `CMAC_AMD_XR2_GUARD`'s line, meta, switch note and event 916,
+    // when it is set.)
+    let xr2 = emit::xr2_guard();
+    if *xr2 != emit::Xr2Guard::Off {
+        let default = emit::guard_sel_switch();
+        let (text, p) = xr2_guard_text(xr2, emit::guard_sel_from_default(), default);
+        tracing::info!(switch = emit::XR2_GUARD_SWITCH, "translator round 2 guard: {text}");
+        bb::set_meta("shader.amd_xr2_guard", &text);
+        note_speed_switch(emit::XR2_GUARD_SWITCH, emit::xr2_guard_armed());
+        if bb::running() {
+            bb::event_note(bb::EventKind::AmdXr2Guard, bb::StrId::NONE, p, &text);
+        }
+    }
+}
+
+/// 2026-12-29 (round 2 item 3): `CMAC_AMD_XR2_GUARD`'s words and event 916's numbers (pure): what it
+/// adds to the guarded-write selects' list `list` (this process's, with it), or that it stands aside
+/// while `CMAC_AMD_GUARD_SELECTS` is set (`from_default` false).
+fn xr2_guard_text(
+    xr2: &cmac_shader::emit::Xr2Guard,
+    from_default: bool,
+    list: &cmac_shader::emit::GuardSelSwitch,
+) -> (String, [u64; 4]) {
+    use cmac_shader::emit::{GuardSelSwitch as S, Xr2Guard as X, guard_sel_form_text};
+    let named = match list {
+        S::Off => 0,
+        S::Programs(l) => l.len() as u64,
+    };
+    if !from_default {
+        let text = format!("asked, no effect: {} is set and wins", cmac_shader::emit::GUARD_SELECTS_SWITCH);
+        return (text, [0, 0, 1, named]);
+    }
+    match xr2 {
+        X::Off => ("off".to_owned(), [0; 4]),
+        X::All => (
+            format!("on (every program the list of {named} leaves out takes the gs form)"),
+            [0, 0, 0, named],
+        ),
+        X::Programs(extra) => {
+            let added: Vec<String> = extra.iter().map(|&(h, f)| format!("{h:016x}={}", guard_sel_form_text(f))).collect();
+            let with_if = extra.iter().filter(|p| p.1 & 8 != 0).count() as u64;
+            let before = named.saturating_sub(extra.iter().filter(|&&(h, _)| list.form(h).is_some()).count() as u64);
+            (format!("on (adds {}: {})", added.len(), added.join(", ")), [extra.len() as u64, with_if, 0, before])
+        }
+    }
+}
+
+/// 2026-12-29. `CMAC_AMD_XR2_GUARD`'s meta says what it adds, or that it stands aside.
+#[cfg(test)]
+#[test]
+fn the_xr2_guard_meta_says_what_it_adds() {
+    use cmac_shader::emit::{GuardSelSwitch as S, Xr2Guard as X, parse_guard_sel};
+    let extra = X::Programs(vec![(0x1cd9_bc63_4417_a981, 7), (0xb58e_b3ca_6ee4_6427, 15)]);
+    let list = parse_guard_sel(Some("a53a7977fe762268=gs,1cd9bc634417a981=gs,b58eb3ca6ee46427=gs+if"));
+    let (text, p) = xr2_guard_text(&extra, true, &list);
+    assert_eq!(text, "on (adds 2: 1cd9bc634417a981=g+s+i, b58eb3ca6ee46427=g+s+i+if)");
+    assert_eq!(p, [2, 1, 0, 1]);
+    assert_eq!(xr2_guard_text(&extra, false, &list).1, [0, 0, 1, 3], "a value set wins");
+    assert_eq!(xr2_guard_text(&X::All, true, &list).1, [0, 0, 0, 3]);
+    assert_eq!(xr2_guard_text(&X::Off, true, &S::Off).0, "off");
 }
 
 /// The widening's meta words: `off`, `on (adds: <hash>=<form>, ...)` or asked but standing aside.
