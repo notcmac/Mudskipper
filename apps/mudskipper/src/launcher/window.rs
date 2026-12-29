@@ -4001,6 +4001,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // (The first setup's, 2026-12-22: no key reaches the page behind it.)
         WM_TIMER if w == setup::LOOK => { setup::tick(window); 0 }
         WM_KEYDOWN if setup::keys(window, w, l) => 0,
+        WM_KEYDOWN | WM_CHAR if controls::held(w, l) => 0,
         WM_KEYDOWN if settings::keys(window, w) => 0,
         WM_KEYDOWN if controls::key(window, w) => 0,
         // (A letter typed in an open list, 2026-12-22.)
@@ -4734,6 +4735,8 @@ mod tests {
     /// Every box, toast and banner (2026-12-22): what each decides, its
     /// pictures, and that its words fit in every language.
     mod popups;
+    /// The Quick setup's cards and list, at every size and in every language.
+    mod quick_setup;
 
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
@@ -5916,6 +5919,10 @@ mod tests {
                     kit::scroll_to(settings::ROWS, 100_000);
                     picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                     controls_lie_clear(&tables, &name);
+                    // (The presets stay as the list scrolls; `quick_setup` looks at the list itself.)
+                    for b in 0..profiles::CUSTOM {
+                        assert!(tables.regions().iter().any(|r| r.hit == pick(b)), "{name}: the preset {b} at the end");
+                    }
                     for quick in [What::Output, What::Fsr, What::FramegenLevel, What::RayTracing] {
                         let sets = |r: &kit::Region| matches!(r.hit, Hit::Own(Own::Pick(what, _) | Own::Step(what, _)) if what == quick);
                         assert!(tables.regions().iter().any(sets), "{name}: {quick:?}");
