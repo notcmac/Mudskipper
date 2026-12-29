@@ -82,6 +82,22 @@ fn scene_flight() -> bool {
 /// Reads taken aside, for the black box.
 static ASIDE_READS: AtomicU32 = AtomicU32::new(0);
 
+/// AMD cards (2026-12-29, waste hunt item 2): the look counts on the card and reads back 8 bytes
+/// (`CMAC_AMD_LOADING_CARD_COUNT`, [`card_count`]).
+mod card_count;
+
+/// The present's copy layer's rows around a look (`crate::cardzones::layer_mark`, with the AMD
+/// counters on, `CMAC_AMD_W0_COUNTERS` and `CMAC_CARD_TIMES`; waste hunt item 2's split): the turn
+/// of the back buffer into a copy's source, the copy (over the bus into read-back memory, or into
+/// the card's own with the count on the card), the count on the card, the turn back, and what
+/// follows the look (the picture of ours, the panels). A look's rows together are what the
+/// present's copy row (or the bars' row after the clear) held of it before.
+const TURN_ROW: &str = "layer: the present's copy: the loading watch: to a copy's source";
+const COPY_ROW: &str = "layer: the present's copy: the loading watch: the copy";
+const COUNT_ROW: &str = "layer: the present's copy: the loading watch: the count on the card";
+const BACK_ROW: &str = "layer: the present's copy: the loading watch: back to a copy's destination";
+const AFTER_ROW: &str = "layer: the present's copy: after the loading watch's look";
+
 fn asked(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "off" | "false" | "no"))
 }
@@ -167,7 +183,14 @@ fn lit_texel(format: DXGI_FORMAT) -> Option<(usize, fn(&[u8]) -> bool)> {
 }
 
 /// The share of a picture that is lit: `rows` as the card copied them, `pitch` bytes apart.
-fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -> Option<f32> {
+fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, size: (usize, usize)) -> Option<f32> {
+    let (bright, seen) = counts(format, rows, pitch, size)?;
+    share(bright, seen)
+}
+
+/// The texels of a picture that are lit, and those looked at: `rows` as the card copied them,
+/// `pitch` bytes apart, every [`ROWS`]th.
+fn counts(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -> Option<(usize, usize)> {
     let (bytes, is_lit) = lit_texel(format)?;
     let (mut seen, mut bright) = (0usize, 0usize);
     for y in (0..h).step_by(ROWS) {
@@ -175,6 +198,12 @@ fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, (w, h): (usize, usize)) -
         bright += row.chunks_exact(bytes).filter(|p| is_lit(p)).count();
         seen += w;
     }
+    Some((bright, seen))
+}
+
+/// The share lit of `seen` texels `bright` of which are lit: the processor's count and the card's
+/// ([`card_count`]) both give it, so equal counts decide the same.
+fn share(bright: usize, seen: usize) -> Option<f32> {
     (seen > 0).then(|| bright as f32 / seen as f32)
 }
 
@@ -204,6 +233,12 @@ impl Copy {
 /// The share of the picture in `buffer` (laid out as `footprint`) that is lit; on the present, or on
 /// a thread of its own on an AMD card ([`READ_ASIDE`]).
 fn read_buffer(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Option<f32> {
+    let (bright, seen) = read_counts(buffer, footprint)?;
+    share(bright, seen)
+}
+
+/// [`counts`] of the picture in `buffer` (laid out as `footprint`).
+fn read_counts(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Option<(usize, usize)> {
     {
         let f = footprint.Footprint;
         let (pitch, w, h) = (f.RowPitch as usize, f.Width as usize, f.Height as usize);
@@ -214,9 +249,9 @@ fn read_buffer(buffer: &Buffer, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) 
         // footprint says; read before it is unmapped.
         unsafe {
             buffer.0.Map(0, None, Some(&mut data)).ok()?;
-            let share = lit(f.Format, std::slice::from_raw_parts(data.cast::<u8>(), len), pitch, (w, h));
+            let counted = counts(f.Format, std::slice::from_raw_parts(data.cast::<u8>(), len), pitch, (w, h));
             buffer.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-            share
+            counted
         }
     }
 }
@@ -247,6 +282,8 @@ struct Watch {
     cover: Cover,
     ends: Ends,
     copy: Option<Copy>,
+    /// The copy in the card's memory and its counts ([`card_count`], AMD cards).
+    card: Option<card_count::CardCopy>,
     /// The copy has not been read yet.
     under_way: bool,
     /// The read under way on a thread of its own ([`READ_ASIDE`]): its share when done.
@@ -263,6 +300,7 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     cover: Cover { black_since: None, shown: 0.0, last: None },
     ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
+    card: None,
     under_way: false,
     aside: None,
     looked: None,
@@ -285,9 +323,14 @@ pub(super) fn look(
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
-    let ready = watch.under_way && watch.copy.as_ref().is_some_and(|c| Arc::strong_count(&c.token) == 1);
+    // (With the count on the card the look may hold both copies, `=check`: both lists have run.)
+    let ready = watch.under_way
+        && (watch.copy.is_some() || watch.card.is_some())
+        && watch.copy.as_ref().is_none_or(|c| Arc::strong_count(&c.token) == 1)
+        && watch.card.as_ref().is_none_or(|c| Arc::strong_count(&c.token) == 1);
     let share = match ready {
         false => None,
+        true if watch.card.is_some() => card_share(&mut watch),
         true if READ_ASIDE.on() => read_aside(&mut watch),
         true => watch.copy.as_ref().map(Copy::read),
     };
@@ -344,23 +387,102 @@ pub(super) fn look(
         return (0.0, None);
     }
     watch.looked = Some(now);
-    // SAFETY: an open list; the back buffer is a copy's destination here and is one again after.
-    unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]) };
-    let fits = watch.copy.as_ref().is_some_and(|c| {
-        let f = c.footprint.Footprint;
-        (f.Width, f.Height, f.Format) == (size.0, size.1, format)
-    });
-    if let Some(copy) = watch.copy.as_mut().filter(|_| fits) {
-        copy.again(list, back);
-    } else {
-        watch.copy = crate::capture::read_back(&host.device, list, back).map(|(buffer, footprint)| Copy { buffer: Buffer(buffer), footprint, token: Arc::new(()) });
+    // (The AMD counters' rows: none on any other card, nor without them.)
+    let split = crate::amd_speed::present_bars::split_on();
+    if split {
+        crate::cardzones::layer_mark(list, TURN_ROW);
     }
-    // SAFETY: as above.
-    unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]) };
-    watch.under_way = watch.copy.is_some();
+    // AMD cards: counted on the card ([`card_count`]). The copy is read back as before where it is
+    // not (every other card, `=0`, or where the count cannot be made), and beside it with `=check`.
+    let mode = card_count::mode();
+    let by_card = mode != card_count::Mode::Read && card_look(host, list, back, &mut watch, size, format, split);
+    if by_card && mode == card_count::Mode::Card {
+        // (Counted on the card alone: the read-back copy is let go of; a list that holds it keeps it.)
+        watch.copy = None;
+    } else {
+        // SAFETY: an open list; the back buffer is a copy's destination here and is one again after.
+        unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]) };
+        if split {
+            crate::cardzones::layer_mark(list, COPY_ROW);
+        }
+        let fits = watch.copy.as_ref().is_some_and(|c| {
+            let f = c.footprint.Footprint;
+            (f.Width, f.Height, f.Format) == (size.0, size.1, format)
+        });
+        if let Some(copy) = watch.copy.as_mut().filter(|_| fits) {
+            copy.again(list, back);
+        } else {
+            watch.copy = crate::capture::read_back(&host.device, list, back).map(|(buffer, footprint)| Copy { buffer: Buffer(buffer), footprint, token: Arc::new(()) });
+        }
+        if split {
+            crate::cardzones::layer_mark(list, BACK_ROW);
+        }
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[crate::host::transition(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]) };
+    }
+    if split {
+        crate::cardzones::layer_mark(list, AFTER_ROW);
+    }
+    watch.under_way = watch.copy.is_some() || watch.card.is_some();
     // (The list keeps the buffer too: the watch may end while it runs.)
     let kept = watch.copy.as_ref().map(|c| Arc::new((Arc::clone(&c.token), c.buffer.clone())) as Kept);
+    let kept = match (kept, watch.card.as_ref().map(card_count::CardCopy::kept)) {
+        (Some(read), Some(card)) => Some(Arc::new((read, card)) as Kept),
+        (read, card) => read.or(card),
+    };
     (shown, kept)
+}
+
+/// The look counted on the card ([`card_count`]): recorded into `list`, `back` a copy's
+/// destination before and after. False where it cannot be: the card's count is then off for the
+/// run, and the copy is read back as before.
+fn card_look(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    watch: &mut Watch,
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    split: bool,
+) -> bool {
+    let Some(pass) = card_count::pass(&host.device) else {
+        card_count::off("its pass could not be made");
+        watch.card = None;
+        return false;
+    };
+    if !watch.card.as_ref().is_some_and(|c| c.fits(size, format)) {
+        watch.card = card_count::CardCopy::new(&host.device, back);
+    }
+    let Some(card) = watch.card.as_mut() else {
+        card_count::off("its buffers could not be made");
+        return false;
+    };
+    // SAFETY: an open list; the back buffer is a copy's destination and of the copy's size and
+    // format (`fits`); the copy's buffers are as each record leaves them.
+    unsafe { card.record(pass, list, back, split.then_some((COPY_ROW, COUNT_ROW))) };
+    card_count::counted(card);
+    true
+}
+
+/// The share of a look counted on the card, once its list has run: as [`Copy::read`] gives it
+/// (the same counts, [`share`]). With `=check` the processor's count of the copy taken beside it
+/// decides, and the two are compared. None where the card's counts do not add up: the card's count
+/// is then off for the run, and the next look is read back as before.
+fn card_share(watch: &mut Watch) -> Option<Option<f32>> {
+    let card = watch.card.as_ref()?;
+    if let Some(copy) = watch.copy.as_ref() {
+        let cpu = read_counts(&copy.buffer, &copy.footprint);
+        card_count::compared(card.counts(), cpu, card.footprint.Footprint.Format);
+        return Some(cpu.and_then(|(bright, seen)| share(bright, seen)));
+    }
+    match card.checked() {
+        Some((bright, seen)) => Some(share(bright, seen)),
+        None => {
+            card_count::off("its counts did not add up");
+            (watch.card, watch.under_way) = (None, false);
+            None
+        }
+    }
 }
 
 /// The copy's read on a thread of its own: starts it, or takes its share once it is done (none
@@ -400,7 +522,8 @@ fn end(watch: &mut Watch, why: &'static str) {
         let reads = ASIDE_READS.load(Relaxed);
         crate::amd_speed::meta("amd.loading_read_aside", &format!("on: {reads} reads off the present, the watch over: {why}"));
     }
-    (watch.copy, watch.under_way, watch.came, watch.aside) = (None, false, None, None);
+    card_count::say(0, why);
+    (watch.copy, watch.card, watch.under_way, watch.came, watch.aside) = (None, None, false, None, None);
     super::stage::loading_over();
     tracing::info!(why, "loading picture: the watch is over for this run");
 }

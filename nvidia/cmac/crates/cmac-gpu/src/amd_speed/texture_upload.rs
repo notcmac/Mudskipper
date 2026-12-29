@@ -1323,14 +1323,17 @@ pub fn split_on() -> bool {
 }
 
 /// The timestamps a layer list's heap holds (`crate::cardzones` `layer`): 3 as before (its one mark,
-/// the close's, a measured read-back's), 5 with the split (two marks more).
+/// the close's, a measured read-back's), 9 with the split: two marks more (this split, or the
+/// present bars' at the clear), and four more for the present's copy layer's loading-watch look
+/// (`crate::overlay::loading`, waste hunt item 2, 2026-12-29: its turn, copy, count or turn back,
+/// and what follows it).
 pub fn layer_stamps() -> u32 {
     layer_stamps_for(split_on())
 }
 
 /// [`layer_stamps`], pure.
 pub const fn layer_stamps_for(split: bool) -> u32 {
-    if split { 5 } else { 3 }
+    if split { 9 } else { 3 }
 }
 
 /// Where an arena is made.
@@ -2090,7 +2093,7 @@ mod tests {
         assert_eq!(arena_memory_for(true, false), ArenaMemory::Upload, "no GPU_UPLOAD heaps: the upload heap");
         assert_eq!(arena_memory_for(true, true), ArenaMemory::CardMapped);
         assert_eq!(layer_stamps_for(false), 3);
-        assert_eq!(layer_stamps_for(true), 5);
+        assert_eq!(layer_stamps_for(true), 9);
     }
 
     /// The split rows, the gate, the line and the event's words.

@@ -169,6 +169,9 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("mvfg.rs", 6, Kind::OwnList),
     ("overlay.rs", 2, Kind::OwnList),
     ("overlay/stage.rs", 4, Kind::OwnList),
+    // The loading watch's count on the card, on the present's copy list before the overlay draws
+    // set their own (AMD cards, `CMAC_AMD_LOADING_CARD_COUNT`, 2026-12-29).
+    ("overlay/loading/card_count.rs", 2, Kind::OwnList),
     ("planes.rs", 3, Kind::OwnList),
     ("pipeline/prebind.rs", 1, Kind::OwnList),
     ("rt/native.rs", 3, Kind::OwnList),

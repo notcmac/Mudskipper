@@ -138,6 +138,11 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // key touched): part of the translator plan's phase 3 bundle, flown as P3TOS3 on s3 and as the
     // PICP3 picture flight, made the AMD default after the user's picture look (2026-12-28).
     "CMAC_AMD_TWIN_OUT_SKIP",
+    // The loading watch's look counts its copy on the card and reads back 8 bytes instead of copying
+    // the 33 MB 4K picture into read-back memory 5 times a second (waste hunt item 2, 2026-12-29):
+    // the same rows, the same integer tests, the same counts (WARP proof over every value of every
+    // format read), so the same share and every decision; a count that does not add up turns it off.
+    "CMAC_AMD_LOADING_CARD_COUNT",
 ];
 
 /// The AMD defaults asked for only on an AMD RDNA 3 card (the translator's generation gate,
