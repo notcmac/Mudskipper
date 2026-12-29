@@ -150,6 +150,36 @@ mod tests {
         assert!(kept.parts.is_empty() && kept.lost && kept.moved.is_none());
     }
 
+    /// The state long play ends in, and `CMAC_HEAP_SAME_LOSE`: the processor's part, which
+    /// was left out, goes over for good once a program is given all of the heap.
+    #[test]
+    fn once_all_of_the_heap_was_given_nothing_is_left_out() {
+        use crate::same::{BLOCK, Counts, Looked, Same};
+        static COUNTS: Counts = Counts::new();
+        let len = 64 * BLOCK;
+        let (title, mut card) = (vec![7u8; len], vec![0u8; len]);
+        let (at, map) = (title.as_ptr() as usize, card.as_mut_ptr() as usize);
+        // SAFETY: the test's own memory, read on the thread that wrote it.
+        let same = Same::new(len, 0, |from, into, len| unsafe { std::ptr::copy_nonoverlapping(from as *const u8, into, len) }, &COUNTS);
+        let changed = || same.changed(0, len, Looked::at(&same, at, (0, len)).hashes());
+        same.write(at, map, &[(0, len)]);
+        assert!(changed().is_empty(), "nobody was given anything");
+        let mut kept = Kept::new();
+        kept.told(8 * BLOCK, 40 * BLOCK, 48 * BLOCK);
+        let new: usize = kept.others(len).into_iter().map(|(from, to)| same.card_writes(from, to)).sum();
+        assert_eq!(new, 32);
+        assert_eq!(changed()[..], [(0, 8 * BLOCK), (40 * BLOCK, len)]);
+        // One that is not known to keep off.
+        assert_eq!(same.card_writes(0, len), 32);
+        for _ in 0..3 {
+            assert_eq!(changed()[..], [(0, len)]);
+            same.write(at, map, &[(0, len)]);
+        }
+        // Whoever comes after it adds nothing: the line that is written names the first.
+        assert!(kept.others(len).is_empty());
+        assert_eq!(same.card_writes(3 * BLOCK, usize::MAX), 0);
+    }
+
     #[test]
     fn with_no_part_known_the_whole_heap_is_the_cards() {
         let mut kept = Kept::new();

@@ -11,8 +11,10 @@
 //! what is marked or sent.
 
 use std::panic::Location;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicUsize, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
+};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The fewest bytes, not marked before, that are worth a line.
@@ -260,6 +262,91 @@ pub(super) fn second() {
     if let Some(line) = LOST.since(Instant::now(), crate::frame::current()) {
         tracing::info!("{line}");
     }
+    if let Some(after) = lose_after() {
+        LOSE.second(after);
+    }
+}
+
+/// `CMAC_HEAP_SAME_LOSE=<seconds>` (off; a measurement's): so many seconds after the world is
+/// first seen, a program that is known to keep off what the title's processor alone writes is
+/// taken once for one that is not, and with that the whole heap is marked as the card's for
+/// good. What long play does by itself, in a short flight. 2026-12-29.
+fn lose_after() -> Option<Duration> {
+    static AFTER: OnceLock<Option<Duration>> = OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let value = std::env::var("CMAC_HEAP_SAME_LOSE").ok()?;
+        let after = lose_asked(&value);
+        match after {
+            Some(after) => tracing::warn!(
+                "CMAC_HEAP_SAME_LOSE: a test: {} s after the world is first seen the whole heap is marked as the card's on purpose, \
+                 and CMAC_HEAP_SAME leaves nothing out from then on",
+                after.as_secs()
+            ),
+            None => tracing::info!("CMAC_HEAP_SAME_LOSE: \"{value}\" is no number of seconds from 1 on: off"),
+        }
+        after
+    })
+}
+
+/// The seconds that `value` asks for; none for 0 and what is no whole number.
+fn lose_asked(value: &str) -> Option<Duration> {
+    value.trim().parse::<u64>().ok().filter(|&seconds| seconds > 0).map(Duration::from_secs)
+}
+
+struct Lose {
+    /// When the world was first seen.
+    world: Mutex<Option<Instant>>,
+    /// The next program that keeps off is taken for one that does not.
+    due: AtomicBool,
+    /// It was due before.
+    over: AtomicBool,
+}
+
+static LOSE: Lose = Lose::new();
+
+impl Lose {
+    const fn new() -> Lose {
+        Lose { world: Mutex::new(None), due: AtomicBool::new(false), over: AtomicBool::new(false) }
+    }
+
+    /// Whether it is time now, `after` the first second in which the world was `seen`: once.
+    fn time(&self, after: Duration, seen: bool, now: Instant) -> bool {
+        let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        if world.is_none() && seen {
+            *world = Some(now);
+        }
+        world.is_some_and(|at| now.saturating_duration_since(at) >= after) && !self.over.swap(true, Relaxed)
+    }
+
+    fn second(&self, after: Duration) {
+        if self.over.load(Relaxed) || !self.time(after, crate::sessionwatch::clock().in_world(), Instant::now()) {
+            return;
+        }
+        // (Not `CMAC_AMD_HEAP_SAME`'s way, which has a check of its own.)
+        if !super::direct::wanted() || super::direct::known().is_none() {
+            tracing::warn!("CMAC_HEAP_SAME_LOSE: CMAC_HEAP_SAME is not in use here, there is nothing to lose");
+            return;
+        }
+        tracing::warn!(
+            "CMAC_HEAP_SAME_LOSE: frame {}, {} s after the world was first seen: the next program that is given the whole heap is \
+             taken for one that writes all of it",
+            crate::frame::current(),
+            after.as_secs()
+        );
+        self.due.store(true, Release);
+    }
+
+    /// Whether the program that asks now is the one: a single one is.
+    fn takes(&self) -> bool {
+        self.due.load(Relaxed) && self.due.swap(false, AcqRel)
+    }
+}
+
+/// Whether the program that is given the whole heap now, and keeps off what the title's
+/// processor alone writes, is to be taken for one that does not (`CMAC_HEAP_SAME_LOSE`).
+/// One load where that is not set.
+pub(super) fn takes_a_keeper() -> bool {
+    LOSE.takes()
 }
 
 #[cfg(test)]
@@ -320,6 +407,31 @@ mod tests {
         assert_eq!(lost.since(after(1100), 2600), None);
         let line = lost.since(after(1120), 2600).expect("another");
         assert!(line.contains("aaaabbbbccccdddd 0 times in 0 frames"), "{line}");
+    }
+
+    #[test]
+    fn only_a_number_of_seconds_asks_for_the_loss() {
+        assert_eq!(lose_asked(" 60 "), Some(Duration::from_secs(60)));
+        assert_eq!(lose_asked("1"), Some(Duration::from_secs(1)));
+        for value in ["", "0", "off", "-5", "1.5", "writer:60"] {
+            assert_eq!(lose_asked(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn the_loss_comes_once_and_so_long_after_the_world() {
+        let (lose, start, after) = (Lose::new(), Instant::now(), Duration::from_secs(60));
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!lose.time(after, false, at(0)) && !lose.time(after, false, at(300)), "no world yet");
+        assert!(!lose.time(after, true, at(400)));
+        // (A loading screen in between does not start it anew.)
+        assert!(!lose.time(after, false, at(459)));
+        assert!(lose.time(after, false, at(460)));
+        assert!(!lose.time(after, true, at(461)) && !lose.time(after, true, at(900)), "once a run");
+        assert!(!lose.takes(), "not due before it is said");
+        lose.due.store(true, Release);
+        assert!(lose.takes());
+        assert!(!lose.takes(), "one program alone");
     }
 
     #[test]

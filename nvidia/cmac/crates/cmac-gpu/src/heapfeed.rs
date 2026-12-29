@@ -138,7 +138,8 @@ fn given(address: u64, len: u64, by: &'static std::panic::Location<'static>, way
     // (A program whose bind names the whole heap and that writes nothing where the
     // title's processor alone does: `crate::same::KEEP_OFF_THE_PROCESSORS`.)
     let all = RANGE[1].load(Ordering::Acquire).saturating_sub(RANGE[0].load(Ordering::Acquire));
-    let keeps = len > all / 2 && crate::same::keeps_off_the_processors(by);
+    // (`CMAC_HEAP_SAME_LOSE`: one of those is taken for another program, once.)
+    let keeps = len > all / 2 && crate::same::keeps_off_the_processors(by) && !lost::takes_a_keeper();
     let new = if keeps { kept::card_writes(all as usize) } else { direct::card_writes(from, to) };
     if new >= lost::LEAST {
         lost::given(if keeps { Some(lost::Way::Keeper) } else { way }, (from, to - from), new, all as usize, by);
