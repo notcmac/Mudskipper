@@ -403,11 +403,11 @@ const LOW_RT: usize = 1;
 const PERFORMANCE_KEYS: [(&str, &str); 4] =
     [("CMAC_TEXTURE_DETAIL", "1"), ("CMAC_MOTION_BLUR", "0"), ("CMAC_DEPTH_OF_FIELD", "0"), ("ini.directional_shadow_quality", "medium")];
 
-/// The picture's rows kept in Extra as F1's own (`cmac::test_build`, `cmac::experimental::PLAYER`)
-/// that no profile carries, with an older launcher's sharpness. A preset takes them off with the
-/// rest ([`LAYERED`]), also what was changed in F1 and followed from there (2026-12-29); one of
-/// them set after it is a change of the preset ([`same_layers`]).
-const START_LAYERED: [&str; 7] = [
+/// The rows of the picture and of the engine's speed kept in Extra as F1's own (`cmac::test_build`,
+/// `cmac::experimental::PLAYER`) that no profile carries, with an older launcher's sharpness. A
+/// preset takes them off with the rest ([`LAYERED`]), also what was changed in F1 and followed from
+/// there (2026-12-29); one of them set after it is a change of the preset ([`same_layers`]).
+const START_LAYERED: [&str; 19] = [
     "start.aniso16",
     "start.texture_sharpness",
     cmac::test_build::OLD_SHARPNESS,
@@ -415,6 +415,19 @@ const START_LAYERED: [&str; 7] = [
     "start.hair_tile_shadows",
     "ini.vignette",
     "ini.rain_fix",
+    "start.thin_scheduler",
+    // (Settings' row of `thin_threads`.)
+    "CMAC_THIN_THREADS",
+    "start.thread_roles",
+    "start.occlusion_avx512",
+    "start.next_heap_ahead",
+    "start.tls_direct",
+    "start.job_futex",
+    "start.sysdep_queue_wake",
+    "start.lock_shard",
+    "start.rt_nvapi_native",
+    "start.inline_compute_v2",
+    "start.lds_auto_trim",
 ];
 
 /// Whether `a` and `b` hold the same of [`START_LAYERED`].
@@ -3581,6 +3594,69 @@ mod tests {
         }
         for key in &sorted {
             assert!(settings.contains(*key) || menu.contains(*key), "{key}: no row of F1's");
+        }
+    }
+
+    /// 2026-12-29: the engine's rows by name, on the side each was decided to be on.
+    #[test]
+    fn the_engines_speed_rows_are_a_presets_and_its_shaders_the_players() {
+        const SPEED: [&str; 12] = [
+            "thin_scheduler",
+            "thin_threads",
+            "thread_roles",
+            "occlusion_avx512",
+            "next_heap_ahead",
+            "tls_direct",
+            "job_futex",
+            "sysdep_queue_wake",
+            "lock_shard",
+            "rt_nvapi_native",
+            "inline_compute_v2",
+            "lds_auto_trim",
+        ];
+        const KEPT: [&str; 22] = [
+            "shader_translator",
+            "shader_tuning",
+            "const_learn",
+            "library",
+            "library_prefetch",
+            "nvapi_cvv",
+            "driver_background",
+            "pipeline_wait",
+            "cache_cleanup",
+            "stream_budget",
+            "card_budget",
+            "sync_interval",
+            "scaling_mode",
+            "frame_pacing",
+            "fg_backend",
+            "fg_camera",
+            "mfg_unlocker",
+            "sl_hudless",
+            "yellow_cast",
+            "gamma",
+            "exposure",
+            "frame_rate",
+        ];
+        let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
+        for key in SPEED {
+            assert!(cmac::presets_row(key) && !cmac::PLAYERS_ROWS.contains(&key), "{key}");
+            let name = if key == "thin_threads" { "CMAC_THIN_THREADS".to_owned() } else { format!("start.{key}") };
+            set(&mut c, &name, "0");
+        }
+        for key in KEPT {
+            assert!(!cmac::presets_row(key) && cmac::PLAYERS_ROWS.contains(&key), "{key}");
+        }
+        let before = c.clone();
+        let undo = Undo::capture(&c);
+        preset(&mut c, MEDIUM);
+        for key in SPEED {
+            assert!(!c.extra.contains(key), "{key}: {}", c.extra);
+        }
+        assert!(!c.extra.contains("CMAC_THIN_THREADS"), "{}", c.extra);
+        undo.apply(&mut c);
+        for name in ["CMAC_THIN_THREADS", "start.thin_scheduler", "start.lds_auto_trim", "start.job_futex"] {
+            assert_eq!((extra(&c, name), extra(&before, name)), (Some("0"), Some("0")), "{name}");
         }
     }
 

@@ -1720,7 +1720,7 @@ const PICKED: &str = "preset_picked";
 /// what the launcher hands over by itself ([`presets_rows`]), with what each rests at: the
 /// engine's own default (empty: no line). Never one of the player's own ([`PLAYERS_ROWS`]). A new
 /// row of F1's goes into one of the two lists (`every_row_of_f1_is_a_presets_or_the_players`).
-const PRESET_SETS: [(&str, MenuFile, &str); 44] = [
+const PRESET_SETS: [(&str, MenuFile, &str); 56] = [
     ("reflection_test", MenuFile::Settings, "default"),
     ("vignette", MenuFile::Settings, "default"),
     ("film_grain", MenuFile::Settings, "default"),
@@ -1768,6 +1768,20 @@ const PRESET_SETS: [(&str, MenuFile, &str); 44] = [
     ("traffic_density", MenuFile::Settings, "default"),
     ("rt_local_shadows", MenuFile::Settings, "default"),
     ("rt_quality", MenuFile::Menu, ""),
+    // The engine's speed: its threads and how it draws. (Going back to the engine's own of two of them,
+    // `rt_nvapi_native` and `lds_auto_trim`, is a change of the shaders the engine keeps ready.)
+    ("thin_scheduler", MenuFile::Menu, ""),
+    ("thin_threads", MenuFile::Menu, ""),
+    ("thread_roles", MenuFile::Menu, ""),
+    ("occlusion_avx512", MenuFile::Menu, ""),
+    ("next_heap_ahead", MenuFile::Menu, ""),
+    ("tls_direct", MenuFile::Menu, ""),
+    ("job_futex", MenuFile::Menu, ""),
+    ("sysdep_queue_wake", MenuFile::Menu, ""),
+    ("lock_shard", MenuFile::Menu, ""),
+    ("rt_nvapi_native", MenuFile::Menu, ""),
+    ("inline_compute_v2", MenuFile::Menu, ""),
+    ("lds_auto_trim", MenuFile::Menu, ""),
 ];
 
 /// The rows a preset sets that the launcher hands over by itself, most of them at every start, with
@@ -1799,11 +1813,10 @@ pub(super) const PLAYERS_ROWS: &[&str] = &[
     "frame_warp", "frame_warp_reach", "fg_backend", "fg_camera", "mfg_unlocker", "sl_hudless",
     // The budgets.
     "stream_budget", "card_budget",
-    // The engine's own workings: threads, memory, shaders, what it learns.
+    // The shaders, their cache, what the engine learns of them, and the driver's threads: changing one
+    // can mean preparing the shaders again, which no pick should start by itself.
     "nvapi_cvv", "driver_background", "cache_cleanup", "pipeline_wait", "shader_translator",
-    "thin_scheduler", "thin_threads", "thread_roles", "occlusion_avx512", "next_heap_ahead", "tls_direct",
-    "job_futex", "sysdep_queue_wake", "lock_shard", "rt_nvapi_native", "inline_compute_v2",
-    "library", "library_prefetch", "shader_tuning", "const_learn", "lds_auto_trim",
+    "library", "library_prefetch", "shader_tuning", "const_learn",
     // The camera, and the weather the game plays.
     "first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle",
     "weather_fix", "varied_weather",
