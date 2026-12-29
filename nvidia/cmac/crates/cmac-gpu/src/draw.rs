@@ -5548,6 +5548,9 @@ impl State {
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
         self.clamp_run = None;
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD`: work of ours may write buffers, as a title bind
+        // that stores. Off: one load.)
+        self.clamp_ahead.ours();
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
     }
@@ -5617,6 +5620,9 @@ impl State {
     /// `injected`'s tests run the same code.)
     fn forget_binds(&mut self) {
         self.clamp_run = None;
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD`: work not of the title's may write buffers, as a
+        // title bind that stores. Off: one load.)
+        self.clamp_ahead.ours();
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
@@ -6391,6 +6397,21 @@ impl State {
         // (2026-12-28, `CMAC_NATIVE_BINDS`: what the stages say together is with the pipeline.)
         let facts = crate::nativebind::facts(p);
         self.promoted_kept.bind(compute || facts.map_or_else(|| p.stages.iter().any(|s| s.translated().stores), |f| f.stores));
+        // (Waste hunt 4, `CMAC_AMD_CLAMP_AHEAD` on an AMD card: a program that may write buffers drops
+        // the group's clamps ahead and holds the next group's until a barrier; the same "may write"
+        // as `data_written` below. Off: one load.)
+        if crate::amd_speed::draw_indirect::clamp_ahead::on() {
+            let writes = facts.map_or_else(
+                || {
+                    p.stages.iter().any(|s| {
+                        let t = s.translated();
+                        t.stores || t.replaced
+                    })
+                },
+                |f| f.writes,
+            );
+            crate::amd_speed::draw_indirect::clamp_ahead::bind(list, &mut self.clamp_ahead, writes);
+        }
         // (2026-12-18, `CMAC_PROMOTE_TIMES`: one bind in some hundreds is timed.)
         let _timed = promoted::times::whole();
         // (2026-12-18, `CMAC_DISPATCH_TIMES`: the parts of a call being timed end at marks.)

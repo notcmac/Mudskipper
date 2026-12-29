@@ -21,6 +21,8 @@
 //! clamp is made as today.
 //!
 //! Why the picture is the same [read in code]:
+//! - (Corrected 2026-12-29 by review: "no barrier, no sync, no copy, no refresh between" alone left
+//!   out the title's own shader writes; the guard below covers them.)
 //! - The same clamp shader with the same constants (`crate::indirect::bound_split`'s spec and
 //!   `IN_PARTS`) reads the same record bytes, so it writes the same parts. The record's bytes at the
 //!   group's first clamp are those at the later one: no barrier of the title's, no pipeline sync
@@ -28,6 +30,19 @@
 //!   refresh (`HostList::refresh_key`) is recorded between, or the key is not the same. A write of
 //!   the record inside the group would be a race on the console too (nothing orders it before the
 //!   fetch there); today's clamp reads it with nothing of the title's ordering it either.
+//! - The title's own shaders end no group, so a guard ([`Writer`], 2026-12-29 review): a record is
+//!   clamped ahead only if no bind of a program that may write buffers (a stage that stores, or a
+//!   replaced one: `crate::draw`'s "may write", as for `data_written`) and no work of ours that
+//!   sets its own state (`State::host_compute_lost`, `State::forget_binds`) came since the barrier
+//!   count last moved; and any such bind or work after the group's first clamp, the first
+//!   dispatch's own bind too, drops the clamps ahead still waiting (the hoist's
+//!   `bound_run(.., can_extend = !writes_buffers, ..)` the same way). Today a later clamp reads its
+//!   record after the first clamp's wait (a full drain on AMD) has drained a writer recorded before
+//!   the first clamp, and after any writer recorded between the two; a clamp ahead reads it before
+//!   both, so it could read other bytes (a race, or always the bytes from before). With the guard a clamp
+//!   ahead is taken only where nothing of the title's or ours that may write buffers is recorded
+//!   between the last barrier and the later clamp, so the bytes it reads are those today's clamp
+//!   reads. The window line and event count what the guard held and dropped, dry too.
 //! - Only host copies that are memory the card owns (`Shadow::owned`: not a buffer object's copy,
 //!   not the fed heap) are clamped ahead: their bytes are only what the card wrote. The copy is
 //!   held by the list (`HostList::hold_copy`) as the later clamp's refresh holds it.
@@ -201,11 +216,28 @@ pub(crate) struct Group<T> {
     later: Vec<(Place, Weak<Shadow>)>,
     /// The clamps ahead not yet taken: their keys and what a taker gets.
     lanes: Vec<(Key, T)>,
+    /// A bind was seen since the first clamp (the first is the first dispatch's own).
+    bound: bool,
 }
 
 impl<T> Group<T> {
     pub(crate) fn new(list: u64, (barriers, caches): (u64, u64), first: Place, lanes: Vec<(Key, T)>) -> Self {
-        Self { list, barriers, caches, first, later: Vec::new(), lanes }
+        Self { list, barriers, caches, first, later: Vec::new(), lanes, bound: false }
+    }
+
+    /// A bind in the group: whether it is the first dispatch's own (the first since the first
+    /// clamp), and the clamps ahead it drops (all those waiting where it `writes`).
+    pub(crate) fn bound(&mut self, writes: bool) -> (bool, usize) {
+        let own = !self.bound;
+        self.bound = true;
+        (own, if writes { self.drop_lanes() } else { 0 })
+    }
+
+    /// Every clamp ahead waiting dropped: how many.
+    pub(crate) fn drop_lanes(&mut self) -> usize {
+        let n = self.lanes.len();
+        self.lanes.clear();
+        n
     }
 
     /// Whether a clamp in `list` with the counts `barriers` is in this group.
@@ -226,6 +258,40 @@ impl<T> Group<T> {
     /// Clamps ahead not taken.
     pub(crate) fn waiting(&self) -> usize {
         self.lanes.len()
+    }
+}
+
+/// The last thing recorded that may write buffers without a barrier of its own, for the guard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Writer {
+    /// None in this recording.
+    #[default]
+    None,
+    /// A bind of the title's that may write buffers, with the host list's number and the barrier
+    /// count then.
+    At { list: u64, barriers: u64 },
+    /// Work of ours, recorded where the list is not at hand: as if at the next count seen (later
+    /// than it was, so it holds more back, never less).
+    Unplaced,
+}
+
+impl Writer {
+    /// As of the host list `list` with the barrier count `barriers`: an unplaced writer put there.
+    pub(crate) fn placed(self, list: u64, barriers: u64) -> Self {
+        match self {
+            Self::Unplaced => Self::At { list, barriers },
+            w => w,
+        }
+    }
+
+    /// Whether a group beginning on `list` with the count `barriers` records no clamp ahead: a
+    /// writer since the count last moved.
+    pub(crate) fn holds_back(self, list: u64, barriers: u64) -> bool {
+        match self {
+            Self::None => false,
+            Self::At { list: l, barriers: b } => l == list && b == barriers,
+            Self::Unplaced => true,
+        }
     }
 }
 
@@ -309,6 +375,8 @@ type Slot = Option<(ID3D12Resource, u64)>;
 #[derive(Default)]
 pub(crate) struct Ahead {
     group: Option<Group<Slot>>,
+    /// The guard's last writer.
+    writer: Writer,
 }
 
 // SAFETY: the slots' D3D12 resources are free-threaded; the state is used by the recording thread
@@ -319,6 +387,36 @@ impl Ahead {
     pub(crate) fn clear(&mut self) {
         if let Some(group) = self.group.take() {
             ended(group, End::List);
+        }
+        self.writer = Writer::None;
+    }
+
+    /// Work of ours set its own state on the host list and may write buffers
+    /// (`State::host_compute_lost`, `State::forget_binds`): the clamps ahead waiting dropped, and the
+    /// next group's held back until the barrier count moves. Off: one load, nothing kept.
+    pub(crate) fn ours(&mut self) {
+        if !on() {
+            return;
+        }
+        if let Some(group) = &mut self.group {
+            BY_OURS.fetch_add(group.drop_lanes() as u64, Relaxed);
+        }
+        self.writer = Writer::Unplaced;
+    }
+}
+
+/// A bind of the title's on `list`, with the switch on (`crate::draw`'s `bind_variant`): `writes`
+/// if its program may write buffers. Such a bind drops the group's clamps ahead still waiting and
+/// holds the next group's back until the barrier count moves.
+pub(crate) fn bind(list: &HostList, ahead: &mut Ahead, writes: bool) {
+    let (id, barriers) = (list.refresh_key().0, epochs(list).0);
+    ahead.writer = if writes { Writer::At { list: id, barriers } } else { ahead.writer.placed(id, barriers) };
+    if let Some(group) = &mut ahead.group
+        && group.holds(id, barriers)
+    {
+        let (own, dropped) = group.bound(writes);
+        if dropped > 0 {
+            (if own { &BY_OWN } else { &BY_LATER }).fetch_add(dropped as u64, Relaxed);
         }
     }
 }
@@ -361,6 +459,7 @@ pub(crate) fn bound(list: &HostList, ahead: &mut Ahead, here: Here<'_>) -> Optio
     let (barriers, caches) = epochs(list);
     let refresh = list.refresh_key();
     let key = Key { refresh, barriers, shadow: here.copy.id(), resource: raw(src.0), offset: src.1 };
+    ahead.writer = ahead.writer.placed(refresh.0, barriers);
     if let Some(group) = &mut ahead.group
         && group.holds(refresh.0, barriers)
     {
@@ -394,6 +493,12 @@ pub(crate) fn bound(list: &HostList, ahead: &mut Ahead, here: Here<'_>) -> Optio
             continue;
         }
         lanes.push((copy, offset));
+    }
+    // The guard: a bind that may write buffers (or work of ours) since the barrier count last moved
+    // may still be writing a later record; none is clamped ahead (counted, dry too).
+    if !lanes.is_empty() && ahead.writer.holds_back(refresh.0, barriers) {
+        HELD.fetch_add(lanes.len() as u64, Relaxed);
+        lanes.clear();
     }
     let (first, slots): (_, Vec<Slot>) = if lanes.is_empty() || dry() {
         (crate::indirect::bound_split(list, src)?, vec![None; lanes.len()])
@@ -461,11 +566,20 @@ static BY_LIST: AtomicU64 = AtomicU64::new(0);
 static OTHER: AtomicU64 = AtomicU64::new(0);
 /// Groups with a clamp ahead.
 static GROUPS: AtomicU64 = AtomicU64::new(0);
+/// The guard: clamps ahead not recorded (a writer since the barrier count last moved), and those
+/// dropped after the first clamp by the first dispatch's own bind, by a later bind of the title's
+/// and by work of ours.
+static HELD: AtomicU64 = AtomicU64::new(0);
+static BY_OWN: AtomicU64 = AtomicU64::new(0);
+static BY_LATER: AtomicU64 = AtomicU64::new(0);
+static BY_OURS: AtomicU64 = AtomicU64::new(0);
 /// Pairs learned so far.
 static PAIRS: AtomicU64 = AtomicU64::new(0);
 
 /// A window's counts: ahead recorded (or, dry, kept), taken (or would be), dropped by a 0x418, by
-/// another barrier, by the list's end, other clamps, groups with a clamp ahead.
+/// another barrier, by the list's end, other clamps, groups with a clamp ahead; the guard's (the
+/// same, dry or not): not recorded, dropped by the first dispatch's own bind, by a later bind, by
+/// work of ours.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Window {
     pub(crate) ahead: u64,
@@ -475,6 +589,10 @@ pub(crate) struct Window {
     pub(crate) by_list: u64,
     pub(crate) other: u64,
     pub(crate) groups: u64,
+    pub(crate) held: u64,
+    pub(crate) by_own: u64,
+    pub(crate) by_later: u64,
+    pub(crate) by_ours: u64,
 }
 
 fn take_window(dry: bool) -> Window {
@@ -488,6 +606,10 @@ fn take_window(dry: bool) -> Window {
         by_list: t(&BY_LIST),
         other: t(&OTHER),
         groups: t(&GROUPS),
+        held: t(&HELD),
+        by_own: t(&BY_OWN),
+        by_later: t(&BY_LATER),
+        by_ours: t(&BY_OURS),
     }
 }
 
@@ -517,8 +639,10 @@ pub(crate) fn line(frames: u64, dry: bool, w: Window, stable: u64) -> String {
     format!(
         "clamp ahead (waste hunt 4, CMAC_AMD_CLAMP_AHEAD{}): a frame {:.1} clamps ahead in {:.1} groups, {:.1} {} \
          (a clamp pass and its wait fewer each); not taken: {:.1} by a 0x418 cache sync, {:.1} by another barrier or sync, \
-         {:.1} at the list's end or never asked; {:.1} other clamps in groups with clamps ahead; {stable} group starts \
-         learned; over {frames} frames",
+         {:.1} at the list's end or never asked; {:.1} other clamps in groups with clamps ahead; the shader-write \
+         guard: {:.1} not {} (a bind that may write buffers, or work of ours, since the last barrier), dropped after \
+         the first clamp {:.1} by the first dispatch's own bind, {:.1} by a later bind that may write buffers, {:.1} \
+         by work of ours; {stable} group starts learned; over {frames} frames",
         if dry { ", dry: nothing recorded ahead" } else { "" },
         a(w.ahead),
         a(w.groups),
@@ -528,19 +652,25 @@ pub(crate) fn line(frames: u64, dry: bool, w: Window, stable: u64) -> String {
         a(w.by_barrier),
         a(w.by_list),
         a(w.other),
+        a(w.held),
+        if dry { "kept" } else { "recorded" },
+        a(w.by_own),
+        a(w.by_later),
+        a(w.by_ours),
     )
 }
 
-/// The window's event: `aux` (frames, at most 0x3FFF, | dry << 14) and `p`.
+/// The window's event: `aux` (frames, at most 0x3FFF, | dry << 14) and `p` (the 16-bit counts
+/// saturate at 0xFFFF).
 pub(crate) fn event(frames: u64, dry: bool, w: Window, stable: u64) -> (u16, [u64; 4]) {
-    use mudskipper_blackbox::payload::pack_u32x2;
+    use mudskipper_blackbox::payload::{pack_u16x4, pack_u32x2};
     let aux = frames.min(0x3FFF) as u16 | u16::from(dry) << 14;
     (
         aux,
         [
             pack_u32x2(w.ahead, w.taken),
-            pack_u32x2(w.by_cache, w.by_barrier),
-            pack_u32x2(w.by_list, w.other),
+            pack_u16x4(w.by_cache, w.by_barrier, w.by_list, w.other),
+            pack_u16x4(w.held, w.by_own, w.by_later, w.by_ours),
             pack_u32x2(w.groups, stable),
         ],
     )
@@ -623,6 +753,45 @@ mod tests {
         assert_eq!(g.waiting(), 0);
     }
 
+    // The review's case: [barrier] W (may write B's record) -> A (first clamp) -> B. W is the last
+    // writer at the barrier count A's group begins with: nothing is clamped ahead.
+    #[test]
+    fn a_writer_since_the_last_barrier_holds_the_group_back() {
+        let w = Writer::None.placed(7, 5);
+        assert_eq!(w, Writer::None);
+        assert!(!w.holds_back(7, 5), "no writer");
+        let w = Writer::At { list: 7, barriers: 5 };
+        assert!(w.holds_back(7, 5), "a bind that may write buffers since the count last moved");
+        assert!(!w.holds_back(7, 6), "a barrier since: it is ordered before the group");
+        assert!(!w.holds_back(8, 5), "another host list");
+        // Work of ours with no list at hand: put at the next count seen, so held back there.
+        assert!(Writer::Unplaced.holds_back(7, 9));
+        assert_eq!(Writer::Unplaced.placed(7, 9), Writer::At { list: 7, barriers: 9 });
+        assert_eq!(w.placed(7, 9), w, "a placed writer stays where it was");
+    }
+
+    // [barrier] A (first clamp) -> W (may write B's record) -> B, and A itself may write: the bind
+    // drops every clamp ahead still waiting, so B clamps as today, after W.
+    #[test]
+    fn a_bind_that_may_write_buffers_drops_the_clamps_ahead() {
+        let k = |offset| key((7, 2), 5, 11, 0x1000, offset);
+        let lanes = || vec![(k(12), 1u32), (k(24), 2u32)];
+        // The first dispatch's own bind, of a program that may write.
+        let mut g: Group<u32> = Group::new(7, (5, 1), place(1, 0x100), lanes());
+        assert_eq!(g.bound(true), (true, 2));
+        assert_eq!((g.waiting(), g.later(place(2, 0x200), Weak::new(), k(12))), (0, None));
+        // A first dispatch that does not write, then a writer between A and B.
+        let mut g: Group<u32> = Group::new(7, (5, 1), place(1, 0x100), lanes());
+        assert_eq!(g.bound(false), (true, 0));
+        assert_eq!(g.later(place(2, 0x200), Weak::new(), k(12)), Some(1), "B before any writer: taken");
+        assert_eq!(g.bound(false), (false, 0));
+        assert_eq!(g.bound(true), (false, 1), "W: the clamp ahead still waiting dropped");
+        assert_eq!(g.later(place(3, 0x300), Weak::new(), k(24)), None, "C clamps as today");
+        // Work of ours.
+        let mut g: Group<u32> = Group::new(7, (5, 1), place(1, 0x100), lanes());
+        assert_eq!((g.drop_lanes(), g.waiting()), (2, 0));
+    }
+
     #[test]
     fn a_group_ends_by_its_cause() {
         assert_eq!(end_of((1, 4, 0), (2, 4, 0)), End::List);
@@ -669,16 +838,31 @@ mod tests {
 
     #[test]
     fn the_window_line_and_event() {
-        let w = Window { ahead: 600, taken: 590, by_cache: 3, by_barrier: 4, by_list: 3, other: 1, groups: 300 };
+        let w = Window {
+            ahead: 600,
+            taken: 590,
+            by_cache: 3,
+            by_barrier: 4,
+            by_list: 3,
+            other: 1,
+            groups: 300,
+            held: 900,
+            by_own: 1200,
+            by_later: 6,
+            by_ours: 0x1_0000,
+        };
         let text = line(300, false, w, 5);
         assert!(text.contains("2.0 clamps ahead in 1.0 groups, 2.0 taken"), "{text}");
         assert!(text.contains("0.0 by a 0x418") && text.contains("5 group starts"), "{text}");
-        assert!(line(300, true, w, 5).contains("would be taken"));
+        assert!(text.contains("3.0 not recorded") && text.contains("4.0 by the first dispatch's own bind"), "{text}");
+        let dry_text = line(300, true, w, 5);
+        assert!(dry_text.contains("would be taken") && dry_text.contains("3.0 not kept"), "{dry_text}");
         let (aux, p) = event(300, true, w, 5);
         assert_eq!(aux, 300 | 1 << 14);
         assert_eq!(p[0], 600 | 590 << 32);
-        assert_eq!(p[1], 3 | 4 << 32);
-        assert_eq!(p[2], 3 | 1 << 32);
+        assert_eq!(p[1], 3 | 4 << 16 | 3 << 32 | 1 << 48);
+        // (16 bits each, saturating.)
+        assert_eq!(p[2], 900 | 1200 << 16 | 6 << 32 | 0xFFFF << 48);
         assert_eq!(p[3], 300 | 5 << 32);
         let (aux, p) = pair_event(2, place(0x6d7f, 0xabc), &[0x3592, 0xf22a]);
         assert_eq!((aux, p), (2, [0x6d7f, 0x3592, 2, 0xabc]));
