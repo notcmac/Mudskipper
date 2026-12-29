@@ -21,10 +21,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATES, ID3D12GraphicsCommandList,
-};
+use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
 
 use super::clock::{self, Display, FrameTimes, Plan};
 use super::frame::{self, FrameId, Sent};
@@ -32,11 +29,8 @@ use super::gates::{self, Gate, GateInputs};
 use super::{PresentingMv, SlideSources, events, switches};
 use crate::host::Host;
 
-/// The state `dlssfg`'s pictures (kept, generated[k]) rest in between lists (`PICTURE_REST` there).
-const PICTURE_REST: D3D12_RESOURCE_STATES =
-    D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_COPY_SOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0);
-/// The state GDFG's HUD-less copy rests in (`gdfg_side::hudless_copy`).
-const HUDLESS_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+// The states `dlssfg`'s pictures (kept, generated[k]) and its HUD-less copy are in while a slide records.
+use crate::dlssfg::{SLIDE_HUDLESS_STATE as HUDLESS_REST, SLIDE_KEPT_STATE as PICTURE_REST};
 
 /// The longest the pacer waits on the frame-latency waitable object before a Present.
 const WAITABLE_MS: u32 = 2;
@@ -199,22 +193,18 @@ fn wait_waitable(object: Option<HANDLE>) -> Waited {
     waited_from(status)
 }
 
-/// The swap chain's frame-latency waitable object.
-// MERGE(L09): `host.frame_latency_waitable()` (interfaces §1.8); the skeleton's `Host` has no such method, so
-// until the merge there is nothing to wait on.
+/// The swap chain's frame-latency waitable object (`Host::frame_latency_waitable`, §1.8): only valid until the
+/// chain is made again, so it is always waited on with a timeout.
 fn waitable(host: &Host) -> Option<HANDLE> {
-    let _ = host;
-    None
+    host.frame_latency_waitable()
 }
 
 /// The present queue waits on the GPU for N+1's phase-82 copy (`ready`, a signal already sent) before the
 /// slide's list. False: no such wait could be queued, so the slide must not read N+1's motion.
-// MERGE(L05 + L09): `p.present_queue().is_some_and(|q| q.wait_other(host.queue_fence(ready.queue),
-// ready.value).is_ok())` (interfaces §1.5, §1.8); neither exists in the skeleton, so until the merge every slide
-// takes N's own motion (slide 1's path), which needs no wait.
+// (`PresentQueue::wait_other` keeps the order rule: a value is waited for only once its `Signal` returned.
+// On the graphics queue, with no present queue of ours, no wait is queued and the slide takes N's own motion.)
 fn gpu_wait_for(p: &impl PresentingMv, host: &Host, ready: Sent) -> bool {
-    let _ = (p, host, ready);
-    false
+    p.present_queue().is_some_and(|q| q.wait_other(host.queue_fence(ready.queue), ready.value).is_ok())
 }
 
 /// The display as the spacing clock needs it; refresh and tearing read once, VSync as it stands.
@@ -411,7 +401,8 @@ impl Side {
         let _ = host;
         self.live = true;
         let now = Instant::now();
-        let n = frame::ring().presented(now);
+        // (Counted in the ring by [`title_presented`], at the title's present, before this.)
+        let n = frame::ring().last();
         let stash_game = p.sources().map_or(0, |s| s.stash_game);
         state(|s| {
             if let Some(old) = s.frame.as_mut() {
@@ -441,6 +432,56 @@ impl Side {
         });
         set_current(None);
     }
+}
+
+/// At every title present (`Host::present`, before frame generation sees it), while Mud-Vision or one of its
+/// measuring switches (STAMPS, PROBE, CAMLEAD) is on: the frame ring counts N, the stamps take N's End and
+/// resolve, the camera lead pairs N's End with N+1's read, the probe gets its GbufEnd references and the
+/// present queue, the memory guard says its state. With every switch off it returns at once.
+pub(crate) fn title_presented(host: &Host, queue: Option<&std::sync::Arc<crate::present_queue::PresentQueue>>) {
+    let mv = switches::on();
+    if !mv && !switches::measuring() && !switches::config().master {
+        return;
+    }
+    let cfg = switches::config();
+    if let Some(q) = queue {
+        super::probe::use_present_queue(q);
+    }
+    super::stamps::at_present(host);
+    if mv || cfg.camlead {
+        let n = frame::ring().presented(Instant::now());
+        // The stamps count presents their own way: N is their frame `recording() - 1` (just moved on).
+        if let Some((f, ticks)) = super::stamps::last_end() {
+            let id = end_frame_id(n, super::stamps::recording(), f);
+            if let Some(id) = id {
+                super::camera::card_end(id, crate::queues::GRAPHICS, ticks);
+            }
+        }
+        super::camera::at_present(host, n);
+        if mv {
+            super::reflect::frame_done(n);
+        }
+    }
+    if cfg.probe != switches::ProbeOn::Off {
+        let ends = super::stamps::take_gbuf_ends();
+        if !ends.is_empty()
+            && let Some(cal) = super::camera::calibrate(host, crate::queues::GRAPHICS)
+        {
+            for ticks in ends {
+                super::probe::gbuf_end_seen(cal.qpc_of(ticks));
+            }
+        }
+    }
+    if cfg.master {
+        super::memory::say_state();
+    }
+}
+
+/// The ring's id of the stamps' frame `stamped`, with N (just presented) being their frame `recording − 1`
+/// (pure; tested). None for a frame before the first.
+fn end_frame_id(n: FrameId, recording: u64, stamped: u64) -> Option<FrameId> {
+    let id = i128::from(n.0) - (i128::from(recording) - 1) + i128::from(stamped);
+    (id > 0).then(|| FrameId(id as u64))
 }
 
 /// Our present through `show`: the waitable wait first, then the call, timed.
@@ -577,6 +618,11 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     let cap = switches::slide_cap(crate::dlssfg::asked());
     let index = slide_index(shown, cap);
     set_current(Some(Current { n, a, uses_next, index }));
+    // (`dlssfg` records what is staged in the list that shows the slide, into `generated[index]`.)
+    crate::dlssfg::stage_slide(crate::dlssfg::SlideStage {
+        record: Some(Box::new(move |list, src| record_slide(list, src, index))),
+        after: None,
+    });
     let shown_now = timed_present(host, || p.show_slide(host, index));
     set_current(None);
     state(|s| {
@@ -635,7 +681,7 @@ pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources,
         n_final: (src.kept, PICTURE_REST),
         n_stash: stash,
         next: Some(&next),
-        out: (src.out, PICTURE_REST),
+        out: (src.out, crate::dlssfg::SLIDE_OUT_STATE),
         a: c.a,
         mode: 0,
         cam_override: None,

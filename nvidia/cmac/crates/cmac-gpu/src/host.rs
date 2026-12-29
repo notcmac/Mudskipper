@@ -26045,6 +26045,9 @@ impl Host {
         crate::framewarp::finish_direct(self);
         crate::framewarp::trim_disabled();
         crate::sharpen::trim_disabled();
+        // Mud-Vision (AMD only, its switches): the title's present counted for its frame ring, stamps,
+        // camera lead and memory guard; returns at once while every switch is off.
+        crate::gdfg::mudvision::present::title_presented(self, p.present_queue.as_ref());
         // The hitch line's frame generation.
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !streamline

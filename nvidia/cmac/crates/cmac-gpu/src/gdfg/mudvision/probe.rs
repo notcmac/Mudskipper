@@ -176,15 +176,13 @@ static PRESENT: Mutex<Option<Weak<crate::present_queue::PresentQueue>>> = Mutex:
 
 // ---- merge seams (see "L04 interface note" in interfaces.md) ----
 
-/// Host queue `queue`'s fence. MERGE: becomes `Some(host.queue_fence(queue).clone())` once L09's
-/// `Host::queue_fence` (§1.8) is in; until then the probe sends nothing.
+/// Host queue `queue`'s fence (`Host::queue_fence`, §1.8).
 fn host_fence(host: &crate::host::Host, queue: usize) -> Option<ID3D12Fence> {
-    let _ = (host, queue);
-    None
+    Some(host.queue_fence(queue).clone())
 }
 
-/// The present-queue probe list. MERGE: becomes L05's `queue.probe(device, after, stamps, at)` (§1.5),
-/// with the two timestamps at `at`, `at + 1` resolved into `readback` at byte `at * 8`; until then false.
+/// The present-queue probe list (`PresentQueue::probe`, §1.5), with the two timestamps at `at`, `at + 1`
+/// resolved into `readback` at byte `at * 8` in the same list.
 fn present_probe(
     queue: &crate::present_queue::PresentQueue,
     device: &ID3D12Device,
@@ -193,8 +191,7 @@ fn present_probe(
     at: u32,
     readback: &ID3D12Resource,
 ) -> bool {
-    let _ = (queue, device, after, stamps, at, readback);
-    false
+    queue.probe(device, after, stamps, at, Some(readback))
 }
 
 // ---- the probe's thread ----

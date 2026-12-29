@@ -468,14 +468,12 @@ fn mudvision_mark(flags: u32, kind: usize) {
 
 /// N is submitted and about to be presented under Mud-Vision. `marks`: `MarkEndOfFrameRendering`; `plain`:
 /// nothing.
-#[allow(dead_code)] // L15 calls it (dlssfg present); remove at the merge.
 pub(crate) fn mudvision_end_of_rendering() {
     mudvision_mark(SIGNAL_END_OF_FRAME, MARK_END);
 }
 
 /// One of Mud-Vision's presents is about to be made: a slide (`true`, marked interpolated) or the title's own
 /// frame. `marks`: `SetFrameGenFrameType`; `plain`: nothing.
-#[allow(dead_code)] // L15 calls it (dlssfg show); remove at the merge.
 pub(crate) fn mudvision_frame_type(slide: bool) {
     let (flags, kind) = if slide {
         (SIGNAL_FG_FRAME_TYPE | IS_INTERPOLATED, MARK_GENERATED)
@@ -487,7 +485,6 @@ pub(crate) fn mudvision_frame_type(slide: bool) {
 
 /// The last two tick starts' QPC times (earlier, later) while Mud-Vision runs; `None` until two were seen.
 /// The sim step's tick source (`mudvision::simstep`). Nothing is stored while Mud-Vision is off.
-#[allow(dead_code)] // L22 calls it (simstep tick source); remove at the merge.
 pub(crate) fn tick_times() -> Option<(i64, i64)> {
     tick_pair(MV_TICK_QPC[0].load(Relaxed), MV_TICK_QPC[1].load(Relaxed))
 }

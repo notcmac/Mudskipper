@@ -288,7 +288,7 @@ pub(crate) fn card_end(n: FrameId, queue: usize, ticks: u64) {
 
 /// The calibration of host queue `queue` now, or none (the queue's clock could not be read, or the read
 /// took too long).
-fn calibrate(host: &crate::host::Host, queue: usize) -> Option<Calibration> {
+pub(crate) fn calibrate(host: &crate::host::Host, queue: usize) -> Option<Calibration> {
     let before = qpc_now();
     let (card, card_hz) = host.queue_clock(queue)?;
     let after = qpc_now();

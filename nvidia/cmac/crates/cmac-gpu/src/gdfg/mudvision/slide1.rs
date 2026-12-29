@@ -23,12 +23,8 @@ use super::switches::Slide1;
 use crate::fgcamera::Camera;
 use crate::gdfg::gapframe::{self, CameraOverride};
 
-/// The state `dlssfg`'s pictures (the kept frame and the generated ones) rest in between lists (its private
-/// `PICTURE_REST`, the same value): shown from by a copy or a draw.
-const PICTURE_REST: D3D12_RESOURCE_STATES =
-    D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_COPY_SOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0);
-/// The state our copy of the HUD-less picture rests in (`gdfg_side::Side::hudless_copy` makes it so).
-const HUDLESS_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+// The states `dlssfg`'s pictures (kept, generated[k]) and its HUD-less copy are in while a slide records.
+use crate::dlssfg::{SLIDE_HUDLESS_STATE as HUDLESS_REST, SLIDE_KEPT_STATE as PICTURE_REST};
 
 /// What slide 1 did, for the present side's `mudvision_slides` (1006): [`counts`].
 static MADE_CAMERA: AtomicU64 = AtomicU64::new(0);
@@ -58,7 +54,8 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
         frame: (src.kept, PICTURE_REST),
         hudless: (hudless, HUDLESS_REST),
         ui: None,
-        out: (src.out, PICTURE_REST),
+        // (`dlssfg` opens the slide's picture to unordered access around the record: `SLIDE_OUT_STATE`.)
+        out: (src.out, crate::dlssfg::SLIDE_OUT_STATE),
         ahead: a,
     };
     let asked = super::switches::config().slide1 == Slide1::Camera;

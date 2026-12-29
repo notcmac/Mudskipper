@@ -10,7 +10,7 @@
 
 // (The skeleton: most items have no caller until the lanes add their hook lines; the inert bodies ignore
 // their arguments. Kept until the wave's merge, then removed.)
-#![allow(dead_code, unused_variables)]
+#![allow(unused_variables)]
 
 pub(crate) mod camera;
 pub(crate) mod capture;

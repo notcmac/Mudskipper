@@ -109,6 +109,11 @@ impl Ring {
         id
     }
 
+    /// The last presented frame (`FrameId(0)` before the first present).
+    pub fn last(&self) -> FrameId {
+        FrameId(self.last)
+    }
+
     /// The record of `id` while the ring still holds it (the last 4 ids at most).
     pub fn get(&self, id: FrameId) -> Option<&MvFrame> {
         let f = &self.frames[Self::index(id)];

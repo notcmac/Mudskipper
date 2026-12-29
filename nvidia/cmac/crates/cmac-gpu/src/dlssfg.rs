@@ -1557,6 +1557,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // (Mud-Vision: the upscaler's depth and motion against what its G-buffer-end copy takes.)
     if mudvision::on() {
         mudvision::inputs::at_dispatch(depth, vectors, d.render);
+        // (The motion scale, depth inversion and the upscaler's depth, for the slides' N+1 motion.)
+        mudvision::inputs::dispatch_details(d);
     }
     let Some(copies) = input_copies(epoch, depth, vectors) else { return };
     // (Speed plan sc-gpu-08, CMAC_AMD_TERMINAL_KEEP on AMD: these inputs are copied inside title
@@ -2190,11 +2192,8 @@ fn next_mv_stash() -> u64 {
 /// The states a staged slide ([`stage_slide`]) finds our pictures in while it records: N's kept
 /// picture and our HUD-less copy as they rest; the slide's picture (`SlideSources::out`) open to
 /// unordered access, which it leaves it in.
-#[allow(dead_code)] // (Until Mud-Vision's `present.rs` records its slides.)
 pub(crate) const SLIDE_KEPT_STATE: D3D12_RESOURCE_STATES = PICTURE_REST;
-#[allow(dead_code)]
 pub(crate) const SLIDE_HUDLESS_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-#[allow(dead_code)]
 pub(crate) const SLIDE_OUT_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
 /// Records a slide into `SlideSources::out` on the list that then shows it; false: not made (N's own
@@ -2216,7 +2215,6 @@ thread_local! {
 }
 
 /// Stages what the next slide shown on this thread records (or waits for). Replaces one not used.
-#[allow(dead_code)] // (Until Mud-Vision's `present.rs` stages its slides.)
 pub(crate) fn stage_slide(stage: SlideStage) {
     SLIDE_STAGE.with(|s| *s.borrow_mut() = Some(stage));
 }
@@ -3152,6 +3150,9 @@ impl Presenting {
         let gdfg = running() == Some(Generator::Gdfg) && !mudvision::on();
         if gdfg && shown != Shown::Gap {
             crate::antilag::gdfg_frame_type(generated);
+        } else if mudvision::on() && matches!(shown, Shown::Kept | Shown::Slide(_)) {
+            // (Its marks variant only; plain sends nothing.)
+            crate::antilag::mudvision_frame_type(matches!(shown, Shown::Slide(_)));
         }
         let entered = Instant::now();
         let hr = self.present(host, generated, turn);
@@ -4666,13 +4667,15 @@ pub(crate) fn present(
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
-    // Mud-Vision: N's own picture shown by the pacer as soon as its copy is done (the list above),
-    // never held back; its slides are planned by its side (`mudvision::present`) from here.
+    // Mud-Vision: N's own picture shown by its side's pacer turn (`mudvision::present::tick`, which
+    // shows it at once, after the waitable wait), never held back and never queued here as well; its
+    // slides are planned from there. (N was counted in its frame ring at the title's present,
+    // `mudvision::present::title_presented`.)
     if mv {
         p.mv_n = MvFrameN { hudless: hudless_copy.clone(), stash_game: mv_stash, has_ui_plane: !over.is_empty() };
         p.anchor = None;
-        mudvision::frame::ring().presented(now);
-        p.waiting.push_back((now, Shown::Kept));
+        // (Anti-Lag 2's end of N's rendering, its marks variant only.)
+        crate::antilag::mudvision_end_of_rendering();
         let mut side = std::mem::take(&mut p.mv);
         side.at_title_present(host, p);
         p.mv = side;

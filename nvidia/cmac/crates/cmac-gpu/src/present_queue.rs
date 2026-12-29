@@ -235,7 +235,6 @@ pub(crate) struct PresentQueue {
     plain: Mutex<Plain>,
     /// Mud-Vision's queue start probe ([`PresentQueue::probe`]); made at its
     /// first call, so a queue never probed holds nothing more than before.
-    #[allow(dead_code)] // read by the Mud-Vision calls below, whose callers (L04, L16) merge later
     probe: Mutex<Option<Probe>>,
 }
 
@@ -584,7 +583,6 @@ impl PresentQueue {
 /// What a GPU wait for `value` of a fence comes to under the order rule (the
 /// module's comment): a value is waited for only once its `Signal` call has
 /// returned.
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaitRule {
     /// Nothing to wait for: value 0, or the fence has reached it already.
@@ -601,7 +599,6 @@ pub(crate) enum WaitRule {
 /// completed value; `own_sent` is the last value whose signal was sent when
 /// the fence is one of this queue's own, `None` for another owner's fence
 /// (whose caller hands only a sent value: `mudvision::frame::Sent`).
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 pub(crate) fn wait_rule(value: u64, completed: u64, own_sent: Option<u64>) -> WaitRule {
     if completed == u64::MAX {
         return WaitRule::Refuse;
@@ -615,7 +612,6 @@ pub(crate) fn wait_rule(value: u64, completed: u64, own_sent: Option<u64>) -> Wa
 /// Mud-Vision's queue start probe (`gdfg::mudvision::probe`, M0): two
 /// textures of ours, a 4K-sized copy between them, the lists that run it and
 /// a fence behind each.
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 struct Probe {
     from: ID3D12Resource,
     to: ID3D12Resource,
@@ -625,10 +621,8 @@ struct Probe {
 }
 
 /// The size of the probe's copy: a 4K picture of 8-bit colour.
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 const PROBE_SIZE: (u64, u32) = (3840, 2160);
 
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 impl Probe {
     fn new(device: &ID3D12Device) -> windows::core::Result<Probe> {
         use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -665,7 +659,6 @@ impl Probe {
 /// Mud-Vision's calls (`crate::gdfg::mudvision`, AMD only, every one behind
 /// its switches). With Mud-Vision off none is ever called, so this queue
 /// behaves as before.
-#[allow(dead_code)] // Mud-Vision: called by L04 (probe) and L16 (present) once merged; remove at the merge
 impl PresentQueue {
     /// A probe list (a 4K-sized copy between two of our textures, bracketed
     /// by timestamps) behind a GPU wait for `after`; no back buffer touched;
@@ -676,8 +669,17 @@ impl PresentQueue {
     /// [`PresentQueue::probe_ran`] says the probe has run). `after` must be a
     /// value whose `Signal` call has returned (a `mudvision::frame::Sent`).
     /// The probe holds no present's turn: it runs between this queue's lists
-    /// in the order it is sent. False: nothing was sent.
-    pub(crate) fn probe(&self, device: &ID3D12Device, after: (&ID3D12Fence, u64), stamps: &ID3D12QueryHeap, at: u32) -> bool {
+    /// in the order it is sent. With `resolve`, the two stamps are resolved
+    /// into it at byte `at * 8` in the same list (the probe's own read-back,
+    /// L04). False: nothing was sent.
+    pub(crate) fn probe(
+        &self,
+        device: &ID3D12Device,
+        after: (&ID3D12Fence, u64),
+        stamps: &ID3D12QueryHeap,
+        at: u32,
+        resolve: Option<&ID3D12Resource>,
+    ) -> bool {
         if self.is_quarantined() {
             return false;
         }
@@ -724,6 +726,9 @@ impl PresentQueue {
                 list.EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at);
                 list.CopyResource(&to, &from);
                 list.EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at + 1);
+                if let Some(back) = resolve {
+                    list.ResolveQueryData(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at, 2, back, u64::from(at) * 8);
+                }
                 list.Close()?;
                 list.cast()
             })()
@@ -1686,7 +1691,7 @@ mod tests {
             };
             // Refused: the queue's own fence at a value never signalled.
             assert!(pq.wait_other(&pq.after, 1).is_err());
-            assert!(pq.probe(&device, (&gate, 1), &heap, 0));
+            assert!(pq.probe(&device, (&gate, 1), &heap, 0, None));
             std::thread::sleep(std::time::Duration::from_millis(50));
             assert!(!pq.probe_ran(), "the probe ran before the value it waits for");
             gate.Signal(1).expect("let the probe go");

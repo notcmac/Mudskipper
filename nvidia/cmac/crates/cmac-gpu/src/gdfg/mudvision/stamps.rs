@@ -88,6 +88,10 @@ static LAST_GBUF_END_US: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The latest read frame's End on the graphics queue's clock (ticks), and that frame's number; 0 when none.
 static LAST_END_TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_END_FRAME: AtomicU64 = AtomicU64::new(0);
+/// GbufEnd stamps read but not yet handed to the queue start probe (graphics queue ticks), only while
+/// `CMAC_AMD_MUDVISION_PROBE` is on; at most [`GBUF_ENDS_KEPT`].
+static GBUF_ENDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+const GBUF_ENDS_KEPT: usize = 16;
 
 /// A timestamp query of `mark` for the frame now being recorded, written into `list` (a ring of
 /// 8 marks × 64 frames, our own query heap, resolved at the frame's present).
@@ -338,6 +342,13 @@ impl Reader {
             let offs = offsets(&ticks, l.written, self.hz);
             if let Some(g) = offs[Mark::GbufEnd as usize] {
                 LAST_GBUF_END_US.store(g, Relaxed);
+                if super::config().probe != super::switches::ProbeOn::Off {
+                    let mut ends = GBUF_ENDS.lock().unwrap_or_else(PoisonError::into_inner);
+                    if ends.len() == GBUF_ENDS_KEPT {
+                        ends.remove(0);
+                    }
+                    ends.push(ticks[Mark::GbufEnd as usize]);
+                }
             }
             if offs[0].is_some() && offs[Mark::End as usize].is_some() {
                 LAST_END_TICKS.store(ticks[Mark::End as usize], Relaxed);
@@ -419,6 +430,17 @@ fn next_frame(frame: u64) {
 pub(crate) fn last_gbuf_end_us() -> Option<u32> {
     let us = LAST_GBUF_END_US.load(Relaxed);
     (us != u32::MAX).then_some(us)
+}
+
+/// The frame [`at_present`] counts as being recorded now (the one after the last title present it saw).
+pub(crate) fn recording() -> u64 {
+    RECORDING.load(Relaxed)
+}
+
+/// The GbufEnd stamps read since the last call (graphics queue ticks), for the queue start probe's pairing
+/// (`probe::gbuf_end_seen`). Empty unless `CMAC_AMD_MUDVISION_PROBE` is on.
+pub(crate) fn take_gbuf_ends() -> Vec<u64> {
+    std::mem::take(&mut *GBUF_ENDS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The latest read frame's End on the graphics queue's timestamp clock (ticks), with that frame's number
