@@ -97,6 +97,8 @@ use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
+use crate::gdfg::mudvision;
+pub(crate) use crate::gdfg::mudvision::{PresentingMv, SlideSources};
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
@@ -1552,6 +1554,10 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
         return;
     };
+    // (Mud-Vision: the upscaler's depth and motion against what its G-buffer-end copy takes.)
+    if mudvision::on() {
+        mudvision::inputs::at_dispatch(depth, vectors, d.render);
+    }
     let Some(copies) = input_copies(epoch, depth, vectors) else { return };
     // (Speed plan sc-gpu-08, CMAC_AMD_TERMINAL_KEEP on AMD: these inputs are copied inside title
     // lists, so their terminal entries stay widened. Only marks; frame generation is unchanged.)
@@ -2130,6 +2136,93 @@ enum Shown {
     Kept,
     /// A gap frame of GDFG's ([`gdfg_side`]): never waits to be shown, never counted as generated.
     Gap,
+    /// Mud-Vision's slide `k` of the title's last frame (`crate::gdfg::mudvision`): shown from
+    /// `Pictures::generated[k]`, written there first by the slide staged for it ([`stage_slide`]).
+    /// Never made while Mud-Vision is off.
+    Slide(u8),
+}
+
+/// Which of our pictures `shown` is shown from, of `generated` generated ones (`None`: there is
+/// none, a slide past the frame's count). The gap frame's is GDFG's own ([`gdfg_side`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Kept,
+    Generated(usize),
+    Gap,
+}
+
+fn source_of(shown: Shown, generated: usize) -> Option<Source> {
+    match shown {
+        Shown::Kept => Some(Source::Kept),
+        Shown::Generated(i) => Some(Source::Generated(i)),
+        Shown::Gap => Some(Source::Gap),
+        Shown::Slide(k) => (usize::from(k) < generated).then_some(Source::Generated(usize::from(k))),
+    }
+}
+
+/// How many generated pictures a frame's [`Pictures`] hold: the menu's count, or under Mud-Vision
+/// its slide cap (`mudvision::switches::slide_cap`; interfaces R4), the slides being written there.
+fn picture_count(mudvision: bool, each: u32, slide_cap: u8) -> usize {
+    if mudvision { usize::from(slide_cap) } else { each as usize }
+}
+
+/// What Mud-Vision keeps of the title's last frame N for its slides ([`SlideSources`]).
+#[derive(Default)]
+struct MvFrameN {
+    /// Our copy of N's picture without the interface (GDFG's, `gdfg_side::Side::hudless_copy`), in the
+    /// state of a shader's read outside the pixel stage between uses.
+    hudless: Option<ID3D12Resource>,
+    /// N's stash of the game's motion (`crate::gdfg::with_stash`); 0: none.
+    stash_game: u64,
+    /// The title laid planes over N's picture.
+    has_ui_plane: bool,
+}
+
+/// The stash numbers Mud-Vision gives N's motion: apart from GDFG's own (counted up from 1 in
+/// `crate::gdfg`), so a stash of one is never taken for the other's after a switch between them.
+const MV_STASH_BASE: u64 = 1 << 48;
+static MV_STASH: AtomicU64 = AtomicU64::new(0);
+
+fn next_mv_stash() -> u64 {
+    MV_STASH_BASE + MV_STASH.fetch_add(1, Relaxed) + 1
+}
+
+/// The states a staged slide ([`stage_slide`]) finds our pictures in while it records: N's kept
+/// picture and our HUD-less copy as they rest; the slide's picture (`SlideSources::out`) open to
+/// unordered access, which it leaves it in.
+#[allow(dead_code)] // (Until Mud-Vision's `present.rs` records its slides.)
+pub(crate) const SLIDE_KEPT_STATE: D3D12_RESOURCE_STATES = PICTURE_REST;
+#[allow(dead_code)]
+pub(crate) const SLIDE_HUDLESS_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+#[allow(dead_code)]
+pub(crate) const SLIDE_OUT_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+/// Records a slide into `SlideSources::out` on the list that then shows it; false: not made (N's own
+/// picture is shown in its place).
+pub(crate) type SlideRecord = Box<dyn FnOnce(&ID3D12GraphicsCommandList, &SlideSources<'_>) -> bool>;
+
+/// What the next [`PresentingMv::show_slide`] on this thread does first (Mud-Vision's `present.rs`
+/// stages it right before the call, on the pacer's thread): `record` the slide in the list that shows
+/// it (the present queue's, or the graphics queue's), and/or wait on the card for `after` (a value
+/// whose `Signal` call has returned, e.g. the compute queue's behind a slide made there) before it.
+#[derive(Default)]
+pub(crate) struct SlideStage {
+    pub record: Option<SlideRecord>,
+    pub after: Option<(ID3D12Fence, u64)>,
+}
+
+thread_local! {
+    static SLIDE_STAGE: std::cell::RefCell<Option<SlideStage>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Stages what the next slide shown on this thread records (or waits for). Replaces one not used.
+#[allow(dead_code)] // (Until Mud-Vision's `present.rs` stages its slides.)
+pub(crate) fn stage_slide(stage: SlideStage) {
+    SLIDE_STAGE.with(|s| *s.borrow_mut() = Some(stage));
+}
+
+fn take_slide_stage() -> Option<SlideStage> {
+    SLIDE_STAGE.with(|s| s.borrow_mut().take())
 }
 
 /// A late pacer cannot display pictures at deadlines already passed.
@@ -2492,6 +2585,10 @@ struct Presenting {
     pair_open: bool,
     /// GDFG's side ([`gdfg_side`]): untouched with any other generator.
     gdfg: gdfg_side::Side,
+    /// Mud-Vision's side (`mudvision::present`) and what it keeps of the title's last frame: inert
+    /// while Mud-Vision is off.
+    mv: mudvision::present::Side,
+    mv_n: MvFrameN,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -2503,11 +2600,18 @@ static MIDFRAME_TARGET: AtomicUsize = AtomicUsize::new(0);
 /// single graphics queue, and off on native Windows).
 fn midframe_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("CMAC_FG_MIDFRAME").ok().as_deref().map(str::trim) {
+    let on = *ON.get_or_init(|| match std::env::var("CMAC_FG_MIDFRAME").ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
         _ => crate::host::on_wine(),
-    })
+    });
+    midframe_beside_mudvision(on, mudvision::on())
+}
+
+/// Never under Mud-Vision: its graphics-queue mid-frame path is its own mode
+/// (`CMAC_AMD_MUDVISION_QUEUE=graphics`).
+fn midframe_beside_mudvision(on: bool, mudvision: bool) -> bool {
+    on && !mudvision
 }
 
 /// [`Presenting::midframe`]'s rule: the pacing for one queue only where the
@@ -2706,7 +2810,21 @@ impl Presenting {
             cadence: Cadence::default(),
             pair_open: false,
             gdfg: gdfg_side::Side::default(),
+            mv: Default::default(),
+            mv_n: MvFrameN::default(),
         })
+    }
+
+    /// Mud-Vision (on only): the frames it knows of start anew (a resize, a remade chain, a
+    /// generator change); its slides not yet shown are let go.
+    fn mv_reset(&mut self) {
+        if !mudvision::on() {
+            return;
+        }
+        self.mv.catch_up();
+        self.mv_n = MvFrameN::default();
+        let _ = take_slide_stage();
+        mudvision::frame::ring().reset();
     }
 
     /// With the card's time summed (`crate::cardzones::times`): every list
@@ -2901,15 +3019,20 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) -> Option<(Instant, i32)> {
+        // (Mud-Vision's slide: what was staged for it, taken whether or not it is shown.)
+        let slide = match shown {
+            Shown::Slide(k) => Some((k, take_slide_stage().unwrap_or_default())),
+            _ => None,
+        };
         let Some(pictures) = self.pictures.clone() else { return None };
         let gap = match shown {
             Shown::Gap => Some(self.gdfg.gap_texture()?),
             _ => None,
         };
-        let source = match shown {
-            Shown::Kept => &pictures.kept,
-            Shown::Generated(i) => &pictures.generated[i],
-            Shown::Gap => gap.as_ref()?,
+        let source = match source_of(shown, pictures.generated.len())? {
+            Source::Kept => &pictures.kept,
+            Source::Generated(i) => &pictures.generated[i],
+            Source::Gap => gap.as_ref()?,
         };
         // On a queue of its own (`crate::present_queue`, 2026-12-22): one
         // present at a time there, from before the buffer is chosen until the
@@ -2918,6 +3041,20 @@ impl Presenting {
         // way (`Host::present`). None on the graphics queue, as before.
         let own = self.own.clone();
         let turn = own.as_deref().map(crate::present_queue::PresentQueue::present);
+        // A slide made on another queue (Mud-Vision's compute queue): waited for on the card first.
+        // (On the present queue that wait is `PresentQueue::wait_other`, lane L05's: until it
+        // merges, such a slide is not shown there.)
+        let mut slide_record = None;
+        let mut slide_sources = None;
+        if let Some((k, stage)) = slide {
+            if let Some((fence, value)) = &stage.after
+                && (turn.is_some() || host.graphics_waits_for(fence, *value).is_err())
+            {
+                return None;
+            }
+            slide_record = stage.record;
+            slide_sources = Some((k, self.mv_n.hudless.clone(), self.mv_n.stash_game, self.mv_n.has_ui_plane));
+        }
         // SAFETY: our swap chain.
         let back = unsafe {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
@@ -2932,6 +3069,31 @@ impl Presenting {
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
+            // Mud-Vision's slide: recorded into its picture first, in this list; where it is not
+            // made, N's own picture is shown in its place.
+            let mut source = source;
+            if let (Some(record), Some((k, hudless, stash_game, has_ui_plane))) = (slide_record, &slide_sources) {
+                let out = &pictures.generated[usize::from(*k)];
+                let made = [pictures.made_for.0, pictures.made_for.1];
+                let sources = SlideSources {
+                    kept: &pictures.kept,
+                    hudless: hudless.as_ref(),
+                    out,
+                    out_index: *k,
+                    size: made,
+                    format: DXGI_FORMAT(pictures.made_for.2),
+                    has_ui_plane: *has_ui_plane,
+                    stash_game: *stash_game,
+                };
+                // SAFETY: an open list of ours; the slide's picture of ours, at rest.
+                unsafe { list.ResourceBarrier(&[transition(out, PICTURE_REST, SLIDE_OUT_STATE)]) };
+                let made = record(list, &sources);
+                // SAFETY: as above; the slide leaves its picture open to unordered access.
+                unsafe { list.ResourceBarrier(&[transition(out, SLIDE_OUT_STATE, PICTURE_REST)]) };
+                if !made {
+                    source = &pictures.kept;
+                }
+            }
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
@@ -2983,8 +3145,11 @@ impl Presenting {
         }
         // (A gap frame is neither the title's nor generated: never counted
         // as frame generation, `gdfg_side`.)
-        let generated = matches!(shown, Shown::Generated(_));
-        let gdfg = running() == Some(Generator::Gdfg);
+        // (Mud-Vision's slide is a generated picture in the counts.)
+        let generated = matches!(shown, Shown::Generated(_) | Shown::Slide(_));
+        // (Under Mud-Vision, GDFG's own Anti-Lag 2 frame types and pacing lines are not its:
+        // Anti-Lag 2's side of it is `antilag`'s, lane L18.)
+        let gdfg = running() == Some(Generator::Gdfg) && !mudvision::on();
         if gdfg && shown != Shown::Gap {
             crate::antilag::gdfg_frame_type(generated);
         }
@@ -3070,6 +3235,11 @@ impl Presenting {
         // with it; the title's present never waits for its picture's time,
         // as in the AMD engine, `gdfg_side`.)
         self.gdfg.gate = None;
+        // (Mud-Vision: the last frame's slides not yet shown are let go; those sent stay.)
+        if mudvision::on() {
+            self.mv.catch_up();
+            let _ = take_slide_stage();
+        }
         let paced = generated_each() == 1 && self.cadence.interval.is_some() && !gdfg_side::Side::paces();
         let waiting = std::mem::take(&mut self.waiting);
         let mut caught_up = false;
@@ -3088,7 +3258,8 @@ impl Presenting {
                     let _ = self.show(host, Shown::Kept);
                     caught_up = true;
                 }
-                Shown::Gap => {}
+                // (Mud-Vision's slides are shown by its own pacing, never queued here.)
+                Shown::Gap | Shown::Slide(_) => {}
             }
         }
         caught_up
@@ -3187,6 +3358,48 @@ impl Presenting {
             self.retire(Box::new(old));
         }
         Some(made)
+    }
+}
+
+/// Mud-Vision's view of the presenting side (`mudvision::present`, interfaces §1.9).
+impl PresentingMv for Presenting {
+    /// N's pictures; `out` is the first slide's (`show_slide` hands each slide its own).
+    fn sources(&self) -> Option<SlideSources<'_>> {
+        let pictures = self.pictures.as_deref()?;
+        Some(SlideSources {
+            kept: &pictures.kept,
+            hudless: self.mv_n.hudless.as_ref(),
+            out: pictures.generated.first()?,
+            out_index: 0,
+            size: [pictures.made_for.0, pictures.made_for.1],
+            format: DXGI_FORMAT(pictures.made_for.2),
+            has_ui_plane: self.mv_n.has_ui_plane,
+            stash_game: self.mv_n.stash_game,
+        })
+    }
+
+    fn show_slide(&mut self, host: &Host, k: u8) -> Option<(Instant, i32)> {
+        self.show(host, Shown::Slide(k))
+    }
+
+    fn show_kept(&mut self, host: &Host) -> Option<(Instant, i32)> {
+        self.show(host, Shown::Kept)
+    }
+
+    fn our_fence(&self) -> (&ID3D12Fence, u64) {
+        (&self.fence, self.sent)
+    }
+
+    fn present_queue(&self) -> Option<&crate::present_queue::PresentQueue> {
+        self.own.as_deref()
+    }
+
+    fn window(&self) -> ([u32; 2], DXGI_FORMAT) {
+        self.window
+    }
+
+    fn focused(&self) -> bool {
+        focused_window(&self.swap_chain)
     }
 }
 
@@ -3870,6 +4083,7 @@ fn switch(
             p.earlier = None;
             p.failures = 0;
             p.reset_cadence();
+            p.mv_reset();
             STOPPED.store(false, Relaxed);
         }
         None => {
@@ -3968,6 +4182,7 @@ pub(crate) fn present(
             p.last_on = Some(crate::present_queue::On::Elsewhere);
         }
         p.reset_cadence();
+        p.mv_reset();
     }
     // (A frame that steps aside below records no list of ours.)
     p.land();
@@ -3977,6 +4192,9 @@ pub(crate) fn present(
     // key, the pacing's lines, and how far a gap frame shown since the last
     // picture carried it on.
     let gdfg = generator == Generator::Gdfg;
+    // Mud-Vision, a mode of GDFG (`crate::gdfg::mudvision`): N is not interpolated; its picture is
+    // kept and shown as soon as it is copied, and the slides after it are its pacing's.
+    let mv = gdfg && mudvision::on();
     let gap_ahead = if gdfg {
         crate::antilag::gdfg_end_of_rendering();
         gdfg_side::poll_shot_key();
@@ -3989,7 +4207,8 @@ pub(crate) fn present(
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
     // 2x: the cadence; none for 3x and 4x.
-    let cadence = (each == 1).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
+    // (Not under Mud-Vision: its own pacing.)
+    let cadence = (each == 1 && !mv).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
         // After a hitch the earlier frame is no neighbour of this one (2026-12-21; the
@@ -4083,7 +4302,8 @@ pub(crate) fn present(
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
+    let count = picture_count(mv, each, if mv { mudvision::switches::slide_cap(asked()) } else { 0 });
+    let Some(pictures) = p.pictures_for(size, format, count, over) else {
         give_up(
             generator,
             format_args!("no textures for the generated frames"),
@@ -4108,13 +4328,16 @@ pub(crate) fn present(
     // in-between frames are made on the lane after this list. (Not where the
     // presents have a queue of their own: the lane's pictures are put back by
     // a list of the graphics queue, and the next one may be the presents'.)
-    let lane = gdfg && p.own.is_none() && gdfg_side::lane_ready(host);
-    let hudless_copy = if gdfg && (lane || gdfg_side::gaps_on()) {
+    // (Mud-Vision: no lane, nothing interpolated; the copy is its slides' N.)
+    let lane = gdfg && !mv && p.own.is_none() && gdfg_side::lane_ready(host);
+    let hudless_copy = if gdfg && (lane || gdfg_side::gaps_on() || mv) {
         hudless.as_ref().and_then(|h| p.gdfg.hudless_copy(h, size))
     } else {
         None
     };
     let mut deferred = false;
+    // (Mud-Vision: N's stash of the game's motion, for slide 1; 0: none.)
+    let mut mv_stash = 0;
     // The pictures are made on the graphics queue, with or without a queue for the presents.
     let ran = p.run(host, CARD_KEPT, None, |list, zones| {
         if feature.is_none() {
@@ -4152,7 +4375,10 @@ pub(crate) fn present(
                     .iter()
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
-                list.ResourceBarrier(&to_write);
+                // (None under Mud-Vision with no slide asked for.)
+                if !to_write.is_empty() {
+                    list.ResourceBarrier(&to_write);
+                }
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
                 if let Some(hudless) = &hudless {
@@ -4261,6 +4487,26 @@ pub(crate) fn present(
                         };
                         failure = context.generate(list, &frame).err();
                     }
+                    // Mud-Vision: nothing interpolated; N's motion is stashed for its slide 1
+                    // (`crate::gdfg::with_stash`), numbered apart from GDFG's own.
+                    Of::Gdfg(_) if mv => {
+                        const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                        let game = next_mv_stash();
+                        let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                            list,
+                            frame: game,
+                            motion: (&inputs.copies.vectors, READ),
+                            depth: (&inputs.copies.depth, READ),
+                            render: inputs.render,
+                            grid: inputs.vectors_size,
+                            scale: inputs.vectors_scale,
+                            inverted: inputs.depth_inverted,
+                            reactive: None,
+                            transparency: None,
+                            camera: inputs.gdfg_camera,
+                        });
+                        mv_stash = if stashed { game } else { 0 };
+                    }
                     // (On the lane: made there after this list.)
                     Of::Gdfg(_) if to_lane => {}
                     Of::Gdfg(context) => {
@@ -4289,7 +4535,7 @@ pub(crate) fn present(
                     .collect();
                 // (On the lane: the lane's pictures stay as it takes them,
                 // put back by our next list, `gdfg_side::LaneBack`.)
-                if !to_lane {
+                if !to_lane && !to_show.is_empty() {
                     list.ResourceBarrier(&to_show);
                 }
                 if let Some(hudless) = &hudless {
@@ -4420,6 +4666,20 @@ pub(crate) fn present(
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
+    // Mud-Vision: N's own picture shown by the pacer as soon as its copy is done (the list above),
+    // never held back; its slides are planned by its side (`mudvision::present`) from here.
+    if mv {
+        p.mv_n = MvFrameN { hudless: hudless_copy.clone(), stash_game: mv_stash, has_ui_plane: !over.is_empty() };
+        p.anchor = None;
+        mudvision::frame::ring().presented(now);
+        p.waiting.push_back((now, Shown::Kept));
+        let mut side = std::mem::take(&mut p.mv);
+        side.at_title_present(host, p);
+        p.mv = side;
+        drop(presenting);
+        WAITING.notify_one();
+        return true;
+    }
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     if gdfg {
         p.gdfg.generated_for();
@@ -4529,6 +4789,7 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
         p.anchor = None;
         p.anew = true;
         p.earlier = None;
+        p.mv_reset();
         if p.settle().is_err() {
             *held(&PRESENTING) = old;
             static WARN: Once = Once::new();
@@ -4567,6 +4828,7 @@ pub(crate) fn before_resize() {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
+    p.mv_reset();
     if let Err(e) = p.settle() {
         static SAID: Once = Once::new();
         SAID.call_once(|| tracing::warn!(?e, "frame generation: lists of ours still ran at a resize after 2 s"));
@@ -4609,6 +4871,12 @@ fn midframe_safety_deadline(since: Instant, took: Duration, step: Duration) -> I
     since + took + step
 }
 
+/// The pacer's sleep under Mud-Vision: `wait` (its side's), cut short to when the next picture that
+/// waits (`next`) is due.
+fn sooner(wait: Duration, next: Option<Instant>, now: Instant) -> Duration {
+    next.map_or(wait, |at| wait.min(at.saturating_duration_since(now)))
+}
+
 /// The thread that shows the pictures that wait, each at its time.
 fn pacer() {
     crate::host::frame_thread();
@@ -4621,9 +4889,26 @@ fn pacer() {
                 p.mid.drain_completed(&p.fence);
             }
         }
+        // Mud-Vision's side (`mudvision::present`): the title's own picture as soon as it is due,
+        // then the slides, each recorded and shown at its time; the pacer sleeps until the sooner
+        // of the two.
+        let mv = mudvision::on();
+        if mv && let Some(p) = presenting.as_mut() {
+            if let Some((shown, skipped)) = take_due(&mut p.waiting, Instant::now()) {
+                if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
+                let _zone = cmac_tracy::zone!("frame generation: show a waiting picture");
+                p.show(host, shown);
+            }
+            if let Some(wait) = mudvision::present::tick(p, host) {
+                let wait = sooner(wait, p.waiting.front().map(|&(at, _)| at), Instant::now());
+                presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
+                continue;
+            }
+        }
         // GDFG's side (`gdfg_side`): a frame's pictures timed once the card
         // has made them, and a gap frame where the title's next is late.
-        if let Some(wait) = presenting.as_mut().and_then(|p| gdfg_side::tick(p, host)) {
+        // (Not under Mud-Vision, which paces on its own.)
+        if let Some(wait) = presenting.as_mut().filter(|_| !mv).and_then(|p| gdfg_side::tick(p, host)) {
             presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
             continue;
         }
@@ -5871,6 +6156,92 @@ mod fence_tests {
             let slot = std::sync::OnceLock::new();
             assert_eq!(start_worker(&slot, || result.map_err(str::to_owned)), result);
             assert_eq!(start_worker(&slot, || panic!()), result);
+        }
+    }
+}
+/// Mud-Vision's hooks (lane L15): with it off nothing differs; a slide is shown from its picture.
+#[cfg(test)]
+mod mudvision_hooks {
+    use super::*;
+
+    #[test]
+    fn a_slide_is_shown_from_its_generated_picture() {
+        assert_eq!(source_of(Shown::Slide(0), 3), Some(Source::Generated(0)));
+        assert_eq!(source_of(Shown::Slide(2), 3), Some(Source::Generated(2)));
+        // (Past the frame's count, or none made: nothing to show.)
+        assert_eq!(source_of(Shown::Slide(3), 3), None);
+        assert_eq!(source_of(Shown::Slide(0), 0), None);
+    }
+
+    #[test]
+    fn the_other_pictures_are_shown_from_where_they_were() {
+        assert_eq!(source_of(Shown::Kept, 0), Some(Source::Kept));
+        assert_eq!(source_of(Shown::Generated(1), 2), Some(Source::Generated(1)));
+        assert_eq!(source_of(Shown::Gap, 0), Some(Source::Gap));
+    }
+
+    #[test]
+    fn the_picture_count_is_the_menus_unless_mud_vision_is_on() {
+        for each in 1..=MOST_GENERATED {
+            assert_eq!(picture_count(false, each, 0), each as usize);
+            assert_eq!(picture_count(false, each, 4), each as usize);
+        }
+        assert_eq!(picture_count(true, 3, 1), 1);
+        assert_eq!(picture_count(true, 1, 3), 3);
+        assert_eq!(picture_count(true, 2, 0), 0);
+    }
+
+    #[test]
+    fn mid_frame_pacing_is_unchanged_off_and_never_under_mud_vision() {
+        assert!(midframe_beside_mudvision(true, false));
+        assert!(!midframe_beside_mudvision(false, false));
+        assert!(!midframe_beside_mudvision(true, true));
+        assert!(!midframe_beside_mudvision(false, true));
+    }
+
+    #[test]
+    fn a_late_pacer_may_skip_a_slide_but_never_the_titles_picture() {
+        let now = Instant::now();
+        let early = now - Duration::from_millis(2);
+        let mut waiting: VecDeque<_> = [(early, Shown::Slide(0)), (early, Shown::Kept)].into();
+        assert_eq!(take_due(&mut waiting, now).map(|(s, n)| (s == Shown::Kept, n)), Some((true, 1)));
+        let mut waiting: VecDeque<_> = [(early, Shown::Kept), (early, Shown::Slide(1))].into();
+        assert_eq!(take_due(&mut waiting, now).map(|(s, n)| (s == Shown::Kept, n)), Some((true, 0)));
+    }
+
+    #[test]
+    fn the_pacer_wakes_for_the_sooner_of_its_side_and_the_next_picture() {
+        let now = Instant::now();
+        let wait = Duration::from_millis(5);
+        assert_eq!(sooner(wait, None, now), wait);
+        assert_eq!(sooner(wait, Some(now + Duration::from_millis(2)), now), Duration::from_millis(2));
+        assert_eq!(sooner(wait, Some(now + Duration::from_millis(9)), now), wait);
+        assert_eq!(sooner(wait, Some(now - Duration::from_millis(1)), now), Duration::ZERO);
+    }
+
+    #[test]
+    fn mud_visions_stashes_are_numbered_apart_from_gdfgs() {
+        let a = next_mv_stash();
+        let b = next_mv_stash();
+        assert!(a > MV_STASH_BASE && b > a);
+    }
+
+    #[test]
+    fn a_staged_slide_is_taken_once_on_its_own_thread() {
+        let _ = take_slide_stage();
+        stage_slide(SlideStage { record: Some(Box::new(|_, _| true)), after: None });
+        // (Another thread sees nothing staged.)
+        assert!(std::thread::spawn(|| take_slide_stage().is_none()).join().unwrap());
+        let stage = take_slide_stage().expect("staged");
+        assert!(stage.record.is_some() && stage.after.is_none());
+        assert!(take_slide_stage().is_none());
+    }
+
+    #[test]
+    fn with_mud_vision_off_mid_frame_pacing_keeps_its_own_rule() {
+        // (Every AMD-less run, and the master switch off: the switches read off.)
+        if !mudvision::on() {
+            assert!(midframe_beside_mudvision(true, mudvision::on()));
         }
     }
 }
