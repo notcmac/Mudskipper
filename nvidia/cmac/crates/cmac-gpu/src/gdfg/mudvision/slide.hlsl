@@ -1,7 +1,216 @@
-// The warp (L12). Skeleton: identity, N's HUD-less picture as it is.
+// The warp (L12; the method of PLAN.md M1, interfaces §1.10).
+//
+// Mode 0: for each target point x at time a (0: N, 1: N+1), the N+1 point q with q + (1 - a) m(q) = x, m being
+// N+1's backward motion (N+1 to N, shares of the picture), found by three fixed-point steps from seven starts
+// (x's own motion, none, the motion 8 pixels to each side, and N's own motion at x turned back); of the starts
+// that land (within a pixel and a twentieth of the step), the nearest N+1 surface. The colour is N's HUD-less
+// picture at q + m(q), where that surface was. With N's stash given, a landing whose surface N had covered (N's
+// depth there nearer by more than MV_DEPTH_TOL) is revealed: the fill fragment when FILL fills it, else the
+// nearest point of N around (4 to 32 pixels) at the surface's depth, else the background (the farthest start's
+// motion) carried on.
+// Modes 1 and 2 (slide 1): x = q + a v(q) with v N's own motion from the stash (mode 1), or for the
+// unclassed world the motion the camera override gives N's points (mode 2); the same starts and landing rule,
+// the nearest of N's surfaces; none landing, x's own motion steps off onto what N hid (as the gap frames).
+// Then N's masks: a reactive (or transparent) point is pulled toward N's own point by its level (2 to 7 of 7);
+// a classed point (stencil_mask) that did not land keeps N's own point (never the road pasted into a car).
+// Wherever N's final picture differs from its HUD-less picture over 3 x 3 by more than ui_tol, N's final point,
+// unmoved.
+// (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
+
+#define MV_DEPTH_TOL 0.1
+
+float mv_maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
+
+// N's HUD-less picture sampled bicubic at uv (Catmull-Rom from 9 bilinear taps, as the gap frames).
+float3 mv_cubic(float2 uv) {
+    float2 ts = out_size, sp = uv * ts, p1 = floor(sp - 0.5) + 0.5, f = sp - p1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2, p0 = (p1 - 1.0) / ts, p3 = (p1 + 2.0) / ts, p12 = (p1 + w2 / w12) / ts;
+    float3 r = MvN.SampleLevel(MvLin, float2(p0.x, p0.y), 0).rgb * w0.x * w0.y + MvN.SampleLevel(MvLin, float2(p12.x, p0.y), 0).rgb * w12.x * w0.y
+             + MvN.SampleLevel(MvLin, float2(p3.x, p0.y), 0).rgb * w3.x * w0.y + MvN.SampleLevel(MvLin, float2(p0.x, p12.y), 0).rgb * w0.x * w12.y
+             + MvN.SampleLevel(MvLin, float2(p12.x, p12.y), 0).rgb * w12.x * w12.y + MvN.SampleLevel(MvLin, float2(p3.x, p12.y), 0).rgb * w3.x * w12.y
+             + MvN.SampleLevel(MvLin, float2(p0.x, p3.y), 0).rgb * w0.x * w3.y + MvN.SampleLevel(MvLin, float2(p12.x, p3.y), 0).rgb * w12.x * w3.y
+             + MvN.SampleLevel(MvLin, float2(p3.x, p3.y), 0).rgb * w3.x * w3.y;
+    return max(r, 0.0);
+}
+
+// N+1's point at uv (its textures read at the render size, the used part): its backward motion in shares
+// (motion_scale turns a texel into a UV offset, as `inputs::NextMotion::scale`), and its nearness.
+int2 mv_next_px(float2 uv) {
+    return clamp(int2(floor(saturate(uv) * render_size)), int2(0, 0), int2(render_size) - 1);
+}
+float2 mv_next_motion(float2 uv) {
+    float2 m = MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;
+    if (any(isnan(m)) || any(isinf(m))) m = 0.0;
+    return clamp(m, -0.5, 0.5);
+}
+float mv_next_near(float2 uv) {
+    float d = MvNextDepth.Load(int3(mv_next_px(uv), 0)).r;
+    return isnan(d) ? 0.0 : mv_near_next(d);
+}
+
+// N's own motion at uv toward the slide, a whole step (mode 1: the stash's; mode 2: the camera override's
+// for the unclassed world, the stash's for classed surfaces).
+float2 mv_own_motion(float2 uv) {
+    float4 st = mv_stash_at(uv);
+    float2 v = st.xy;
+    if (mode == 2u && (mv_class_of(st.w) & stencil_mask) == 0u) {
+        float4 h = mul(float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, mv_raw_stash(st.z), 1.0), cam_override);
+        if (h.w > 1e-6) {
+            float2 t = h.xy / h.w;
+            v = float2(t.x * 0.5 + 0.5, 0.5 - t.y * 0.5) - uv;
+        } else {
+            v = 0.0;
+        }
+    }
+    if (any(isnan(v)) || any(isinf(v))) v = 0.0;
+    return clamp(v, -0.5, 0.5);
+}
+
+// Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness. False: src the
+// revealed point's source (around, or the background carried on).
+bool mv_find_next(float2 x, out float2 src, out float n1) {
+    float s = 1.0 - a;
+    float2 px = 1.0 / out_size;
+    float2 off[4] = { float2(-8.0 * px.x, 0.0), float2(8.0 * px.x, 0.0), float2(0.0, -8.0 * px.y), float2(0.0, 8.0 * px.y) };
+    float2 cand[7];
+    cand[0] = mv_next_motion(x);
+    cand[1] = float2(0.0, 0.0);
+    // (N's own motion turned back: where a fast surface came from, beyond the starts around.)
+    cand[6] = mv_has(MV_FLAG_STASH) ? -mv_stash_at(x).xy : float2(0.0, 0.0);
+    float far = 3.4e38;
+    float2 bg = cand[0];
+    [unroll] for (int k = 0; k < 4; k++) {
+        float2 at = x + off[k];
+        cand[k + 2] = mv_next_motion(at);
+        float nk = mv_next_near(at);
+        if (nk < far) { far = nk; bg = cand[k + 2]; }
+    }
+    bool found = false;
+    float bn = -3.4e38;
+    float2 bq = x, bm = float2(0.0, 0.0);
+    [unroll] for (int c = 0; c < 7; c++) {
+        float2 q = x - s * cand[c];
+        float2 m = mv_next_motion(q);
+        [unroll] for (int it = 0; it < 3; it++) {
+            q = x - s * m;
+            m = mv_next_motion(q);
+        }
+        float e = length((q + s * m - x) * out_size);
+        bool inside = all(q >= 0.0) && all(q <= 1.0);
+        float n = mv_next_near(q);
+        if (inside && e < 1.0 + 0.05 * length(s * m * out_size) && (!found || n > bn)) {
+            found = true;
+            bn = n;
+            bq = q;
+            bm = m;
+        }
+    }
+    n1 = found ? bn : far;
+    // (The background's surface: in N+1 at x - s bg, in N at x + a bg.)
+    src = saturate(x + a * bg);
+    // (One exit, no return inside the loops: the compiler kept the fallback's write past such returns.)
+    bool seen = false;
+    if (found) {
+        float2 was = bq + bm;
+        // (Covered in N: N's surface there nearer than this one.)
+        bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
+        if (!covered) {
+            src = was;
+            seen = true;
+        } else {
+            float2 dirs[4] = { float2(-px.x, 0.0), float2(px.x, 0.0), float2(0.0, -px.y), float2(0.0, px.y) };
+            bool near_found = false;
+            [unroll] for (int r = 4; r <= 32; r *= 2) {
+                [unroll] for (int d = 0; d < 4; d++) {
+                    float2 t = was + dirs[d] * float(r);
+                    if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6) {
+                        src = t;
+                        near_found = true;
+                    }
+                }
+            }
+        }
+    }
+    return seen;
+}
+
+// Modes 1 and 2. True: x lands on one of N's surfaces carried a ahead; src that point of N.
+bool mv_find_own(float2 x, out float2 src) {
+    float2 px = 1.0 / out_size;
+    float2 off[4] = { float2(-8.0 * px.x, 0.0), float2(8.0 * px.x, 0.0), float2(0.0, -8.0 * px.y), float2(0.0, 8.0 * px.y) };
+    float2 cand[6];
+    cand[0] = mv_own_motion(x);
+    cand[1] = float2(0.0, 0.0);
+    [unroll] for (int k = 0; k < 4; k++) cand[k + 2] = mv_own_motion(x + off[k]);
+    bool found = false;
+    float bn = -3.4e38;
+    float2 bq = x;
+    [unroll] for (int c = 0; c < 6; c++) {
+        float2 q = x - a * cand[c];
+        float2 v = mv_own_motion(q);
+        [unroll] for (int it = 0; it < 3; it++) {
+            q = x - a * v;
+            v = mv_own_motion(q);
+        }
+        float e = length((q + a * v - x) * out_size);
+        bool inside = all(q >= 0.0) && all(q <= 1.0);
+        float n = mv_near_stash(mv_stash_at(q).z);
+        if (inside && e < 1.0 + 0.05 * length(a * v * out_size) && (!found || n > bn)) {
+            found = true;
+            bn = n;
+            bq = q;
+        }
+    }
+    // (None landing: what N hides, uncovered behind something moving: x's own motion steps off it onto what
+    // was behind, as the gap frames do; at an edge it stretches the edge.)
+    src = found ? bq : saturate(x - a * cand[0]);
+    return found;
+}
+
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void slide(uint3 id : SV_DispatchThreadID) {
     if (any(float2(id.xy) >= out_size)) return;
-    MvOut[id.xy] = MvN[id.xy];
+    int2 p = int2(id.xy);
+    int2 last = int2(out_size) - 1;
+    float2 x = (float2(p) + 0.5) / out_size;
+    float3 fin = max(MvFinal.Load(int3(p, 0)).rgb, 0.0);
+    float hud = 0.0;
+    if (mv_has(MV_FLAG_HUDLESS)) {
+        [unroll] for (int hy = -1; hy <= 1; hy++)
+            [unroll] for (int hx = -1; hx <= 1; hx++) {
+                int2 q = clamp(p + int2(hx, hy), int2(0, 0), last);
+                float3 cq = max(MvFinal.Load(int3(q, 0)).rgb, 0.0);
+                float3 hq = max(MvN.Load(int3(q, 0)).rgb, 0.0);
+                hud = max(hud, smoothstep(ui_tol, ui_tol + 0.04, mv_maxc(abs(cq - hq)) / (mv_maxc(hq) + 0.1)));
+            }
+    }
+    if (hud > 0.999) { MvOut[p] = float4(fin, 1.0); return; }
+    float2 xs = mv_has(MV_FLAG_INPUT_CAM) ? mv_input_rotate(x) : x;
+    float2 src;
+    float n1 = 0.0;
+    // (Not `?:`: HLSL evaluates both sides, and both write src.)
+    bool found;
+    if (mode == 0u) found = mv_find_next(xs, src, n1);
+    else found = mv_find_own(xs, src);
+    float3 c;
+    float3 filled;
+    if (!found && mv_has(MV_FLAG_FILL) && mv_fill(p, filled)) {
+        c = filled;
+    } else {
+        c = mv_cubic(src);
+    }
+    if (mv_has(MV_FLAG_STASH)) {
+        float w = mv_stash_at(x).w;
+        float3 own = max(MvN.Load(int3(p, 0)).rgb, 0.0);
+        if (!found && (mv_class_of(w) & stencil_mask) != 0u) c = own;
+        // (Level 1 of 7 is also what the stash holds with no masks given: only 2 and up pull.)
+        c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));
+    }
+    // (The shadow fragment gets N+1's raw depth at the landing.)
+    if (mv_has(MV_FLAG_SHADOW)) c = mv_shadow_adjust(c, p, mv_has(MV_FLAG_INVERTED) ? n1 : 1.0 - n1);
+    if (mv_has(MV_FLAG_REFLECT)) c = mv_reflect(c, p, src);
+    MvOut[p] = float4(lerp(c, fin, hud), 1.0);
 }
