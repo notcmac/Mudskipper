@@ -147,6 +147,11 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     // drop bug): DROP1 showed the drops stop after world entry, 2.00 bound empty a frame and no hang
     // in ~9 min; the user approved its pictures (2026-12-29).
     "CMAC_AMD_RT_UNBUILT_VIEW_EMPTY",
+    // The fed graphics heap's unchanged 1 KiB blocks left out of the copy queue (waste hunt item 1,
+    // the user's OK for this memory-system item): HS1 showed the card's read backs Clean twice, 0
+    // differed, 32 -> 12 MB a frame and 51.3 -> 53.0 fps; its own check at a run's start (card read
+    // backs) is kept with the default; the user made it the default (2026-12-29).
+    "CMAC_AMD_HEAP_SAME",
 ];
 
 /// The AMD defaults asked for only on an AMD RDNA 3 card (the translator's generation gate,
