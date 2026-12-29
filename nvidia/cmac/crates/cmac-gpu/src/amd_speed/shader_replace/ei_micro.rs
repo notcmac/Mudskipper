@@ -38,6 +38,10 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFac
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 
+/// Waste hunt item 3: the added rows (pipeline classes, the real record shape, the empty share,
+/// compaction), in a `#[ignore]` test of their own.
+mod classes;
+
 /// AMD's PCI vendor id: the only vendor the micro-test runs on.
 const AMD: u32 = 0x1002;
 /// Root words a draw sets (the translator's user data is 12 or more).
