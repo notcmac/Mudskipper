@@ -35,7 +35,6 @@ use super::switches::{Config, ProbeOn, SlideQueue};
 /// [`Sent::queue`] of a value of this queue's fence (the host queues are `crate::queues::GRAPHICS` and
 /// `COMPUTE`, 0 and 1; this is none of them).
 pub(crate) const MV_COMPUTE: usize = 0x4d56;
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 /// [`Sent::queue`] of a value of [`GraphicsSlides`]' fence (sent on the title's graphics queue).
 pub(crate) const MV_GRAPHICS: usize = 0x4d57;
 
@@ -80,7 +79,6 @@ pub(crate) fn wanted(cfg: &Config) -> bool {
     (cfg.master && cfg.queue == SlideQueue::Compute) || cfg.probe == ProbeOn::Compute
 }
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 /// The queue the slides run on for `cfg`: QUEUE under the master, the present queue otherwise. Pure.
 pub(crate) fn slide_queue(cfg: &Config) -> SlideQueue {
     if cfg.master { cfg.queue } else { SlideQueue::Present }
@@ -300,7 +298,6 @@ impl ComputeQueue {
 /// The slides' lists of ours on the title's graphics queue (`QUEUE=graphics`): a ring of DIRECT lists and a
 /// fence of our own, sent through the host (`Host::run_own` / `run_own_after`, under the queue's lock). Made
 /// once, at the first slide.
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 pub(crate) struct GraphicsSlides {
     pub fence: ID3D12Fence,
     inner: Mutex<Inner>,
@@ -311,7 +308,6 @@ unsafe impl Send for GraphicsSlides {}
 // SAFETY: as above.
 unsafe impl Sync for GraphicsSlides {}
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 fn graphics_slides(device: &ID3D12Device) -> Option<&'static GraphicsSlides> {
     static MADE: OnceLock<Option<GraphicsSlides>> = OnceLock::new();
     MADE.get_or_init(|| {
@@ -328,7 +324,6 @@ fn graphics_slides(device: &ID3D12Device) -> Option<&'static GraphicsSlides> {
 }
 
 impl GraphicsSlides {
-    #[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
     fn run(&self, host: &crate::host::Host, after: &[(&ID3D12Fence, Sent)], record: impl FnOnce(&ID3D12GraphicsCommandList) -> bool) -> Ran {
         let mut inner = held(&self.inner);
         // SAFETY: our fence.
@@ -356,7 +351,6 @@ impl GraphicsSlides {
 }
 
 /// What [`run_slide`] did with a slide.
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 pub(crate) enum SlideRun {
     /// The present queue records it in the list that shows it (QUEUE=present, or another queue could not
     /// take it: no queue, every list busy, a refused wait).
@@ -375,7 +369,6 @@ pub(crate) enum SlideRun {
 /// `compute_ok`: the caller's slide can be recorded on a compute list. Where not (today: N's kept picture
 /// rests in COPY_SOURCE | PIXEL_SHADER_RESOURCE, which a compute list may not name in a barrier), QUEUE=compute
 /// falls back to the present queue (said once, counted).
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 pub(crate) fn run_slide(
     host: &crate::host::Host,
     after: &[(&ID3D12Fence, Sent)],
@@ -424,7 +417,6 @@ pub(crate) fn run_slide(
     }
 }
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Sent,
@@ -433,13 +425,11 @@ enum Outcome {
 }
 
 /// A window of the slides run off the present queue (pure, tested): per outcome.
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 #[derive(Default, Debug)]
 struct SlideWindow {
     counts: [u64; 3],
 }
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 impl SlideWindow {
     fn add(&mut self, o: Outcome) {
         self.counts[o as usize] += 1;
@@ -454,7 +444,6 @@ impl SlideWindow {
     }
 }
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 /// 1007's aux for a slide queue: 1 present (`present.rs`), 2 compute, 3 graphics. Pure.
 fn queue_aux(kind: SlideQueue) -> u16 {
     match kind {
@@ -464,7 +453,6 @@ fn queue_aux(kind: SlideQueue) -> u16 {
     }
 }
 
-#[allow(dead_code)] // (Called by `dlssfg`'s slide show once the integration patch lands (lane mv2/phases).)
 /// Counts one slide's outcome; every 5 s event 1007 for the queue.
 fn slides(kind: SlideQueue, o: Outcome) {
     static WINDOW: Mutex<Option<(SlideWindow, std::time::Instant)>> = Mutex::new(None);

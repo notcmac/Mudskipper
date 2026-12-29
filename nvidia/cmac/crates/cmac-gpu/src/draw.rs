@@ -7750,6 +7750,26 @@ impl State {
     /// reads where it has no computed one, else the whole view and its size), its destination
     /// (the record and the host texture), or a reason it is not followed. And the destination's
     /// host texture (0: none known).
+    /// The textures the bound compute program writes (its table UAVs that are textures with a host copy), as
+    /// [`Draw::bake_parts`]' UAV branch finds them. For Mud-Vision's screen shadow mask (`shadow::mask::at_dispatch`).
+    fn written_textures(&self, t: &crate::pipeline::Translated) -> Vec<std::sync::Arc<crate::resource::HostTexture>> {
+        let mut out = Vec::new();
+        for (slot, r) in self.compute.iter().enumerate() {
+            let Root::Table(table) = r else { continue };
+            for u in t.used.iter().filter(|u| usize::from(u.slot) == slot && u.root == RootType::Table && u.kind == ResourceType::Uav) {
+                let handle = table + u64::from(u.table_offset_dwords) * 4;
+                if let Some(View::Unordered(r, _, desc)) = crate::descriptor::view(handle)
+                    && crate::resource::buffer_bytes(r as This).is_none()
+                    && desc.is_none_or(|d| d[1] != 1)
+                    && let Some(c) = crate::resource::host_copy_made(r as This)
+                {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
     fn bake_parts(&self, t: &crate::pipeline::Translated, groups: [u32; 3]) -> (Vec<crate::bakeprobe::Part>, usize) {
         use crate::bakeprobe::{
             CARDS_OWN, MOST_BYTES, NO_VIEW, OTHER_KIND, Part, ROOT_VIEW, SHORT_VIEW, STORES, TOO_BIG, UAV_BUFFER,
@@ -7953,6 +7973,17 @@ impl State {
         {
             let (parts, dest) = self.bake_parts(stage.translated(), [x, y, z]);
             crate::bakeprobe::baked(program, &parts, dest);
+        }
+        // (Mud-Vision `CMAC_AMD_MUDVISION_SHADOW_MASK`, AMD only: the title's screen shadow mask program's written
+        // textures, for the copy after its list (`gdfg::mudvision::shadow::mask`). One switch read without it.)
+        if crate::gdfg::mudvision::config().shadow_mask
+            && crate::gdfg::mudvision::shadow::mask::wanted()
+            && let Some(stage) = hooks.stages.first()
+            && let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok()
+            && crate::gdfg::mudvision::shadow::mask::is_mask_program(program)
+        {
+            let written = self.written_textures(stage.translated());
+            crate::gdfg::mudvision::shadow::mask::at_dispatch(list as *const HostList as usize, program, &written);
         }
         #[cfg(feature = "diagnostics")]
         if threads {

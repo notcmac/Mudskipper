@@ -94,7 +94,6 @@ pub(crate) struct Config {
     pub buffers: u32,
     pub waitable: bool,
     pub cut: bool,
-    #[allow(dead_code)] // (FRAC=fence is not built: record mode always, L16 note 5.)
     pub frac: Frac,
     pub antilag: AntiLag,
     pub slides: Slides,
@@ -481,7 +480,7 @@ pub(crate) fn asked() -> bool {
 /// Any M0 measuring switch is on (STAMPS, PROBE, CAMLEAD), with or without the master.
 pub(crate) fn measuring() -> bool {
     let c = config();
-    c.stamps || c.probe != ProbeOn::Off || c.camlead
+    c.stamps || super::probe::effective(c) != ProbeOn::Off || c.camlead
 }
 
 /// What the phase words need: `asked()` or any measuring switch ([`measuring`]: STAMPS, PROBE, CAMLEAD).

@@ -153,10 +153,6 @@ pub(crate) fn edge(list: &crate::host::HostList, from: Option<u8>, to: Option<u8
     if from == to || !super::switches::wants_phases() {
         return;
     }
-    // (The shadow fix, M3: the cascade phase this thread now translates.)
-    if super::config().shadow && super::shadow::wanted() {
-        super::shadow::at_cascade_edge(list, to.unwrap_or(0));
-    }
     let Some(mark) = super::stamps::mark_of(from, to) else { return };
     // (`stamps()`: the held-back barriers first, the list not counted as having a command; as the card's
     // times' own timestamps.)

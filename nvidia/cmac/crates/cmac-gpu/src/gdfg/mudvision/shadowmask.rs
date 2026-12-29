@@ -179,7 +179,6 @@ fn store() -> std::sync::MutexGuard<'static, Option<Store>> {
 
 /// draw.rs, a dispatch of `program` recorded on list `list` (its address), writing `written` (the textures of
 /// its unordered-access views). Only while [`wanted`]; returns at once for any other program.
-#[allow(dead_code)] // (Called from the hooks the integrator adds: see the module notes.)
 pub(crate) fn at_dispatch(list: usize, program: u64, written: &[Arc<crate::resource::HostTexture>]) {
     if !is_mask_program(program) || !wanted() {
         return;
@@ -201,7 +200,6 @@ pub(crate) fn at_dispatch(list: usize, program: u64, written: &[Arc<crate::resou
 
 /// host.rs submit: the index in `runs` (the submission's lists, by address) after which our copy of the mask
 /// goes. None: off, or no list of this submission recorded the mask. The lists' marks are let go either way.
-#[allow(dead_code)] // (Called from the hooks the integrator adds: see the module notes.)
 pub(crate) fn mask_end(runs: &[usize]) -> Option<usize> {
     if !wanted() {
         return None;
@@ -270,7 +268,6 @@ fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12D
 /// slot `id % 3`, bracketing the title's texture for a copy and putting it back. False: nothing recorded (no
 /// mask seen, a texture not taken, no room for a set, or the slot already holds `id` or a later frame: a
 /// second copy of a frame would rewrite what a slide may be reading). States change only on true.
-#[allow(dead_code)] // (Called from the hooks the integrator adds: see the module notes.)
 pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, id: FrameId) -> bool {
     if !wanted() {
         return false;
@@ -303,7 +300,6 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
 }
 
 /// The copy list's group signal: `id`'s mask is ready at `sent`.
-#[allow(dead_code)] // (Called from the hooks the integrator adds: see the module notes.)
 pub(crate) fn copied(id: FrameId, sent: Sent) {
     if let Some(s) = store().as_mut()
         && let Some(c) = s.copied.iter_mut().flatten().find(|c| c.id == id)

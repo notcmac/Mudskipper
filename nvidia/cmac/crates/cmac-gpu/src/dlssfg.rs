@@ -2834,6 +2834,11 @@ impl Presenting {
         mudvision::inputs::reset();
         mudvision::reflect::reset();
         mudvision::capture::reset();
+        // (The copies just retired, and any before, are let go once our lists sent so far have run: they are
+        // not dropped later while Mud-Vision stays off.)
+        if let Some(retired) = mudvision::inputs::forget_retired() {
+            self.retire(retired);
+        }
     }
 
     /// At each title present: Mud-Vision on then off since the last lets go of what it learned and
@@ -3059,20 +3064,70 @@ impl Presenting {
         // way (`Host::present`). None on the graphics queue, as before.
         let own = self.own.clone();
         let turn = own.as_deref().map(crate::present_queue::PresentQueue::present);
-        // A slide made on another queue (Mud-Vision's compute queue): waited for on the card first.
-        // (On the present queue that wait is `PresentQueue::wait_other`, lane L05's: until it
-        // merges, such a slide is not shown there.)
+        // A slide made on another queue: waited for on the card first (on the present queue by
+        // `PresentQueue::wait_other`'s order rule).
         let mut slide_record = None;
         let mut slide_sources = None;
+        // (A slide another queue was asked to make and said not made: N's own picture in its place.)
+        let mut slide_not_made = false;
         if let Some((k, stage)) = slide {
-            if let Some((fence, value)) = &stage.after
-                && (turn.is_some() || host.graphics_waits_for(fence, *value).is_err())
-            {
-                return None;
+            if let Some((fence, value)) = &stage.after {
+                let waited = match turn.as_ref() {
+                    Some(t) => t.wait_other(fence, *value),
+                    None => host.graphics_waits_for(fence, *value),
+                };
+                if waited.is_err() {
+                    return None;
+                }
             }
             slide_record = stage.record;
             slide_sources = Some((k, self.mv_n.hudless.clone(), self.mv_n.stash_game, self.mv_n.has_ui_plane));
+            // Mud-Vision QUEUE=graphics (under the master; `queue::slide_queue`): the slide is made on our own
+            // graphics-queue ring, behind the present queue's last show (it may still read `generated[k]`), and
+            // the present queue waits for it inside this turn. QUEUE=present (the default), or no present queue:
+            // recorded in the show list below as before. (QUEUE=compute falls back inline: `compute_ok` false.)
+            use crate::gdfg::mudvision::{queue as mvq, switches::SlideQueue};
+            if let Some(t) = turn.as_ref()
+                && slide_record.is_some()
+                && mvq::slide_queue(mudvision::config()) != SlideQueue::Present
+            {
+                let out = &pictures.generated[usize::from(k)];
+                let sources = SlideSources {
+                    kept: &pictures.kept,
+                    hudless: self.mv_n.hudless.as_ref(),
+                    out,
+                    out_index: k,
+                    size: [pictures.made_for.0, pictures.made_for.1],
+                    format: DXGI_FORMAT(pictures.made_for.2),
+                    has_ui_plane: self.mv_n.has_ui_plane,
+                    stash_game: self.mv_n.stash_game,
+                };
+                let last_show = mudvision::frame::Sent { queue: usize::MAX, value: self.sent };
+                let after_last = [(&self.fence, last_show)];
+                let after: &[_] = if self.sent == 0 { &[] } else { &after_last };
+                let mut pending = slide_record.take();
+                let ran = mvq::run_slide(host, after, false, |list, _queue| {
+                    let Some(record) = pending.take() else { return false };
+                    // SAFETY: an open DIRECT list of ours; the slide's picture of ours, at rest.
+                    unsafe { list.ResourceBarrier(&[transition(out, PICTURE_REST, SLIDE_OUT_STATE)]) };
+                    let made = record(list, &sources);
+                    // SAFETY: as above.
+                    unsafe { list.ResourceBarrier(&[transition(out, SLIDE_OUT_STATE, PICTURE_REST)]) };
+                    made
+                });
+                match ran {
+                    mvq::SlideRun::Sent { fence, value } => {
+                        if t.wait_other(&fence, value.value).is_err() {
+                            return None;
+                        }
+                    }
+                    mvq::SlideRun::NotMade => slide_not_made = true,
+                    // (Not taken by the other queue: recorded in the show list as before.)
+                    mvq::SlideRun::Inline => slide_record = pending,
+                }
+            }
         }
+        let source = if slide_not_made { &pictures.kept } else { source };
         // SAFETY: our swap chain.
         let back = unsafe {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
@@ -3088,7 +3143,7 @@ impl Presenting {
         let mut panel = None;
         // (Mud-Vision's slide: whether it was made; one not made shows N's own picture and is neither
         // counted nor marked as generated.)
-        let mut slide_made = true;
+        let mut slide_made = !slide_not_made;
         let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
             // Mud-Vision's slide: recorded into its picture first, in this list; where it is not
             // made, N's own picture is shown in its place.

@@ -672,6 +672,17 @@ pub(crate) fn reset() {
     c.failed_for = None;
 }
 
+/// The copy sets [`reset`] and remakes retired, taken out to be let go once no list of ours can still name them
+/// (the caller holds them behind its fence: `dlssfg`'s `mv_reset` / `mv_follow` through `Presenting::retire`).
+/// None when nothing is retired. Without it the retired sets were only dropped by a later reset while on.
+pub(crate) fn forget_retired() -> Option<Box<dyn std::any::Any + Send>> {
+    let mut c = copies_lock();
+    if c.retired.is_empty() {
+        return None;
+    }
+    Some(Box::new(std::mem::take(&mut c.retired)))
+}
+
 /// Whether frame `id`'s copy may be written into a slot holding `held`: not when it already holds `id` (a slide
 /// may be reading it).
 fn may_write(held: Option<FrameId>, id: FrameId) -> bool {

@@ -854,7 +854,6 @@ impl Present<'_> {
     /// GPU for `value` of `fence` (a signal already sent), Mud-Vision's
     /// slide made on another queue (`mudvision::queue::run_slide`, QUEUE=
     /// compute|graphics). The order rule of [`PresentQueue::wait_other`].
-    #[allow(dead_code)] // (Called by `dlssfg`'s slide show at the integration.)
     pub(crate) fn wait_other(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
         self.queue.wait_other(fence, value)
     }

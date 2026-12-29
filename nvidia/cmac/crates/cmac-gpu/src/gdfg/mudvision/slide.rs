@@ -60,7 +60,7 @@ pub(crate) struct Extra<'a> {
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
 mod flag {
     pub const SHADOW: u32 = 1;
-    // (2: SHADOW_MASK, set by no one yet.)
+    pub const SHADOW_MASK: u32 = 2;
     pub const REFLECT: u32 = 4;
     pub const FILL: u32 = 8;
     pub const INPUT_CAM: u32 = 16;
@@ -518,8 +518,14 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         }
         shadow_n1 = m.n1_matrix;
         shadow_n = m.n_matrix;
-        // (Bit 2, SHADOW_MASK, needs a mask source; there is none yet: L23's note 5.)
         flags |= flag::SHADOW;
+        // (The title's screen shadow mask, N+1's and N's, where both copies finished in time: `shadow::mask`. Our
+        // copies are typed and rest in NON_PIXEL_SHADER_RESOURCE.)
+        if let Some([n1, n]) = m.mask {
+            srvs[14] = Some((n1, size_of_tex(n1).1.Format));
+            srvs[15] = Some((n, size_of_tex(n).1.Format));
+            flags |= flag::SHADOW_MASK;
+        }
     }
     if let Some([albedo, normal]) = i.extra.surfaces {
         srvs[11] = Some((albedo, size_of_tex(albedo).1.Format));

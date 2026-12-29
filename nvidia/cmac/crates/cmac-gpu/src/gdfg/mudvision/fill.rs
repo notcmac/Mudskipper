@@ -37,12 +37,14 @@ pub(crate) fn wanted() -> bool {
 
 /// The frame whose surfaces the slides after shown frame `n` read: N+1 (the same frame as
 /// `inputs::next_motion(FrameId(n.0 + 1))`).
+#[cfg_attr(not(test), allow(dead_code))] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
 pub(crate) fn next_of(n: FrameId) -> FrameId {
     FrameId(n.0 + 1)
 }
 
 /// For the slides after shown frame `n` (N): N+1's albedo and normal, as copied by inputs::record_copy, once that
 /// copy's group signalled. None with FILL off, or where N+1's copy did not take the surfaces.
+#[cfg_attr(not(test), allow(dead_code))] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
 pub(crate) fn surfaces_for(n: FrameId) -> Option<[ID3D12Resource; 2]> {
     surfaces_of_next(next_of(n))
 }

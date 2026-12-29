@@ -123,7 +123,6 @@ pub(crate) fn camera_read(frame: FrameId, qpc: i64) {
 
 /// Yaw/pitch for a slide toward frame `next` (N+1), shown at `at`: the input since N+1's own take, capped,
 /// faded (radians: yaw right, pitch up). None: off, N+1 not tied to a take yet (counted), or no turn.
-#[cfg_attr(not(test), allow(dead_code))] // (present.rs's `input_turn` switches to it in the integration.)
 pub(crate) fn rotation_toward(next: FrameId, at: Instant) -> Option<[f32; 2]> {
     if !wanted() {
         return None;
@@ -138,6 +137,7 @@ pub(crate) fn rotation_toward(next: FrameId, at: Instant) -> Option<[f32; 2]> {
 
 /// As [`rotation_toward`] for the newest tied frame (a caller that does not name N+1; while N's slides run,
 /// the newest frame read is N+1).
+#[cfg_attr(not(test), allow(dead_code))] // (present.rs's `input_turn` names N+1: `rotation_toward`.)
 pub(crate) fn rotation_for(at: Instant) -> Option<[f32; 2]> {
     if !wanted() {
         return None;

@@ -146,6 +146,7 @@ pub(crate) fn at_combine(program: u64, id: FrameId, layer: &ID3D12Resource, fina
 }
 
 /// Frame `n`'s reflection layer, if one was reported for that frame. `None` while off.
+#[cfg_attr(not(test), allow(dead_code))] // (The slide pass picks N+1's layer itself: `for_slide`.)
 pub(crate) fn layer_for(n: FrameId) -> Option<ID3D12Resource> {
     if !wanted() {
         return None;

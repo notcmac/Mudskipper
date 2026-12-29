@@ -65,7 +65,6 @@ pub(crate) struct Maps<'a> {
     pub ready: crate::gdfg::mudvision::frame::Sent,
     /// N+1's and N's screen shadow masks (`[n1, n]`, t14 and t15, flags bit 2), only with SHADOW_MASK and N+1's
     /// copy already finished on the card ([`mask::masks_for`]); None: the slide uses the cascades.
-    #[allow(dead_code)] // (Read by slide.rs once the integrator binds t14/t15: see `mask`'s notes.)
     pub mask: Option<[&'a ID3D12Resource; 2]>,
 }
 
@@ -357,12 +356,6 @@ fn now_us() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
 }
-
-/// Via `phase::edge`. Nothing to do: [`cascade_draw`] takes the phase of the recording it translates
-/// (`crate::cardzones::scope`), which moves with a chunk to another thread; a per-thread value set here did not
-/// (review 2026-12-29). Kept so the edge hook stays one line; the integrator may drop the call.
-#[inline]
-pub(crate) fn at_cascade_edge(_list: &crate::host::HostList, _phase: u8) {}
 
 /// The cascade phase (23-26) of the phase name `scope` (the recording's render phase), 0 for any other. Pure
 /// but for `phase::number_of`'s per-thread cache.

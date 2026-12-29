@@ -1266,8 +1266,9 @@ fn record_next(
     // (Only where the maps' copy has finished on the card: `tick`.)
     let shadow = if c.shadow_waited { super::shadow::maps_for(c.n) } else { None };
     // (N+1's albedo and normal: the same slot as N+1's motion, finished on the card with it.)
-    let surfaces = if cfg.fill { super::fill::surfaces_for(fill_frame(c.n)) } else { None };
-    let reflect = if cfg.reflect { super::reflect::layer_for(c.n) } else { None };
+    // (`surfaces_of_next` takes N+1's own id: `surfaces_for` would add one again.)
+    let surfaces = if cfg.fill { super::fill::surfaces_of_next(fill_frame(c.n)) } else { None };
+    // (No reflection layer here: the slide pass picks N+1's own layer itself, `slide::reflect_layer`.)
     let rot = if cfg.input_cam { input_turn(c.n, c.a, src.size) } else { None };
     let stash_tex = stash.as_ref().map(|s| s.tex.clone());
     let inputs = super::slide::SlideInputs {
@@ -1283,7 +1284,7 @@ fn record_next(
         extra: super::slide::Extra {
             shadow,
             surfaces: surfaces.as_ref().map(|[a, b]| [a, b]),
-            reflect: reflect.as_ref(),
+            reflect: None,
             rot,
         },
     };
@@ -1312,15 +1313,11 @@ fn record_next(
 fn input_turn(n: FrameId, a: f32, size: [u32; 2]) -> Option<[f32; 2]> {
     use super::inputcam;
     let scale = frame::ring().get(n).and_then(|f| f.camera).map(|c| c.scale)?;
-    let rot = inputcam::rotation_for(Instant::now())?;
+    let rot = inputcam::rotation_toward(FrameId(n.0 + 1), Instant::now())?;
     let uv = inputcam::uv_offset(inputcam::blend_to_next(rot, a), scale);
     inputcam::note_applied(uv, [size[0] as f32, size[1] as f32]);
     Some(uv)
 }
-
-/// The black-box codes of the present side's own lines beyond §2's table (spare codes of the range).
-const SLIDE1: u16 = 1021;
-const PACE: u16 = 1022;
 
 /// Every 5 s: 1006 mudvision_slides, 1009 mudvision_present, 1010 mudvision_spacing, 1019's fence and waitable
 /// timeouts, 1021 `mudvision_slide1` (slide 1's counts, not-made slides) and 1022 `mudvision_pace` (kept
@@ -1356,10 +1353,10 @@ pub(crate) fn say() {
         events::emit(events::GUARD, 0, l.guard);
     }
     if let Some(p) = slide1 {
-        events::emit(SLIDE1, 0, p);
+        events::emit(events::SLIDE1, 0, p);
     }
     if l.pace.iter().any(|&v| v != 0) {
-        events::emit(PACE, u16::from(switches::config().frac == switches::Frac::Fence), l.pace);
+        events::emit(events::PACE, u16::from(switches::config().frac == switches::Frac::Fence), l.pace);
     }
 }
 

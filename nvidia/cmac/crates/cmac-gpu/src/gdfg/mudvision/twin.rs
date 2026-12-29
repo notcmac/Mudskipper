@@ -523,7 +523,10 @@ impl Inputs<'_> {
         if self.c.has(flag::SHADOW)
             && let Some(f) = self.shadow
         {
-            c = f(c, p, if self.c.has(flag::INVERTED) { n1 } else { 1.0 - n1 });
+            // (slide.hlsl: `mv_shadow_adjust_at` at the landing when mode 0 found it, else `mv_shadow_adjust`
+            // finding its own; the closure stands for both, handed the depth at the landing or 0.)
+            let depth = if found && self.c.mode == 0 { if self.c.has(flag::INVERTED) { n1 } else { 1.0 - n1 } } else { 0.0 };
+            c = f(c, p, depth);
         }
         if self.c.has(flag::REFLECT) {
             c = self.reflect_at(c, p, src);

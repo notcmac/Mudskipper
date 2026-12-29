@@ -16800,6 +16800,9 @@ impl Host {
         // (Its shadow fix, M3 `CMAC_AMD_MUDVISION_SHADOW`: the copy of the cascades behind their end.)
         let mv_shadow_at = (!own && late && queue == crate::queues::GRAPHICS).then(|| mudvision_cascades_end(runs)).flatten();
         let mut mv_shadow: Option<(Option<usize>, crate::gdfg::mudvision::frame::FrameId)> = None;
+        // (And the title's screen shadow mask, `CMAC_AMD_MUDVISION_SHADOW_MASK`: copied behind its list.)
+        let mv_mask_at = (!own && late && queue == crate::queues::GRAPHICS).then(|| mudvision_mask_end(runs)).flatten();
+        let mut mv_mask: Option<(Option<usize>, crate::gdfg::mudvision::frame::FrameId)> = None;
         for (i, list) in runs.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             if timed {
@@ -16928,6 +16931,11 @@ impl Host {
             }
             if mv_shadow_at == Some(i) {
                 mv_shadow = self.mudvision_at_cascades_end(this_submission, &mut lists, &mut ends);
+                scopes.end();
+                thin.end();
+            }
+            if mv_mask_at == Some(i) {
+                mv_mask = self.mudvision_at_mask_end(this_submission, &mut lists, &mut ends);
                 scopes.end();
                 thin.end();
             }
@@ -17239,6 +17247,9 @@ impl Host {
             }
             if let Some((group, id)) = mv_shadow {
                 crate::gdfg::mudvision::shadow::copied(id, QueueFence { queue, value: group_value(&marks, group, fence) }.into());
+            }
+            if let Some((group, id)) = mv_mask {
+                crate::gdfg::mudvision::shadow::mask::copied(id, QueueFence { queue, value: group_value(&marks, group, fence) }.into());
             }
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
@@ -30421,14 +30432,30 @@ fn mudvision_cascades_end(runs: &[&HostList]) -> Option<usize> {
     phase::cascades_end(&spans)
 }
 
+/// The card-time name of Mud-Vision's screen shadow mask copy list (M3, SHADOW_MASK).
+const MUDVISION_MASK_NAME: &str = "layer: mud-vision, shadow mask copy";
+
+/// The place in a title submission's `runs` after which the title's screen shadow mask is written
+/// (`mudvision::shadow::mask::mask_end`: the last list its program was dispatched in), where its copy goes:
+/// only with SHADOW_MASK and the mask wanted (under the master). Off: one load.
+fn mudvision_mask_end(runs: &[&HostList]) -> Option<usize> {
+    use crate::gdfg::mudvision::{self, shadow::mask};
+    if !mudvision::config().shadow_mask || !mask::wanted() {
+        return None;
+    }
+    let at: Vec<usize> = runs.iter().map(|r| *r as *const HostList as usize).collect();
+    mask::mask_end(&at)
+}
+
 /// The place in a title submission's `runs` after which N+1's G-buffer is complete
 /// (`mudvision::phase::gbuffer_end` over the lists' phase spans), where Mud-Vision's copy goes:
 /// only under the master or the queue probe (M0), and only for a submission sent in groups
 /// (`late`). Off: one load, no span read. A G-buffer end in a submission sent in one piece is
 /// said once and not hooked (R1 of the interfaces: the stamps and probe show it in flight).
 fn mudvision_gbuffer_end(runs: &[&HostList], late: bool) -> Option<usize> {
-    use crate::gdfg::mudvision::{self, phase, switches::ProbeOn};
-    if !mudvision::on() && mudvision::config().probe == ProbeOn::Off {
+    use crate::gdfg::mudvision::{self, phase};
+    // (PROBE=present without the master does not run: no group split for it, `probe::effective`.)
+    if !mudvision::on() && !mudvision::probe::runs() {
         return None;
     }
     let spans: Vec<phase::Span> = runs.iter().map(|r| r.phase_span()).collect();
@@ -30503,6 +30530,31 @@ impl Host {
         let (lease, list) = self.small_list()?;
         crate::cardzones::layer(&list, false, MUDVISION_SHADOW_NAME);
         let recorded = mudvision::shadow::record_copy(self, &list, id);
+        if recorded {
+            crate::cardzones::layer_close(&list);
+        }
+        // SAFETY: an open list of ours; closed also where nothing was recorded, as a list kept is.
+        let closed = unsafe { list.Close() }.is_ok();
+        let out: Option<ID3D12CommandList> = if recorded && closed { list.cast().ok() } else { None };
+        keep_small(number, (lease, list), Vec::new());
+        lists.push(Some(out?));
+        Some((mudvision_group_end(ends, lists.len()), id))
+    }
+
+    /// In a title submission, right after its list `mudvision_mask_end` named (SHADOW_MASK): our copy of the
+    /// title's screen shadow mask (`mudvision::shadow::mask::record_copy`), and a fence group ending behind it,
+    /// whose value goes to `mask::copied`. None: nothing was copied.
+    fn mudvision_at_mask_end(
+        &self,
+        number: u64,
+        lists: &mut Vec<Option<ID3D12CommandList>>,
+        ends: &mut Vec<usize>,
+    ) -> Option<(Option<usize>, crate::gdfg::mudvision::frame::FrameId)> {
+        use crate::gdfg::mudvision;
+        let id = mudvision::frame::ring().begin_submit();
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, false, MUDVISION_MASK_NAME);
+        let recorded = mudvision::shadow::mask::record_copy(self, &list, id);
         if recorded {
             crate::cardzones::layer_close(&list);
         }

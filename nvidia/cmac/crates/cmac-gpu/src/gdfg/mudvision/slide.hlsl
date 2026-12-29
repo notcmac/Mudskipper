@@ -68,9 +68,10 @@ float2 mv_own_motion(float2 uv) {
     return clamp(v, -0.5, 0.5);
 }
 
-// Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness. False: src the
-// revealed point's source (around, or the background carried on).
-bool mv_find_next(float2 x, out float2 src, out float n1) {
+// Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness, land the N+1 point it
+// landed on. False: src the revealed point's source (around, or the background carried on); land x when nothing
+// landed.
+bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
     float s = 1.0 - a;
     float2 px = 1.0 / out_size;
     float2 off[4] = { float2(-8.0 * px.x, 0.0), float2(8.0 * px.x, 0.0), float2(0.0, -8.0 * px.y), float2(0.0, 8.0 * px.y) };
@@ -108,6 +109,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1) {
         }
     }
     n1 = found ? bn : far;
+    land = found ? bq : x;
     // (The background's surface: in N+1 at x - s bg, in N at x + a bg.)
     src = saturate(x + a * bg);
     // (One exit, no return inside the loops: the compiler kept the fallback's write past such returns.)
@@ -191,9 +193,10 @@ void slide(uint3 id : SV_DispatchThreadID) {
     float2 xs = mv_has(MV_FLAG_INPUT_CAM) ? mv_input_rotate(x) : x;
     float2 src;
     float n1 = 0.0;
+    float2 land = xs;
     // (Not `?:`: HLSL evaluates both sides, and both write src.)
     bool found;
-    if (mode == 0u) found = mv_find_next(xs, src, n1);
+    if (mode == 0u) found = mv_find_next(xs, src, n1, land);
     else found = mv_find_own(xs, src);
     float3 c;
     float3 filled;
@@ -209,8 +212,12 @@ void slide(uint3 id : SV_DispatchThreadID) {
         // (Level 1 of 7 is also what the stash holds with no masks given: only 2 and up pull.)
         c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));
     }
-    // (The shadow fragment gets N+1's raw depth at the landing.)
-    if (mv_has(MV_FLAG_SHADOW)) c = mv_shadow_adjust(c, p, mv_has(MV_FLAG_INVERTED) ? n1 : 1.0 - n1);
+    // (The shadow fragment gets the slide's own N+1 landing and N+1's raw depth there; found in mode 0 means
+    // landed and not covered, so src is that landing's point in N. Otherwise it finds the landing itself.)
+    if (mv_has(MV_FLAG_SHADOW)) {
+        if (found && mode == 0u) c = mv_shadow_adjust_at(c, land, src, mv_has(MV_FLAG_INVERTED) ? n1 : 1.0 - n1);
+        else c = mv_shadow_adjust(c, p, 0.0);
+    }
     if (mv_has(MV_FLAG_REFLECT)) c = mv_reflect(c, p, src);
     MvOut[p] = float4(lerp(c, fin, hud), 1.0);
 }
