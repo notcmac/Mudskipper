@@ -756,13 +756,14 @@ pub(super) struct Button<'a> {
     enabled: bool,
     active: bool,
     tone: Option<Tone>,
+    round: bool,
 }
 
 // (The kit's whole set: not every page uses every part.)
 #[allow(dead_code)]
 impl<'a> Button<'a> {
     fn new(label: &'a str, look: Look) -> Button<'a> {
-        Button { label, look, icon: None, enabled: true, active: false, tone: None }
+        Button { label, look, icon: None, enabled: true, active: false, tone: None, round: false }
     }
 
     pub(super) fn primary(label: &'a str) -> Button<'a> {
@@ -803,6 +804,12 @@ impl<'a> Button<'a> {
     /// is recommended).
     pub(super) fn tone(mut self, tone: Tone) -> Button<'a> {
         self.tone = Some(tone);
+        self
+    }
+
+    /// Round ends, as the choices beside it have.
+    pub(super) fn round(mut self) -> Button<'a> {
+        self.round = true;
         self
     }
 }
@@ -1485,38 +1492,39 @@ impl<'a> Ui<'a> {
             (true, Look::Quiet) => mix(0xff00_0000 | if b.active { INK } else { SUBTEXT }, 0xff00_0000 | INK, hover) & 0x00ff_ffff,
             (true, Look::Link) => mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_HOT, hover) & 0x00ff_ffff,
         };
+        let r = if b.round { at[3] / 2 } else { BUTTON_RADIUS };
         match (b.enabled, b.look) {
             (_, Look::Link) => {}
             (false, Look::Quiet) => {}
             (false, _) => {
-                self.c.round_argb(at, BUTTON_RADIUS, 0x0cffffff);
-                self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, 0x14ffffff);
+                self.c.round_argb(at, r, 0x0cffffff);
+                self.c.stroke_round_argb(at, r, 1.0, 0x14ffffff);
             }
             (true, Look::Primary) => {
-                let (l, r) = (mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | ROSE_HOT, hover), mix(0xff00_0000 | ORANGE, 0xff00_0000 | ORANGE_HOT, hover));
-                self.c.gradient_h_argb(at, BUTTON_RADIUS, l, r);
-                self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, mix(0x30ffffff, 0x80ffffff, hover));
+                let (from, to) = (mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | ROSE_HOT, hover), mix(0xff00_0000 | ORANGE, 0xff00_0000 | ORANGE_HOT, hover));
+                self.c.gradient_h_argb(at, r, from, to);
+                self.c.stroke_round_argb(at, r, 1.0, mix(0x30ffffff, 0x80ffffff, hover));
             }
             (true, Look::Secondary) => match tone {
                 Some(rgb) => {
-                    self.c.round_argb(at, BUTTON_RADIUS, with_alpha(rgb, 0.12 + 0.10 * hover));
-                    self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, with_alpha(rgb, 0.50 + 0.30 * hover));
+                    self.c.round_argb(at, r, with_alpha(rgb, 0.12 + 0.10 * hover));
+                    self.c.stroke_round_argb(at, r, 1.0, with_alpha(rgb, 0.50 + 0.30 * hover));
                 }
                 None if b.active => {
-                    self.c.round_argb(at, BUTTON_RADIUS, with_alpha(ROSE, 0.20 + 0.08 * hover));
-                    self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, with_alpha(ROSE, 0.60));
+                    self.c.round_argb(at, r, with_alpha(ROSE, 0.20 + 0.08 * hover));
+                    self.c.stroke_round_argb(at, r, 1.0, with_alpha(ROSE, 0.60));
                 }
                 None => {
-                    self.c.round_argb(at, BUTTON_RADIUS, mix(0x16ffffff, 0x2affffff, hover));
-                    self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, mix(0x2cffffff, 0x50ffffff, hover));
+                    self.c.round_argb(at, r, mix(0x16ffffff, 0x2affffff, hover));
+                    self.c.stroke_round_argb(at, r, 1.0, mix(0x2cffffff, 0x50ffffff, hover));
                 }
             },
             (true, Look::Quiet) => {
                 let rest = if b.active { with_alpha(ROSE, 0.18) } else { 0x00ffffff };
                 let over = if b.active { with_alpha(ROSE, 0.28) } else { 0x18ffffff };
-                self.c.round_argb(at, BUTTON_RADIUS, mix(rest, over, hover));
+                self.c.round_argb(at, r, mix(rest, over, hover));
                 if b.active {
-                    self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, with_alpha(ROSE, 0.55));
+                    self.c.stroke_round_argb(at, r, 1.0, with_alpha(ROSE, 0.55));
                 }
             }
         }
@@ -1574,23 +1582,31 @@ impl<'a> Ui<'a> {
         options.iter().map(|o| self.c.text_width(o, 13, 600) + 28).sum::<i32>() + 6
     }
 
-    /// A choice of a few, side by side in `at` ([`CHOICE_H`] high); the one
-    /// chosen is filled, and the fill slides when another is chosen.
-    /// `hit_of` gives each option's region. A `chosen` past the last fills none.
-    pub(super) fn segmented(&mut self, at: Rect, options: &[&str], chosen: usize, enabled: bool, hit_of: impl Fn(usize) -> Hit) {
-        if options.is_empty() || !self.visible(at[1], at[3]) {
-            return;
-        }
-        self.c.round_argb(at, BUTTON_RADIUS, 0x12ffffff);
-        self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, 0x22ffffff);
+    /// Where each of `options` stands in [`Ui::segmented`]'s place `at`.
+    pub(super) fn segments(&self, at: Rect, options: &[&str]) -> Vec<Rect> {
         let natural: Vec<i32> = options.iter().map(|o| self.c.text_width(o, 13, 600) + 28).collect();
-        let spare = (at[2] - 6 - natural.iter().sum::<i32>()) / options.len() as i32;
+        let spare = (at[2] - 6 - natural.iter().sum::<i32>()) / options.len().max(1) as i32;
         let mut x = at[0] + 3;
         let mut places = Vec::with_capacity(options.len());
         for w in &natural {
             places.push([x, at[1] + 3, w + spare, at[3] - 6]);
             x += w + spare;
         }
+        places
+    }
+
+    /// A choice of a few, side by side in `at` ([`CHOICE_H`] high), its ends
+    /// and each option's round; the one chosen is filled, and the fill slides
+    /// when another is chosen. `hit_of` gives each option's region. A `chosen`
+    /// past the last fills none.
+    pub(super) fn segmented(&mut self, at: Rect, options: &[&str], chosen: usize, enabled: bool, hit_of: impl Fn(usize) -> Hit) {
+        if options.is_empty() || !self.visible(at[1], at[3]) {
+            return;
+        }
+        let r = at[3] / 2;
+        self.c.round_argb(at, r, 0x12ffffff);
+        self.c.stroke_round_argb(at, r, 1.0, 0x22ffffff);
+        let places = self.segments(at, options);
         let filled = chosen.min(options.len() - 1);
         let id = key_of("choice", hit_of(0));
         let px_ = self.anim(id, places[filled][0] as f32, SWITCH_MS);
@@ -1599,9 +1615,9 @@ impl<'a> Ui<'a> {
         if filled != chosen {
             // (None of them: a saved profile beside the presets.)
         } else if enabled {
-            self.c.gradient_h_argb(pill, BUTTON_RADIUS - 2, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
+            self.c.gradient_h_argb(pill, r - 3, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
         } else {
-            self.c.round_argb(pill, BUTTON_RADIUS - 2, 0x1cffffff);
+            self.c.round_argb(pill, r - 3, 0x1cffffff);
         }
         for (n, (option, place)) in options.iter().zip(&places).enumerate() {
             let hover = if enabled && n != chosen { self.hit(*place, hit_of(n)) } else { 0.0 };
@@ -1612,25 +1628,26 @@ impl<'a> Ui<'a> {
                 (false, false) => FAINT,
             };
             if hover > 0.01 {
-                self.c.round_argb(*place, BUTTON_RADIUS - 2, with_alpha(0xffffff, 0.08 * hover));
+                self.c.round_argb(*place, r - 3, with_alpha(0xffffff, 0.08 * hover));
             }
             self.c.text(option, [place[0], place[1] - 1, place[2], place[3]], 13, 600, ink, LINE | DT_CENTER);
         }
     }
 
     /// A choice of many: the one shown between two arrows, in `at`
-    /// ([`CHOICE_H`] high). `back` and `forward` are the arrows' regions.
+    /// ([`CHOICE_H`] high), round as [`Ui::segmented`]. `back` and `forward`
+    /// are the arrows' regions.
     pub(super) fn stepper(&mut self, at: Rect, value: &str, enabled: bool, back: impl Into<Hit>, forward: impl Into<Hit>) {
         if !self.visible(at[1], at[3]) {
             return;
         }
-        self.c.round_argb(at, BUTTON_RADIUS, 0x12ffffff);
-        self.c.stroke_round_argb(at, BUTTON_RADIUS, 1.0, 0x22ffffff);
+        self.c.round_argb(at, at[3] / 2, 0x12ffffff);
+        self.c.stroke_round_argb(at, at[3] / 2, 1.0, 0x22ffffff);
         let side = at[3] - 6;
         let arrows = [([at[0] + 3, at[1] + 3, side, side], Icon::Left, back.into()), ([at[0] + at[2] - 3 - side, at[1] + 3, side, side], Icon::Right, forward.into())];
         for (place, icon, hit) in arrows {
             let hover = if enabled { self.hit(place, hit) } else { 0.0 };
-            self.c.round_argb(place, BUTTON_RADIUS - 2, mix(0x14ffffff, 0x30ffffff, hover));
+            self.c.round_argb(place, side / 2, mix(0x14ffffff, 0x30ffffff, hover));
             let ink = if enabled { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff } else { FAINT };
             self.icon(icon, place, 11, ink);
         }
