@@ -1011,9 +1011,9 @@ struct List {
     /// while its settings are changed, until another is picked (2026-12-21).
     base: Option<String>,
     undo: Option<Undo>,
-    /// The preset in use, where it was picked before its own settings changed ([`PRESETS_OF`]):
-    /// asked about once ([`renew`]).
-    renew: Option<usize>,
+    /// The preset in use and the day kept with it, where a preset's settings changed after that
+    /// ([`PRESETS_OF`]): asked about once where they did on this card ([`renew`]).
+    renew: Option<(usize, String)>,
 }
 
 /// The presets' names in files ([`BASE_FILE`]).
@@ -1027,10 +1027,21 @@ const BASE_FILE: &str = "profile-in-use.txt";
 /// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
 /// a preset kept there without it was picked in an earlier launcher.
 const PRESETS_OF: &str = "2026-12-29";
-/// The presets whose settings changed, each with the day they last did: Quality and Best picture
-/// on 2026-12-26, Performance and Balanced (its rays Medium) on 2026-12-29. (A file from before
-/// holds the settings themselves, so nothing changes by itself.)
-const RENEWED: [(usize, &str); 4] = [(LOW, PRESETS_OF), (MEDIUM, PRESETS_OF), (HIGH, "2026-12-26"), (ULTRA, "2026-12-26")];
+
+/// The day the settings of the preset `index` last changed on a card of `maker`, one under
+/// 10.5 GB or not (`small`); `None`: never since a day is kept. (A file from before holds the
+/// settings themselves, so nothing changes by itself.) On 2026-12-26 Balanced's, Quality's and
+/// Best picture's upscaler mode, on every card. On 2026-12-29 Performance, on every card, and
+/// Balanced's rays from High to Medium: no change on an RTX card, where the two are the same
+/// ([`rt_level_on`]), nor on a small card, which has none.
+fn renewed(index: usize, maker: Maker, small: bool) -> Option<&'static str> {
+    match index {
+        LOW => Some("2026-12-29"),
+        MEDIUM if maker != Maker::NvidiaRtx && !small => Some("2026-12-29"),
+        MEDIUM | HIGH | ULTRA => Some("2026-12-26"),
+        _ => None,
+    }
+}
 
 /// The name kept for the profile `index`: a preset's, Custom's or a saved
 /// profile's file.
@@ -1057,13 +1068,20 @@ fn base_of(l: &List, kept: &str) -> Option<String> {
     at_key(l, key).is_some().then(|| key.to_owned())
 }
 
-/// The preset kept by an earlier launcher whose own settings have changed since ([`PRESETS_OF`]).
-fn picked_before(kept: &str) -> Option<usize> {
+/// The preset an earlier launcher kept as the one in use, with the day it kept (days are written
+/// year first: the earlier one is the lesser text; none kept is the least).
+fn picked_before(kept: &str) -> Option<(usize, String)> {
     let mut lines = kept.lines().map(str::trim);
     let key = lines.next()?;
-    let (index, changed) = RENEWED.into_iter().find(|&(n, _)| IDS[n] == key)?;
-    // (Days written year first: the earlier one is the lesser text; none kept is the least.)
-    (lines.next().unwrap_or_default() < changed).then_some(index)
+    let index = IDS.iter().position(|id| *id == key)?;
+    let day = lines.next().unwrap_or_default();
+    (day < PRESETS_OF).then(|| (index, day.to_owned()))
+}
+
+/// Whether the settings of the preset `index`, kept on `day`, have changed since for the choices
+/// `c` on this card, and are not the ones in use already: then its player is asked ([`renew`]).
+fn asks_renew(l: &List, c: &Choices, index: usize, day: &str) -> bool {
+    renewed(index, c.maker, small_card()).is_some_and(|changed| day < changed) && !is_exactly(l, c, index)
 }
 
 /// The profile `index` put into `c`. Custom changes nothing: it starts from the
@@ -1264,7 +1282,7 @@ pub(super) fn put_back(c: &mut Choices) {
 /// they were changed for them. Kept, they are the player's own: Custom. Not while something else
 /// is asked, set up or running; the next [`REFRESH`] asks then.
 pub(super) fn renew(window: HWND) {
-    let Some(index) = LIST.with_borrow(|l| l.renew) else { return };
+    let Some((index, day)) = LIST.with_borrow(|l| l.renew.clone()) else { return };
     let busy = BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire);
     if busy || ask::modal() || setup::open() {
         return;
@@ -1272,10 +1290,10 @@ pub(super) fn renew(window: HWND) {
     let c = chosen(window);
     let name = LIST.with_borrow_mut(|l| {
         l.renew = None;
-        (!is_exactly(l, &c, index)).then(|| title(l, index))
+        asks_renew(l, &c, index, &day).then(|| title(l, index))
     });
-    // (Its new settings are the ones in use, as Balanced's are on an RTX card: nothing to ask, and
-    // what F1 changed stays, 2026-12-29. Only the day is kept.)
+    // (Nothing new on this card, or its new settings are the ones in use: nothing to ask. The
+    // player's settings, changed or not, and F1's stay, 2026-12-29. Only the day is kept.)
     let Some(name) = name else {
         if let Ok(root) = home() {
             keep_base(&root, Some(IDS[index]));
@@ -1782,6 +1800,51 @@ fn writes_whole(a: Action) -> bool {
     matches!(a, Action::Pick(n) | Action::Use(n) if n < CUSTOM) || a == Action::ResetAll
 }
 
+/// Says for the next start whether the settings `a` puts in place are written whole
+/// ([`writes_whole`]); whether something picked before it still was to be.
+fn mark_whole(root: &Path, a: Action) -> bool {
+    cmac::preset_picked(root, writes_whole(a))
+}
+
+/// The profile `n` picked by `a` (Pick or Use), once nothing is left to ask: its settings in `c`,
+/// kept as the one in use, with what was there for Undo. A preset goes to the engine's files whole
+/// at the next start (2026-12-29); a saved profile picked after it goes as it always did, and
+/// Custom, which keeps the settings, leaves what waits.
+fn picked(root: &Path, c: &mut Choices, a: Action, n: usize) {
+    let whole = (n != CUSTOM).then(|| mark_whole(root, a));
+    LIST.with_borrow_mut(|l| {
+        l.undo = Some(Undo { base: l.base.clone(), whole, ..Undo::capture(c) });
+        put(l, c, n);
+        l.base = key_at(l, n);
+        keep_base(root, l.base.as_deref());
+    });
+}
+
+/// Undo: what was there before the last action, in `c` and in use again. Whether there was any.
+fn undone(root: &Path, c: &mut Choices) -> bool {
+    let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return false };
+    undo.apply(c);
+    if let Some(whole) = undo.whole {
+        cmac::preset_unpicked(root, whole);
+    }
+    keep_base(root, undo.base.as_deref());
+    LIST.with_borrow_mut(|l| l.base = undo.base);
+    true
+}
+
+/// An imported profile's `picture` put into `c`, what was there kept for Undo. It is a saved
+/// profile: a preset picked just before is not written whole any more (2026-12-29).
+fn imported(root: &Path, c: &mut Choices, picture: &Picture) {
+    keep_for_undo(c);
+    let whole = mark_whole(root, Action::Import);
+    LIST.with_borrow_mut(|l| {
+        if let Some(undo) = &mut l.undo {
+            undo.whole = Some(whole);
+        }
+    });
+    picture.apply(c);
+}
+
 fn perform(window: HWND, a: Action) -> Result<()> {
     let mut c = chosen(window);
     let root = home()?;
@@ -1805,15 +1868,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
 
-            // (A preset goes to the engine's files whole at the next start, over what F1 changed
-            // there: 2026-12-29. A saved profile picked after it goes as it always did.)
-            let whole = (n != CUSTOM).then(|| cmac::preset_picked(&root, writes_whole(a)));
-            LIST.with_borrow_mut(|l| {
-                l.undo = Some(Undo { base: l.base.clone(), whole, ..Undo::capture(&c) });
-                put(l, &mut c, n);
-                l.base = key_at(l, n);
-                keep_base(&root, l.base.as_deref());
-            });
+            picked(&root, &mut c, a, n);
         }
         // The settings shown saved into the saved profile in use. (A preset or Custom has no
         // file: the button is not offered for them.)
@@ -1835,13 +1890,9 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             c = trimmed;
         }
         Action::Undo => {
-            let Some(undo) = LIST.with_borrow_mut(|l| l.undo.take()) else { return Ok(()) };
-            undo.apply(&mut c);
-            if let Some(whole) = undo.whole {
-                cmac::preset_picked(&root, whole);
+            if !undone(&root, &mut c) {
+                return Ok(());
             }
-            keep_base(&root, undo.base.as_deref());
-            LIST.with_borrow_mut(|l| l.base = undo.base);
         }
         Action::Create => {
             // (Its name checked like a renamed one's, 2026-12-22: [`ask_name`].)
@@ -1943,8 +1994,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
             let path = create(&profiles, &name, &picture)?;
-            keep_for_undo(&c);
-            picture.apply(&mut c);
+            imported(&root, &mut c, &picture);
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
         }
@@ -1980,9 +2030,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 return Ok(());
             }
             settings::reset(&mut c, None)?;
-            if writes_whole(a) {
-                cmac::preset_picked(&root, true);
-            }
+            mark_whole(&root, a);
         }
         Action::Shortcut => {
             settings::window_place::shortcut()?;
@@ -2464,12 +2512,32 @@ mod tests {
     /// preset, Custom and a saved profile never.
     #[test]
     fn a_preset_picked_before_it_changed_is_asked_about_once() {
-        for n in 0..CUSTOM {
-            let asked = [LOW, MEDIUM, HIGH, ULTRA].contains(&n).then_some(n);
-            // (Picked in a launcher of 2026-12-26: only the two that changed after it.)
-            assert_eq!(picked_before(&format!("{}\n2026-12-26\n", IDS[n])), [LOW, MEDIUM].contains(&n).then_some(n));
-            for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
-                assert_eq!(picked_before(&kept), asked, "{kept:?}");
+        // Whether the player is asked, with one setting of their own, for a file as `kept`.
+        let asked = |maker, small, kept: &str| {
+            SMALL_FOR_TEST.set(small);
+            let (index, day) = picked_before(kept)?;
+            let mut c = Choices { maker, ..Choices::default() };
+            preset(&mut c, index);
+            assert!(!asks_renew(&List::default(), &c, index, &day), "{maker:?} {kept:?}: its new settings in use already");
+            set(&mut c, "ini.mirror_quality", "low");
+            let asks = asks_renew(&List::default(), &c, index, &day);
+            SMALL_FOR_TEST.set(false);
+            asks.then_some(index)
+        };
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for small in [false, true] {
+                for n in 0..CUSTOM {
+                    // Picked in a launcher of 2026-12-26: Performance everywhere; Balanced only where
+                    // its rays went from High to Medium, so on no RTX card and on none under 10.5 GB.
+                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small;
+                    assert_eq!(asked(maker, small, &format!("{}\n2026-12-26\n", IDS[n])), new.then_some(n), "{maker:?} small={small}");
+                    // Picked before that: every one but Potato.
+                    for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
+                        assert_eq!(asked(maker, small, &kept), (n != POTATO).then_some(n), "{maker:?} small={small} {kept:?}");
+                    }
+                    // Picked in this one: never.
+                    assert_eq!(asked(maker, small, &format!("{}\n{PRESETS_OF}\n", IDS[n])), None);
+                }
             }
         }
         for kept in ["", "custom", "saved:medium.mudprofile", "nothing"] {
@@ -3286,24 +3354,53 @@ mod tests {
             .collect()
     }
 
-    /// What differs between `a` and `b`, one line each ("-": no row).
-    fn differing(a: &std::collections::BTreeMap<String, String>, b: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    /// The value the row `key` of F1's files has in effect where the file holds `value`: no row and
+    /// `default` are the game's own value. `None` where that is not known (or is a level of the
+    /// game's no row offers, `custom`): such a row is no difference to count.
+    fn in_effect(key: &str, value: Option<&String>) -> Option<String> {
+        if let Some(value) = value.filter(|v| !v.is_empty() && *v != "default") {
+            return Some(value.clone());
+        }
+        let key = key.split_once(':').unwrap().1;
+        match key {
+            "motion_blur" => Some("on".to_owned()),
+            "texture_detail" => Some("full".to_owned()),
+            "rt_local_shadows" => Some("low".to_owned()),
+            "volumetrics_quality" | "water_quality" | "world_height_shadow_quality" => None,
+            _ => cmac::experimental::field(key).map(|f| f.values[cmac::experimental::own_at(key)].to_owned()),
+        }
+    }
+
+    /// What differs between `a` and `b` by the value each row has in effect, one line each; a row
+    /// with a value not known on either side is left out, but a switch only one of them has is in.
+    fn differing(
+        a: &std::collections::BTreeMap<String, String>,
+        b: &std::collections::BTreeMap<String, String>,
+        value: impl Fn(&str, Option<&String>) -> Option<String>,
+    ) -> Vec<String> {
         let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
-        let value = |m: &std::collections::BTreeMap<String, String>, k: &String| m.get(k).cloned().unwrap_or_else(|| "-".to_owned());
-        keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).map(|k| format!("{k} {} > {}", value(a, k), value(b, k))).collect()
+        keys.into_iter()
+            .filter_map(|k| {
+                let (a, b) = (value(k, a.get(k)), value(k, b.get(k)));
+                let known = !k.contains(".ini:") || a.is_some() && b.is_some();
+                (known && a != b).then(|| format!("{k} {} > {}", a.as_deref().unwrap_or("-"), b.as_deref().unwrap_or("-")))
+            })
+            .collect()
     }
 
     /// 2026-12-29 (the owner: Performance and Balanced felt the same): each preset differs from
     /// the next in four values or more of the engine's own settings files, counted in what a
     /// start really writes there, after every rule on the way (`NVIDIA_RT_SHADOWS`,
-    /// `console_rays`). On a card under 10.5 GB, which traces no rays in any, the run's switches
-    /// count too.
+    /// `console_rays`), and by the value in effect: no row against `default` or against the
+    /// game's own value is no difference. Performance and Balanced on a card under 10.5 GB have
+    /// three, named below, and two switches.
     #[test]
     fn neighbouring_presets_differ_in_the_engines_settings_file() {
         let dir = tempfile::tempdir().unwrap();
-        for small in [false, true] {
+        for (small, large) in [(false, false), (false, true), (true, false)] {
             for card in CARDS {
                 SMALL_FOR_TEST.set(small);
+                LARGE_FOR_TEST.set(large);
                 let starts: Vec<_> = (0..CUSTOM)
                     .map(|n| {
                         let mut c = on(card, dir.path(), n);
@@ -3317,15 +3414,28 @@ mod tests {
                     })
                     .collect();
                 for n in 1..CUSTOM {
-                    let file = differing(&starts[n - 1].0, &starts[n].0);
-                    let switches = differing(&starts[n - 1].1, &starts[n].1);
-                    println!("{card:?} small={small} {} > {}: file {file:?}; switches {switches:?}", IDS[n - 1], IDS[n]);
-                    let count = if small { file.len() + switches.len() } else { file.len() };
-                    assert!(count >= 4, "{card:?} small={small} {} > {}: {file:?} {switches:?}", IDS[n - 1], IDS[n]);
+                    let file = differing(&starts[n - 1].0, &starts[n].0, in_effect);
+                    let switches = differing(&starts[n - 1].1, &starts[n].1, |_, v| v.cloned());
+                    let what = format!("{card:?} small={small} large={large} {} > {}", IDS[n - 1], IDS[n]);
+                    println!("{what}: file {} {file:?}; switches {switches:?}", file.len());
+                    if small && n == MEDIUM {
+                        // The one pair with fewer than four rows in the files: no rays in either, so
+                        // three rows, and two more settings that go to the engine as switches.
+                        let names = |all: &[String]| all.iter().map(|l| l.split(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
+                        assert_eq!(names(&file), ["settings.ini:directional_shadow_quality", "settings.ini:motion_blur", "settings.ini:upscaler_mode"], "{what}");
+                        assert_eq!(names(&switches), ["CMAC_DEPTH_OF_FIELD", "CMAC_TEXTURE_DETAIL"], "{what}");
+                    } else {
+                        assert!(file.len() >= 4, "{what}: {file:?}");
+                    }
+                }
+                // (The sun's shadow maps at Ultra in Quality and Best picture, on 16 GB alone.)
+                for n in [HIGH, ULTRA] {
+                    assert_eq!(starts[n].0["settings.ini:directional_shadow_quality"], if large { "ultra" } else { "high" }, "{card:?} {n}");
                 }
             }
         }
         SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
     }
 
     /// 2026-12-29: a preset picked is written whole, over what F1 changed; a start without a pick
@@ -3375,7 +3485,7 @@ mod tests {
             assert!(cmac::preset_picked(home.path(), false), "{card:?}");
             let (_, line) = cmac::started(&c, home.path());
             assert_eq!(rows_of(&title), changed, "{card:?}: undone");
-            // The line says what the engine really has, F1's change with it.
+            // The line says what the engine is really handed, F1's change with it.
             assert!(line.contains(" upscaler_mode=native ") && line.contains(" motion_blur=on "), "{card:?}: {line}");
         }
         // Best picture has a row for the sync interval: the player's all the same.
@@ -3398,17 +3508,239 @@ mod tests {
         assert!(writes_whole(Action::ResetAll) && !writes_whole(Action::Use(CUSTOM)) && !writes_whole(Action::Pick(CUSTOM + 1)) && !writes_whole(Action::Undo));
     }
 
-    /// 2026-12-29: off in Potato and Performance, motion blur comes back with the preset after.
+    /// 2026-12-29: what a picked preset writes over F1 is what the five presets set, on one card or
+    /// another, and nothing else: each such row is given a value of its own (not "default", none or
+    /// the full textures) by one of them, and no row the presets differ in is missing, so a pick
+    /// gives the same picture every time.
     #[test]
-    fn motion_blur_comes_back_after_performance() {
+    fn a_pick_writes_the_rows_the_five_presets_set_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut set = std::collections::BTreeSet::new();
+        let mut differ = std::collections::BTreeSet::new();
+        for (small, large) in [(false, false), (true, false), (false, true)] {
+            SMALL_FOR_TEST.set(small);
+            LARGE_FOR_TEST.set(large);
+            for card in CARDS {
+                let mut before: Option<std::collections::BTreeMap<String, String>> = None;
+                for n in 0..CUSTOM {
+                    let mut c = on(card, dir.path(), n);
+                    if card.rtx() {
+                        fs::write(dir.path().join(format!("{card:?}")).join("nvngx_dlssd.dll"), b"x").unwrap();
+                    }
+                    c.preset = IDS[n];
+                    let (home, title) = played_home("");
+                    let (env, _) = cmac::started(&c, home.path());
+                    let mut rows: std::collections::BTreeMap<String, String> =
+                        rows_of(&title).into_iter().map(|(k, v)| (k.split_once(':').unwrap().1.to_owned(), v)).collect();
+                    // (Handed as a switch: F1's row of the same name.)
+                    for (switch, key) in [
+                        ("CMAC_TEXTURE_DETAIL", "texture_detail"),
+                        ("CMAC_DEPTH_OF_FIELD", "depth_of_field"),
+                        ("CMAC_DRAW_SCALE", "draw_scale"),
+                        ("CMAC_CROWD_DENSITY", "crowd_density"),
+                        ("CMAC_TRAFFIC_DENSITY", "traffic_density"),
+                        ("CMAC_AIM_VIGNETTE", "aim_vignette"),
+                        ("CMAC_DARK_EDGES", "dark_edges"),
+                        ("CMAC_HEAT_HAZE", "heat_haze"),
+                        ("CMAC_RT_QUALITY", "rt_quality"),
+                    ] {
+                        if let Some(v) = env.get(switch) {
+                            rows.insert(key.to_owned(), v.clone());
+                        }
+                    }
+                    rows.retain(|_, v| !["default", "", "full"].contains(&v.as_str()));
+                    set.extend(rows.keys().cloned());
+                    if let Some(before) = &before {
+                        differ.extend(rows.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.clone()));
+                    }
+                    before = Some(rows);
+                }
+            }
+        }
+        SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
+        let never_set: Vec<&str> = cmac::picked_rows().filter(|k| !set.contains(*k)).collect();
+        assert!(never_set.is_empty(), "written over by a pick, set by no preset: {never_set:?}");
+        // (Rain fix is Best picture's alone, on by default in the engine; the last is what was there before it.)
+        let missing: Vec<&String> = differ.iter().filter(|k| !cmac::picked_rows().any(|r| r == k.as_str()) && !["rain_fix", "preset_before"].contains(&k.as_str())).collect();
+        assert!(missing.is_empty(), "the presets differ in it, a pick does not write it: {missing:?}");
+        for own in ["frame_rate", "vsync", "resolution", "display_mode", "sync_interval", "scaling_mode", "frame_warp", "stream_budget", "card_budget"] {
+            assert!(!cmac::presets_row(own), "{own}: the player's own");
+        }
+    }
+
+    /// 2026-12-29: the player's own rows and the levels no preset sets stay as F1 has them, whichever
+    /// preset is picked, from none, from itself or from another; a row a preset sets does not.
+    #[test]
+    fn a_pick_leaves_the_players_own_rows_alone() {
+        const SETTINGS: [(&str, &str); 7] = [
+            ("sync_interval", "3"),
+            ("frame_warp", "on"),
+            ("scaling_mode", "3/4"),
+            ("taa", "1"),
+            ("motion_blur_limit", "8"),
+            ("motion_blur_scale", "0.5"),
+            ("transfer_queues_enabled", "off"),
+        ];
+        const MENU: [(&str, &str); 2] = [("stream_budget", "4000"), ("card_budget", "8192")];
+        let dir = tempfile::tempdir().unwrap();
+        for card in CARDS {
+            for from in [None, Some(LOW), Some(MEDIUM), Some(ULTRA)] {
+                for n in 0..CUSTOM {
+                    let (home, title) = played_home("");
+                    let start = |n: usize| {
+                        let mut c = on(card, dir.path(), n);
+                        c.preset = IDS[n];
+                        // (No sync interval chosen in the launcher: one is handed over as chosen.)
+                        set(&mut c, "ini.sync_interval", "");
+                        cmac::started(&c, home.path());
+                    };
+                    if let Some(from) = from {
+                        start(from);
+                    }
+                    for (file, rows) in [("settings.ini", SETTINGS.as_slice()), ("menu_style.ini", MENU.as_slice())] {
+                        let text = fs::read_to_string(title.join(file)).unwrap();
+                        let mut lines: Vec<String> = text.lines().filter(|l| !rows.iter().any(|(k, _)| l.split('=').next().unwrap().trim() == *k)).map(str::to_owned).collect();
+                        lines.extend(rows.iter().map(|(k, v)| format!("{k} = {v}")));
+                        if file == "settings.ini" {
+                            lines.retain(|l| !l.starts_with("tree_tessellation_enabled"));
+                            lines.push("tree_tessellation_enabled = on".to_owned());
+                        }
+                        fs::write(title.join(file), lines.join("\r\n") + "\r\n").unwrap();
+                    }
+                    cmac::preset_picked(home.path(), true);
+                    start(n);
+                    // (And at the plain start after it.)
+                    start(n);
+                    let now = rows_of(&title);
+                    for (file, rows) in [("settings.ini", SETTINGS.as_slice()), ("menu_style.ini", MENU.as_slice())] {
+                        for (key, value) in rows {
+                            assert_eq!(now.get(&format!("{file}:{key}")).map(String::as_str), Some(*value), "{card:?} {from:?} > {n}: {key}");
+                        }
+                    }
+                    assert_ne!(now["settings.ini:tree_tessellation_enabled"], "on", "{card:?} {from:?} > {n}");
+                }
+            }
+        }
+    }
+
+    /// 2026-12-29: off in Potato and Performance, motion blur comes back when another preset is
+    /// picked; a plain start leaves an "off" of F1's alone, whether the launcher wrote one before
+    /// (its mark has the row) or never did.
+    #[test]
+    fn motion_blur_comes_back_by_a_pick_and_not_by_a_plain_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let blur = |title: &Path| rows_of(title)["settings.ini:motion_blur"].clone();
+        for card in CARDS {
+            for low in [POTATO, LOW] {
+                let (home, title) = played_home("");
+                let mut c = card.choices(dir.path());
+                picked(home.path(), &mut c, Action::Pick(low), low);
+                cmac::started(&c, home.path());
+                assert_eq!(blur(&title), "off", "{card:?} {low}");
+                // The mark has `motion_blur = off`; the launcher hands no such row: Custom's settings.
+                let mut own = on(card, dir.path(), MEDIUM);
+                set(&mut own, "ini.mirror_quality", "low");
+                cmac::started(&own, home.path());
+                assert_eq!(blur(&title), "off", "{card:?} {low}: a plain start");
+                picked(home.path(), &mut c, Action::Pick(MEDIUM), MEDIUM);
+                cmac::started(&c, home.path());
+                assert_eq!(blur(&title), "default", "{card:?} {low}: Balanced picked");
+                // Handed again after it, it is written again.
+                set(&mut own, "CMAC_MOTION_BLUR", "0");
+                cmac::started(&own, home.path());
+                assert_eq!(blur(&title), "off", "{card:?} {low}: chosen by hand");
+            }
+            // The mark has no such row: turned off in F1 by hand.
+            let (home, title) = played_home("motion_blur = off\r\n");
+            for n in [MEDIUM, HIGH, MEDIUM] {
+                cmac::started(&on(card, dir.path(), n), home.path());
+                assert_eq!(blur(&title), "off", "{card:?} {n}");
+            }
+        }
+        forget_undo();
+    }
+
+    /// 2026-12-29: what the buttons do to a preset waiting to be written whole: Pick, Use (its
+    /// Reset) and Reset all say so; a saved profile picked or imported takes it back, Custom
+    /// leaves it; Undo puts it as it was before, but never after a start.
+    #[test]
+    fn the_buttons_say_when_a_preset_is_written_whole() {
         let dir = tempfile::tempdir().unwrap();
         let (home, title) = played_home("");
-        for (n, want) in [(LOW, "off"), (MEDIUM, "default")] {
-            let mut c = on(Card::Radeon, dir.path(), n);
-            c.preset = IDS[n];
-            cmac::started(&c, home.path());
-            assert_eq!(rows_of(&title)["settings.ini:motion_blur"], want);
+        let root = home.path();
+        let ini = title.join("settings.ini");
+        let other = Picture::capture(&on(Card::Radeon, dir.path(), HIGH));
+        LIST.with_borrow_mut(|l| {
+            *l = List::default();
+            l.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: other.clone() });
+        });
+        let mut c = Card::Radeon.choices(dir.path());
+        // Whether the next start writes over a level changed in F1, one Potato alone gives a value.
+        let writes = |c: &Choices| {
+            let text = fs::read_to_string(&ini).unwrap();
+            let f1: Vec<&str> = text.lines().filter(|l| !l.starts_with("water_refraction_quality")).collect();
+            fs::write(&ini, f1.join("\r\n") + "\r\nwater_refraction_quality = ultra\r\n").unwrap();
+            cmac::started(c, root);
+            rows_of(&title)["settings.ini:water_refraction_quality"] != "ultra"
+        };
+        let saved = CUSTOM + 1;
+        cmac::started(&c, root);
+        assert!(!writes(&c), "nothing picked");
+
+        // A preset picked, and its Reset; once each.
+        for a in [Action::Pick(LOW), Action::Use(LOW), Action::Pick(ULTRA), Action::Use(MEDIUM)] {
+            let (Action::Pick(n) | Action::Use(n)) = a else { unreachable!() };
+            picked(root, &mut c, a, n);
+            assert!(writes(&c), "{n}");
+            assert!(!writes(&c), "{n}: once");
         }
+        // Reset all.
+        mark_whole(root, Action::ResetAll);
+        assert!(writes(&c) && !writes(&c));
+        // Custom keeps the settings and what waits.
+        picked(root, &mut c, Action::Pick(LOW), LOW);
+        picked(root, &mut c, Action::Pick(CUSTOM), CUSTOM);
+        assert!(writes(&c));
+        // A saved profile, picked or put back (Discard), and an imported one.
+        for a in [Action::Pick(saved), Action::Use(saved)] {
+            picked(root, &mut c, Action::Pick(LOW), LOW);
+            picked(root, &mut c, a, saved);
+            assert_eq!(Picture::capture(&c), other);
+            assert!(!writes(&c), "a saved profile after a preset");
+        }
+        picked(root, &mut c, Action::Pick(LOW), LOW);
+        imported(root, &mut c, &other);
+        assert_eq!(Picture::capture(&c), other);
+        assert!(!writes(&c), "an imported profile after a preset");
+
+        // Undo before a start: as it was before the action.
+        picked(root, &mut c, Action::Pick(LOW), LOW);
+        assert!(undone(root, &mut c) && !undone(root, &mut c));
+        assert!(!writes(&c), "nothing was picked before it");
+        for back in [Action::Pick(MEDIUM), Action::Pick(saved), Action::Import] {
+            picked(root, &mut c, Action::Pick(LOW), LOW);
+            match back {
+                Action::Pick(n) => picked(root, &mut c, back, n),
+                _ => imported(root, &mut c, &other),
+            }
+            undone(root, &mut c);
+            assert_eq!(look_word(&c), IDS[LOW]);
+            assert!(writes(&c), "Performance waits again");
+        }
+        // And after a start: never, so F1's changes since stay.
+        for then in [Action::Pick(MEDIUM), Action::Pick(saved), Action::Import] {
+            picked(root, &mut c, Action::Pick(LOW), LOW);
+            match then {
+                Action::Pick(n) => picked(root, &mut c, then, n),
+                _ => imported(root, &mut c, &other),
+            }
+            cmac::started(&c, root);
+            undone(root, &mut c);
+            assert_eq!(look_word(&c), IDS[LOW]);
+            assert!(!writes(&c), "a start came between");
+        }
+        LIST.with_borrow_mut(|l| *l = List::default());
     }
 
     /// 2026-12-29: an RTX card is offered Off, Low and High; its saved Medium is High, in a
@@ -3427,6 +3759,11 @@ mod tests {
             let mut back = card.choices(dir.path());
             Picture::decode(&text).unwrap().1.apply(&mut back);
             assert_eq!(back.rt_level, level, "{card:?}");
+            // `launcher.txt`, as an earlier launcher kept it.
+            for (word, kept) in [("off", 0), ("low", 1), ("medium", level), ("high", 3)] {
+                let read = Choices::read_on(Choices { maker: card.maker(), ..Choices::default() }, &format!("nv_rt={word}\n"), "");
+                assert_eq!((read.rt_level, read.ray_tracing), (kept, kept > 0), "{card:?}: {word}");
+            }
             c.rt_pick(at);
             assert_eq!((c.ray_tracing, c.rt_level), (true, level), "{card:?}");
             c.rt_pick(0);

@@ -1648,9 +1648,12 @@ fn hand_preset(preset: &mudskipper_menu::lmb_presets::Preset, c: &Choices, menu:
             continue;
         }
         menu.retain(|m| m.key != key);
-        menu.push(ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "the graphics preset chosen", file });
+        menu.push(ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: PRESET_WHY, file });
     }
 }
+
+/// Why [`hand_preset`]'s rows are handed over.
+const PRESET_WHY: &str = "the graphics preset chosen";
 
 /// F1 reads it when another preset is chosen there, the launcher when one is chosen here.
 const PRESET_BEFORE: &str = "preset_before";
@@ -1692,14 +1695,14 @@ fn preset_before(preset: &mudskipper_menu::lmb_presets::Preset, settings: &str, 
 /// folder (`key = value` lines).
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
 
-/// The line of [`MENU_MARK`] that says a preset was picked since the last start ([`preset_picked`]).
+/// The line of [`MENU_MARK`] that says a preset was picked since the last start: `1`, or `0` where
+/// another profile was picked after it ([`preset_picked`]). A start takes it out.
 const PICKED: &str = "preset_picked";
 
-/// The rows of F1's files a preset of the launcher sets, or takes off, beside the game's own levels
-/// ([`presets_level`]), with what each rests at where the preset says nothing of it (empty: no line).
-/// Never one of the player's own: the frame cap, VSync, the output, the window, the sync interval, the
-/// sticks and views, the budgets.
-const PRESET_SETS: [(&str, MenuFile, &str); 20] = [
+/// The rows of F1's files one of the launcher's presets sets beside the game's own levels
+/// ([`presets_rows`]), with what each rests at where a preset says nothing of it (empty: no line).
+/// Never one of the player's own ([`PLAYERS_ROWS`]).
+const PRESET_SETS: [(&str, MenuFile, &str); 11] = [
     ("motion_blur", MenuFile::Settings, "default"),
     ("depth_of_field", MenuFile::Settings, "default"),
     ("texture_detail", MenuFile::Settings, "full"),
@@ -1711,19 +1714,10 @@ const PRESET_SETS: [(&str, MenuFile, &str); 20] = [
     ("traffic_density", MenuFile::Settings, "default"),
     ("rt_local_shadows", MenuFile::Settings, "default"),
     ("rt_quality", MenuFile::Menu, ""),
-    ("rt_gi_ultra", MenuFile::Menu, ""),
-    ("rt_experimental", MenuFile::Menu, ""),
-    ("rt_q3_probes", MenuFile::Menu, ""),
-    ("rt_probe_atlas_32", MenuFile::Menu, ""),
-    ("rr_denoiser", MenuFile::Menu, ""),
-    ("rt_gi_ultra_hold", MenuFile::Menu, ""),
-    ("dlss_preset", MenuFile::Menu, ""),
-    ("upscaler_sharpener", MenuFile::Menu, ""),
-    ("rr_raw", MenuFile::Menu, ""),
 ];
 
 /// The rows a preset sets that the launcher hands over at every start.
-const PRESET_HANDS: [&str; 14] = [
+const PRESET_HANDS: [&str; 11] = [
     "upscaler",
     "upscaler_mode",
     "upscaler_sharpening",
@@ -1735,20 +1729,45 @@ const PRESET_HANDS: [&str; 14] = [
     "graphics_preset",
     "ray_reconstruction",
     "ray_tracing",
-    "xess_fg",
-    "aniso16",
-    "texture_sharpness",
 ];
 
-/// Whether `key` is a level of the game's own that a preset sets or takes off.
-fn presets_level(key: &str) -> bool {
-    key != "sync_interval" && experimental::ALL.iter().chain(experimental::PICTURE).any(|f| f.key == key)
+/// The player's own rows, which no pick of a preset writes over (2026-12-29): the frame cap, VSync,
+/// the output, the window, the sync interval, the title's render scale, Frame Warp and the budgets.
+/// (A More Better preset has a row for four of them; at rest there, F1's value stays.)
+const PLAYERS_ROWS: [&str; 9] =
+    ["frame_rate", "vsync", "resolution", "display_mode", "sync_interval", "scaling_mode", "frame_warp", "stream_budget", "card_budget"];
+
+/// The levels of the game's own that none of the launcher's five presets sets: what F1 has there
+/// stays when one is picked.
+const NO_PRESETS_LEVELS: [&str; 4] = ["taa", "motion_blur_limit", "motion_blur_scale", "transfer_queues_enabled"];
+
+/// The rows of F1's files a picked preset may write over or take off ([`preset_picked`]), with what
+/// each rests at: those that one of the launcher's five presets sets, so that picking one gives the
+/// same picture every time, and no other.
+fn presets_rows() -> impl Iterator<Item = (&'static str, MenuFile, &'static str)> {
+    experimental::ALL
+        .iter()
+        .chain(experimental::PICTURE)
+        .map(|f| (f.key, MenuFile::Settings, "default"))
+        .chain(PRESET_SETS)
+        .filter(|(key, ..)| !PLAYERS_ROWS.contains(key) && !NO_PRESETS_LEVELS.contains(key))
+}
+
+/// Every row a picked preset writes whatever was written before.
+pub(super) fn picked_rows() -> impl Iterator<Item = &'static str> {
+    PRESET_HANDS.into_iter().chain(presets_rows().map(|(key, ..)| key))
+}
+
+/// Whether `key` is one of [`picked_rows`].
+pub(super) fn presets_row(key: &str) -> bool {
+    picked_rows().any(|k| k == key)
 }
 
 /// A preset picked in the launcher, or Reset pressed (2026-12-29, the owner: picking the same
 /// preset again left what F1 had changed): the next start writes all of its settings, whatever
-/// was written before ([`hand_to_menu`]). `on`: said, or taken back (Undo). What it was. `home`
-/// is the launcher's folder.
+/// was written before ([`hand_to_menu`]). `on`: said, or taken back (another profile). What it
+/// was. `home` is the launcher's folder. (Taken back it is kept as such until the next start:
+/// [`preset_unpicked`] knows by it that there was none.)
 pub(super) fn preset_picked(home: &Path, on: bool) -> bool {
     let own = home.join("cmac");
     // (The engine never ran here: there is nothing of F1's.)
@@ -1756,17 +1775,36 @@ pub(super) fn preset_picked(home: &Path, on: bool) -> bool {
         return false;
     }
     let mut last = written_last(&own);
-    let was = last.remove(PICKED).is_some();
-    if was != on {
-        if on {
-            last.insert(PICKED.to_owned(), "1".to_owned());
-        }
-        let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
-        if let Err(e) = std::fs::write(own.join(MENU_MARK), text) {
-            tracing::warn!("{} not written ({e})", own.join(MENU_MARK).display());
-        }
+    let now = if on { "1" } else { "0" };
+    let was = last.insert(PICKED.to_owned(), now.to_owned());
+    if was.as_deref() != Some(now) {
+        write_mark(&own, &last);
     }
-    was
+    was.as_deref() == Some("1")
+}
+
+/// Undo of a pick: whether a preset is to be written whole is again as it was before it (`was`).
+/// Not after a start, which has written what was picked: F1 may have been used since
+/// (2026-12-29).
+pub(super) fn preset_unpicked(home: &Path, was: bool) {
+    if written_last(&home.join("cmac")).contains_key(PICKED) {
+        preset_picked(home, was);
+    }
+}
+
+/// A start without F1's files: nothing picked waits any more.
+fn picked_done(own: &Path) {
+    let mut last = written_last(own);
+    if last.remove(PICKED).is_some() {
+        write_mark(own, &last);
+    }
+}
+
+fn write_mark(own: &Path, last: &BTreeMap<String, String>) {
+    let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
+    if let Err(e) = std::fs::write(own.join(MENU_MARK), text) {
+        tracing::warn!("{} not written ({e})", own.join(MENU_MARK).display());
+    }
 }
 
 /// The options CMAC puts into the settings file it makes at a first start,
@@ -1826,9 +1864,7 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             env.insert(SEED_SWITCH.to_owned(), seeds.join(";"));
         }
         // (No file, so nothing of F1's to write over: what F1 changes in this run stays.)
-        if let Some(home) = own.parent() {
-            preset_picked(home, false);
-        }
+        picked_done(own);
         return said;
     }
     let mark = own.join(MENU_MARK);
@@ -1838,13 +1874,7 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
-    let picked = last.remove(PICKED).is_some();
-    let theirs = menu.iter().find(|m| m.key == "graphics_preset").and_then(|m| mudskipper_menu::lmb_presets::by_key(&m.value));
-    let theirs: Vec<&str> = theirs.map(preset_rows).unwrap_or_default().into_iter().map(|(key, _)| key).collect();
-    let whole = |key: &str| {
-        // (The sync interval is the player's, though a More Better preset has a row for it.)
-        picked && key != "sync_interval" && (presets_level(key) || PRESET_HANDS.contains(&key) || PRESET_SETS.iter().any(|(k, ..)| *k == key) || theirs.contains(&key))
-    };
+    let picked = last.remove(PICKED).as_deref() == Some("1");
     // Graphics presets set many rows of F1's files the launcher has none for: what those
     // held is kept when one is chosen, and comes back when it is left
     // ([`PRESET_BEFORE`]).
@@ -1884,8 +1914,6 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .iter()
         .chain(experimental::PICTURE)
         .map(|f| f.key)
-        // (Motion blur too, 2026-12-29: off in Potato and Performance, it stayed off after them.)
-        .chain(["motion_blur"])
         .filter(|key| last.get(*key).is_some_and(|v| v != "default") && menu.iter().all(|m| m.key != *key))
         .collect();
     for key in gone {
@@ -1901,11 +1929,15 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             }
         }
     }
-    // A preset picked: the rows it says nothing of are the game's own in it, so what F1 has there
-    // goes back too (2026-12-29).
+    // A preset picked: a row another preset sets and it says nothing of is the game's own in it,
+    // so what F1 has there goes back too (2026-12-29).
     if picked {
-        let levels = experimental::ALL.iter().chain(experimental::PICTURE).map(|f| (f.key, MenuFile::Settings, "default")).filter(|(key, ..)| presets_level(key));
-        let rests: Vec<_> = levels.chain(PRESET_SETS).filter(|(key, ..)| menu.iter().all(|m| m.key != *key)).collect();
+        let rests: Vec<_> = presets_rows().filter(|(key, ..)| menu.iter().all(|m| m.key != *key)).collect();
+        for (key, _, rest) in &rests {
+            if let Some(wrote) = last.get_mut(*key) {
+                (*rest).clone_into(wrote);
+            }
+        }
         let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
         for place in places {
             for file in [MenuFile::Settings, MenuFile::Menu] {
@@ -1928,7 +1960,14 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         if menu[n + 1..].iter().any(|later| later.key == m.key && later.file == m.file) {
             continue;
         }
-        if last.get(m.key) == Some(&m.value) && !whole(m.key) {
+        // (A row no pick writes that Best picture's More Better preset only sets to rest: F1's value
+        // stays, as if changed there after it. The sync interval however that preset was chosen,
+        // 2026-12-29.)
+        if m.why == PRESET_WHY && matches!(m.value.as_str(), "" | "default") && (picked && !presets_row(m.key) || m.key == "sync_interval") {
+            last.insert(m.key.to_owned(), m.value.clone());
+            continue;
+        }
+        if last.get(m.key) == Some(&m.value) && !(picked && presets_row(m.key)) {
             // (Nothing chosen here, 2026-12-22: nothing to say.)
             if m.value.is_empty() {
                 continue;
@@ -2153,10 +2192,11 @@ const SAID_OF_PRESET: [(&str, &str, MenuFile); 16] = [
     ("reflex", "CMAC_REFLEX", MenuFile::Settings),
 ];
 
-/// One line for a start's log (2026-12-29): the preset's name and what the engine is really
-/// started with, read back after [`hand_to_menu`] as the engine reads it: its switch where one is
-/// given, else F1's file, else what a new file is made with, else the game's own. `look` is
-/// the preset the choices are to the letter (`own` where they are none's).
+/// One line for a start's log (2026-12-29): the preset's name and what the launcher handed the
+/// engine for this start, not what the engine then made of it. Read back after [`hand_to_menu`],
+/// in the engine's own order: its switch where one is given, else F1's file, else what a new file
+/// is made with; `default` where none says anything. `look` is the preset the choices are to the
+/// letter (`own` where they are none's).
 fn preset_line(c: &Choices, own: &Path, env: &BTreeMap<String, String>, look: &str) -> String {
     let name = |id: &str| match id {
         "potato" => "Potato",

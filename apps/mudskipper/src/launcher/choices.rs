@@ -1151,9 +1151,13 @@ impl Choices {
     /// From the launcher's own file and the in-game menu's (`overlay.txt`),
     /// which holds what both can change.
     pub(super) fn read(own: &str, menu: &str) -> Choices {
-        let (own, menu) = (lines(own), lines(menu));
         // (The tests read against the plain defaults, whatever PC runs them.)
-        let mut c = if cfg!(test) { Choices::default() } else { Choices::for_this_pc() };
+        Choices::read_on(if cfg!(test) { Choices::default() } else { Choices::for_this_pc() }, own, menu)
+    }
+
+    /// [`Choices::read`] on a PC whose defaults are `c`.
+    pub(super) fn read_on(mut c: Choices, own: &str, menu: &str) -> Choices {
+        let (own, menu) = (lines(own), lines(menu));
         let on = |key: &str, unset: bool| match own.get(key).map(String::as_str) {
             Some("1") => true,
             Some("0") => false,
