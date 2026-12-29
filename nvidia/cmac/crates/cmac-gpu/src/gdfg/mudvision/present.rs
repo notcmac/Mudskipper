@@ -103,6 +103,10 @@ pub(crate) const RING_DEPTH: usize = 3;
 const RING_LOOK: Duration = Duration::from_micros(500);
 /// 1022 aux 3: the picture ring's line.
 const PACE_RING: u16 = 3;
+/// 1022 aux 4: the presentation mode and the ring's safety counts (`mudskipper-blackbox`'s `PACE_SAFETY`).
+const PACE_SAFETY: u16 = 4;
+/// How often the pacer reads the swap chain's presentation mode (`PresentingMv::presentation_mode`).
+const MODE_EVERY: Duration = Duration::from_secs(1);
 
 /// A slide of this N: when it should reach the screen, its fraction, and its motion source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -373,6 +377,11 @@ struct Window {
     ring_lost: u64,
     ring_gate_waits: u64,
     ring_let_go: u64,
+    /// 1022 aux 4 (the ring's safety line): title presents queued behind a frame still to send its own picture
+    /// ([`ring_queues`]; 2eeaac2b let that frame go unseen), the swap chain's presentation mode at the window's end
+    /// (`PresentingMv::presentation_mode`: 0 not read, 1 composed, 2 overlay, 3 none, 4 composition failure).
+    ring_kept_waits: u64,
+    mode: u8,
 }
 
 /// The lines of one window: 1006, 1009, 1010, 1019's `p`, 1022 (`pace`) and 1023 (`anchor`).
@@ -389,6 +398,9 @@ struct Lines {
     latency: [u64; 4],
     /// 1022 aux 3 (the picture ring): queued, lost, gate waits, let go.
     ring: [u64; 4],
+    /// 1022 aux 4 (the ring's safety): presentation mode, title presents queued behind an own picture, gates let go by
+    /// the watchdog (filled in by `say`), the ring on.
+    safety: [u64; 4],
 }
 
 impl Window {
@@ -438,6 +450,7 @@ impl Window {
             anchor: [u64::from(lag[1]), u64::from(lag[2]), w.pending_at_next, w.warming],
             latency: [u64::from(title_lag[1]), u64::from(title_lag[2]), u64::from(title_wait[2]), w.title_waits_long],
             ring: [w.ring_queued, w.ring_lost, w.ring_gate_waits, w.ring_let_go],
+            safety: [u64::from(w.mode), w.ring_kept_waits, 0, u64::from(ring_on())],
         })
     }
 }
@@ -586,7 +599,14 @@ fn card_grid_for(cfg: &switches::Config, has_queue: bool, buffers: u32, made: u8
 /// keep per-frame things outside the ring (SHADOW, REFLECT, FILL). Fixed for the run once the level is decided.
 pub(crate) fn ring_wanted() -> bool {
     let cfg = switches::config();
-    cfg.ring && !cfg.shadow && !cfg.reflect && !cfg.fill && super::memory::current() == Some(super::memory::Level::Full)
+    // (QUEUE=present only: a slide made on the graphics queue waits for our last list on one fence, which the
+    // ring's split, `dlssfg::MvSplit`, gives two.)
+    cfg.ring
+        && cfg.queue == switches::SlideQueue::Present
+        && !cfg.shadow
+        && !cfg.reflect
+        && !cfg.fill
+        && super::memory::current() == Some(super::memory::Level::Full)
 }
 
 /// The picture ring runs now: Mud-Vision on, [`ring_wanted`], the card grid not broken, N+1's copies 3 deep.
@@ -622,6 +642,15 @@ pub(crate) fn ring_reused(n: FrameId) {
 /// N has nothing more to send: its own picture shown and its slides sent (or let go) (pure; tested).
 fn frame_done(f: &Frame) -> bool {
     !f.kept_pending && f.sched.upcoming().is_none()
+}
+
+/// With the picture ring, a title present's frame waits its turn (pure; tested): frames are queued already, or the
+/// frame the pacer works on still has a present to send, its own picture included. (2eeaac2b queued only behind
+/// slides still to send. With the card ~31-33 ms behind the title, N+1's own picture waits for N's last gate, and the
+/// title's present of N+2 came before it: N+1 was let go unseen, uncounted, and N+2's own list ran a whole card lag
+/// later, so every other frame was lost: 98 pictures a second against 166 with RING=0, chain 5, 2026-12-29.)
+fn ring_queues(later_queued: bool, current: Option<&Frame>) -> bool {
+    later_queued || current.is_some_and(|f| !frame_done(f) && (f.card || f.kept_pending))
 }
 
 /// The next frame of the ring takes its turn once the one before is done.
@@ -685,6 +714,8 @@ struct State {
     title_pending: bool,
     /// The pacer waits for a gate before its next present (counted once per present).
     gate_waiting: bool,
+    /// When the presentation mode was read last ([`MODE_EVERY`]).
+    mode_read: Option<Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -933,8 +964,12 @@ impl Side {
         state(|s| {
             lag_turn(s, now);
             s.title_pending = false;
-            // The picture ring: behind an earlier frame still sending its slides, N waits its turn.
-            let queue_it = ring && (!s.later.is_empty() || s.frame.as_ref().is_some_and(|f| f.card && !frame_done(f)));
+            // The picture ring: behind an earlier frame still sending its slides, or still waiting to send its own
+            // picture, N waits its turn ([`ring_queues`]).
+            let queue_it = ring && ring_queues(!s.later.is_empty(), s.frame.as_ref());
+            if queue_it && s.frame.as_ref().is_some_and(|f| f.kept_pending) && s.later.is_empty() {
+                s.window.ring_kept_waits += 1;
+            }
             // (1023: the frame before's list still not run on the card now that N is here.)
             if let Some(old_n) = s.later.back().or(s.frame.as_ref()).map(|f| f.n)
                 && s.lags.iter().any(|l| l.n == old_n)
@@ -1328,6 +1363,15 @@ fn step_error(last: Option<(Instant, Instant)>, at: Instant, target: Instant) ->
 pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::Duration> {
     if !switches::on() {
         return None;
+    }
+    // (The swap chain's presentation mode, composed or not, for 1022 aux 4: read once a second.)
+    let now0 = Instant::now();
+    if state(|s| s.mode_read.is_none_or(|t| now0.saturating_duration_since(t) >= MODE_EVERY)) {
+        let mode = p.presentation_mode();
+        state(|s| {
+            s.mode_read = Some(now0);
+            s.window.mode = mode;
+        });
     }
     say();
     // (A capture's frames whose lists have run are written: `CMAC_AMD_MUDVISION_CAPTURE`.)
@@ -1795,6 +1839,12 @@ pub(crate) fn say() {
     if l.ring.iter().any(|&v| v != 0) {
         events::emit(events::PACE, PACE_RING, l.ring);
     }
+    // 1022 aux 4: the presentation mode (composed or not) with the ring's safety counts.
+    let mut safety = l.safety;
+    safety[2] = super::cardgrid::take_watchdog();
+    if safety.iter().any(|&v| v != 0) {
+        events::emit(events::PACE, PACE_SAFETY, safety);
+    }
 }
 
 /// 1023's `aux` for the latency line (the black box's `detect::mudvision::ANCHOR_LATENCY`).
@@ -2144,6 +2194,26 @@ mod tests {
             card: true,
             kept_value: None,
         }
+    }
+
+    /// The picture ring (2026-12-29 night, chain 5): a title present queues behind a frame still to send its own picture,
+    /// not only behind one still sending slides; 2eeaac2b let that frame go unseen and lost every other frame.
+    #[test]
+    fn the_ring_queues_behind_an_own_picture_still_to_send() {
+        // Its own picture still to send (its slides not planned yet, so not on the card grid yet): queued.
+        let mut waiting = ring_frame(5, true, &[]);
+        waiting.card = false;
+        assert!(ring_queues(false, Some(&waiting)));
+        // Sending its slides: queued, as before.
+        assert!(ring_queues(false, Some(&ring_frame(5, false, &[4, 8]))));
+        // Done, or none: the title's frame goes at once; frames already queued: behind them.
+        assert!(!ring_queues(false, Some(&ring_frame(5, false, &[]))));
+        assert!(!ring_queues(false, None));
+        assert!(ring_queues(true, None));
+        // (The processor's grid, its own picture sent: not the ring's, as before.)
+        let mut cpu = ring_frame(5, false, &[4]);
+        cpu.card = false;
+        assert!(!ring_queues(false, Some(&cpu)));
     }
 
     /// The picture ring: the next frame takes its turn only once the one before has nothing left to send.

@@ -77,6 +77,22 @@ pub const TITLE_HELD_WARN_PCT: u64 = 10;
 pub const PACE_RING: u16 = 3;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
 pub const RING_LOST_WARN_PCT: u64 = 2;
+/// 1022's `aux` for the ring's safety line (2026-12-29 night): the swap chain's presentation mode at the window's end
+/// (0 not read, 1 composed by the desktop compositor, 2 overlay, 3 none, 4 composition failure), title presents
+/// queued behind a frame still to send its own picture, card grid gates let go by the watchdog (held past 500 ms),
+/// the ring on (1/0).
+pub const PACE_SAFETY: u16 = 4;
+
+/// The presentation mode of 1022 aux 4 in words.
+pub fn presentation_mode_text(mode: u64) -> &'static str {
+    match mode {
+        1 => "composed",
+        2 => "overlay",
+        3 => "not composed",
+        4 => "composition failure",
+        _ => "not read",
+    }
+}
 
 /// The off reason's words.
 pub fn off_reason(aux: u16) -> &'static str {
@@ -425,9 +441,10 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
 /// `mudvision_slides_made` (1021 `mudvision_slide1`, with 1022 `mudvision_pace`).
 pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     let s1 = of(view, EventKind::MudvisionSlide1);
-    let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) =
-        of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux != PACE_RING);
-    if s1.is_empty() && pace.is_empty() && ring.is_empty() {
+    let (safety, rest): (Vec<&EventRec>, Vec<&EventRec>) =
+        of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux == PACE_SAFETY);
+    let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux != PACE_RING);
+    if s1.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -449,7 +466,24 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
             sum(&ring, 3)
         ));
     }
-    let mut v = if lost > 0 && lost * 100 > shown.max(1) * RING_LOST_WARN_PCT {
+    let watchdog = sum(&safety, 2);
+    if !safety.is_empty() {
+        let composed = safety.iter().filter(|e| e.p[0] == 1).count();
+        let last = safety.last().map_or(0, |e| e.p[0]);
+        what.push_str(&format!(
+            "; presentation {} ({composed} of {} windows composed), title presents queued behind an own picture {}, gates let go by the watchdog {watchdog}",
+            presentation_mode_text(last),
+            safety.len(),
+            sum(&safety, 1)
+        ));
+    }
+    let mut v = if watchdog > 0 {
+        warning(
+            format!("Mud-Vision's card grid gate watchdog let every gate go {watchdog} times"),
+            "a gate was held past 500 ms: the card grid's thread did not let it go (its anchor never seen run, or the thread held up)",
+            "1022 aux 4; 1019; CMAC_AMD_MUDVISION_RING=0 or CMAC_AMD_MUDVISION_GRID=cpu",
+        )
+    } else if lost > 0 && lost * 100 > shown.max(1) * RING_LOST_WARN_PCT {
         warning(
             format!("Mud-Vision's picture ring lost {lost} slides ({shown} shown)"),
             "a frame's slides were still unsent when its pictures were needed again three frames later (the pacer or the card's gates far behind)",
@@ -468,6 +502,7 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     let mut cited = s1;
     cited.extend(pace);
     cited.extend(ring);
+    cited.extend(safety);
     vec![cite(v, &cited, "slides_made")]
 }
 
@@ -748,6 +783,27 @@ mod tests {
         let v = slides_made(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("lost 30 slides (600 shown)"), "{}", v[0].title);
+        // The ring's safety line (1022 aux 4) is read apart: the presentation mode, then a warning on any watchdog fire.
+        let e = [
+            ev(1, EventKind::MudvisionPace, PACE_RING, [240, 0, 600, 0]),
+            ev(2, EventKind::MudvisionPace, PACE_SAFETY, [1, 120, 0, 1]),
+            ev(3, EventKind::MudvisionPace, PACE_SAFETY, [3, 110, 0, 1]),
+            ev(4, EventKind::MudvisionSlides, 0, [600, 0, 0, 0]),
+        ];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(
+            v[0].what.contains("presentation not composed (1 of 2 windows composed)") && v[0].what.contains("own picture 230"),
+            "{}",
+            v[0].what
+        );
+        // (The safety line's fields are not the pacer's: kept held stays 0.)
+        assert!(v[0].what.contains("kept held 0"), "{}", v[0].what);
+        let e = [ev(1, EventKind::MudvisionPace, PACE_SAFETY, [1, 0, 2, 1])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("watchdog let every gate go 2 times"), "{}", v[0].title);
+        assert_eq!(presentation_mode_text(0), "not read");
     }
 
     #[test]

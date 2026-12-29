@@ -50,6 +50,20 @@ const FORGET: Duration = Duration::from_secs(1);
 const SPIN: Duration = Duration::from_micros(1_500);
 /// The thread's longest sleep while it watches.
 const NAP: Duration = Duration::from_millis(2);
+/// The watchdog: a gate held this long (a hard deadline, past every hold of [`hold_most`] at a sane frame rate) is let
+/// go with every gate after it, whatever the card grid's thread does ([`watchdog_due`]).
+const WATCHDOG_HOLD: Duration = Duration::from_millis(500);
+/// How often the watchdog looks.
+const WATCHDOG_EVERY: Duration = Duration::from_millis(50);
+
+/// Gates let go by the watchdog since the last window (1022 aux 4).
+static WATCHDOG_FIRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the watchdog lets every gate go now (pure; tested): one has been held since `held_since` for at least
+/// [`WATCHDOG_HOLD`].
+pub(crate) fn watchdog_due(held_since: Option<Instant>, now: Instant) -> bool {
+    held_since.is_some_and(|since| now.saturating_duration_since(since) >= WATCHDOG_HOLD)
+}
 
 /// How long a gate sent at an interval of `interval` may hold its list (pure; tested).
 pub(crate) fn hold_most(interval: Duration) -> Duration {
@@ -307,6 +321,8 @@ struct Gates {
     fence: ID3D12Fence,
     sent: u64,
     signalled: u64,
+    /// Since when the first gate still held has been held (none: all let go), for the watchdog.
+    held_since: Option<Instant>,
 }
 
 impl Gates {
@@ -314,6 +330,7 @@ impl Gates {
         let value = value.min(self.sent);
         if value > self.signalled {
             self.signalled = value;
+            self.held_since = (self.signalled < self.sent).then(Instant::now);
             // SAFETY: our fence; a CPU signal, never lower than one made before.
             let _ = unsafe { self.fence.Signal(value) };
         }
@@ -379,9 +396,12 @@ pub(crate) fn next_gate(device: &windows::Win32::Graphics::Direct3D12::ID3D12Dev
             use windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE;
             // SAFETY: plain object creation on the host's device.
             let fence = unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-            l.gates = Some(Gates { fence, sent: 0, signalled: 0 });
+            l.gates = Some(Gates { fence, sent: 0, signalled: 0, held_since: None });
         }
         let g = l.gates.as_mut()?;
+        if g.signalled >= g.sent {
+            g.held_since = Some(Instant::now());
+        }
         g.sent += 1;
         Some((g.fence.clone(), g.sent))
     })
@@ -442,7 +462,49 @@ fn start() {
             tracing::warn!(error = %e, "mud-vision: no card grid thread; the processor's grid is used");
             super::present::gate_broken();
         }
+        // The watchdog, a thread of its own: no gate stays held past [`WATCHDOG_HOLD`], whatever the card grid's
+        // thread does (2026-12-29 night: a hang with the card stopped; that one was a fence cycle, `dlssfg::MvSplit`,
+        // but a gate must never be able to stop the card either).
+        let watched = std::thread::Builder::new().name("mud-vision gate watchdog".into()).spawn(watchdog);
+        if let Err(e) = watched {
+            tracing::warn!(error = %e, "mud-vision: no gate watchdog thread; the processor's grid is used");
+            super::present::gate_broken();
+        }
     });
+}
+
+/// The watchdog's thread ([`watchdog_due`]): every gate goes once one has been held past the hard deadline.
+fn watchdog() {
+    loop {
+        std::thread::sleep(WATCHDOG_EVERY);
+        let fired = {
+            let mut held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            match held.as_mut() {
+                Some(l) if l.gates.as_ref().is_some_and(|g| watchdog_due(g.held_since, Instant::now())) => {
+                    let now = Instant::now();
+                    let _ = l.core.release_all(now);
+                    if let Some(g) = l.gates.as_mut() {
+                        let all = g.sent;
+                        g.signal(all);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        };
+        if fired {
+            let n = WATCHDOG_FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 8 || n.is_power_of_two() {
+                tracing::warn!(fired = n + 1, held_ms = WATCHDOG_HOLD.as_millis() as u64, "mud-vision: a card grid gate was held past the watchdog's deadline; every gate let go");
+            }
+            crate::dlssfg::wake_pacer();
+        }
+    }
+}
+
+/// Gates the watchdog let go since the last window (1022 aux 4).
+pub(crate) fn take_watchdog() -> u64 {
+    WATCHDOG_FIRED.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The thread: each turn reads our fence, lets the due gates go, then waits for the next picture to run (an
@@ -590,6 +652,16 @@ mod tests {
         c.slide(1, 3, ms(10.0), Some(8), t0, ms(21.0));
         assert_eq!(c.turn(t0 + ms(1.0), u64::MAX).release, Some(8));
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn the_watchdog_lets_go_past_its_deadline() {
+        let t0 = Instant::now();
+        assert!(!watchdog_due(None, t0 + ms(10_000.0)));
+        assert!(!watchdog_due(Some(t0), t0 + ms(499.0)));
+        assert!(watchdog_due(Some(t0), t0 + WATCHDOG_HOLD));
+        // (Past every hold the card grid's own thread keeps at 10 fps and up.)
+        assert!(hold_most(ms(100.0)) < WATCHDOG_HOLD);
     }
 
     #[test]
@@ -839,6 +911,10 @@ mod tests {
         blocked: usize,
         /// Title present to N on the screen (ms).
         latency: Vec<f64>,
+        /// Every present's list run (= its flip with tearing), in order, after the first second (ms).
+        flips: Vec<f64>,
+        /// Frames whose own picture was never sent (let go before it was).
+        frames_lost: usize,
     }
 
     /// One present of ours the pacer still has to send, in order.
@@ -855,6 +931,13 @@ mod tests {
     /// pictures the ring needs again loses the slides it has not sent). The title presents every `interval` ms
     /// unless held: its next present comes `cpu` ms after its last returned at the soonest.
     fn fly_locked(frames: usize, interval: f64, lag: f64, slides: u32, ring: usize) -> Locked {
+        fly_locked_as(frames, interval, lag, slides, ring, false)
+    }
+
+    /// [`fly_locked`]; `replace_pending`: the ring as built in 2eeaac2b, where a title present that finds the frame
+    /// before still waiting to send its own picture (and no other frame queued) lets that frame go unseen instead of
+    /// queueing it (`present::Side::at_title_present` before the 2026-12-29 night fix).
+    fn fly_locked_as(frames: usize, interval: f64, lag: f64, slides: u32, ring: usize, replace_pending: bool) -> Locked {
         let step = interval / f64::from(slides + 1);
         let (kept_cost, slide_cost, send_cost, title_hold, cpu) = (0.3, 1.0, 0.3, 0.5, 0.7 * interval);
         let t0 = Instant::now();
@@ -871,7 +954,16 @@ mod tests {
         let mut title_came: Vec<f64> = Vec::new();
         let mut anchor_of: Vec<Option<u64>> = Vec::new();
         let mut todo: std::collections::VecDeque<ToSend> = std::collections::VecDeque::new();
-        let mut out = Locked { steps: Vec::new(), title_wait: Vec::new(), title_interval: Vec::new(), lost: 0, blocked: 0, latency: Vec::new() };
+        let mut out = Locked {
+            steps: Vec::new(),
+            title_wait: Vec::new(),
+            title_interval: Vec::new(),
+            lost: 0,
+            blocked: 0,
+            latency: Vec::new(),
+            flips: Vec::new(),
+            frames_lost: 0,
+        };
         // The pacer: busy sending until `busy_until`; blocked on a gate's release first when `blocked_on`.
         let mut busy_until = 0.0f64;
         let mut blocked_on: Option<ToSend> = None;
@@ -949,6 +1041,15 @@ mod tests {
                         }
                     }
                 }
+                // (2eeaac2b: the frame before, alone and its own picture not yet sent, is let go unseen.)
+                if ring > 0 && replace_pending && todo.front().is_some_and(|s| s.k == 0) {
+                    let f = todo.front().map(|s| s.frame);
+                    if todo.iter().all(|s| Some(s.frame) == f) {
+                        out.lost += todo.len().saturating_sub(1);
+                        out.frames_lost += 1;
+                        todo.clear();
+                    }
+                }
                 title_at.push(ret);
                 title_came.push(since);
                 anchor_of.push(None);
@@ -1007,6 +1108,7 @@ mod tests {
         let mut shown: Vec<f64> = q.iter().filter_map(|e| e.done).collect();
         shown.sort_by(f64::total_cmp);
         out.steps = steps(&shown);
+        out.flips = shown.iter().copied().filter(|&t| t > 1_000.0).collect();
         out.latency = q.iter().filter_map(|e| Some(e.done? - e.title.filter(|&t| t > 1_000.0)?)).collect();
         out.title_wait.drain(..out.title_wait.len().min(50));
         out.title_interval.drain(..out.title_interval.len().min(50));
@@ -1048,6 +1150,68 @@ mod tests {
             // slide may go, and N loses it. So no 2-deep ring: below the depth's memory the old pacer.)
             let r2 = row[1];
             assert!(r2.2 < 1.0, "slides {slides}: ring 2 {r2:?}");
+        }
+    }
+
+    /// What reaches the screen of `flips` (ms): independent flip (tearing) shows each at its flip; composed (the
+    /// desktop compositor at `refresh` Hz, a topmost overlay on 2026-12-29 night) shows at most one picture a vblank,
+    /// the last one ready by it, and lets the rest go.
+    fn on_screen(flips: &[f64], composed: bool, refresh: f64) -> Vec<f64> {
+        if !composed {
+            return flips.to_vec();
+        }
+        let p = 1_000.0 / refresh;
+        let mut shown: Vec<f64> = Vec::new();
+        for &t in flips {
+            let vblank = (t / p).ceil() * p;
+            if shown.last() != Some(&vblank) {
+                shown.push(vblank);
+            }
+        }
+        shown
+    }
+
+    /// The 2026-12-29 chain 5 flights (exe affb6c13, composed): the ring showed 98 pictures a second against 166 with
+    /// RING=0. Cause: with the card ~31-33 ms behind the title, N+1's own picture waits for N's last gate (anchor +
+    /// 3/4 interval), and the title's present of N+2 comes before that; the 2eeaac2b ring then let N+1 go unseen
+    /// (not counted) and took N+2, whose own picture's list runs a whole card lag later: so every other frame was
+    /// lost, composed or not. Queued behind it instead, every frame is shown and the steps are kept.
+    #[test]
+    fn the_ring_shows_every_frame_composed_or_not() {
+        for (slides, lag, fps) in [(3u32, 33.0, 46.0), (3, 31.0, 46.0), (1, 33.0, 46.0), (1, 36.0, 46.0)] {
+            let interval = 1_000.0 / fps;
+            let mut rows = Vec::new();
+            for (name, ring, replace) in [("ring 0", 0usize, false), ("ring 2eeaac2b", 3, true), ("ring fixed", 3, false)] {
+                let l = fly_locked_as(200, interval, lag, slides, ring, replace);
+                for composed in [false, true] {
+                    let shown = on_screen(&l.flips, composed, 240.0);
+                    let span = (shown.last().copied().unwrap_or(0.0) - shown.first().copied().unwrap_or(0.0)).max(1.0);
+                    let per_s = (shown.len().saturating_sub(1)) as f64 * 1_000.0 / span;
+                    let mut st: Vec<f64> = shown.windows(2).map(|w| w[1] - w[0]).collect();
+                    let (s50, s95) = (pct(&mut st, 0.5), pct(&mut st, 0.95));
+                    let longest = st.iter().copied().fold(0.0, f64::max);
+                    eprintln!(
+                        "{slides} slides, card {lag} ms behind, {fps} fps, {name}, {}: shown {per_s:.1}/s, step p50 {s50:.2} p95 {s95:.2} longest {longest:.2} ms; frames lost {}, slides lost {}",
+                        if composed { "composed" } else { "independent" },
+                        l.frames_lost,
+                        l.lost
+                    );
+                    rows.push((name, composed, per_s, s95, longest, l.frames_lost));
+                }
+            }
+            let get = |n: &str, c: bool| *rows.iter().find(|r| r.0 == n && r.1 == c).expect("flown");
+            // The 2eeaac2b ring loses frames (3 slides: about every other one, as flown).
+            if slides == 3 {
+                let old = get("ring 2eeaac2b", true);
+                assert!(old.5 > 50, "slides {slides} lag {lag}: old ring lost {} frames", old.5);
+            }
+            for composed in [false, true] {
+                let (r0, fixed) = (get("ring 0", composed), get("ring fixed", composed));
+                assert_eq!(fixed.5, 0, "slides {slides} lag {lag}: the fixed ring lost frames");
+                // At least as many pictures on the screen as RING=0, and no long hold.
+                assert!(fixed.2 >= r0.2 - 1.0, "slides {slides} lag {lag} composed {composed}: shown {} against {}", fixed.2, r0.2);
+                assert!(fixed.4 <= r0.4 + 1.0, "slides {slides} lag {lag} composed {composed}: longest {} against {}", fixed.4, r0.4);
+            }
         }
     }
 

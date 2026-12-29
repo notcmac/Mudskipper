@@ -962,6 +962,29 @@ impl Present<'_> {
         }
     }
 
+    /// [`Present::run`] with the wait on another fence than the one signalled (Mud-Vision's picture ring, whose
+    /// lists on the graphics queue signal a fence of their own: `dlssfg::MvSplit`).
+    pub(crate) fn run_waiting(&self, list: &ID3D12GraphicsCommandList, wait: Option<(&ID3D12Fence, u64)>, fence: &ID3D12Fence, next: u64) -> Ran {
+        let queue = &self.queue.queue;
+        let cmd: ID3D12CommandList = match list.cast() {
+            Ok(cmd) => cmd,
+            Err(e) => return Ran::Unsent(e),
+        };
+        // SAFETY: our queue, the caller's fences and closed list; the waited value's signal was sent.
+        unsafe {
+            if let Some((on, value)) = wait
+                && let Err(e) = queue.Wait(on, value)
+            {
+                return Ran::Unsent(e);
+            }
+            queue.ExecuteCommandLists(&[Some(cmd)]);
+            match queue.Signal(fence, next) {
+                Ok(()) => Ran::Sent,
+                Err(e) => Ran::Unsignalled(e),
+            }
+        }
+    }
+
     /// The present was called: a signal behind it, which the graphics queue
     /// waits for before the staging texture is written again.
     pub(crate) fn presented(self) {

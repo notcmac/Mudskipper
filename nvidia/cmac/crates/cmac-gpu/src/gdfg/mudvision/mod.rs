@@ -88,4 +88,8 @@ pub(crate) trait PresentingMv {
     #[allow(dead_code)] // (§1.9 interface: no slide path asks the window yet.)
     fn window(&self) -> ([u32; 2], DXGI_FORMAT);
     fn focused(&self) -> bool;
+    /// The swap chain's presentation mode (`IDXGISwapChainMedia::GetFrameStatisticsMedia`'s composition mode + 1:
+    /// 1 composed by the desktop compositor, 2 overlay, 3 none; 0 not read). For 1022 aux 4 (2026-12-29: a topmost
+    /// overlay made every flight composed; PresentMon is not needed to tell).
+    fn presentation_mode(&self) -> u8;
 }
