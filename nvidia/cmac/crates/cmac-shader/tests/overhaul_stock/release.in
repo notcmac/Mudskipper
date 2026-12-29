@@ -21,4 +21,5 @@
 # (2026-12-29, waste hunt / round 2: r2-scalar G5 fix, the on-word lists hold clean passes only)
 # (2026-12-29, waste hunt / round 2: zero (CMAC_AMD_XR2_LIST_FOLD's hand transform and its lowering hook moved the code digest), still 2.2.5)
 # (2026-12-29, waste hunt / round 2: other (xr2_more.rs joined the AMD speed sources the overhaul code reads), still 2.2.5)
-2.2.5 3a452d9c79f39265cca61ad0d34353526629c0a134a300ecbebb184b005bd150
+# (2026-12-29, waste hunt / round 2: integration wh/all, every lane cherry-picked together, still 2.2.5)
+2.2.5 98f30b0c6680ae3bc5f19022cdf7a9cdf673868c14b1cc571292ce5f3fe6cc24
