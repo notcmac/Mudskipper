@@ -1325,27 +1325,25 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
     }
 }
 
-/// The presets, a card each, one under the other (2026-12-28, the owner: (words left out)): the
-/// name, how fast and how good it is in small bars, and the cards it is for. The one in use is lit,
-/// with its settings changed since or not. (None is marked as the recommended one: 2026-12-26, the
-/// owner.) Returns their height.
+/// The presets, a card each, side by side: the name, how fast and how good it is in small bars,
+/// and the cards it is for. The one in use is lit, with its settings changed since or not. (None is
+/// marked as the recommended one: 2026-12-26, the owner.) Returns their height.
 pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
-    const BETWEEN: i32 = 8;
-    const IN: i32 = 14;
+    const BETWEEN: i32 = 10;
+    const IN: i32 = 12;
     let count = CUSTOM as i32;
-    let text_w = w - 2 * IN;
+    let card_w = (w - (count - 1) * BETWEEN) / count;
+    let text_w = card_w - 2 * IN;
     let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
-    // (Every card as high as the one with the most lines.)
+    // (Every card as high as the one with the most lines; low, so that the Quick setup's twelve
+    // rows fit under them.)
     let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(16);
-    // (So that the five end where the Quick setup's twelve rows beside them do.)
-    let h = 12 + 22 + 5 + 16 + 3 + 16 + 6 + for_h + 10;
-    let all = count * h + (count - 1) * BETWEEN;
+    let h = 8 + 22 + 2 + 16 + 2 + 16 + 4 + for_h + 8;
+    if !ui.visible(y, h) {
+        return h;
+    }
     for n in 0..CUSTOM {
-        let at = [x, y + n as i32 * (h + BETWEEN), w, h];
-        let y = at[1];
-        if !ui.visible(y, h) {
-            continue;
-        }
+        let at = [x + n as i32 * (card_w + BETWEEN), y, card_w, h];
         let lit = n == now;
         let hover = if enabled { ui.hit(at, own(Action::Pick(n))) } else { 0.0 };
         if lit {
@@ -1357,17 +1355,22 @@ pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
         }
         let tx = at[0] + IN;
         // A tick on the one in use, a pencil once it is changed.
-        let name_w = if lit { text_w - 22 } else { text_w };
-        ui.c.text(t(CHOICES[n]), [tx, y + 12, name_w, 22], 16, 700, INK, kit::LINE);
-        if lit {
-            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 14, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
+        // (A long name on a narrow card is a little smaller, and stands without the mark where the
+        // two do not fit: the card is lit, and the line over the list says what is changed.)
+        let name = t(CHOICES[n]);
+        let mark = lit && ui.c.text_width(name, 14, 700) <= text_w - 22;
+        let name_w = if mark { text_w - 22 } else { text_w };
+        let size = if ui.c.text_width(name, 16, 700) > name_w { 14 } else { 16 };
+        ui.c.text(name, [tx, y + 8, name_w, 22], size, 700, INK, kit::LINE);
+        if mark {
+            ui.icon(if changed { kit::Icon::Edit } else { kit::Icon::Check }, [tx + text_w - 16, y + 10, 16, 18], 13, if changed { kit::AMBER } else { kit::ROSE });
         }
         let (fast, good) = METERS[n];
-        meter(ui, [tx, y + 39, text_w], "FPS", fast, kit::TEAL);
-        meter(ui, [tx, y + 58, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
-        ui.c.text(t(ABOUT[n]), [tx, y + 80, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
+        meter(ui, [tx, y + 32, text_w], "FPS", fast, kit::TEAL);
+        meter(ui, [tx, y + 50, text_w], t("launcher.preset.meter.picture"), good, kit::ROSE);
+        ui.c.text(t(ABOUT[n]), [tx, y + 70, text_w, for_h], 12, 400, kit::DIM, DT_WORDBREAK);
     }
-    all
+    h
 }
 
 /// The height of [`tools`]' row.
@@ -1385,7 +1388,7 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
     });
     let mut right = x + w;
     let mut button = |ui: &mut Ui, label: &'static str, action: Action, main: bool| {
-        let b = if main { kit::Button::primary(t(label)) } else { kit::Button::secondary(t(label)) }.enabled(enabled);
+        let b = if main { kit::Button::primary(t(label)) } else { kit::Button::secondary(t(label)) }.enabled(enabled).round();
         let bw = ui.button_w(&b);
         ui.button([right - bw, y, bw, TOOLS_H], &b, Hit::Own(own(action)));
         right -= bw + 8;
@@ -1415,7 +1418,10 @@ pub(super) fn tools(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool
         tf("launcher.profile.in_use", &[&name])
     };
     let colour = if changed { kit::AMBER } else { kit::SUBTEXT };
-    ui.c.text(&text, [x + 2, y, (right - x - 12).max(0), TOOLS_H], 13, 600, colour, kit::LINE);
+    let room = (right - x - 12).max(0);
+    // (Where the whole does not fit, the name alone: its colour and Reset say the rest.)
+    let text = if ui.c.text_width(&text, 13, 600) > room { name } else { text };
+    ui.c.text(&text, [x + 2, y, room, TOOLS_H], 13, 600, colour, kit::LINE);
 }
 
 /// How many profiles the player has saved.
