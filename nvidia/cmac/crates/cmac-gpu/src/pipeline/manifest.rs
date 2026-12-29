@@ -996,6 +996,13 @@ const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
 /// pipeline's description, so a trial flight keeps the warm manifest.
 const RUNTIME_ONLY_NVIDIA_TRIAL: [&str; 4] =
     ["CMAC_AMD_TILES_FIRST", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT"];
+/// Nor will the native path's next parts (2026-12-29; the parts it has are in
+/// [`RUNTIME_ONLY_LMB_DRAW_SMALL`]): how a changed table, a record, the title's state and a draw are told
+/// to the threads that make the host lists. NOTHING READS THESE FOUR YET: they are listed ahead of the
+/// parts, so that a part's first trial keeps the warm manifest. Each is to be off unless set by itself,
+/// with `CMAC_NATIVE` too, until it is proven.
+const RUNTIME_ONLY_NATIVE_NEXT: [&str; 4] =
+    ["CMAC_NATIVE_CHANGES", "CMAC_NATIVE_RECORDS", "CMAC_NATIVE_STATE", "CMAC_NATIVE_DRAWS"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder: read at the present, no pipeline's
 // description.
@@ -2018,6 +2025,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_CUT_TIMER.contains(&key.as_str())
         // (The AMD parts that may be tried on another card, 2026-12-29.)
         && !RUNTIME_ONLY_NVIDIA_TRIAL.contains(&key.as_str())
+        // (The native path's next parts, not built yet, 2026-12-29.)
+        && !RUNTIME_ONLY_NATIVE_NEXT.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2719,6 +2728,7 @@ mod tests {
             .chain(RUNTIME_ONLY_CUT_DIAG)
             .chain(RUNTIME_ONLY_CUT_TIMER)
             .chain(RUNTIME_ONLY_NVIDIA_TRIAL)
+            .chain(RUNTIME_ONLY_NATIVE_NEXT)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
