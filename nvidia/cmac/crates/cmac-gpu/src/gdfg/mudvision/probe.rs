@@ -1,8 +1,13 @@
 //! The queue start probe, M0 (interfaces §1.5, L04): how soon a HIGH-priority queue starts work that waits
 //! for the end of the title's G-buffer (phase 82) while the title fills the card.
 //!
-//! `CMAC_AMD_MUDVISION_PROBE=present|compute` (off by default; runs with or without the master; AMD only,
-//! as every Mud-Vision switch). At each frame's G-buffer end the host hands [`at_gbuf_end`] the group's
+//! `CMAC_AMD_MUDVISION_PROBE=present|compute` (off by default; AMD only, as every Mud-Vision switch).
+//! `compute` runs with or without the master (its own queue: nothing of the title's or GDFG's waits on it).
+//! `present` runs only under the master: its GPU wait for N+1's G-buffer end sits on the present queue, so
+//! every present sent after it (GDFG's pictures of N, which have nothing to do with N+1) would wait too,
+//! skewing the pacing it measures (review 2026-12-29). Under the master the slides wait on that same value
+//! anyway. Without the master `present` is not run: said once (log and event 1004 with a note); measure-only
+//! flights use `compute`. At each frame's G-buffer end the host hands [`at_gbuf_end`] the group's
 //! sent fence value; the probe queue `Wait`s on it on the card and runs a tiny 4K-sized copy (compute: a
 //! buffer copy on [`super::queue`]'s queue; present: `PresentQueue::probe`) bracketed by two timestamps.
 //!
@@ -128,8 +133,39 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The probe that runs for `cfg`: `present` only under the master, `compute` always, as asked. Pure.
+pub(crate) fn effective(cfg: &super::Config) -> ProbeOn {
+    match cfg.probe {
+        ProbeOn::Present if !cfg.master => ProbeOn::Off,
+        kind => kind,
+    }
+}
+
+/// Whether a queue start probe runs (host.rs's G-buffer-end hook and the stamps' hand-over ask this, not the
+/// switch alone).
+pub(crate) fn runs() -> bool {
+    kind() != ProbeOn::Off
+}
+
 fn kind() -> ProbeOn {
-    super::config().probe
+    let cfg = super::config();
+    let kind = effective(cfg);
+    if kind != cfg.probe {
+        refused_present();
+    }
+    kind
+}
+
+/// `PROBE=present` without the master: said once (log, and event 1004 aux 1 with a note).
+#[cold]
+fn refused_present() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            "Mud-Vision probe: PROBE=present runs only under the master (its wait would hold back the presents              of plain GDFG); not run. Use CMAC_AMD_MUDVISION_PROBE=compute to measure beside GDFG"
+        );
+        events::emit_note(events::PROBE, aux_of(ProbeOn::Present), [0; 4], "present probe not run: needs the master; use PROBE=compute");
+    });
 }
 
 // ---- what other lanes call ----
@@ -532,6 +568,22 @@ mod tests {
         assert_eq!(aux_of(ProbeOn::Present), 1);
         assert_eq!(aux_of(ProbeOn::Compute), 2);
         assert_eq!(aux_of(ProbeOn::Off), 0);
+    }
+
+    #[test]
+    fn present_probe_only_under_the_master() {
+        let cfg = |master: bool, probe: ProbeOn| {
+            let mut c = crate::gdfg::mudvision::switches::config_for(|_| None, true);
+            c.master = master;
+            c.probe = probe;
+            c
+        };
+        assert_eq!(effective(&cfg(false, ProbeOn::Present)), ProbeOn::Off);
+        assert_eq!(effective(&cfg(true, ProbeOn::Present)), ProbeOn::Present);
+        assert_eq!(effective(&cfg(false, ProbeOn::Compute)), ProbeOn::Compute);
+        assert_eq!(effective(&cfg(true, ProbeOn::Compute)), ProbeOn::Compute);
+        assert_eq!(effective(&cfg(true, ProbeOn::Off)), ProbeOn::Off);
+        assert_eq!(effective(&crate::gdfg::mudvision::switches::config_for(|_| None, true)), ProbeOn::Off);
     }
 
     #[test]
