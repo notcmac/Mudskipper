@@ -4001,6 +4001,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // (The first setup's, 2026-12-22: no key reaches the page behind it.)
         WM_TIMER if w == setup::LOOK => { setup::tick(window); 0 }
         WM_KEYDOWN if setup::keys(window, w, l) => 0,
+        WM_KEYDOWN | WM_CHAR if controls::held(w, l) => 0,
         WM_KEYDOWN if settings::keys(window, w) => 0,
         WM_KEYDOWN if controls::key(window, w) => 0,
         // (A letter typed in an open list, 2026-12-22.)

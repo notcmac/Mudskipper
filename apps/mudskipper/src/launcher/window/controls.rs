@@ -201,6 +201,12 @@ fn next(items: &[kit::Region], current: Option<Hit>, key: usize) -> Option<Hit> 
         .map(|r| r.1)
 }
 
+/// Whether a key message is Enter or the space repeating because it is held down (bit 30 of
+/// `l`): one press is one press, wherever the focus goes with it. The arrows repeat.
+pub(super) fn held(key: WPARAM, l: LPARAM) -> bool {
+    matches!(key, 13 | 32) && l & (1 << 30) != 0
+}
+
 pub(super) fn key(window: HWND, key: usize) -> bool {
     // (The achievements' tiles are gone over also where they are scrolled out of sight.)
     if !hub::modal() && !play_menu::is_open() && with(|s| s.page == Page::Achievements).unwrap_or(false) && page_achievements::key(key) {
@@ -375,6 +381,18 @@ pub(super) fn poll(window: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_and_the_space_do_not_repeat_and_the_arrows_do() {
+        for key in [13, 32] {
+            assert!(held(key, 1 << 30 | 1), "{key}");
+            assert!(!held(key, 1), "{key}: the press itself");
+        }
+        for key in 0x21..=0x28 {
+            assert!(!held(key, 1 << 30 | 1), "{key:#x}");
+        }
+    }
+
     #[test]
     fn arrows_favour_same_row_and_stop_at_edges() {
         let row = [(10, 4), (60, 4), (20, 38)]

@@ -751,19 +751,32 @@ fn tools_gone(launcher: &Boxes, area: Rect) {
     launcher.key(VK_RETURN, area);
     assert!([undo, reset, create].into_iter().all(|hit| shown_at(hit).is_none()));
     on_first_row("Undo");
+    // Enter held on from that press presses nothing where the keys went; pressed anew it does.
+    launcher.key(VK_UP, area);
+    let was = all_of(&now());
+    let enter = |l: LPARAM| {
+        // SAFETY: the window's own procedure, for a key on the test's window.
+        unsafe { procedure(launcher.0, WM_KEYDOWN, usize::from(VK_RETURN), l) };
+        launcher.paint(area);
+    };
+    enter(1 << 30 | 1);
+    assert_eq!(all_of(&now()), was, "{area:?}: held");
+    enter(1);
+    assert_ne!(all_of(&now()), was, "{area:?}: pressed");
     // Reset leaves Undo.
     profiles::forget_undo();
     open(reset);
     launcher.key(VK_RETURN, area);
     assert!(shown_at(reset).is_none());
     assert_eq!(controls::focused(), Some(undo), "{area:?}: Reset");
-    // New profile leaves none. (Its press asks for a name: as it is once that is given.)
+    // No button left at all, by the rule alone: in the window New profile's box for the name takes
+    // the keys' focus away before that (`ask::show`), and none is given back.
     profiles::forget_undo();
     open(create);
     profiles::use_for_test(None, Some((&changed, "One")));
     launcher.paint(area);
     assert!(shown_at(create).is_none());
-    on_first_row("New profile");
+    on_first_row("no button left");
     profiles::use_for_test(None, None);
     profiles::forget_undo();
 }
