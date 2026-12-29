@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Images créées entre celles du jeu : la génération d’images DLSS de NVIDIA sur les cartes RTX 40 et 50 (3x à 6x sur RTX 50, selon ce qu’offre son pilote ; si la carte n’offre pas le nombre choisi, son maximum est utilisé), celle de Mudskipper sur toute autre carte, jusqu’à 4x. Nécessite l’upscaler. La limite d’images compte les images affichées : en 2x une limite de 60 en rend 30. Modifiable en jeu (F1).",
     "launcher.framegen_level.label": "Génération d’images",
     "launcher.framegen_level.short": "Ajoute des images entre celles du jeu pour une image plus fluide. Nécessite la mise à l'échelle.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Avec la génération d’images : la fréquence affichée. Le jeu est tenu à la moitié avec 2x (60 le tient à 30), au tiers avec 3x (90 le tient à 30), au quart avec 4x (120 le tient à 30). Vide : la limite d’IPS ci-dessous.",
     "launcher.framegen_target.label": "Fréquence cible",
     "launcher.framegen_target.short": "La fréquence d'images affichée avec la génération d'images. Vide : la limite d'images s'applique.",

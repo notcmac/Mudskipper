@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Quadros criados entre os do jogo: a geração de quadros DLSS da NVIDIA em placas RTX 40 e 50 (de 3x a 6x na RTX 50, até onde o driver oferecer; se a placa não oferecer o escolhido, o máximo dela é usado), a geração de quadros do próprio Mudskipper em qualquer outra placa, até 4x. Precisa do upscaler. O limite de quadros conta os exibidos: com 2x um limite de 60 renderiza 30. Pode ser alterada no jogo (F1).",
     "launcher.framegen_level.label": "Geração de quadros",
     "launcher.framegen_level.short": "Adiciona quadros entre os do jogo para uma imagem mais fluida. Precisa do upscaling.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Com geração de quadros: a taxa de quadros exibida. O jogo fica na metade dela com 2x (60 o mantém em 30), em um terço com 3x (90 o mantém em 30) e em um quarto com 4x (120 o mantém em 30). Vazio: o limite de quadros abaixo.",
     "launcher.framegen_target.label": "Taxa de quadros alvo",
     "launcher.framegen_target.short": "A taxa de quadros mostrada com a geração de quadros. Vazio: vale o limite de quadros.",

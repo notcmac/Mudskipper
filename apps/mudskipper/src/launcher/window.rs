@@ -1012,9 +1012,17 @@ fn colour(rgb: u32) -> COLORREF {
 
 /// Whether the upscaler row offers Intel XeSS: where cmac plays, with the XeSS component
 /// Ready Check installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it the
-/// row's line points to Ready Check (`settings::catalog::why`).
-pub(super) fn xess_sr_offered(_c: &Choices) -> bool {
-    super::addons::installed("xess").is_some()
+/// row's line points to Ready Check (`settings::catalog::why`). Never on an AMD card
+/// (2026-12-29, the user: no XeSS upscaler on AMD; FSR there, whatever was saved):
+/// [`xess_sr_for`].
+pub(super) fn xess_sr_offered(c: &Choices) -> bool {
+    xess_sr_for(c.maker, super::addons::installed("xess").is_some())
+}
+
+/// Whether the upscaler row offers Intel XeSS on a card of `maker` with Ready Check's XeSS
+/// installed (`installed`) or not: on NVIDIA and Intel cards as before, never on AMD's.
+pub(super) fn xess_sr_for(maker: Maker, installed: bool) -> bool {
+    installed && maker != Maker::Amd
 }
 
 /// The values of cmac's frame generation row (`What::FramegenLevel`): off, then the
@@ -1085,7 +1093,14 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         What::FramegenLevel => {
             // (To 4x on a card without DLSS's frame generation, 2026-12-23.)
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times_in_effect() - 1) } else { 0 };
-            fixed(&FRAMEGEN_LEVELS[..usize::from(c.framegen_times_most())], at)
+            let (mut names, at): (Vec<String>, usize) = fixed(&FRAMEGEN_LEVELS[..usize::from(c.framegen_times_most())], at);
+            // Intel XeSS frame generation after GDFG's on an AMD or Intel card (2026-12-29,
+            // the user): 2x on AMD, to 4x on Intel ([`Choices::xess_fg_most`]); one generator
+            // at a time ([`choose`]).
+            let gdfg = names.len();
+            names.extend((2..=c.xess_fg_most()).map(|n| tf("launcher.framegen_level.xess", &[&format!("{n}x")])));
+            let at = if c.xess_fg_main() && c.fsr != 0 { gdfg + usize::from(c.xess_fg_times() - 2) } else { at };
+            (names, at)
         }
         // 2026-12-17. Keep existing advanced values until explicitly changed.
         What::Reflex => fixed(&["Off", "On"], usize::from(c.reflex > 0)),
@@ -1172,6 +1187,18 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::Fsr => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
         // Off, or the frames shown to each of the game's (2026-12-08).
         What::FramegenLevel => {
+            // Intel XeSS's values after GDFG's (2026-12-29): one generator at a time, GDFG off
+            // where XeSS is chosen and XeSS off where GDFG or Off is.
+            let gdfg = usize::from(c.framegen_times_most());
+            let xess_most = usize::from(c.xess_fg_most());
+            if xess_most >= 2 && at >= gdfg {
+                c.framegen = false;
+                c.xess_fg = (at - gdfg + 2).min(xess_most) - 1;
+                return;
+            }
+            if xess_most >= 2 {
+                c.xess_fg = 0;
+            }
             c.framegen = at > 0;
             if at > 0 {
                 // (Up to 6x since 2026-12-22, 4x before: the 2x cap of cmac
@@ -4945,10 +4972,60 @@ mod tests {
         assert_eq!(values(What::FramegenLevel, &c).1, 0);
         let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, framegen_times: 6, ..Choices::default() };
         let (names, at) = values(What::FramegenLevel, &amd);
-        assert_eq!((names.as_slice(), at), (["Off", "2x", "3x", "4x"].map(str::to_owned).as_slice(), 3));
+        // (Intel XeSS frame generation after GDFG's on an AMD card, 2026-12-29.)
+        assert_eq!((names.as_slice(), at), (["Off", "2x", "3x", "4x", "Intel XeSS 2x"].map(str::to_owned).as_slice(), 3));
         let (names, at) = values(What::FramegenTimes, &amd);
         assert_eq!(names, ["2x", "3x", "4x"]);
         assert_eq!(at, 2, "a 6x kept from the other engine shows as 4x here");
+    }
+
+    /// 2026-12-29, the user: Intel XeSS frame generation as the frame generation row's
+    /// other generator on an AMD card, 2x only (Intel caps other makers' cards there), GDFG
+    /// the default; one at a time. NVIDIA's row and an older NVIDIA card's are as before.
+    #[test]
+    fn an_amd_card_offers_xess_frame_generation_beside_gdfg() {
+        let mut amd = Choices { maker: Maker::Amd, fsr: 1, ..Choices::default() };
+        assert_eq!(amd.xess_fg, 0, "GDFG stays the default generator");
+        let (names, at) = values(What::FramegenLevel, &amd);
+        assert_eq!((names.last().map(String::as_str), names.len(), at), (Some("Intel XeSS 2x"), 5, 0));
+        // XeSS picked: GDFG off.
+        amd.framegen = true;
+        choose(What::FramegenLevel, 4, &mut amd);
+        assert_eq!((amd.framegen, amd.xess_fg, amd.xess_fg_main(), amd.xess_fg_times()), (false, 1, true, 2));
+        assert_eq!(values(What::FramegenLevel, &amd).1, 4);
+        // A place past the list: still 2x, never 3x or 4x on AMD.
+        choose(What::FramegenLevel, 9, &mut amd);
+        assert_eq!((amd.xess_fg, amd.xess_fg_times()), (1, 2));
+        // GDFG picked: XeSS off.
+        choose(What::FramegenLevel, 2, &mut amd);
+        assert_eq!((amd.framegen, amd.framegen_times, amd.xess_fg, amd.xess_fg_main()), (true, 3, 0, false));
+        choose(What::FramegenLevel, 4, &mut amd);
+        choose(What::FramegenLevel, 0, &mut amd);
+        assert_eq!((amd.framegen, amd.xess_fg), (false, 0), "Off is neither");
+        // An old save with both: XeSS shown, and a 4x of F1's shown as the 2x it plays.
+        let both = Choices { framegen: true, xess_fg: 3, ..amd.clone() };
+        assert_eq!((values(What::FramegenLevel, &both).1, both.xess_fg_times()), (4, 2));
+        // NVIDIA, and an older NVIDIA card (no Intel card in a test): no XeSS in the row,
+        // and its own XeSS row left to it.
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let mut c = Choices { maker, fsr: 1, xess_fg: 2, ..Choices::default() };
+            assert!(!values(What::FramegenLevel, &c).0.iter().any(|n| n.contains("XeSS")), "{maker:?}");
+            assert!(!c.xess_fg_main());
+            choose(What::FramegenLevel, 1, &mut c);
+            assert_eq!((c.framegen, c.xess_fg), (true, 2), "{maker:?}: its XeSS row untouched");
+        }
+    }
+
+    /// 2026-12-29, the user: no XeSS upscaler on an AMD card, with Ready Check's XeSS or
+    /// without; NVIDIA and Intel cards as before.
+    #[test]
+    fn the_xess_upscaler_is_never_offered_on_amd() {
+        assert!(!xess_sr_for(Maker::Amd, true) && !xess_sr_for(Maker::Amd, false));
+        assert!(xess_sr_for(Maker::NvidiaRtx, true) && xess_sr_for(Maker::Other, true));
+        assert!(!xess_sr_for(Maker::NvidiaRtx, false) && !xess_sr_for(Maker::Other, false));
+        // An old saved XeSS on AMD: the row shows FSR's choices, without XeSS.
+        let c = Choices { maker: Maker::Amd, fsr: 1, xess_sr: true, ..Choices::default() };
+        assert!(!values(What::FsrVersion, &c).0.iter().any(|n| n == "XeSS"));
     }
 
     /// 2026-12-22, the user on an RX 7900 XTX: PS5 Pro (words left out). The page's

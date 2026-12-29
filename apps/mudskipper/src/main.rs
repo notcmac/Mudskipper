@@ -62,9 +62,9 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// List the files packed in this program (cmac, dlss, fsr, vise: the
-    /// CMAC Engine, DLSS, FidelityFX, the VISE mod menu), one line each
-    /// (2026-12-14).
+    /// List the files packed in this program (cmac, dlss, fsr, vise, xess: the
+    /// CMAC Engine, DLSS, FidelityFX, the VISE mod menu, Intel XeSS), one line each
+    /// (2026-12-14; xess 2026-12-29).
     #[cfg(windows)]
     Packs {
         /// Fail where one of these packs holds nothing (comma-separated or

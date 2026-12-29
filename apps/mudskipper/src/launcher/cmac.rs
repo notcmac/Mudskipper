@@ -919,8 +919,9 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // here renders below the output, which that mode needs). Mudskipper(1)
     // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
-    // Intel XeSS where it is chosen and Ready Check installed it.
-    let by_xess = upscales && c.xess_sr && super::addons::installed("xess").is_some();
+    // Intel XeSS where it is chosen and Ready Check installed it; never on an AMD card
+    // (2026-12-29, the user: an old saved XeSS upscaler there is FSR, `window::xess_sr_for`).
+    let by_xess = upscales && c.xess_sr && !amd && super::addons::installed("xess").is_some();
     let by_dlss = upscales && !by_xess && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
         set("CMAC_DLSS_PATH", dir.to_string_lossy().into_owned(), "NVIDIA's DLSS models");
@@ -956,7 +957,11 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the user's
     // rule: DLSS-G on NVIDIA; never FSR's, 2026-12-22).
-    let generates = c.framegen && upscales;
+    // Intel XeSS frame generation, the frame generation row's other generator on an AMD or
+    // Intel card (2026-12-29, the user): only one runs. Where it is chosen GDFG is off and
+    // `CMAC_XESS_FG` is handed ([`menu_component_choices`]); where GDFG or Off is, it is 0.
+    let xess_main = c.xess_fg_main() && upscales;
+    let generates = c.framegen && upscales && !xess_main;
     to_menu(
         "frame_generation",
         // (5x and 6x: as another port offers them, 2026-12-22. The engine generates what
@@ -1030,9 +1035,34 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // components audit): each one's folder named to CMAC where it is there,
     // and its choice handed to F1's start row in CMAC's menu file
     // ([`menu_component_choices`]), where F1 can change it for the next start.
-    let parts = component_folders(rtx);
+    let mut parts = component_folders(rtx);
+    // Intel's XeSS files packed in this program where Ready Check's are not installed
+    // (2026-12-29): Ready Check's copy first (the same files, by its pins), else the packed
+    // one, unpacked before Play ([`provide_xess`]). Only where the row chose XeSS on an AMD
+    // or Intel card: an NVIDIA card is handed what it was before.
+    let mut generator_line = None;
+    let xess_packed = xess_main && parts.xess.is_none();
+    if xess_packed {
+        parts.xess = pack::xess_folder_of(home);
+    }
+    let xess_from = if xess_packed { "Intel XeSS, the files packed in mudskipper.exe" } else { "Intel XeSS, installed in Ready Check" };
+    if c.xess_fg_most() >= 2 {
+        let generator = if xess_main && parts.xess.is_some() {
+            format!("Intel XeSS {}x ({xess_from}); GDFG off", c.xess_fg_times())
+        } else if xess_main {
+            "none: Intel XeSS chosen, but its files are not unpacked (GDFG off)".to_owned()
+        } else if generates {
+            "GDFG; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
+        } else {
+            "off; Intel XeSS off (CMAC_XESS_FG=0)".to_owned()
+        };
+        generator_line = Some(format!("frame generator: {generator} (one at a time, the frame generation row)"));
+        if !xess_main {
+            set("CMAC_XESS_FG", "0".to_owned(), "GDFG or Off chosen: Intel XeSS frame generation off");
+        }
+    }
     for (switch, dir, what) in [
-        ("CMAC_XESS_PATH", &parts.xess, "Intel XeSS, installed in Ready Check"),
+        ("CMAC_XESS_PATH", &parts.xess, xess_from),
         ("CMAC_STREAMLINE_DIR", &parts.streamline, "NVIDIA Streamline, installed in Ready Check"),
         ("CMAC_MFG_UNLOCKER_DIR", &parts.mfg, "the MFG Unlocker, installed in Ready Check"),
         ("CMAC_DLSS_INT8_DIR", &parts.int8, "DLSS INT8, installed in Ready Check"),
@@ -1327,6 +1357,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     }
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
+    // (The frame generator chosen, for the black box: after the last `set`, 2026-12-29.)
+    said.extend(generator_line);
     // (The learning parts asked for, one line for the run's log and a tester's report.)
     said.push(learning::launch_line(&c.extra, c.maker));
     // (2026-12-28, AMD's Low and Medium ray-traced shadows: which way they went, for the run's
@@ -1373,6 +1405,22 @@ fn neural_folders(rtx: bool, root: &Path) -> Vec<(&'static str, PathBuf, &'stati
         .collect()
 }
 
+/// Intel's XeSS files packed in this program, unpacked under `home\xess-files` before a
+/// start that plays with XeSS frame generation as the frame generation row's generator on
+/// an AMD or Intel card, where Ready Check's are not installed (2026-12-29); `cmac_env`
+/// then names their folder (`pack::xess_folder_of`). Ready Check's copy, the same files
+/// by its pins, stays first where it is installed.
+fn provide_xess(c: &Choices, home: &Path) {
+    if !c.xess_fg_main() || c.fsr == 0 || super::addons::installed("xess").is_some() {
+        return;
+    }
+    match pack::xess_unpacked(home) {
+        Ok(Some(dir)) => tracing::info!(dir = %dir.display(), "Intel XeSS frame generation: the files packed in mudskipper.exe"),
+        Ok(None) => tracing::warn!("Intel XeSS frame generation chosen, but this launcher was built without Intel's XeSS files and Ready Check's are not installed"),
+        Err(e) => tracing::warn!("Intel XeSS frame generation: unpacking Intel's files failed: {e:#}"),
+    }
+}
+
 pub(super) fn component_folders(rtx: bool) -> Components {
     use super::addons::installed;
     Components {
@@ -1408,7 +1456,9 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
             file: MenuFile::Menu,
         });
     };
-    let xess = XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0;
+    // (As the frame generation row's other generator, 2026-12-29: within what the card is
+    // offered, 2x on AMD.)
+    let xess = if c.xess_fg_main() { XESS_FG[usize::from(c.xess_fg_times() - 1).min(XESS_FG.len() - 1)].0 } else { XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0 };
     if parts.xess.is_some() || c.xess_fg != 0 {
         let on = parts.xess.is_some() && upscales && xess != "0";
         hand("xess_fg", if on { xess } else { "0" }, "CMAC_XESS_FG", on, if on { "XeSS frame generation chosen" } else { "XeSS frame generation off, not installed, or not upscaling" });
@@ -2465,6 +2515,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     std::fs::create_dir_all(own.join("data"))?;
     let seeded = seed_saves(c, home, &own.join("data"));
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, said, menu) = cmac_env(c, cmac, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
@@ -2603,6 +2654,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 pub(super) fn play_command(cmac: &Cmac, c: &Choices, game: &Path, home: &Path) -> Result<Command> {
     let own = home.join("cmac");
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, _, menu) = cmac_env(c, cmac, home, &fsr);
     hand_to_menu(&own, &menu, &mut env);
     Ok(command(cmac, c, game, &own, &env))
@@ -3449,6 +3501,7 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
     let fsr = super::fidelityfx(home)?;
+    provide_xess(c, home);
     let (mut env, _, menu) = cmac_env(c, cmac, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
@@ -5528,6 +5581,59 @@ mod tests {
         c.extra.clear();
         let (env, _, _) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
+    }
+
+    /// 2026-12-29, the user: Intel XeSS frame generation as the frame generation row's other
+    /// generator on an AMD card, one generator at a time. XeSS chosen: GDFG off, `CMAC_XESS_FG`
+    /// at 2 (Intel's cap on another maker's card, whatever was kept) and the packed files'
+    /// folder named; GDFG or Off chosen: `CMAC_XESS_FG=0`. Never FSR's. An NVIDIA card's
+    /// switches are what they were, and an AMD card's saved XeSS upscaler is FSR.
+    #[test]
+    fn an_amd_card_runs_one_frame_generator_xess_or_gdfg() {
+        let dir = std::env::temp_dir();
+        let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
+        let run = |c: &Choices| {
+            let mut c = c.clone();
+            c.extra.clear();
+            cmac_env(&c, &cmac, &dir, &dir.join("fsr"))
+        };
+        let value = |menu: &[ForMenu], k: &str| menu.iter().find(|m| m.key == k).map(|m| (m.value.clone(), m.switch));
+        // XeSS chosen (a 4x kept from F1 plays 2x on AMD).
+        for xess_fg in [1, 3] {
+            let c = Choices { maker: Maker::Amd, fsr: 2, framegen: true, framegen_times: 4, xess_fg, xess_sr: true, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert_eq!(value(&menu, "frame_generation"), Some(("off".into(), "CMAC_FRAME_GENERATION")), "GDFG off");
+            assert_eq!(value(&menu, "frame_generator"), None);
+            assert_eq!(value(&menu, "xess_fg"), Some(("2".into(), "CMAC_XESS_FG")));
+            assert!(!env.contains_key("CMAC_XESS_FG"), "handed by the menu's start row only");
+            assert_eq!(env.get("CMAC_XESS_PATH").map(PathBuf::from), Some(dir.join("xess-files").join("packed")));
+            assert_eq!(value(&menu, "upscaler").map(|v| v.0), Some("fsr".into()), "no XeSS upscaler on AMD");
+            assert!(said.iter().any(|l| l.starts_with("frame generator: Intel XeSS 2x")), "{said:?}");
+        }
+        // GDFG chosen, and Off.
+        for framegen in [true, false] {
+            let c = Choices { maker: Maker::Amd, fsr: 2, framegen, framegen_times: 3, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert_eq!(env.get("CMAC_XESS_FG").map(String::as_str), Some("0"));
+            assert!(!env.contains_key("CMAC_XESS_PATH"));
+            assert_eq!(value(&menu, "xess_fg"), None);
+            assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some(if framegen { "3x" } else { "off" }.into()));
+            assert_eq!(value(&menu, "frame_generator").map(|v| v.0), framegen.then(|| "gdfg".into()));
+            assert!(said.iter().any(|l| l.starts_with(if framegen { "frame generator: GDFG" } else { "frame generator: off" })), "{said:?}");
+        }
+        // Not upscaling: neither.
+        let c = Choices { maker: Maker::Amd, fsr: 0, xess_fg: 1, ..Choices::default() };
+        let (env, _, menu) = run(&c);
+        assert_eq!((env.get("CMAC_XESS_FG").map(String::as_str), value(&menu, "frame_generation").map(|v| v.0)), (Some("0"), Some("off".into())));
+        // NVIDIA: GDFG or DLSS's as before, no `CMAC_XESS_FG` of ours, no packed folder, no line.
+        for xess_fg in [0, 2] {
+            let c = Choices { maker: Maker::NvidiaRtx, fsr: 2, framegen: true, xess_fg, ..Choices::default() };
+            let (env, said, menu) = run(&c);
+            assert!(!env.contains_key("CMAC_XESS_FG") && !env.contains_key("CMAC_XESS_PATH"));
+            assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("2x".into()));
+            assert!(value(&menu, "frame_generator").is_some());
+            assert!(!said.iter().any(|l| l.starts_with("frame generator:")));
+        }
     }
 
     /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's

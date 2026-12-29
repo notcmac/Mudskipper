@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "在游戏自身的帧之间生成帧：RTX 40 和 50 显卡使用 NVIDIA 的 DLSS 帧生成（RTX 50 可用 3x 到 6x，以驱动支持为准；显卡不支持所选数量时，使用其支持的最大值），其他显卡使用 Mudskipper 自己的帧生成，最高 4x。需要开启超分辨率。帧率上限按显示的帧计算：2x 时上限 60 只渲染 30。可在游戏中（F1）切换。",
     "launcher.framegen_level.label": "帧生成",
     "launcher.framegen_level.short": "在游戏自身的帧之间插入帧，让画面更流畅。需要开启超分辨率。",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "开启帧生成时：显示的帧率。2x 时游戏保持在其一半（60 时游戏为 30），3x 时为三分之一（90 时为 30），4x 时为四分之一（120 时为 30）。留空：使用下方的帧率上限。",
     "launcher.framegen_target.label": "目标帧率",
     "launcher.framegen_target.short": "开启帧生成时显示的帧率。留空则使用帧率上限。",

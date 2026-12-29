@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Oyunun kareleri arasına yapılan kareler: RTX 40 ve 50 kartlarda NVIDIA'nın DLSS kare üretimi (RTX 50'de sürücünün verdiği kadarıyla 3x–6x; kartın vermediği sayı yerine verdiği en yüksek sayı kullanılır), diğer kartlarda Mudskipper'ın kendi kare üretimi (4x'e kadar). Ölçekleyici gerekir. Kare sınırı gösterilen kareleri sayar: 2x ile 60 sınırı 30 kare işler. Oyun içinde değiştirilebilir (F1).",
     "launcher.framegen_level.label": "Kare üretimi",
     "launcher.framegen_level.short": "Daha akıcı bir görüntü için oyunun kareleri arasına kare ekler. Ölçekleme gerektirir.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Kare üretimiyle: gösterilen kare hızı. Oyun 2x ile bunun yarısında (60, oyunu 30'da tutar), 3x ile üçte birinde (90, oyunu 30'da tutar), 4x ile dörtte birinde (120, oyunu 30'da tutar) tutulur. Boş: aşağıdaki FPS sınırı.",
     "launcher.framegen_target.label": "Hedef kare hızı",
     "launcher.framegen_target.short": "Kare üretimiyle gösterilecek kare hızı. Boş: kare sınırı kullanılır.",

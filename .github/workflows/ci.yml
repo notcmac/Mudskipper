@@ -269,10 +269,10 @@ jobs:
           # these packs is empty (apps/mudskipper build.rs). A Windows program: Start-Process waits for it.
           $listed = Join-Path $env:RUNNER_TEMP 'packs.txt'
           $errors = Join-Path $env:RUNNER_TEMP 'packs-errors.txt'
-          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
+          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
           Get-Content $listed, $errors
           if ($packs.ExitCode -ne 0) {
-            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise). Build cmac (nvidia/cmac) and then Mudskipper with bin/fidelityfx-2.4.0, dlss and VISE there, and publish that exe." -f $asset)
+            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise,xess). Build cmac (nvidia/cmac) and then Mudskipper with bin/fidelityfx-2.4.0, dlss, VISE and xess there, and publish that exe." -f $asset)
           }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_NAME=$title" >> $env:GITHUB_ENV

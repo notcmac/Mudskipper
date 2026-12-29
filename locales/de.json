@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Bilder zwischen denen des Spiels: NVIDIAs DLSS Frame Generation auf RTX-40- und -50-Karten (3x bis 6x auf RTX 50, soweit der Treiber sie hergibt; was die Karte nicht hergibt, wird durch ihr Maximum ersetzt), Mudskippers eigene Frame Generation auf jeder anderen Karte, bis zu 4x. Braucht den Upscaler. Das Bildlimit zählt die angezeigten Bilder: mit 2x rendert ein Limit von 60 nur 30. Lässt sich im Spiel umschalten (F1).",
     "launcher.framegen_level.label": "Frame Generation",
     "launcher.framegen_level.short": "Fügt zwischen den Bildern des Spiels weitere ein, für ein flüssigeres Bild. Braucht die Hochskalierung.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Mit Frame-Generierung: die angezeigte Bildrate. Das Spiel wird bei 2x auf der Hälfte gehalten (60 hält es auf 30), bei 3x auf einem Drittel (90 hält es auf 30), bei 4x auf einem Viertel (120 hält es auf 30). Leer: das FPS-Limit unten.",
     "launcher.framegen_target.label": "Ziel-Bildrate",
     "launcher.framegen_target.short": "Die Bildrate, die mit Frame-Generierung gezeigt wird. Leer: die Bildbegrenzung gilt.",

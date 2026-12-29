@@ -79,6 +79,39 @@ pub(in crate::launcher) fn fsr_unpacked(home: &Path) -> Result<Option<PathBuf>> 
 /// file by file where none is yet (`window::mods_page::vise_kit`).
 static VISE_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vise-pack.bin"));
 
+/// Intel's XeSS 3.0.2 files, in the same format (`build.rs`'s `xess_pack`, 2026-12-29):
+/// XeSS frame generation on an AMD or Intel card without Ready Check's download. Not one
+/// of [`PACKS`], like VISE's kit (their order and number are Ready Check's and the Runtimes
+/// page's): unpacked under `home\xess-files` where it is used ([`xess_unpacked`]).
+static XESS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xess-pack.bin"));
+
+/// Whether this program carries Intel's XeSS files, without unpacking them.
+pub(in crate::launcher) fn carries_xess() -> bool {
+    holds_files(XESS_PACK)
+}
+
+/// The folder of Intel's XeSS files unpacked from this program into `home\xess-files`;
+/// `None` where it was built without them.
+pub(in crate::launcher) fn xess_unpacked(home: &Path) -> Result<Option<PathBuf>> {
+    unpack(XESS_PACK, name_of(XESS_PACK, &XESS_NAME), &home.join("xess-files"))
+}
+
+static XESS_NAME: OnceLock<String> = OnceLock::new();
+
+/// The folder [`xess_unpacked`] has unpacked Intel's XeSS files into under `home`, once it
+/// has; read only (`cmac_env` names it to CMAC, also for the Play help with no home). A
+/// test's: a folder of its own, never written.
+pub(in crate::launcher) fn xess_folder_of(home: &Path) -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(home.join("xess-files").join("packed"));
+    }
+    if !carries_xess() || home.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = home.join("xess-files").join(name_of(XESS_PACK, &XESS_NAME));
+    whole(&dir).then_some(dir)
+}
+
 /// Whether this program carries VISE's kit, without unpacking it.
 pub(in crate::launcher) fn carries_vise() -> bool {
     holds_files(VISE_PACK)
@@ -116,7 +149,7 @@ pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] 
 /// 2026-12-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::launcher) struct Listed {
-    /// `cmac`, `dlss`, `fsr` or `vise`.
+    /// `cmac`, `dlss`, `fsr`, `vise` or `xess`.
     pub(in crate::launcher) name: &'static str,
     pub(in crate::launcher) files: usize,
     /// Its files' bytes together.
@@ -128,8 +161,9 @@ pub(in crate::launcher) struct Listed {
 /// What each of this program's packs holds, read through (a compressed one
 /// unpacked in memory, so a few seconds); names only, never what a file holds.
 pub(in crate::launcher) fn listing() -> Result<Vec<Listed>> {
-    // VISE's kit last (2026-12-23): not one of `PACKS`, but a release needs it.
-    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
+    // VISE's kit last (2026-12-23): not one of `PACKS`, but a release needs it. Intel's
+    // XeSS files after it (2026-12-29), the same.
+    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK), ("xess", XESS_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
 }
 
 fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
@@ -141,7 +175,7 @@ fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
 /// The names of the packs this program carries files in, without unpacking
 /// any (the launcher's first log line, 2026-12-14).
 pub(in crate::launcher) fn inside() -> Vec<&'static str> {
-    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).collect()
+    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).chain(carries_xess().then_some("xess")).collect()
 }
 
 /// Ready Check (2026-12-18, the launcher revamp): the pack `name` (`cmac`,
@@ -697,13 +731,13 @@ mod tests {
         assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
     }
 
-    /// `mudskipper.exe packs` lists the four packs in their order, by name;
+    /// `mudskipper.exe packs` lists the five packs (Intel's XeSS files last, 2026-12-29) in their order, by name;
     /// AMD's FidelityFX files are always among them (2026-12-14).
     #[test]
     fn every_pack_is_listed_by_name() {
         let listed = listing().unwrap();
         let names: Vec<&str> = listed.iter().map(|l| l.name).collect();
-        assert_eq!(names, ["cmac", "dlss", "fsr", "vise"]);
+        assert_eq!(names, ["cmac", "dlss", "fsr", "vise", "xess"]);
         let fsr = &listed[2];
         assert_eq!(fsr.files, 4);
         assert!(fsr.bytes > fsr.packed, "compressed");

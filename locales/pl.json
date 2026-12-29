@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Klatki tworzone między klatkami gry: generowanie klatek DLSS od NVIDII na kartach RTX 40 i 50 (od 3x do 6x na RTX 50, o ile sterownik je daje; gdy karta nie daje wybranej liczby, używane jest jej maksimum), własne generowanie klatek Mudskippera na każdej innej karcie, do 4x. Wymaga upscalera. Limit klatek liczy klatki wyświetlane: przy 2x limit 60 renderuje 30. Można przełączyć w grze (F1).",
     "launcher.framegen_level.label": "Generowanie klatek",
     "launcher.framegen_level.short": "Dodaje klatki między klatkami gry, by obraz był płynniejszy. Wymaga skalowania.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Z generowaniem klatek: wyświetlana liczba klatek. Gra jest utrzymywana na połowie tej wartości przy 2x (60 utrzymuje ją na 30), na jednej trzeciej przy 3x (90 utrzymuje ją na 30), na jednej czwartej przy 4x (120 utrzymuje ją na 30). Puste: limit klatek poniżej.",
     "launcher.framegen_target.label": "Docelowa liczba klatek",
     "launcher.framegen_target.short": "Liczba klatek pokazywana z generowaniem klatek. Puste: używany jest limit klatek.",

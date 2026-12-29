@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "在遊戲本身的幀之間生成幀：RTX 40 和 50 顯示卡使用 NVIDIA 的 DLSS 幀生成（RTX 50 可用 3x 到 6x，以驅動程式支援為準；顯示卡不支援所選數量時，使用其支援的最大值），其他顯示卡使用 Mudskipper 自己的幀生成，最高 4x。需要開啟升頻。幀率上限按顯示的幀計算：2x 時上限 60 只算繪 30。可在遊戲中（F1）切換。",
     "launcher.framegen_level.label": "幀生成",
     "launcher.framegen_level.short": "在遊戲自身的幀之間插入幀，讓畫面更流暢。需要開啟超解析度。",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "使用幀生成時顯示的幀率。2x 時遊戲維持在其一半（60 即維持 30），3x 時為三分之一（90 即維持 30），4x 時為四分之一（120 即維持 30）。留空：使用下方的幀率上限。",
     "launcher.framegen_target.label": "目標幀率",
     "launcher.framegen_target.short": "開啟幀生成時顯示的幀率。留空則使用幀率上限。",

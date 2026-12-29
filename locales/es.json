@@ -785,6 +785,7 @@
     "launcher.framegen_level.help": "Fotogramas creados entre los del juego: la generación de fotogramas DLSS de NVIDIA en tarjetas RTX 40 y 50 (de 3x a 6x en RTX 50, hasta donde llegue su controlador; si la tarjeta no ofrece lo elegido, se usa su máximo), la propia de Mudskipper en cualquier otra tarjeta, hasta 4x. Necesita el escalador. El límite de fotogramas cuenta los mostrados: con 2x un límite de 60 renderiza 30. Se puede cambiar en el juego (F1).",
     "launcher.framegen_level.label": "Generación de fotogramas",
     "launcher.framegen_level.short": "Añade fotogramas entre los del juego para una imagen más fluida. Necesita el escalado.",
+    "launcher.framegen_level.xess": "Intel XeSS {0}",
     "launcher.framegen_target.help": "Con generación de fotogramas: la tasa de fotogramas que se muestra. El juego se mantiene a la mitad con 2x (60 lo mantiene a 30), a un tercio con 3x (90 lo mantiene a 30) y a un cuarto con 4x (120 lo mantiene a 30). Vacío: el límite de fotogramas de abajo.",
     "launcher.framegen_target.label": "Tasa de fotogramas objetivo",
     "launcher.framegen_target.short": "Los fps que se muestran con la generación de fotogramas. Vacío: se usa el límite de fps.",

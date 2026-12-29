@@ -194,7 +194,7 @@ cd ..\..
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. Two folders are not in the repository: `dlss` (NVIDIA's DLSS and Streamline files) and `VISE` (the mod menu). Put your own copies at the top of the repository before step 2: a release build stops when either is missing or incomplete. To build without them, set `MUD_DLSS_PACK=0` or `MUD_VISE_PACK=0`. NVIDIA cards then use FSR, and there is no mod menu. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
+The program is `target\release\mudskipper.exe`. Three folders are not in the repository: `dlss` (NVIDIA's DLSS and Streamline files), `VISE` (the mod menu) and `xess` (Intel's XeSS 3.0.2 files: `libxess.dll`, `libxess_fg.dll`, `libxell.dll` and `LICENSE.txt` from Intel's `XeSS_SDK_3.0.2.zip`, checked against Ready Check's pins). Put your own copies at the top of the repository before step 2: a release build stops when one is missing or incomplete. To build without them, set `MUD_DLSS_PACK=0`, `MUD_VISE_PACK=0` or `MUD_XESS_PACK=0`. NVIDIA cards then use FSR, there is no mod menu, and AMD and Intel cards offer XeSS frame generation only with Ready Check's XeSS. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
 
 | Folder | What is in it |
 |---|---|
