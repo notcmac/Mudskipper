@@ -95,7 +95,7 @@ enum Command {
         /// Settings > Advanced: "NAME=value;NAME=value".
         #[arg(long, default_value = "")]
         extra: String,
-        /// The engine to measure: cmac, or native (CMAC Windows). As set without it.
+        /// The engine to measure: cmac, or native (CMAC Native). As set without it.
         #[arg(long)]
         engine: Option<String>,
     },

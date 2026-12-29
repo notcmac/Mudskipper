@@ -48,7 +48,7 @@ mod drivertidy;
 mod preparation;
 pub(super) use preparation::{prepare_early, preparing_early, request_reprepare, stop_preparing};
 
-/// CMAC Windows (Native), the second engine to choose (2026-12-28): this one with its native parts on.
+/// CMAC Native, the second engine to choose (2026-12-28): this one with its native parts on.
 pub(super) mod native;
 
 // (Cache packs, 2026-12-22: Settings > Advanced.)
@@ -880,7 +880,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     set("CMAC_FSR_PATH", fsr.to_string_lossy().into_owned(), "FidelityFX 2.4.0, the launcher's copy");
     // (The engine chosen in Settings, 2026-12-28: both are this program.)
     if native::chosen(c) {
-        set(native::SWITCH, "1".to_owned(), "the engine chosen: CMAC Windows (Native)");
+        set(native::SWITCH, "1".to_owned(), "the engine chosen: CMAC Native");
     }
     if let Some(ids) = c.owned_ids() {
         set("CMAC_OWNED", ids, "the extras turned on as owned on Home");

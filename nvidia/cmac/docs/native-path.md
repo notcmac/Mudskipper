@@ -1,6 +1,6 @@
 # The native path
 
-`CMAC_NATIVE=1`, the launcher's engine **CMAC Windows (Native)**. Begun 2026-12-28.
+`CMAC_NATIVE=1`, the launcher's engine **CMAC Native**. Begun 2026-12-28.
 
 ## What it is
 
