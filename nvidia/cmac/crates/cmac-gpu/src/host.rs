@@ -8823,7 +8823,7 @@ struct Deferred {
     /// Work to run once the queue was told to signal behind the GROUP the
     /// list ends ([`HostList::after_group_signal`], Mud-Vision only).
     group_signal: Vec<AfterSignal>,
-    /// The title's render phases the list holds ([`HostList::add_phase`],
+    /// The title's render phases the list holds ([`HostList::set_phase_span`],
     /// `crate::gdfg::mudvision::phase`): empty unless Mud-Vision asks for the
     /// phase words.
     phase_span: crate::gdfg::mudvision::phase::Span,
@@ -20026,11 +20026,11 @@ impl HostList {
         self.deferred().phase_span
     }
 
-    /// Phase `p` was translated into this list (`list/thin.rs`, only while
+    /// The phases this list holds, handed from the recording's part as it is
+    /// detached (`list.rs`, non-empty only while
     /// `mudvision::switches::wants_phases()`).
-    #[allow(dead_code)] // (L07's `list/thin.rs` calls it, from the wave's merge.)
-    pub(crate) fn add_phase(&self, p: u8) {
-        self.deferred().phase_span.add(p);
+    pub(crate) fn set_phase_span(&self, span: crate::gdfg::mudvision::phase::Span) {
+        self.deferred().phase_span = span;
     }
 
     /// As [`HostList::defer_host`], recording the title-memory range
@@ -30620,7 +30620,10 @@ mod mudvision_host_tests {
         let (host_list, _log) = pix_test_support::mock_host_list();
         let empty = host_list.phase_span();
         assert_eq!((empty.bits, empty.first, empty.last), ([0; 4], None, None));
-        host_list.add_phase(82);
+        let mut span = crate::gdfg::mudvision::phase::Span::default();
+        span.add(82);
+        host_list.set_phase_span(span);
+        assert!(host_list.phase_span().has(82));
         host_list.clear();
         let after = host_list.phase_span();
         assert_eq!((after.bits, after.first, after.last), ([0; 4], None, None));

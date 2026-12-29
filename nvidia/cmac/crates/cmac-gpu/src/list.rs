@@ -428,9 +428,18 @@ impl Detached {
     /// Mud-Vision (2026-12-29): the title's render phases this host list holds work of, as
     /// translated; `phase::gbuffer_end` takes them in submission order. Empty unless
     /// `mudvision::switches::wants_phases()`.
-    #[allow(dead_code)] // (Read by host.rs's Mud-Vision submit hook, L09.)
+    #[cfg(test)]
     pub(crate) fn span(&self) -> crate::gdfg::mudvision::phase::Span {
         self.span
+    }
+}
+
+/// A detached host list takes its part's phase span (`HostList::set_phase_span`), which host.rs's
+/// Mud-Vision submit hook reads in submission order (`phase::gbuffer_end`). A span is only ever
+/// non-empty while `mudvision::switches::wants_phases()`; an empty one is not handed.
+fn handed(host: &crate::host::HostList, span: crate::gdfg::mudvision::phase::Span) {
+    if span.bits != [0; 4] {
+        host.set_phase_span(span);
     }
 }
 
@@ -1121,6 +1130,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let mut pieces: Vec<(Vec<ValueWait>, Detached)> = earlier
             .into_iter()
             .map(|part| {
+                handed(&part.host, part.span);
                 (
                     part.waits,
                     Detached {
@@ -1132,6 +1142,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
                 )
             })
             .collect();
+        handed(&host, list.span);
         pieces.push((
             gate,
             Detached {
@@ -1218,6 +1229,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         let mut places = Vec::with_capacity(earlier.len() + 1);
         for part in earlier {
             places.push(taken.len());
+            handed(&part.host, part.span);
             taken.push(Detached {
                 host: part.host,
                 _uploads: Vec::new(),
@@ -1226,6 +1238,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             });
         }
         places.push(taken.len());
+        handed(&host, list.span);
         taken.push(Detached {
             host,
             _uploads: uploads,
