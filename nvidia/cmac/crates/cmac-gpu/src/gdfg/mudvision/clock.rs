@@ -35,6 +35,7 @@ const VBLANK_SLACK: f64 = 1e-3;
 const LATE_LIMIT_STEPS: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // (`vsync`, `tearing`: carried for the plan's rules; `plan` reads `vrr` and the refresh.)
 pub(crate) struct Display {
     pub refresh_hz: f32,
     pub vrr: bool,
@@ -62,10 +63,12 @@ impl Plan {
         Plan { targets: Vec::new(), fractions: Vec::new(), uses_next_motion: Vec::new() }
     }
 
+    #[allow(dead_code)] // (L14 addition, used in tests.)
     pub(crate) fn len(&self) -> usize {
         self.targets.len()
     }
 
+    #[allow(dead_code)] // (L14 addition, used in tests.)
     pub(crate) fn is_empty(&self) -> bool {
         self.targets.is_empty()
     }
@@ -83,6 +86,7 @@ fn period(d: &Display) -> Option<Duration> {
 }
 
 /// The least time between two shown pictures on this display.
+#[allow(dead_code)] // (Used by `kept_when_early`.)
 fn min_step(d: &Display) -> Option<Duration> {
     let p = period(d)?;
     Some(if d.vrr { p + VRR_MARGIN } else { p })
@@ -150,6 +154,7 @@ pub(crate) fn plan(t: &FrameTimes, d: &Display, cap: u8) -> Plan {
 /// N+1 came early (its display is due at `next_real_at`): how many of `plan`'s slides still go. A slide
 /// goes only when it is at least one minimum step (refresh period, plus the margin on VRR) before N+1;
 /// the rest, not yet presented, are dropped.
+#[allow(dead_code)] // (L14 addition; present.rs lets every slide go when N+1 comes early instead.)
 pub(crate) fn kept_when_early(p: &Plan, d: &Display, next_real_at: Instant) -> usize {
     let Some(step) = min_step(d) else {
         return 0;

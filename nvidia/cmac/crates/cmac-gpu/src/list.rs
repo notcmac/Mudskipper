@@ -123,7 +123,7 @@ struct List {
     /// Mud-Vision (2026-12-29): the title's render phases `host` holds work of, as its
     /// stream is translated (`thin`'s phase words, [`mudvision_edge`]). It goes with the
     /// part at each cut ([`Part`]) and with the host side at a submission
-    /// ([`Detached::span`]). Filled only while `mudvision::switches::wants_phases()`;
+    /// (`HostList::set_phase_span`, [`handed`]). Filled only while `mudvision::switches::wants_phases()`;
     /// otherwise always empty.
     span: crate::gdfg::mudvision::phase::Span,
     /// The waits recorded before the first work of `host`: the queue stands
@@ -370,7 +370,7 @@ where
     let Some(side) = fresh_list() else { return Err((f, Keep::NoList)) };
     let Some(next) = fresh_list() else {
         side.close();
-        recycle(vec![Detached { host: side, _uploads: Vec::new(), _state: None, span: Default::default() }], &[]);
+        recycle(vec![Detached { host: side, _uploads: Vec::new(), _state: None }], &[]);
         return Err((f, Keep::NoList));
     };
     side.mark_side();
@@ -415,9 +415,6 @@ pub(crate) struct Detached {
     /// The recording's draw state; none with an earlier part of a list cut
     /// at waits (the state goes with the list's last part).
     _state: Option<crate::draw::State>,
-    /// The render phases its host list holds work of (Mud-Vision, [`List::span`]; empty
-    /// otherwise).
-    span: crate::gdfg::mudvision::phase::Span,
 }
 
 impl Detached {
@@ -425,13 +422,6 @@ impl Detached {
         &self.host
     }
 
-    /// Mud-Vision (2026-12-29): the title's render phases this host list holds work of, as
-    /// translated; `phase::gbuffer_end` takes them in submission order. Empty unless
-    /// `mudvision::switches::wants_phases()`.
-    #[cfg(test)]
-    pub(crate) fn span(&self) -> crate::gdfg::mudvision::phase::Span {
-        self.span
-    }
 }
 
 /// A detached host list takes its part's phase span (`HostList::set_phase_span`), which host.rs's
@@ -610,7 +600,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         let mut to_idle = Vec::with_capacity(lists.len());
         let idle_len = IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len();
         let mut projected = idle_len;
-        for (i, Detached { host, _uploads, _state, .. }) in lists.into_iter().enumerate() {
+        for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
             if let Some(mut state) = _state {
                 state.clear_for_recycle();
                 states.push(state);
@@ -661,7 +651,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         }
         return;
     }
-    for (i, Detached { host, _uploads, _state, .. }) in lists.into_iter().enumerate() {
+    for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
         // The descriptor slots and the upload memory its commands named
         // (the state cleared as dropping it did, and kept for another).
         if let Some(mut state) = _state {
@@ -1137,19 +1127,17 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
                         host: part.host,
                         _uploads: Vec::new(),
                         _state: None,
-                        span: part.span,
                     },
                 )
             })
             .collect();
-        handed(&host, list.span);
+        handed(&host, std::mem::take(&mut list.span));
         pieces.push((
             gate,
             Detached {
                 host,
                 _uploads: uploads,
                 _state: Some(state),
-                span: std::mem::take(&mut list.span),
             },
         ));
         let mut places = Vec::new();
@@ -1234,16 +1222,14 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
                 host: part.host,
                 _uploads: Vec::new(),
                 _state: None,
-                span: part.span,
             });
         }
         places.push(taken.len());
-        handed(&host, list.span);
+        handed(&host, std::mem::take(&mut list.span));
         taken.push(Detached {
             host,
             _uploads: uploads,
             _state: Some(state),
-            span: std::mem::take(&mut list.span),
         });
         order.extend_from_slice(&places);
         seen.push((this, places));

@@ -165,6 +165,7 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("framewarp/margin.rs", 3, Kind::OwnList),
     ("framewarp/native.rs", 3, Kind::OwnList),
     ("gdfg.rs", 4, Kind::OwnList),
+    ("gdfg/mudvision/slide.rs", 3, Kind::OwnList),
     ("gdfg/gapframe.rs", 3, Kind::OwnList),
     ("mvfg.rs", 6, Kind::OwnList),
     ("overlay.rs", 2, Kind::OwnList),

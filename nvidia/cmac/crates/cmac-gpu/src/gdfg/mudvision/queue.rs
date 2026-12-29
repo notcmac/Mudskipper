@@ -193,6 +193,7 @@ impl ComputeQueue {
 
     /// Whether the queue ran everything sent to it, waiting at most `most`: a new signal is sent and waited
     /// for. On true, the lists that ran unsignalled are let go.
+    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
     pub fn idle(&self, most: std::time::Duration) -> bool {
         let mut inner = held(&self.inner);
         let value = inner.sent + 1;
@@ -209,6 +210,7 @@ impl ComputeQueue {
         true
     }
 
+    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
     fn reached(&self, value: u64, most: Duration) -> bool {
         let done = |v: u64| v != u64::MAX && v >= value;
         // SAFETY: our fence.
@@ -226,6 +228,7 @@ impl ComputeQueue {
     }
 
     /// Lists that ran with no signal behind them, and runs refused because every list was on the card.
+    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
     pub fn troubles(&self) -> (u64, u64) {
         let inner = held(&self.inner);
         (inner.unsent, inner.busy)

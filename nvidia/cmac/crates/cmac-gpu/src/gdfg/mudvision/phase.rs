@@ -46,8 +46,11 @@ fn parse_number(name: &str) -> Option<u8> {
 
 pub(crate) const GBUFFER_LAST: u8 = 82;
 pub(crate) const CASCADES: [u8; 4] = [23, 24, 25, 26];
+#[allow(dead_code)] // (The phase numbers of §1.4, named for later marks.)
 pub(crate) const LIGHTING: u8 = 1;
+#[allow(dead_code)]
 pub(crate) const SCENE_WATER: u8 = 11;
+#[allow(dead_code)]
 pub(crate) const HUD: u8 = 30;
 
 /// The G-buffer's phases (65 "g-buffer, depth prepass" .. 82 "g-buffer, last"): a later list holding only these

@@ -275,6 +275,8 @@ fn active() -> bool {
 pub(crate) fn read_at(qpc: i64, camera: &Camera) {
     if active() {
         state().read(qpc, camera);
+        // (M4: the input camera turns from the title's take at or before this read.)
+        super::inputcam::camera_read(qpc);
     }
 }
 

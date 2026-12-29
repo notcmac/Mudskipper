@@ -35,6 +35,7 @@ static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// Slide 1 counts since the start: (made with the camera, made as a plain gap frame, of those camera mode
 /// asked but fell back to gap, not made).
+#[allow(dead_code)] // (No 1006 field carries them yet; L13 note 6.)
 pub(crate) fn counts() -> [u64; 4] {
     [MADE_CAMERA.load(Relaxed), MADE_GAP.load(Relaxed), FELL_BACK.load(Relaxed), NOT_MADE.load(Relaxed)]
 }

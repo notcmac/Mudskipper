@@ -2267,7 +2267,6 @@ pub(crate) fn last_stashed() -> u64 {
 
 /// The `cuts` pass's verdict for prepare pass `game` (a camera cut the game does not flag), for
 /// Mud-Vision's gates (`mudvision::gates`); `None`: not known. The skeleton knows none.
-#[allow(dead_code)] // (Until the gates lane reads it.)
 pub(crate) fn last_cut(game: u64) -> Option<bool> {
     let _ = game;
     None

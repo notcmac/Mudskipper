@@ -8,10 +8,6 @@
 //! section. This file and [`events`] are the skeleton's and stay as they are; every other file starts inert
 //! (`None`/`false`/no-op, every switch off) and is filled in by its own lane.
 
-// (The skeleton: most items have no caller until the lanes add their hook lines; the inert bodies ignore
-// their arguments. Kept until the wave's merge, then removed.)
-#![allow(unused_variables)]
-
 pub(crate) mod camera;
 pub(crate) mod capture;
 pub(crate) mod clock;
@@ -62,6 +58,7 @@ pub(crate) enum OffReason {
 /// For [`present`], which cannot see `crate::dlssfg`'s privates: what a slide needs of N (interfaces §1.9).
 /// Defined here so `dlssfg.rs` (L15), [`present`] (L16) and [`slide1`] (L13) share one frozen definition;
 /// `dlssfg.rs` may re-export it.
+#[allow(dead_code)] // (§1.9 interface: `out_index`, `format`, `has_ui_plane` are not read by any slide path yet.)
 pub(crate) struct SlideSources<'a> {
     pub kept: &'a ID3D12Resource,
     pub hudless: Option<&'a ID3D12Resource>,
@@ -82,6 +79,7 @@ pub(crate) trait PresentingMv {
     /// `fence`, `sent`.
     fn our_fence(&self) -> (&ID3D12Fence, u64);
     fn present_queue(&self) -> Option<&crate::present_queue::PresentQueue>;
+    #[allow(dead_code)] // (§1.9 interface: no slide path asks the window yet.)
     fn window(&self) -> ([u32; 2], DXGI_FORMAT);
     fn focused(&self) -> bool;
 }

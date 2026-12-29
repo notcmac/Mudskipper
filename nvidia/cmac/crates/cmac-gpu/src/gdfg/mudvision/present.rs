@@ -324,8 +324,6 @@ fn abs_diff(a: Instant, b: Instant) -> Duration {
 /// This N, as the pacer works through it.
 struct Frame {
     n: FrameId,
-    /// When the title presented N (CPU).
-    title_at: Instant,
     /// N's GDFG stash id (for the cut pass and the stash read).
     stash_game: u64,
     /// N's own picture still to show.
@@ -362,6 +360,8 @@ struct Current {
     /// N+1's motion is ready and the present queue waits for it.
     uses_next: bool,
     index: u8,
+    /// The shadow maps' copy is ready and the present queue waits for it (M3).
+    shadow_waited: bool,
 }
 
 static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
@@ -415,7 +415,7 @@ impl Side {
             s.last_title = Some(now);
             s.window.frames += 1;
             s.frame =
-                Some(Frame { n, title_at: now, stash_game, kept_pending: true, times: None, sched: Sched::default() });
+                Some(Frame { n, stash_game, kept_pending: true, times: None, sched: Sched::default() });
         });
     }
 
@@ -441,6 +441,11 @@ impl Side {
 pub(crate) fn title_presented(host: &Host, queue: Option<&std::sync::Arc<crate::present_queue::PresentQueue>>) {
     let mv = switches::on();
     if !mv && !switches::measuring() && !switches::config().master {
+        return;
+    }
+    // (Without thin lists no phase edge is ever seen: no G-buffer end, so no N+1 motion. Off for the run.)
+    if mv && !crate::list::thin_on() {
+        switches::turn_off(super::OffReason::NotThin);
         return;
     }
     let cfg = switches::config();
@@ -503,7 +508,7 @@ fn gate_for(p: &impl PresentingMv, n: FrameId, stash_game: u64, interval: Durati
     let cfg = switches::config();
     let ring_camera = frame::ring().get(n).is_some_and(|f| f.camera.is_some());
     let inputs = GateInputs {
-        cut_pass_says_cut: crate::gdfg::last_cut(stash_game).unwrap_or(false),
+        cut_pass_says_cut: gates::cut_of(stash_game),
         jump: super::camera::jump(n),
         // (GDFG prepared N, so the title's upscaler had inputs: not a menu, map or loading screen.)
         velocity_seen: stash_game != 0 || ring_camera,
@@ -570,6 +575,8 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         return None;
     }
     say();
+    // (A capture's frames whose lists have run are written: `CMAC_AMD_MUDVISION_CAPTURE`.)
+    super::capture::poll();
     // N's own picture first, at once.
     if state(|s| s.frame.as_mut().is_some_and(|f| std::mem::take(&mut f.kept_pending))) {
         if let Some((entered, _hr, took)) = timed_present(host, || p.show_kept(host)) {
@@ -617,7 +624,9 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         && super::inputs::next_motion(next).is_some_and(|m| gpu_wait_for(p, host, m.ready));
     let cap = switches::slide_cap(crate::dlssfg::asked());
     let index = slide_index(shown, cap);
-    set_current(Some(Current { n, a, uses_next, index }));
+    let shadow_waited =
+        cfg.shadow && uses_next && super::shadow::maps_for(n).is_some_and(|m| gpu_wait_for(p, host, m.ready));
+    set_current(Some(Current { n, a, uses_next, index, shadow_waited }));
     // (`dlssfg` records what is staged in the list that shows the slide, into `generated[index]`.)
     crate::dlssfg::stage_slide(crate::dlssfg::SlideStage {
         record: Some(Box::new(move |list, src| record_slide(list, src, index))),
@@ -625,6 +634,11 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     });
     let shown_now = timed_present(host, || p.show_slide(host, index));
     set_current(None);
+    if cfg.capture != 0 && shown_now.is_some() {
+        // (The slide's list has been sent with our fence's last value behind it: a capture in it can be read.)
+        let (fence, value) = p.our_fence();
+        super::capture::sent(fence, value);
+    }
     state(|s| {
         if let Some(f) = s.frame.as_mut().filter(|f| f.n == n) {
             f.sched.shown_one();
@@ -660,27 +674,43 @@ pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources,
     let Some(next) = super::inputs::next_motion(FrameId(c.n.0 + 1)) else {
         return super::slide1::record(list, c.n, src, c.a);
     };
+    // (N's stash is readable only inside `with_stash`, which puts it back after: the slide is recorded there.)
+    let read = |s: &crate::gdfg::StashRead| {
+        let copy = crate::gdfg::StashRead { tex: s.tex.clone(), share: s.share, near_larger: s.near_larger, log_depth: s.log_depth };
+        record_next(list, src, c, &next, Some(copy))
+    };
+    match crate::gdfg::with_stash(list, src.stash_game, read) {
+        Some(made) => made,
+        None => record_next(list, src, c, &next, None),
+    }
+}
+
+/// [`record_slide`] with N+1's motion: the slide pass (`slide::record`) with what the switches add, and the
+/// capture of its inputs (`CMAC_AMD_MUDVISION_CAPTURE`).
+fn record_next(
+    list: &ID3D12GraphicsCommandList,
+    src: &SlideSources,
+    c: Current,
+    next: &super::inputs::NextMotion,
+    stash: Option<crate::gdfg::StashRead>,
+) -> bool {
     let cfg = switches::config();
-    let stash = crate::gdfg::with_stash(list, src.stash_game, |s| crate::gdfg::StashRead {
-        tex: s.tex.clone(),
-        share: s.share,
-        near_larger: s.near_larger,
-        log_depth: s.log_depth,
-    });
-    let shadow = if cfg.shadow { super::shadow::maps_for(c.n) } else { None };
+    // (Only where the present queue waits for the maps' copy: `tick`.)
+    let shadow = if c.shadow_waited { super::shadow::maps_for(c.n) } else { None };
     let surfaces = if cfg.fill { super::fill::surfaces_for(c.n) } else { None };
     let reflect = if cfg.reflect { super::reflect::layer_for(c.n) } else { None };
-    let rot = if cfg.input_cam { super::inputcam::rotation_for(Instant::now()) } else { None };
+    let rot = if cfg.input_cam { input_turn(c.n, c.a, src.size) } else { None };
     let hudless = match src.hudless {
         Some(h) => (h, HUDLESS_REST),
         None => (src.kept, PICTURE_REST),
     };
+    let stash_tex = stash.as_ref().map(|s| s.tex.clone());
     let inputs = super::slide::SlideInputs {
         list,
         n_hudless: hudless,
         n_final: (src.kept, PICTURE_REST),
         n_stash: stash,
-        next: Some(&next),
+        next: Some(next),
         out: (src.out, crate::dlssfg::SLIDE_OUT_STATE),
         a: c.a,
         mode: 0,
@@ -692,7 +722,35 @@ pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources,
             rot,
         },
     };
-    super::slide::record(&inputs)
+    let made = super::slide::record(&inputs);
+    if made
+        && super::capture::wanted()
+        && let Some(constants) = super::slide::last_constants()
+        && let Some(host) = crate::host::host()
+    {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE as READ;
+        let sources = super::capture::Sources {
+            n_hudless: Some(hudless),
+            n_final: Some((src.kept, PICTURE_REST)),
+            n_stash: stash_tex.as_ref().map(|t| (t, READ)),
+            next_motion: Some((&next.motion, READ)),
+            next_depth: Some((&next.depth, READ)),
+        };
+        let slide = super::capture::Slide { k: c.index, a: c.a, mode: 0, constants: &constants };
+        super::capture::record(&host.device, list, c.n, &sources, &slide);
+    }
+    made
+}
+
+/// M4: the turn the mouse made since N+1's camera read, eased toward N+1 by `a`, as the shader's uv offset
+/// (`inputcam`); noted as applied for 1015's snap-back. None: no turn, or N's camera (its projection) unknown.
+fn input_turn(n: FrameId, a: f32, size: [u32; 2]) -> Option<[f32; 2]> {
+    use super::inputcam;
+    let scale = frame::ring().get(n).and_then(|f| f.camera).map(|c| c.scale)?;
+    let rot = inputcam::rotation_for(Instant::now())?;
+    let uv = inputcam::uv_offset(inputcam::blend_to_next(rot, a), scale);
+    inputcam::note_applied(uv, [size[0] as f32, size[1] as f32]);
+    Some(uv)
 }
 
 /// Every 5 s: 1006 mudvision_slides, 1009 mudvision_present, 1010 mudvision_spacing (and 1019's waitable
@@ -714,6 +772,11 @@ pub(crate) fn say() {
     events::emit(events::SLIDES, 0, l.slides);
     events::emit(events::PRESENT, 0, l.present);
     events::emit(events::SPACING, 0, l.spacing);
+    // 1007: the slides' card time (`slide::cost_window`); aux 1 = the present queue (where every slide is
+    // recorded; QUEUE=compute|graphics are not built), no queue wait measured here (0).
+    if let Some([p50, p99]) = super::slide::cost_window() {
+        events::emit(events::QUEUE, 1, [0, u64::from(p50), u64::from(p99), l.spacing[3]]);
+    }
     if l.guard.iter().any(|&v| v != 0) {
         events::emit(events::GUARD, 0, l.guard);
     }

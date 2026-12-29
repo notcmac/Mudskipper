@@ -2823,6 +2823,10 @@ impl Presenting {
         self.mv_n = MvFrameN::default();
         let _ = take_slide_stage();
         mudvision::frame::ring().reset();
+        // (What the lanes hold per frame goes with the ring: N+1 copies, reflection layers, a capture.)
+        mudvision::inputs::reset();
+        mudvision::reflect::reset();
+        mudvision::capture::reset();
     }
 
     /// With the card's time summed (`crate::cardzones::times`): every list

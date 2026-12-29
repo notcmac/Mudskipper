@@ -93,6 +93,7 @@ pub(crate) struct Config {
     pub buffers: u32,
     pub waitable: bool,
     pub cut: bool,
+    #[allow(dead_code)] // (FRAC=fence is not built: record mode always, L16 note 5.)
     pub frac: Frac,
     pub antilag: AntiLag,
     pub slides: Slides,
@@ -101,6 +102,7 @@ pub(crate) struct Config {
     pub late: bool,
     pub jump_m: f32,
     pub shadow: bool,
+    #[allow(dead_code)] // (No source for the title's shadow mask yet: L23 note 5.)
     pub shadow_mask: bool,
     pub reflect: bool,
     pub fill: bool,
@@ -470,6 +472,7 @@ pub(crate) fn slide_cap(menu_count: u32) -> u8 {
 /// `CMAC_AMD_MUDVISION=1` in the process environment (`false` removes it). After: `false` turns Mud-Vision off
 /// for now (GDFG runs as without it); `true` turns it back on only if it was asked at the start (the swap chain
 /// was made for it then), else it starts with the next run.
+#[allow(dead_code)] // (The menu sets the switch itself in cmac-hle, which cannot reach this: L20 note 1.)
 pub(crate) fn ask(on: bool) {
     if CONFIG.get().is_none() {
         // SAFETY: the menu's choice is applied while the settings are read, before the switches are and before

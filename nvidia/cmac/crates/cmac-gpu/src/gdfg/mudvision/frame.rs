@@ -30,6 +30,7 @@ pub(crate) struct MvFrame {
     /// N's display time when known (present.rs: fence + frame statistics).
     pub shown_at: Option<std::time::Instant>,
     /// Our fence behind N's kept/hudless copies (dlssfg `sent`).
+    #[allow(dead_code)] // (Nothing fills it yet: slides wait on `mv_ready`.)
     pub picture_ready: Option<Sent>,
     /// N's phase-82 copy done (inputs.rs).
     pub mv_ready: Option<Sent>,

@@ -126,6 +126,7 @@ pub(crate) fn rotation_for(at: Instant) -> Option<[f32; 2]> {
 
 /// As [`rotation_for`] with N+1's camera read time given (`MvFrame::camera_read_qpc` of N+1), for a caller that
 /// knows which frame the slide warps toward. (Addition to §1.17.)
+#[allow(dead_code)] // (N+1's read is not known at a slide yet; `rotation_for` is used.)
 pub(crate) fn rotation_since(read_qpc: i64, at: Instant) -> Option<[f32; 2]> {
     if !wanted() {
         return None;

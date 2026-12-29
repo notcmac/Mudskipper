@@ -48,6 +48,7 @@ pub(crate) const COMBINE_PROGRAM: u64 = 0x5772_4872_8544_d74b;
 
 /// The layer must be final this long before a slide's record point (the card's queue start delay plus the
 /// copy of the slide's own inputs) [estimate].
+#[allow(dead_code)] // (Used by `in_time`.)
 pub(crate) const MARGIN_US: u32 = 300;
 
 /// How often 1013 is emitted.
@@ -65,6 +66,7 @@ pub(crate) fn is_combine(program: u64) -> bool {
 
 /// Whether a layer final at `final_us` (µs from the frame's Start stamp) is usable by a slide recorded at
 /// `record_us` (µs from the same Start). Pure.
+#[allow(dead_code)] // (Used by `usable`.)
 pub(crate) fn in_time(final_us: u32, record_us: u32) -> bool {
     final_us.checked_add(MARGIN_US).is_some_and(|ready| ready <= record_us)
 }
@@ -74,6 +76,7 @@ struct Held {
     id: FrameId,
     layer: ID3D12Resource,
     /// µs from the frame's Start stamp when the layer is final (the combine's dispatch), if stamped.
+    #[allow(dead_code)] // (Read by `usable`.)
     final_us: Option<u32>,
     used: bool,
 }
@@ -129,6 +132,7 @@ fn slot(id: FrameId) -> usize {
 /// The dispatch hook (not placed in this wave; see the L24 interface note): the combine program of frame `id`
 /// was recorded with `layer` as its reflection input, final at `final_us` from the frame's Start when stamped.
 /// Nothing unless [`wanted`] and `program` is [`COMBINE_PROGRAM`].
+#[allow(dead_code)] // (No call site yet: needs a dispatch-path line where the combine's layer slot is known; L24 note 3.)
 pub(crate) fn at_combine(program: u64, id: FrameId, layer: &ID3D12Resource, final_us: Option<u32>) {
     if !wanted() || !is_combine(program) {
         return;
@@ -147,6 +151,7 @@ pub(crate) fn layer_for(n: FrameId) -> Option<ID3D12Resource> {
 
 /// Frame `n`'s layer for a slide recorded at `record_us` (µs from `n`'s Start stamp): only when the layer is
 /// stamped final in time ([`in_time`]). Marks the frame as used (for 1013). `None` while off.
+#[allow(dead_code)] // (Wired once `at_combine` has a call site: L24 note 3.)
 pub(crate) fn usable(n: FrameId, record_us: u32) -> Option<ID3D12Resource> {
     if !wanted() {
         return None;

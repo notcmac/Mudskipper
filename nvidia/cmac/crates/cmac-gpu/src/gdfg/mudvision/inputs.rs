@@ -43,6 +43,7 @@ const PROVEN: usize = 4;
 const RETIRED: usize = 4;
 
 /// The title resources slides read, learned per run.
+#[allow(dead_code)] // (A snapshot for diagnostics: `depth` and `surfaces` are not read yet.)
 pub(crate) struct Targets {
     pub motion: Option<ID3D12Resource>,
     pub depth: Option<ID3D12Resource>,
@@ -176,6 +177,7 @@ fn ptr(t: &Arc<HostTexture>) -> usize {
 }
 
 /// The title resources learned so far (host textures).
+#[allow(dead_code)] // (A snapshot for diagnostics; no caller yet.)
 pub(crate) fn targets() -> Targets {
     let l = learned();
     Targets {
@@ -300,6 +302,7 @@ fn copies_lock() -> MutexGuard<'static, Copies> {
 }
 
 /// Our copies, once made.
+#[allow(dead_code)] // (§1.7 interface; slides read `next_motion`.)
 pub(crate) fn copies() -> Option<MutexGuard<'static, Copies>> {
     let c = copies_lock();
     c.made_for.is_some().then_some(c)
@@ -522,6 +525,7 @@ pub(crate) fn reset() {
 }
 
 /// Copies not recorded since the start: [targets unknown, unproven or mismatched, remade, failed].
+#[allow(dead_code)] // (No event field carries it yet; for a later 1019/1008 field.)
 pub(crate) fn skipped() -> [u64; 4] {
     std::array::from_fn(|i| SKIPPED[i].load(Relaxed))
 }

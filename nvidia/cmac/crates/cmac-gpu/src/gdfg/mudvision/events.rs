@@ -43,6 +43,7 @@ pub(crate) const GUARD: u16 = 1019;
 /// p frames_written, bytes, 0, 0.
 pub(crate) const CAPTURE: u16 = 1020;
 /// Spare, reserved.
+#[allow(dead_code)] // (1021-1023 reserved.)
 pub(crate) const SPARE: [u16; 3] = [1021, 1022, 1023];
 
 /// A Mud-Vision event (`crate::amd_speed::event`); nothing when the black box is not running.

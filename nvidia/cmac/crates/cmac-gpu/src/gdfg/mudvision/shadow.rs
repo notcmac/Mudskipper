@@ -86,6 +86,7 @@ pub(crate) fn wanted() -> bool {
 /// The slide's flag bits this lane decides (`common.hlsl`: 1 SHADOW, 2 SHADOW_MASK): SHADOW only with the switch
 /// and the maps found for this slide; SHADOW_MASK only with its switch, the maps, and the game's mask done in
 /// time (no mask source yet: callers pass false). Pure.
+#[allow(dead_code)] // (slide.rs sets the same bits from `Extra::shadow`; kept for the mask source, L23 note 5.)
 pub(crate) fn flags(cfg: &Config, maps_found: bool, mask_in_time: bool) -> u32 {
     let shadow = cfg.master && cfg.shadow && maps_found;
     u32::from(shadow) | (u32::from(shadow && cfg.shadow_mask && mask_in_time) << 1)

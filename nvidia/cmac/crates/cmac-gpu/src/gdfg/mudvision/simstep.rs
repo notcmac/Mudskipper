@@ -73,6 +73,7 @@ pub(crate) fn step_of(n: FrameId) -> Option<Duration> {
 
 /// The game-timer step the title just took (µs), from a detour on its timer (none installed yet). 0 = paused;
 /// over [`MAX_STEP_US`] is refused. Nothing unless `super::on()`.
+#[allow(dead_code)] // (No sim-step detour this wave: L22 note 2.)
 pub(crate) fn hook_value(us: u32) {
     if !super::on() || us > MAX_STEP_US {
         return;

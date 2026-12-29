@@ -367,7 +367,13 @@ impl Passes {
     }
 
     /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and a null u1) in the next set; the table's first.
-    fn table(&mut self, srvs: &[Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize], out: (&ID3D12Resource, DXGI_FORMAT)) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+    /// The descriptor set of one slide; `fill`: u1 is the revealed fill's counter (`fill::write_count_uav`), else null.
+    fn table(
+        &mut self,
+        srvs: &[Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize],
+        out: (&ID3D12Resource, DXGI_FORMAT),
+        fill: bool,
+    ) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         let at = self.next * PER;
         self.next = (self.next + 1) % SETS;
         // SAFETY: our heap; views of live resources (or null views).
@@ -394,6 +400,10 @@ impl Passes {
             };
             self.device.CreateUnorderedAccessView(out.0, None, Some(&uav(readable(out.1))), cpu_at(SRVS));
             self.device.CreateUnorderedAccessView(None, None, Some(&uav(DXGI_FORMAT_R8G8B8A8_UNORM)), cpu_at(SRVS + 1));
+            if fill {
+                // (Where the counter cannot be had, the null view stays: the shader's counts are dropped.)
+                let _ = super::fill::write_count_uav(&self.device, cpu_at(SRVS + 1));
+            }
             D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(at * self.step) }
         }
     }
@@ -418,6 +428,9 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         let made = crate::host::host().ok_or(()).and_then(|h| {
             Passes::new(&h.device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
         });
+        if made.is_err() {
+            super::switches::turn_off(super::OffReason::PassesFailed);
+        }
         *slot = Some(made);
     }
     let Some(Ok(p)) = slot.as_mut() else {
@@ -515,7 +528,10 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
             moved.push((r, state));
         }
     }
-    let table = p.table(&srvs, (i.out.0, od.Format));
+    if super::capture::wanted() {
+        *LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(consts);
+    }
+    let table = p.table(&srvs, (i.out.0, od.Format), flags & flag::FILL != 0);
     let list = i.list;
     // SAFETY: an open list; our heap, root signature and pipeline; the inputs moved to a shader's read and put
     // back, `out` to unordered access and back.
@@ -538,6 +554,10 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         if let (Some(t), Some(at)) = (p.timer.as_mut(), stamp) {
             t.end(list, at);
         }
+        if flags & flag::FILL != 0 {
+            // (The fill's counts read back behind the dispatch; 1014 from there.)
+            super::fill::after_slide(list, out_size);
+        }
         let mut after: Vec<_> = moved.iter().map(|(t, s)| tr(t, READ, *s)).collect();
         if i.out.1 != UAV {
             after.push(tr(i.out.0, UAV, i.out.1));
@@ -553,6 +573,14 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         list.ResourceBarrier(&after);
     }
     true
+}
+
+/// The root constants of the last slide recorded while a capture is asked (`capture.rs`, L27).
+static LAST_CONSTANTS: Mutex<Option<[u32; CONSTANTS]>> = Mutex::new(None);
+
+/// The last captured slide's root constants (62 words, `common.hlsl` order); None unless a capture is asked.
+pub(crate) fn last_constants() -> Option<[u32; CONSTANTS]> {
+    *LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Card time per slide, for 1007 and `clock::lead`: p50, p99 µs of the last slides read back (our own timestamp
