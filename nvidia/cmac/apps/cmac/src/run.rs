@@ -1442,7 +1442,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 75] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 74] = [
         // 2026-12-19: F1's DLSS INT8 row, read before NGX starts. Off sets nothing.
         ("dlss_int8", "CMAC_DLSS_INT8", |v| {
             ["auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf"].into_iter().find(|m| *m == v)
@@ -1567,7 +1567,6 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("cache_cleanup", "CMAC_CACHE_GC", |v| ["list", "0"].into_iter().find(|k| *k == v)),
         // Those a group can turn off hand on their "on" too.
         ("sl_hudless", "CMAC_SL_HUDLESS", |v| (v == "title").then_some("title")),
-        ("frame_pacing", "CMAC_FRAME_PACING", |v| ["1", "0"].into_iter().find(|k| *k == v)),
         ("yellow_cast", "CMAC_COLOR_FILTER", |v| {
             ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100"].into_iter().find(|k| *k == v)
         }),
@@ -1801,6 +1800,45 @@ mod title_dir_tests {
         assert_eq!(title_dir(Path::new(r"sub\game.exe")), Path::new("sub"));
         assert_eq!(title_dir(Path::new(r"D:\titles\game.exe")), Path::new(r"D:\titles"));
         assert_eq!(title_dir(Path::new(r"D:\game.exe")), Path::new(r"D:\"));
+    }
+}
+
+#[cfg(test)]
+mod menu_choices_tests {
+    use std::path::Path;
+
+    /// Smooth frame pacing has no row since 2026-12-29: what an older version kept for it is not
+    /// read, nor does the speed group turn it off; the variable itself still does. In a process
+    /// of its own, as the choices are written into the environment.
+    #[test]
+    fn an_old_frame_pacing_line_is_not_read() {
+        const CHILD: &str = "CMAC_TEST_OLD_FRAME_PACING";
+        if let Ok(given) = std::env::var(CHILD) {
+            super::menu_choices(Path::new("no-such-title/game.exe"), None, None);
+            assert_eq!(std::env::var("CMAC_FRAME_PACING").unwrap_or_default(), given);
+            // (The file was read, and the group was off.)
+            assert_eq!(std::env::var("CMAC_VSYNC").as_deref(), Ok("1"));
+            assert_eq!(std::env::var("CMAC_FLIP_REBASE").as_deref(), Ok("0"));
+            return;
+        }
+        let data = std::env::temp_dir().join(format!("cmac-old-frame-pacing-{}", std::process::id()));
+        let title = data.join("00000000");
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(title.join("menu_style.ini"), "frame_pacing = 0\nvsync = 1\n").unwrap();
+        for given in ["", "0"] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, given)
+                .env("CMAC_DATA_DIR", &data)
+                .env("CMAC_NEW_SPEED_WORK", "0")
+                .env("CMAC_FRAME_PACING", given);
+            for name in ["CMAC_VSYNC", "CMAC_FLIP_REBASE", "CMAC_SETTINGS_STORE"] {
+                cmd.env_remove(name);
+            }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "given={given:?} out={out:?}");
+        }
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
 

@@ -1855,8 +1855,6 @@
     "look.start.fps_counter.label": "FPS-Zähler (oben links)",
     "look.start.dlss_preset.about": "Das DLSS-Modell, das beim Start angefordert wird. Auto nimmt das passende für Karte und DLSS-Modus. Mit NGX wählt der Treiber.",
     "look.start.dlss_preset.label": "DLSS-Vorgabe",
-    "look.start.frame_pacing.about": "Gleicht die Zeit zwischen den Bildern aus, wenn sie schwankt. Pausiert, solange Frame Generation läuft.",
-    "look.start.frame_pacing.label": "Gleichmäßige Bildabstände",
     "look.start.full_reflections.about": "Spiegelungen in Wasser und Glas werden schärfer. Kostet etwas FPS. Ohne Wirkung, solange Beer RR an ist.",
     "look.start.full_reflections.label": "Spiegelungen in voller Auflösung",
     "look.start.inline_compute_v2.about": "Gibt Licht- und Effektprogrammen ihre Texturen in weniger Schritten. Sieht ein Licht oder Effekt falsch aus, Aus versuchen.",

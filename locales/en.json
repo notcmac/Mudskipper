@@ -1891,8 +1891,6 @@
     "look.start.fps_counter.label": "FPS counter (top left)",
     "look.start.dlss_preset.about": "The DLSS model asked for at the start. Auto takes the one that suits your card and DLSS mode. NGX lets the driver choose.",
     "look.start.dlss_preset.label": "DLSS preset",
-    "look.start.frame_pacing.about": "Evens out the time between frames when it swings. It pauses while frame generation runs.",
-    "look.start.frame_pacing.label": "Smooth frame pacing",
     "look.start.full_reflections.about": "Reflections in water and glass look sharper. Costs some FPS. Does nothing while Beer RR is on.",
     "look.start.full_reflections.label": "Full-detail reflections",
     "look.start.inline_compute_v2.about": "Hands lighting and effect programs their textures with fewer steps. If a light or an effect looks wrong, try Off.",

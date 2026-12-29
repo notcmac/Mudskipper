@@ -111,8 +111,6 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "*frame_cap_typed",
                     // cmac's VSync row, after the frame-rate cap.
                     "+vsync",
-                    // Even frame times.
-                    "+frame_pacing",
                     // The cap while the game's window is not in front.
                     "+background_fps",
                 ],

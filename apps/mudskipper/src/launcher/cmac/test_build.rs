@@ -88,7 +88,6 @@ pub(crate) const ROWS: &[Row] = &[
         &[("", "look.start.sl_hudless.standard"), ("title", "look.start.sl_hudless.clean")],
         None
     ),
-    row!("frame_pacing", "CMAC_FRAME_PACING", ON_OFF, Some((SPEED, "0"))),
     // The controller.
     row!(
         "ds_ps5_feel",

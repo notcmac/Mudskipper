@@ -1855,8 +1855,6 @@
     "look.start.fps_counter.label": "FPS 計數器（左上）",
     "look.start.dlss_preset.about": "啟動時要求的 DLSS 模型。自動會選擇適合您顯示卡和 DLSS 模式的模型。NGX 由驅動程式決定。",
     "look.start.dlss_preset.label": "DLSS 預設",
-    "look.start.frame_pacing.about": "影格間隔波動時使其更均勻。影格生成執行時會暫停。",
-    "look.start.frame_pacing.label": "平穩影格間隔",
     "look.start.full_reflections.about": "水面和玻璃中的反射更清晰。會降低一些 FPS。Beer RR 開啟時不起作用。",
     "look.start.full_reflections.label": "全細節反射",
     "look.start.inline_compute_v2.about": "用更少的步驟把紋理交給光照和特效程式。如果某個光照或特效不正常，請試試關。",

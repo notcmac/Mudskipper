@@ -101,7 +101,7 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
         },
         Group::Display => match e.id {
             Id::Key("CMAC_NO_LETTERBOX") | Id::Ini("gamma") => (1, "look.section.image"),
-            Id::Key("CMAC_UNFOCUSED_FPS") | Id::Start("frame_pacing") => (2, "look.tab.frames"),
+            Id::Key("CMAC_UNFOCUSED_FPS") => (2, "look.tab.frames"),
             Id::Row(What::PerfOverlay) | Id::Ini("perf_alerts") | Id::Key("CMAC_HIDE_PIPELINE_BANNER") => (3, "look.section.indicators"),
             _ => (0, "look.section.output"),
         },
@@ -675,7 +675,7 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     add(Group::Display, &[Row(What::Console), Row(What::Output), Row(What::Borderless)]);
     if cmac {
         add(Group::Display, &[Key("CMAC_VSYNC"), Key("CMAC_ULTRAWIDE"), Key("CMAC_NO_LETTERBOX"), Id::Ini("gamma")]);
-        add(Group::Display, &[Key("CMAC_UNFOCUSED_FPS"), Id::Start("frame_pacing")]);
+        add(Group::Display, &[Key("CMAC_UNFOCUSED_FPS")]);
         // Overlays: the performance overlay moved here from Advanced.
         add(Group::Display, &[Row(What::PerfOverlay), Id::Ini("perf_alerts"), Key("CMAC_HIDE_PIPELINE_BANNER")]);
     }

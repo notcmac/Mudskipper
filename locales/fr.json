@@ -1855,8 +1855,6 @@
     "look.start.fps_counter.label": "Compteur FPS (en haut à gauche)",
     "look.start.dlss_preset.about": "Le modèle DLSS demandé au démarrage. Auto prend celui qui convient à votre carte et au mode DLSS. NGX laisse le pilote choisir.",
     "look.start.dlss_preset.label": "Modèle DLSS",
-    "look.start.frame_pacing.about": "Régularise le temps entre les images quand il varie. En pause tant que la génération d’images tourne.",
-    "look.start.frame_pacing.label": "Cadence d’images régulière",
     "look.start.full_reflections.about": "Les reflets dans l’eau et le verre sont plus nets. Coûte quelques FPS. Sans effet tant que Beer RR est activé.",
     "look.start.full_reflections.label": "Reflets en plein détail",
     "look.start.inline_compute_v2.about": "Donne leurs textures aux programmes de lumière et d’effets en moins d’étapes. Si une lumière ou un effet est faux, essayez Désactivé.",
