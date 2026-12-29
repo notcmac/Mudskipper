@@ -4907,6 +4907,15 @@ event_kinds! {
     /// number; the group's first program, its first later program, the later clamps, the first
     /// record's title address.
     AmdClampAheadPair = 710, "amd.clamp_ahead_pair", ["first_program", "later_program", "later", "address"];
+    /// Speed plan waste hunt #10 (`CMAC_AMD_WHOLE_WHY`, 2026-12-29; code 711 of the
+    /// translator-pipeline range, given to the waste hunt; the GPU crate's
+    /// `amd_speed::draw_indirect::whole_why`): a picture-sized indirect dispatch kept in parts,
+    /// each program's first refusal and each change of its reason or sizes. `aux` the reason (0 the
+    /// first two roots not tables, 1/2 the scene depth's / its own image's size not known, 3/4 a
+    /// side of zero, 5/6 over 65,535 groups); the program's hash; `pack_u32x2(width, height)` of
+    /// the scene depth and of its own image (0 unknown); the most groups of the refusing size (0
+    /// unless over).
+    AmdWholeWhy = 711, "amd.whole_why", ["program", "scene_size", "image_size", "most_groups"];
     /// Speed plan registry sc-everything-06 (`CMAC_CARD_TIMES` + `CMAC_AMD_W0_COUNTERS`, spare
     /// 712): one row of the title sleep role tag's report, heaviest first. `aux` the role (0
     /// recording, 1 render, 2 jobs, 3 other, 4 unknown); `place` the offset in the title's image + 1
