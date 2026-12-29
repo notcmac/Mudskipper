@@ -1802,7 +1802,7 @@ const PRESET_HANDS: [(&str, MenuFile, &str); 11] = [
 #[rustfmt::skip]
 pub(super) const PLAYERS_ROWS: &[&str] = &[
     // The frame cap and how frames come to the screen; the output, the window and its shape.
-    "frame_rate", "background_fps", "desired_fps", "vsync", "sync_interval", "frame_pacing",
+    "frame_rate", "background_fps", "desired_fps", "vsync", "sync_interval",
     "resolution", "scaling_mode", "display_mode", "ultrawide", "no_letterbox", "stretch",
     // The screen's own brightness, and the picture's warm tint, which is taste.
     "gamma", "exposure", "yellow_cast",

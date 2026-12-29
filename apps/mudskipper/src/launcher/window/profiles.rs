@@ -3588,7 +3588,8 @@ mod tests {
     /// engine's own two tables and the menu's layout. (Buttons, and three rows that stand for
     /// another row or are kept outside F1's files, are left out.)
     fn f1_keys() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
-        const NO_ROW: [&str; 8] = ["recommend", "export", "import", "restart", "exit", "frame_cap_typed", "keyboard_driving", "heap"];
+        // (`frame_pacing`: always on, not a setting any more.)
+        const NO_ROW: [&str; 9] = ["recommend", "export", "import", "restart", "exit", "frame_cap_typed", "keyboard_driving", "heap", "frame_pacing"];
         let table = |source: &str, from: &str, marks: &[&str]| {
             let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
             let body = &body[..body.find("\n];").expect("the table's end")];
@@ -3636,7 +3637,7 @@ mod tests {
             "lock_shard",
             "inline_compute_v2",
         ];
-        const KEPT: [&str; 24] = [
+        const KEPT: [&str; 23] = [
             "rt_nvapi_native",
             "lds_auto_trim",
             "shader_translator",
@@ -3652,7 +3653,6 @@ mod tests {
             "card_budget",
             "sync_interval",
             "scaling_mode",
-            "frame_pacing",
             "fg_backend",
             "fg_camera",
             "mfg_unlocker",
