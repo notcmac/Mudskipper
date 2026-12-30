@@ -331,7 +331,7 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
     let title = dir.join("settings").join(own_settings.as_deref().and_then(title_name).unwrap_or_else(|| "title".to_owned()));
     std::fs::create_dir_all(&title)?;
     if let Some(ini) = &own_settings {
-        std::fs::copy(ini, title.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
+        copy_settings(ini, &title)?;
     }
     // (One folder for all: the tool puts its own mod there for a run.)
     let mods = home.join("benchmark-mods");
@@ -491,6 +491,19 @@ fn game_settings(all: Vec<PathBuf>) -> Option<PathBuf> {
     all.into_iter()
         .filter(|p| p.is_file() && title_name(p).is_some_and(|n| n.len() == 8 && n.chars().all(|c| c.is_ascii_hexdigit())))
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// The engine's two settings files into `to`: `settings.ini` at `ini`, and the menu's own choices
+/// beside it (`menu_style.ini`, where there is one), which the engine takes at its start. Without
+/// the second, ray tracing off, raw reflections off and every other choice kept there were not in
+/// a flight, and it measured another picture than Play's (2026-12-30).
+fn copy_settings(ini: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(ini, to.join("settings.ini")).with_context(|| format!("copying {}", ini.display()))?;
+    let menu = ini.with_file_name("menu_style.ini");
+    if menu.is_file() {
+        std::fs::copy(&menu, to.join("menu_style.ini")).with_context(|| format!("copying {}", menu.display()))?;
+    }
+    Ok(())
 }
 
 /// The name of the folder `settings.ini` is in.
@@ -686,6 +699,22 @@ mod tests {
         assert_eq!(game_settings(vec![shots.clone(), none.clone(), game.clone()]), Some(game.clone()));
         assert_eq!(title_name(&game).as_deref(), Some("7952987A"));
         assert_eq!(game_settings(vec![shots, none]), None);
+    }
+
+    /// Ray tracing off is kept in the menu's own file: a flight without that file traced on.
+    #[test]
+    fn a_flight_takes_the_menus_choices_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, run) = (dir.path().join("own"), dir.path().join("run"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let ini = own.join("settings.ini");
+        std::fs::write(&ini, "a = 1").unwrap();
+        copy_settings(&ini, &run).unwrap();
+        assert!(run.join("settings.ini").is_file() && !run.join("menu_style.ini").exists(), "none there, none made");
+        std::fs::write(own.join("menu_style.ini"), "ray_tracing = 0").unwrap();
+        copy_settings(&ini, &run).unwrap();
+        assert_eq!(std::fs::read_to_string(run.join("menu_style.ini")).unwrap(), "ray_tracing = 0");
     }
 
     /// 2026-12-29: `--minutes`, at its limits and on every track.
