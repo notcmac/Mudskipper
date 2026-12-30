@@ -2661,7 +2661,7 @@
     "launcher.engine.label": "Motor",
     "launcher.engine.help": "Oyunu hangi motorun çalıştırdığı. İkisinde de aynı menüler, ayarlar ve kayıtlar var.",
     "launcher.engine.cmac_why": "Standart motor.",
-    "launcher.engine.native_why": "Yeni ve hâlâ test ediliyor. İşlemcinin çizim yükünü azaltır. Testlerimizde bazı yerlerde 1-2 FPS daha hızlı, diğerlerinde aynı. Bir şey yanlış görünürse CMAC'e dön.",
+    "launcher.engine.native_why": "Yeni ve hâlâ test ediliyor. İşlemcinin çizim yükünü azaltır. Testlerimizde ortalama FPS CMAC ile aynı; sınır işlemci olduğunda yavaş anlar biraz daha akıcı. Bir şey yanlış görünürse CMAC'e dön.",
     "launcher.adaptive.on_why": "Açık: her parça testlerini geçer geçmez çalışır.",
     "launcher.adaptive.off_why": "Kapalı: motor eskisi gibi çalışır; hiçbir şey öğrenilmez ya da ayarlanmaz.",
     "launcher.learning.section": "Öğrenme ve ayar",

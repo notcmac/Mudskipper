@@ -2661,7 +2661,7 @@
     "launcher.engine.label": "Motor",
     "launcher.engine.help": "Qué motor ejecuta el juego. Ambos tienen los mismos menús, ajustes y partidas guardadas.",
     "launcher.engine.cmac_why": "El motor estándar.",
-    "launcher.engine.native_why": "Nuevo y todavía en pruebas. Le quita trabajo de dibujo al procesador. En nuestras pruebas, 1 o 2 FPS más rápido en algunos lugares e igual en otros. Si algo se ve mal, vuelve a CMAC.",
+    "launcher.engine.native_why": "Nuevo y todavía en pruebas. Le quita trabajo de dibujo al procesador. En nuestras pruebas, los mismos FPS de media que CMAC, con momentos lentos algo más fluidos cuando el límite es el procesador. Si algo se ve mal, vuelve a CMAC.",
     "launcher.adaptive.on_why": "Activado: cada parte funciona en cuanto supera sus pruebas.",
     "launcher.adaptive.off_why": "Desactivado: el motor funciona como antes; no se aprende ni se ajusta nada.",
     "launcher.learning.section": "Aprendizaje y ajuste",
