@@ -207,6 +207,9 @@ pub(crate) struct Shader {
     /// Builds or consumes data in the title's culling chain: waited for in full and never
     /// skipped.
     pub(crate) cull: bool,
+    /// Draws a character's tattoos and other decorations, once, as it loads
+    /// (`crate::cullfirst::marks`): waited for in full.
+    pub(crate) decorates: bool,
 }
 
 
@@ -432,6 +435,9 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             // This thread's share too, for the tests (2026-12-10).
             #[cfg(test)]
             kept_here_add(1, bytes.len());
+            // The culling chain's programs and a character's decorations, by the name the
+            // container carries.
+            let (cull, decorates) = crate::cullfirst::marks(stage, bytes);
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
@@ -446,8 +452,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 // (The next plan's scale-7 stock form: made only after an overhaul fallback.)
                 stock: OnceLock::new(),
                 quad: OnceLock::new(),
-                // The culling chain's programs, by the name the container carries.
-                cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
+                cull,
+                decorates,
             })
         })
         .clone();
@@ -739,6 +745,7 @@ impl Shader {
             stock: OnceLock::new(),
             quad: OnceLock::new(),
             cull: stock.cull,
+            decorates: stock.decorates,
         });
         KEPT_FOR_GOOD.lock().unwrap_or_else(|e| e.into_inner()).push(shader.clone());
         shader
@@ -763,6 +770,7 @@ impl Shader {
             quad: OnceLock::new(),
             // (`CMAC_CULL_FIRST`'s mark: none in tests; 2026-12-10.)
             cull: false,
+            decorates: false,
         }
     }
 
@@ -1247,6 +1255,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         quad: OnceLock::new(),
         // (Ours, not the title's: not in its culling chain; 2026-12-10.)
         cull: false,
+        decorates: false,
     }))
 }
 
