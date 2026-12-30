@@ -66,9 +66,8 @@ const COLOURS: [u32; COMPARED] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05];
 /// What the page is set to; for as long as the launcher runs.
 struct Page {
     /// The route flown. (Always the scene flight, which needs nobody at the PC,
-    /// since 2026-12-25; the timed test in the player's own save went from the page,
-    /// the owner: (words left out)
-    ///. Results it made are still read.)
+    /// since 2026-12-25; the timed test in the player's own save went from the page
+    /// then. Results it made are still read.)
     track: usize,
     /// The place in [`REPEATS`]: a flight takes minutes, so one run and no warm-up
     /// until the player says otherwise.
@@ -794,7 +793,7 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
 }
 
 /// A press on the page's Start benchmark. (The large button at the window's foot
-/// did this too from 2026-12-23 to 2026-12-25; the owner: it is always Play.)
+/// did this too from 2026-12-23 to 2026-12-25; it is always Play since.)
 fn begin(window: HWND, c: &Choices) {
     let plan = PAGE.with_borrow(Page::plan);
     if let Some(why) = blocked(c) {

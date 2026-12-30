@@ -25,7 +25,7 @@ fn main() {
         println!("cargo:rustc-cfg=cache_packs");
     }
     // Kept in the Mudskipper(1) merge (2026-12-06), which had taken cmac's
-    // pack out: friends get only `mudskipper.exe`, so cmac and DLSS ride in it.
+    // pack out: players may get only `mudskipper.exe`, so cmac and DLSS ride in it.
     // AMD's FidelityFX files join them as a pack (2026-12-08), and the three
     // are compressed side by side (`write_pack`): the exe went from 214 MB to
     // about a third of that.
@@ -145,7 +145,7 @@ fn cmac_pack() {
     // build puts variants in `heap-2097152`, `nvidia-od` and
     // `nvidia-od/heap-2097152`. Only the top level was packed, so on an
     // NVIDIA card of driver 616-620 cmac skipped its shadow-cascade fix
-    // ("nvidia-od sidecar missing": the blocky shadows the user saw), and its
+    // ("nvidia-od sidecar missing": blocky shadows), and its
     // view heap stayed at 1,000,000 views ("missing_wide_variants=86").
     let mut listed: Vec<PathBuf> = Vec::new();
     let mut folders = vec![shaders.clone()];
@@ -540,8 +540,8 @@ const PACKED: &[u8; 8] = b"MUDPACKX";
 /// its path with `/` (u16 length, UTF-8) and its bytes (u64 length);
 /// little-endian. Shared by cmac's pack and the DLSS pack (2026-12-06).
 ///
-/// A pack with files is written compressed (2026-12-08, the user: (words left out)
-/// the 219 MB exe, keeping the DLSS and AMD files):
+/// A pack with files is written compressed (2026-12-08, for a much
+/// smaller exe than 219 MB with the DLSS and AMD files kept):
 /// `MUDPACKX`, the plain pack's length (u64), the LZMA2 dictionary size
 /// (u32), then the plain pack through the x86 branch filter in LZMA2 (preset 9). The launcher unpacks it
 /// the first time it needs it, as before (`src/launcher/cmac/pack.rs`). An
@@ -588,8 +588,8 @@ fn compressed(plain: &[u8]) -> Vec<u8> {
     let mut head = PACKED.to_vec();
     head.extend_from_slice(&(plain.len() as u64).to_le_bytes());
     head.extend_from_slice(&dict.to_le_bytes());
-    // The x86 branch filter first (2026-12-11, the user: (words left out)
-    //): calls and jumps in the packed programs and DLLs
+    // The x86 branch filter first (2026-12-11, to keep the exe as
+    // small as possible): calls and jumps in the packed programs and DLLs
     // (cmac, DLSS, FSR, Direct3D's) are made position-free, so LZMA2 finds
     // more repeats in them; `MUDPACKX`. The launcher undoes it as it unpacks.
     let lzma = lzma_rust2::Lzma2Writer::new(head, options);

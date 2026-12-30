@@ -9,8 +9,7 @@
 //!
 //! The engine has four switches that each turn a whole group of what is new off, to find
 //! a fault (`cmac-hle` `settings/groups.rs` `TABLE`). They were rows here and in F1 until
-//! 2026-12-23 (the owner: (words left out)
-//!): typed by hand they still work, and here is only which rows show the old behaviour
+//! 2026-12-23 (the features stay, without an option to turn them off): typed by hand they still work, and here is only which rows show the old behaviour
 //! then ([`Row::group`], the twin of `ROWS` there). A row the player set by hand goes before
 //! a group. A choice an older version kept for one is dropped ([`without_groups`]).
 
@@ -95,7 +94,7 @@ pub(crate) const ROWS: &[Row] = &[
         &[("auto", "menu.choice.auto"), ("on", "launcher.value.on"), ("off", "launcher.value.off")],
         None
     ),
-    // (Off first since 2026-12-23: phone calls came out of the owner's controller unasked.)
+    // (Off first since 2026-12-23: phone calls came out of the controller unasked.)
     row!("ds_speaker", "CMAC_DS_SPEAKER", OFF_ON, None),
     row!(
         "ds_speaker_gain",

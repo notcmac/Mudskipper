@@ -1,5 +1,5 @@
-//! The order a setting's choices stand in, for the launcher and cmac's F1 menu (2026-12-26, the
-//! owner: (words left out)).
+//! The order a setting's choices stand in, for the launcher and cmac's F1 menu (2026-12-26):
+//! Off on the left and On on the right, always and for every setting.
 //!
 //! A row's own list starts with the value it has while nothing is chosen, which its files and
 //! presets count from; so the lists stay as they are and only what is shown is put in order.

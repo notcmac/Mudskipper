@@ -412,7 +412,7 @@ fn real_whole_picture_flash_is_found() {
 fn road_flicker_on_real_pictures_is_found() {
     let Some(mut f) = fixture("image-road.bin") else { return };
     let (w, h) = (f.w, f.h);
-    // Where the user saw it: x 900-1700, y 600-700 of 1920x1080.
+    // Where it was seen: x 900-1700, y 600-700 of 1920x1080.
     let patch = (w * 225 / 480, h * 150 / 270, w * 200 / 480, h * 25 / 270);
     let blot = (patch.0 + patch.2 / 4, patch.1 + 2, patch.2 / 2, patch.3 * 2 / 3);
     for (i, px) in f.rgba.iter_mut().enumerate() {

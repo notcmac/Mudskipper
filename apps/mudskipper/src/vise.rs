@@ -26,7 +26,7 @@ pub(super) fn start(root: &Path) {
         eprintln!("VISE skipped: {} is not there", dll.display());
         return;
     }
-    // Another version starts too (2026-12-23, the owner: the comparison is
+    // Another version starts too (2026-12-23: the comparison is
     // not to keep the menu out). Said in the log, for a crash that follows.
     let other = |path: &Path, digest: &str| path.is_file() && !verified(path, digest);
     if other(&dll, VISE_CORE.1) || VISE_PLUGINS.iter().any(|(name, digest)| other(&root.join("plugins").join(name), digest)) {

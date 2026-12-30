@@ -1,7 +1,6 @@
 //! Achievements: the game's table, the store of what this PC saw, and the sums and lists both
-//! the NVIDIA engine's F1 menu and the launcher show from them (2026-12-22, the owner:
-//! (words left out), (words left out)
-//!, (words left out)).
+//! the NVIDIA engine's F1 menu and the launcher show from them (2026-12-22),
+//! without a bulk unlock on load.
 //!
 //! By that file the names and descriptions are that project's own English summaries, not the
 //! game's official words, and the steps are the game's own targets. Everything else here is

@@ -83,8 +83,7 @@ pub(super) const CHOICE_H: i32 = 34;
 /// A page's margin left and right of its content, and from its top to the
 /// content under its header ([`Ui::page_header`]).
 pub(super) const PAGE_PAD: i32 = 36;
-// (Compact since 2026-12-18, the user: (words left out)
-//: 108 before.)
+// (Compact since 2026-12-18: 108 before.)
 pub(super) const HEADER_H: i32 = 84;
 /// A card's corner, and a button's.
 pub(super) const RADIUS: i32 = 10;
@@ -96,8 +95,8 @@ pub(super) const HOVER_MS: u32 = 120;
 pub(super) const SWITCH_MS: u32 = 140;
 // 2026-12-17. Shorter transition for frequent switches from the dock.
 pub(super) const PAGE_MS: u32 = 135;
-/// (A wheel's notch lands in 90 ms since 2026-12-11, 140 before: the user
-/// found scrolling slow, and a turn of several notches trailed behind the
+/// (A wheel's notch lands in 90 ms since 2026-12-11, 140 before:
+/// scrolling felt slow, and a turn of several notches trailed behind the
 /// wheel. Still eased, at 60 frames a second and more: `super::paint`.)
 const SCROLL_MS: u32 = 90;
 /// A pulse's length there and back, and how long one may go on while the
@@ -166,8 +165,7 @@ pub(super) enum Icon {
     Up,
     Down,
     Minimize,
-    /// The window's maximise and restore buttons (2026-12-11, the user: (words left out)
-    ///).
+    /// The window's maximise and restore buttons (2026-12-11).
     Maximize,
     Restore,
     Close,
@@ -189,9 +187,8 @@ pub(super) enum Icon {
     Page,
     Clock,
     Cancel,
-    /// A list with ticks: PC Checks' tab since 2026-12-11 (the user: (words left out)
-    ///;
-    /// the shield before).
+    /// A list with ticks: PC Checks' tab since 2026-12-11
+    /// (the shield before).
     Checklist,
     /// The achievements, and a list's order (2026-12-22).
     Star,
@@ -420,7 +417,7 @@ fn glide_step(was: Option<Glide>, fed: Fed, now: u64) -> Glide {
     let over = step == steps && g.under && count.is_some_and(|c| c >= 1.0);
     let real = ((step - 1) as f32 + count.unwrap_or(0.0)) / steps as f32;
     let goal = real.min(if over { 1.0 } else { GLIDE_ALMOST });
-    // 2026-12-23, the owner: (words left out). The steps' counts come
+    // 2026-12-23: the bar still lagged. The steps' counts come
     // in bursts with silences of half a minute between them (the engine opens
     // the card, reads its lists), and a bar that follows them runs and stands.
     // Where the job knows its time left, the bar covers the rest of its way in
@@ -472,8 +469,8 @@ pub(super) fn ease_back(t: f32) -> f32 {
 
 /// The colour `t` of the way from `a` to `b` (0xAARRGGBB, each part by itself), both in the skin
 /// in use (`skin::paint`): the canvas knows Dusk's colours by their values, and one between two
-/// of them is none. (2026-12-28, the owner: a button (words left out)
-///.) At either end it is that colour as given, which
+/// of them is none. (2026-12-28: a button showed Dusk's
+/// colours for a moment under the mouse in the Graphite skin.) At either end it is that colour as given, which
 /// the canvas paints.
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
@@ -614,9 +611,7 @@ pub(super) enum Motion {
     Slow,
     /// Something that moves all the time is seen in front (the fish's
     /// breath, a job's sheen): about 60 frames a second, in step with the
-    /// screen, and no faster (2026-12-12 afternoon, the user: (words left out)
-    /// and (words left out)
-    ///; both had the slow tick, about 16 frames a second).
+    /// screen, and no faster (2026-12-12 afternoon; both had the slow tick, about 16 frames a second).
     Steady,
     /// Something eases to its place: every frame.
     Fast,
@@ -981,8 +976,7 @@ impl<'a> Ui<'a> {
     /// smoothly, about 60 frames a second, while the launcher is in front and
     /// can be watched; the slow tick otherwise, which leaves the processor to
     /// whatever is in front instead (a game). Nothing where Windows' "show
-    /// animations" is off. (2026-12-12 afternoon, the user: (words left out)
-    ///; both had the slow tick everywhere.)
+    /// animations" is off. (2026-12-12 afternoon; both had the slow tick everywhere.)
     pub(super) fn ambient(&mut self) {
         if self.t.instant {
             return;
@@ -994,8 +988,8 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// A job's bar, smoothly wherever it can be seen and not in front alone (2026-12-25, the
-    /// owner: (words left out)): Windows often opens the launcher
+    /// A job's bar, smoothly wherever it can be seen and not in front alone (2026-12-25:
+    /// it ran at 10 fps when the launcher had just opened): Windows often opens the launcher
     /// behind what started it, where the slow tick was all the bar had. Beside a game that runs
     /// it keeps the slow tick: the processor is the game's.
     fn watched(&mut self) {
@@ -1172,8 +1166,7 @@ impl<'a> Ui<'a> {
     /// `None` where Windows' "show animations" is off: the glow stands still
     /// then. (Until 2026-12-12 afternoon the slow tick, about 16 frames a
     /// second, unless the opening tune played with the launcher in front and
-    /// no game running; the user: (words left out)
-    ///.)
+    /// no game running.)
     pub(super) fn glow_clock(&mut self) -> Option<u64> {
         if self.t.instant {
             return None;
@@ -1191,9 +1184,9 @@ impl<'a> Ui<'a> {
     }
 
     /// A job's bar `key` for what the job says now (`fed`), moved at the
-    /// screen's pace (2026-12-20, the owner: the preparation bar moved like
+    /// screen's pace (2026-12-20: the preparation bar moved like
     /// 2 fps, jumping to each ratio the engine reported a few times a
-    /// second). One bar for the whole job since 2026-12-22 (the owner: it
+    /// second). One bar for the whole job since 2026-12-22 (it
     /// must never jump, never stand still without saying why and never go
     /// back; each step's own 0 to 100% fell to nothing at the next step, and
     /// a fill that closed two thirds of the way in a fifth of a second moved,
@@ -1715,9 +1708,7 @@ impl<'a> Ui<'a> {
         self.c.gradient_h_argb(fill, r, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
         if ratio.is_some() && fill[2] > 48 {
             // The sheen: a soft light band that crosses the filled part.
-            // (Since 2026-12-12 afternoon, the user: (words left out)
-            // 
-            //: drawn inside the filled
+            // (Since 2026-12-12 afternoon: drawn inside the filled
             // part's own rounded shape, where it was only cut top and bottom
             // and showed past both ends, and placed at fractions of a pixel
             // at about 60 frames a second, `Ui::ambient`, where it stepped
@@ -2092,7 +2083,7 @@ mod tests {
         (shown, g)
     }
 
-    /// A job's bar (2026-12-22, the owner: it must never jump, never go back
+    /// A job's bar (2026-12-22: it must never jump, never go back
     /// and reach its end only when the work is done). A Play on cmac as the
     /// launcher feeds it: the shader step counted to its end, the pipelines'
     /// pass first without a count, then counted, a second pass counting from

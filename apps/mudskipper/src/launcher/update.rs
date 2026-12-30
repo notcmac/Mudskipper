@@ -4,7 +4,7 @@
 //! `windows-sys`, as no HTTP or hash crate is in the lock file, and a small JSON reader
 //! of our own. Mirror is not ported.
 //!
-//! Differences, the brief's (2026-12-10): nothing is installed without the
+//! Differences (2026-12-10): nothing is installed without the
 //! player's Yes, never in the background; the old executable is never
 //! deleted (it stays beside the new one as `.old`, and an earlier `.old` goes
 //! to the Recycle Bin or is renamed aside); test builds (GitHub's
@@ -38,19 +38,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub(super) mod history;
 
 /// Where the releases are looked for, `owner/repo` on GitHub: one constant
-/// so it can be pointed elsewhere later (2026-12-10, the brief). The public
-/// repository since 2026-12-12 late evening (the user: (words left out)
-///, (words left out)): the old private
+/// so it can be pointed elsewhere later (2026-12-10). The public
+/// repository since 2026-12-12 late evening: the old private
 /// one keeps the history.
 pub(super) const RELEASES: &str = "notcmac/Mudskipper";
-/// Whether updates are looked for at all (2026-12-10, the launcher rework,
-/// the user: (words left out)
-///). Off while the repository is private: nothing is
+/// Whether updates are looked for at all (2026-12-10, the launcher rework). Off while the repository is private: nothing is
 /// asked of GitHub, at the start or by a button, and the launcher says
 /// updates are coming soon. Set to `true` when the repository is public:
 /// everything below is kept ready for that.
-// (On since 2026-12-12 late evening: the repository is public, the user:
-// (words left out). Still nothing is downloaded
+// (On since 2026-12-12 late evening: the repository is public.
+// Still nothing is downloaded
 // until the player says yes.)
 pub(super) const LIVE: bool = true;
 /// The release's executable: this name, else one named `mudskipper*.exe`
@@ -66,7 +63,7 @@ const MAX_EXE: u64 = 1 << 30;
 const MAX_LIST: u64 = 8 << 20;
 const MAX_SUMS: u64 = 1 << 20;
 /// How often the launcher looks again after its automatic start-up check
-/// (2026-12-17, the brief: a 6-hour periodic check). One thread, the
+/// (2026-12-17: a 6-hour periodic check). One thread, the
 /// start-up check's own, does it; it only checks and asks, never installs.
 const PERIOD: Duration = Duration::from_secs(6 * 60 * 60);
 /// The most of a release's notes kept for the UI (2026-12-17): GitHub's
@@ -88,10 +85,10 @@ pub(super) struct Release {
     sums_url: Option<String>,
     /// A test build (GitHub's prerelease mark or a pre-release version):
     /// kept so an active trial override refuses public releases only
-    /// (2026-12-17, the brief: protect the active trial).
+    /// (2026-12-17: protect the active trial).
     test_build: bool,
     /// Its release notes (GitHub's `body`), cleaned by [`clean_notes`]
-    /// (2026-12-17, the brief: release notes for the UI).
+    /// (2026-12-17: release notes for the UI).
     notes: String,
 }
 
@@ -108,7 +105,7 @@ impl Release {
 }
 
 /// The notes of the newer release the last check found, for the UI;
-/// `None` where none was found (2026-12-17, the brief's small getter).
+/// `None` where none was found (2026-12-17).
 pub(super) fn release_notes() -> Option<String> {
     match seen() {
         Seen::Newer(release) if !release.notes().is_empty() => Some(release.notes),
@@ -136,9 +133,8 @@ fn clean_notes(raw: &str) -> String {
     format!("{}\u{2026}", &text[..end])
 }
 
-/// Whether a trial override is active (2026-12-17, the brief: "protect the
-/// active trial from installing public updates while trial override
-/// active"). Set by the launcher where the trial is switched on or off
+/// Whether a trial override is active (2026-12-17: an active trial
+/// is not to be replaced by a public update). Set by the launcher where the trial is switched on or off
 /// ([`set_trial_override`]); while set, public releases are neither offered
 /// nor installed, test builds still follow `MUD_UPDATE_TEST_BUILDS`.
 static TRIAL_OVERRIDE: AtomicBool = AtomicBool::new(false);
@@ -208,7 +204,7 @@ static SWAPPING: AtomicBool = AtomicBool::new(false);
 /// Whether test builds (release candidates, GitHub's prereleases) are
 /// offered too: `MUD_UPDATE_TEST_BUILDS=1` in Extra settings or the
 /// environment, read as `doctor::system_checks` reads its switch. Off by
-/// default: finished releases only (2026-12-10, the brief's opt-in).
+/// default: finished releases only (2026-12-10).
 pub(super) fn test_builds(c: &super::choices::Choices) -> bool {
     c.settings(false)
         .get("MUD_UPDATE_TEST_BUILDS")
@@ -255,7 +251,7 @@ pub(super) fn check_soon(window: HWND, test_builds: bool, asked: bool) {
         set(found(check(test_builds)));
         // SAFETY: a message to our window (gone: not delivered).
         unsafe { PostMessageW(target as HWND, super::window::UPDATE_CHECKED, usize::from(asked), 0) };
-        // 2026-12-17, the brief: after the automatic start-up check only
+        // 2026-12-17: after the automatic start-up check only
         // (asked=false), this same thread becomes the 6-hour re-check; the
         // flag keeps it to one such thread for the process's life.
         if !asked && !PERIODIC.swap(true, AtomicOrdering::AcqRel) {
@@ -336,8 +332,8 @@ fn our_window(window: HWND) -> bool {
     unsafe { IsWindow(window) != 0 && GetWindowThreadProcessId(window, &mut process) != 0 && process == GetCurrentProcessId() }
 }
 
-/// Every [`PERIOD`] while the window lives, a quiet check (2026-12-17, the
-/// brief): it only says something where a release newer than any already
+/// Every [`PERIOD`] while the window lives, a quiet check
+/// (2026-12-17): it only says something where a release newer than any already
 /// offered is found, through the same `UPDATE_CHECKED` (`WPARAM` 0) as the
 /// start-up check, so the player is asked before anything is installed.
 fn periodic(target: usize, test_builds: bool) {
@@ -546,7 +542,7 @@ fn own_place() -> Result<PathBuf> {
 /// [`install`] over the launcher `me` of version `current` (a test's own
 /// copy in a folder of its own, 2026-12-18).
 fn install_at(me: &Path, current: &str, release: &Release, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
-    // 2026-12-17, the brief: no downgrade (nor the same version again), and
+    // 2026-12-17: no downgrade (nor the same version again), and
     // no public release over an active trial override, even where asked
     // for; both before anything is downloaded.
     ensure!(is_upgrade(&release.version, current), "{} is not newer than this launcher ({current}); nothing was changed", release.version);
@@ -593,7 +589,7 @@ fn put_in_place(me: &Path, release: &Release, progress: &mut dyn FnMut(u64, u64)
         let _ = std::fs::remove_file(&staged);
         bail!("the download does not match its checksum (expected {expected}, got {actual}); nothing was changed");
     }
-    // 2026-12-17, the brief: where this launcher is signed, the download
+    // 2026-12-17: where this launcher is signed, the download
     // must be signed, trusted by Windows and by the same signer
     // ([`seal::verify`]); where it is not, the checksum alone, as before.
     if let Err(e) = seal::verify(&me, &staged) {
@@ -630,8 +626,7 @@ fn swap_names(me: &Path, staged: &Path) -> Result<PathBuf> {
 
 /// An earlier update's `.old` executable: to the Recycle Bin where its drive
 /// has one, else renamed with the time beside it (a number after where that
-/// name is taken). Never deleted (2026-12-10, the brief: "Never delete the
-/// old exe"). The tests never fill the player's Recycle Bin.
+/// name is taken). Never deleted (2026-12-10). The tests never fill the player's Recycle Bin.
 fn set_aside(old: &Path) -> Result<()> {
     if !cfg!(test) && has_recycle_bin(old) && recycle(old) {
         return Ok(());
@@ -896,7 +891,7 @@ mod http {
     }
 }
 
-/// Authenticode checks through Windows' own (2026-12-17, the brief: verify the download's
+/// Authenticode checks through Windows' own (2026-12-17: verify the download's
 /// signature where this launcher is signed; refuse a signer change). Sources: Microsoft's
 /// documentation of `WinVerifyTrust` and its sample "Example C Program: Verifying the
 /// Signature of a PE File" (`WINTRUST_ACTION_GENERIC_VERIFY_V2`), its support article
@@ -1570,8 +1565,7 @@ mod tests {
     // periodic check, signatures. ---
 
     /// The notes are kept, and cleaned (2026-12-17).
-    /// The updater from end to end against the real releases (2026-12-18,
-    /// the user: (words left out)): a
+    /// The updater from end to end against the real releases (2026-12-18): a
     /// launcher of 1.5.3 in a folder of its own finds the newest public
     /// release, downloads it checked against its `SHA256SUMS.txt` and takes
     /// it in its place, the old one kept; and this build finds nothing newer

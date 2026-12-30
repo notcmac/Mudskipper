@@ -1,6 +1,6 @@
 //! What this PC kept under the NVIDIA engine's old name, moved once to the CMAC Engine's (2026-12-12).
 //!
-//! The user, 2026-12-12, asked for the engine's old name to be gone everywhere: from its local data, its
+//! Since 2026-12-12 the engine's old name is gone everywhere: from its local data, its
 //! pipelines and shaders, and its crash and console logs. Until then the engine's
 //! things under `%LOCALAPPDATA%\mudskipper` carried the name of the project it was built from: its own folder
 //! (data, saves, translated shaders, pipelines, its settings), the folder its exe was unpacked to, the saves'

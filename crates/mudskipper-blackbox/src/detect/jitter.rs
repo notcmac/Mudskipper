@@ -1,4 +1,4 @@
-//! Lane jitter (swarm 6 D03, 2026-12-22): the jitter the title feeds the
+//! Lane jitter (D03, 2026-12-22): the jitter the title feeds the
 //! upscaler, from the HLE's `fidelityfx/jitter.rs` (with
 //! `MUD_FSR_JITTER_COUNTERS`).
 //!

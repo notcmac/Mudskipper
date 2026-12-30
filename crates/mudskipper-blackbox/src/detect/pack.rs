@@ -1,7 +1,7 @@
 //! Lane rw-pack (2026-12-20): the blocks of textures packed by copies on the
 //! card (event `pool_compact`, 321, `MUD_POOL_COMPACT`).
 //!
-//! Why: in the user's city drive of 2026-12-20 the blocks of textures held
+//! Why: in the city drive of 2026-12-20 the blocks of textures held
 //! 2.5 GB of holes beside 3.7 GB of textures while the card went past the 12
 //! GB ceiling. The compaction moves the copies of the emptiest blocks into
 //! the holes of the fuller ones on the card and gives the emptied blocks

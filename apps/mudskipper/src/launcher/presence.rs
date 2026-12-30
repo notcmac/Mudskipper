@@ -2,7 +2,7 @@
 //!
 //! What: an opt-in "Playing" status with the elapsed time, told to a Discord
 //! client running on this machine through its local `discord-ipc-N` named
-//! pipe. Why: the brief (2026-12-17) asked for it, opt-in only, with no
+//! pipe. It is opt-in only, with no
 //! networking. The case: an operator who has registered a Discord
 //! application named "Mudskipper" puts its numeric application id in
 //! `%LOCALAPPDATA%\mudskipper\discord-app-id.txt` and turns on the
@@ -50,7 +50,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// settings or the environment. Off by default.
 pub(super) const SWITCH: &str = "MUD_DISCORD_PRESENCE";
 
-/// The fixed status line (2026-12-17, the brief: fixed "Playing", no title).
+/// The fixed status line (2026-12-17: fixed "Playing", no title).
 const DETAILS: &str = "Playing";
 
 /// Frame opcodes (discord-rpc, `rpc_connection.h`).

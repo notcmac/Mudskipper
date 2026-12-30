@@ -4,7 +4,7 @@
 //! `resident_frame`), with what was let go and asked for again soon after
 //! (event `resident_thrash`).
 //!
-//! Why: the user's city drive of 2026-12-20 (recording 171719) had 201
+//! Why: the city drive of 2026-12-20 (recording 171719) had 201
 //! hitches; the quarter second around 158 of them had some `MakeResident`,
 //! but 93 % of it (2,369 of 2,543 ms) on other threads (the ripener, the
 //! ready pools, the texture pass), and only 5 hitches had 5 ms or more of it

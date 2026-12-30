@@ -8,7 +8,7 @@
 //!   empty instead of trapping (each a crash kept away).
 //! - `title_capacities` (493), from event 607: the write-combined heap and
 //!   alias pool sizes given to the title (bit 64: the heap alone,
-//!   `MUD_TITLE_CAPACITY=heap`, swarm 6 D10).
+//!   `MUD_TITLE_CAPACITY=heap`, D10).
 
 use super::{Severity, Verdict, View};
 use crate::payload::{unpack_u16x4, unpack_u32x2};
@@ -223,7 +223,7 @@ pub fn title_capacities(view: &View<'_>) -> Vec<Verdict> {
     let title = if bits & 32 != 0 {
         "Title capacities (MUD_TITLE_CAPACITY): off, the console's write-combined heap and alias pool sizes".to_owned()
     } else if bits & 64 != 0 {
-        // Swarm 6 D10 (VIS-3a): MUD_TITLE_CAPACITY=heap, the heap alone.
+        // D10 (VIS-3a): MUD_TITLE_CAPACITY=heap, the heap alone.
         format!(
             "Title capacities (MUD_TITLE_CAPACITY=heap): heap only, write-combined heap {heap_mib} MiB in {rows} of {all_rows} rows; alias \
              pool left at the console's"

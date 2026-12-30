@@ -17,7 +17,7 @@ use super::{Severity, Verdict, View};
 use crate::payload::{unpack_u16x4, unpack_u32x2};
 use crate::schema::{AUX_FRAMES, EventKind, EventRec};
 
-/// Legacy moves a frame before the pass-through (swarm 4's measurement).
+/// Legacy moves a frame before the pass-through (measured).
 const BASELINE_MOVES: f64 = 588.0;
 /// The share of wrong assumptions that warns.
 const WRONG_SHARE: f64 = 0.01;

@@ -2,7 +2,7 @@
 //! `hitch_cause`, 313), and the hard ceiling of the card's memory (event
 //! `vram_ceiling`, 314).
 //!
-//! Why: of the 201 hitches of the user's city drive of 2026-12-20
+//! Why: of the 201 hitches of the city drive of 2026-12-20
 //! (recording 171719), 126 were the title late; its busiest thread waited on
 //! its own threads' events in all of them, and how much of the lateness was
 //! ours (the hold at its present, our calls, the pager on its threads) was

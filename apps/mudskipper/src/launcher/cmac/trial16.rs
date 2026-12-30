@@ -21,7 +21,7 @@ const REFLECTIONS: &[Pair] = &[("CMAC_REV8", "compute,overlap")];
 /// 2026-12-18. Build 13d's candidate on top of the combined trial: the promoted bindings
 /// and the four promoted programs the pack carries in `shader-replace\promoted` (the
 /// launcher's `CMAC_SHADER_REPLACE`), the translator for the rest. Level with another
-/// port on the owner's PC.
+/// port on the PC it was measured on.
 const PROMOTED: &[Pair] = &[
     ("CMAC_PROMOTE_BINDINGS", "1"),
     ("CMAC_PROMOTE_CBV_ROWS", "1"),

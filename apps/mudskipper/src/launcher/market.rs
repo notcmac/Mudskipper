@@ -1,4 +1,4 @@
-//! The Marketplace (2026-12-28, the owner): mods from the sources the player
+//! The Marketplace (2026-12-28): mods from the sources the player
 //! adds, installed with one click like the components, kept up to date and
 //! taken out again. The page is `window::page_market`; what a source says is
 //! read by [`read`]; where a mod goes is `window::library::shop`'s to say.

@@ -2,7 +2,7 @@
 //! workers off the fast cores (events `cpu_kind` 318, `cpu_cores` 319,
 //! `core_moves` 320).
 //!
-//! Why: in the user's city drives of 2026-12-20 (recordings 171719 and
+//! Why: in the city drives of 2026-12-20 (recordings 171719 and
 //! 180017) 126 of 201 hitches were the title late: its job workers (started
 //! at title+0x2215ea0, at "highest", held to the console's processors 0-7,
 //! the first four fast cores) ran 302 ms of processor time in a late frame

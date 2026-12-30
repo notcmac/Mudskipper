@@ -1,5 +1,5 @@
-//! Sending a problem report by itself (2026-12-26, the user: (words left out); and "spam protection, also protection against
-//! anyone using slurs or sending in illicit illegal links").
+//! Sending a problem report by itself (2026-12-26): it goes straight in, guarded against spam, slurs and
+//! illegal links.
 //!
 //! "Report a problem" makes one zip (`crate::ziplogs::bug_report`). Where this launcher knows an address to send it to, the box has "Send" and the zip
 //! goes there; nothing goes anywhere without that press. Without an address, or where sending fails, the zip is copied for the player to paste.
@@ -230,7 +230,7 @@ fn quoted(text: &str) -> String {
     out + "\""
 }
 
-/// The PC a report comes from: whether it is one of NVIDIA's or AMD's side has to be plain at a glance (2026-12-26, the user), for the two are looked
+/// The PC a report comes from: whether it is one of NVIDIA's or AMD's side has to be plain at a glance (2026-12-26), for the two are looked
 /// after by different people. It goes by the card the game runs on and never by the processor.
 pub(super) struct Origin {
     vendor: Option<u32>,

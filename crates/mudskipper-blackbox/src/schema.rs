@@ -2663,7 +2663,7 @@ event_kinds! {
     /// `parts` parts of submissions begun unsure. `aux`: frames (14 bits);
     /// bit 14: `=4`.
     IndirectPlaceExact = 656, "indirect_place_exact", ["starts", "in_list", "widened", "parts"];
-    /// Swarm-6 D07 (the GPU crate's `indirect::title_wait`,
+    /// D07 (the GPU crate's `indirect::title_wait`,
     /// `MUD_PLACE_TITLE_WAIT`, 2026-12-22), with each frame-rate line when
     /// any counter moved: `counted` `pack_u32x2(title barriers counted as the
     /// argument-fetch wait (`1`) or marked (`dry`), title barriers that held
@@ -2678,7 +2678,7 @@ event_kinds! {
     /// was stored since (`1`; must be 0))`. `aux`: frames (14 bits); bit 14
     /// `dry`; bit 15 `1`.
     PlaceTitleWait = 684, "place_title_wait", ["counted", "saved", "idle", "after"];
-    /// Swarm-6 D07, at most 16 a launch: a title global barrier that held the
+    /// D07, at most 16 a launch: a title global barrier that held the
     /// parser but did not cover the pending stores. `scopes`
     /// `pack_u32x2(sync_before, sync_after)` as recorded, `access`
     /// `pack_u32x2(access_before, access_after)` as recorded, `pending`
@@ -2957,7 +2957,7 @@ event_kinds! {
     /// use of the card, read cheaply from the kernel's segment counts:
     /// `adapter` the bytes committed in the card's memory segments for every
     /// program (until 2026-12-22, lane fx-mem: the bytes resident, another
-    /// count, some 745 MB more on the owner's PC), `ours` the bytes of ours
+    /// count, some 745 MB more where measured), `ours` the bytes of ours
     /// committed there, `others` the difference, `card` `pack_u32x2(the
     /// card's MiB, the sample's µs)`. `aux`: the MiB resident there past the
     /// committed (at most 0x3fff). At the first second and every tenth
@@ -3705,7 +3705,7 @@ event_kinds! {
     /// start, `running` the version that ran last, as in 637. `aux`: the
     /// runtime's messages so far (the log has their text).
     UpscalerCounters = 639, "upscaler_counters", ["last", "total", "total_more", "running"];
-    /// Lane jitter (the HLE's `fidelityfx/jitter.rs`, swarm 6 D03,
+    /// Lane jitter (the HLE's `fidelityfx/jitter.rs`, D03,
     /// 2026-12-22), with `MUD_FSR_JITTER_COUNTERS` (or a fix or the trace),
     /// about once a second while the title upscaled: the jitter it fed.
     /// `counts` `pack_u16x4(dispatched, jitter 0,0 (-0.0 too), the same value
@@ -3931,7 +3931,7 @@ event_kinds! {
     /// far; `mapped` `pack_u32x2(1 the keyboard drives the pad now, hand-offs of the
     /// keyboard mapping so far)`. At most 10 a second (the counts stay whole).
     InputMix = 666, "input_mix", ["mode", "source", "changes", "mapped"];
-    /// Lane d02-input (swarm 6, 2026-12-22), with `MUD_INPUT_COUNTERS`
+    /// Lane d02-input (2026-12-22), with `MUD_INPUT_COUNTERS`
     /// (system layer's `input_counters::tick`, from the input poll): once a
     /// second while a keyboard counter moved. `strip` `pack_u32x2(keys taken
     /// out of the title's keyboard reading by MUD_KBM_STRIP, the title's
@@ -3946,7 +3946,7 @@ event_kinds! {
     KbmCounts = 667, "kbm_counts", ["strip", "side", "actions", "totals"];
     /// Note: the file's path and the first three problem lines.
     ControlsReloaded = 668, "controls_reloaded", ["binds", "problems", "profile", "source"];
-    /// Lane d02-input (swarm 6, 2026-12-22), each `MUD_CONTROLS_IMPORT`
+    /// Lane d02-input (2026-12-22), each `MUD_CONTROLS_IMPORT`
     /// import: `lines` lines read, `binds` binds taken, `skipped` lines not
     /// mapped, `format` 1 bindings.ini (pad names), 2 INPUT_* names, 3 the
     /// other format's controls.ini. Note: the source file's name and where
@@ -4068,7 +4068,7 @@ event_kinds! {
     /// The frames from one to the next carry its `on` bits (the detectors'
     /// sides).
     CpuSwitches = 689, "cpu_switches", ["on", "placed", "levels", "spare"];
-    /// Lane p4-mem (swarm 6 D11 Stage A, the GPU crate's `memstream_bb`,
+    /// Lane p4-mem (D11 Stage A, the GPU crate's `memstream_bb`,
     /// `MUD_MEMSTREAM_BB=1`, 2026-12-22): a slow game frame (18.2 ms or more,
     /// `MUD_MEMSTREAM_SLOW_US`), every one of 50 ms or more and one in 20 of
     /// the others: `frame` `pack_u32x2(frame µs, excess µs over max(the
@@ -4093,7 +4093,7 @@ event_kinds! {
     /// GPU crate), DirectStorage requests served / 16)`. `aux`: slow frames
     /// under 50 ms not sent as event 700.
     MemStreamSecond = 701, "mem_stream_second", ["slow", "slow20", "memory", "churn"];
-    /// Swarm 6 D11 Stage B (gated, not built): once a second while
+    /// D11 Stage B (gated, not built): once a second while
     /// `MUD_MIP_HANDLES` or `MUD_GEO_PIECES` is on: `handles`
     /// `pack_u32x2(live, released this second)`, `store` `pack_u32x2(hits,
     /// misses)`, `faults` `pack_u32x2(views of a handle with no complete
@@ -4111,7 +4111,7 @@ event_kinds! {
     /// `pack_u32x2(seconds in the world (0xFFFF_FFFF before it), the 3D
     /// engine's mV)`. `aux`: the read's µs.
     CardClocks = 703, "card_clocks", ["core", "memory", "busy", "world"];
-    /// Swarm 6 D10 (Phase 5 visual options, lane L2 `vis_options`,
+    /// D10 (Phase 5 visual options, lane L2 `vis_options`,
     /// 2026-12-22), only when one of its switches is set: at 2 s, then every
     /// 2 s when it changed, so `MUD_AB` phases show. `asked` bits
     /// (`stamps::vis`: 1 FSR 4, 2 capacity heap only, 4 capacity heap and
@@ -4121,24 +4121,24 @@ event_kinds! {
     /// `pack_u16x4(preset id 0 console 1 pro 2 high-end, RT mode 0-4, ab
     /// phase (0: no public getter), 0)`. `aux`: 0 the first, 1 a change.
     VisOptions = 694, "vis_options", ["asked", "fsr", "pool", "picks"];
-    /// Swarm 6 D10 (lane L2 `rt_tune`, `MUD_RT_TUNE`), at each mode or on/off
+    /// D10 (lane L2 `rt_tune`, `MUD_RT_TUNE`), at each mode or on/off
     /// change and every 10 s while `rewrites` rose: `mode` the mode id
     /// (`stamps::vis::RT_*`) + (on << 8), `written` globals written at the
     /// last apply, `rewrites` ticks where the title had put a value back
     /// since the start, `restores` restores to stock since the start.
     RtTune = 695, "rt_tune", ["mode", "written", "rewrites", "restores"];
-    /// Swarm 6 D10 (lane L2 `rt_tune`), once, when the tune was refused:
+    /// D10 (lane L2 `rt_tune`), once, when the tune was refused:
     /// `reason` 1 the GI getter's bytes differ (another build), 2 not stock at
     /// the first read, 3 the globals unreadable; `mismatches`
     /// `RtGlobals::mismatches()`, `tier` the GI tier, `mode` the mode asked.
     RtTuneRefused = 696, "rt_tune_refused", ["reason", "mismatches", "tier", "mode"];
-    /// Swarm 6 D10 (lane L3 `heap_headroom`, `MUD_HEAP_HEADROOM`, off unless
+    /// D10 (lane L3 `heap_headroom`, `MUD_HEAP_HEADROOM`, off unless
     /// set): the title's write-combined heap allocator, at the first read
     /// then every 10 s while it changed. Bytes: `size` (+48), `handed`
     /// (+88), `largest` the largest allocation (+128), `peak` the highest
     /// `handed` so far.
     HeapHeadroom = 697, "heap_headroom", ["size", "handed", "largest", "peak"];
-    /// Swarm 6 D10 (lane L4 `pool_raise`, `MUD_TITLE_TEX_POOL_MB` above
+    /// D10 (lane L4 `pool_raise`, `MUD_TITLE_TEX_POOL_MB` above
     /// 6,236): at the raise or its refusal, then every 10 s while the hits
     /// change. `own` and `target` MB, `clamp` (`stamps::vis::CLAMP_*`: 0 not
     /// asked, 1 placed, 2 bytes differ, 3 detour failed, 4 raise refused
@@ -4146,13 +4146,13 @@ event_kinds! {
     /// replacement), `hits` `pack_u32x2(clamped calls, the largest page
     /// count asked before the clamp)`.
     PoolRaise = 698, "pool_raise", ["own", "target", "clamp", "hits"];
-    /// Swarm 6 D10 (lane L5 `vis_presets` via L2 `vis_options`,
+    /// D10 (lane L5 `vis_presets` via L2 `vis_options`,
     /// `MUD_VIS_PRESET`), once: `preset` id (1 pro, 2 high-end), `fields`
     /// written, `overridden` fields the user's own `MUD_TITLE_QUALITY`
     /// overrode, `heap` the three heap fields' level (3 with the heap
     /// raised, else 2).
     VisPreset = 699, "vis_preset", ["preset", "fields", "overridden", "heap"];
-    /// Lane line-aside (swarm 6, 2026-12-22; the GPU crate's `host::aside`),
+    /// Lane line-aside (2026-12-22; the GPU crate's `host::aside`),
     /// about once a second when the heap's buffer-view pass was begun or
     /// waited for: `mode` `pack_u16x4(MUD_ASIDE_HEAP now: 0 off, 1 early,
     /// 2 inline; early looks begun; top-ups begun; top-ups whose early look

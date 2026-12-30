@@ -2,7 +2,7 @@
 //! drawn with our kit and mapped onto our engines' own mod loading and save folders.
 //! Painted from a snapshot; a folder is only listed and read, never run or probed.
 //!
-//! Mods, plainer since 2026-12-25 (the owner: (words left out)): VISE on or off at the top,
+//! Mods, plainer since 2026-12-25: VISE on or off at the top,
 //! then the player's own mods with one way in (a folder, a ZIP or a single file,
 //! [`zipped`]) and a switch each, then the add-on data. What is left stands folded under
 //! Advanced: the mods folders, the extra folder, VISE's plugins, scripts and update, the
@@ -15,8 +15,7 @@
 //!
 //! Saves: the current saves (story slots, newest save, back up, start fresh)
 //! and one way to import others; the backups and the Photo Mode pictures are
-//! folded until pressed, and no path is shown (2026-12-25, the owner: (words left out)
-//!). Ours are imported and restored when Play is next
+//! folded until pressed, and no path is shown (2026-12-25). Ours are imported and restored when Play is next
 //! pressed (`launcher::start`), after a backup, so a running game never has
 //! its saves changed under it.
 use super::super::{addons, amd_engine_saves, backup, cmac, local_stamp, saves, saves_place};
@@ -75,8 +74,7 @@ pub(super) enum Action {
     OpenBackup(usize),
 }
 
-/// The parts that stand folded until they are pressed (2026-12-25, the owner:
-/// (words left out)).
+/// The parts that stand folded until they are pressed (2026-12-25).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Fold {
     /// The saves found on this PC, under "Import a save".
@@ -559,8 +557,7 @@ pub(super) fn refresh(c: &Choices) {
     let installer = installer_on(&settings);
     let zipped = own_mods(&config).filter(|_| installer).map(|mods| zipped::list(&config, &mods)).unwrap_or_default();
     let forced = settings.get(switch).cloned().or_else(|| std::env::var(switch).ok()).is_some_and(|v| v.trim() == "1").then_some(switch);
-    // (Always on since 2026-12-25, the owner: (words left out)
-    //; one turned off by an earlier version is on again.)
+    // (Always on since 2026-12-25, no option; one turned off by an earlier version is on again.)
     if !cfg!(test) {
         let _ = fs::remove_file(config.join("native-mods.disabled"));
     }
@@ -838,8 +835,7 @@ fn draw_mods(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, c: &Choices
     draw_advanced(ui, x, at, w, l, idle);
 }
 
-/// VISE: on or off, and nothing else (2026-12-25, the owner: (words left out)
-///). Its parts are under Advanced.
+/// VISE: on or off, and nothing else (2026-12-25). Its parts are under Advanced.
 fn draw_vise(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, idle: bool) {
     let state = if v.installed {
         t("launcher.mods.vise.keys")
@@ -890,9 +886,8 @@ fn draw_own(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) 
     group(ui, x, at, w, rows);
 }
 
-/// Everything few players need, folded at the page's end (2026-12-25, the
-/// owner: (words left out)
-///): the mods folders, the extra one, VISE's parts, the packs'
+/// Everything few players need, folded at the page's end
+/// (2026-12-25): the mods folders, the extra one, VISE's parts, the packs'
 /// folder and the log.
 fn draw_advanced(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, idle: bool) {
     group(ui, x, at, w, vec![fold_row(t("launcher.hub.advanced"), "", Fold::Advanced)]);
@@ -970,9 +965,8 @@ fn draw_vise_parts(ui: &mut Ui, x: i32, at: &mut i32, w: i32, v: &Vise, installe
 
 /// The Saves page: the saves in use, one way to import others, and the backups
 /// and Photo Mode pictures folded under them. (Three sections with their
-/// explanations and paths from 2026-12-19 to 2026-12-25; the owner: (words left out)
-///, (words left out), (words left out)
-///.)
+/// explanations and paths from 2026-12-19 to 2026-12-25;
+/// one button and little text since.)
 fn draw_saves(ui: &mut Ui, x: i32, at: &mut i32, w: i32, l: &Library, s: &State, idle: bool) {
     let c = &s.choices;
     // What the next Play does, before anything else.
@@ -1329,7 +1323,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 open(p)?
             }
         }
-        // (Said for a few seconds, not in a box: 2026-12-19, the owner's (words left out).)
+        // (Said for a few seconds, not in a box: 2026-12-19.)
         Action::Backup => {
             let made = manual(&root, engine, &data)?;
             ask::toast(window, Tone::Good, &tf("launcher.saves.backed_up", &[&made.file_name().unwrap_or(made.as_os_str()).to_string_lossy()]));

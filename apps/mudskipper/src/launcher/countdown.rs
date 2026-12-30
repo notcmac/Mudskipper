@@ -1,8 +1,5 @@
-//! One countdown for everything Play does before the game opens (2026-12-19,
-//! the owner: (words left out)
-//! 
-//! 
-//!).
+//! One countdown for everything Play does before the game opens (2026-12-19:
+//! the time shown was very far off).
 //!
 //! The bar's time was each stage's own guess from its pace so far: the
 //! shader stage's (`compile::StageEta`) and then the pipeline passes' (the
@@ -41,7 +38,7 @@ const REF_WORKERS: f64 = 12.0;
 const SHADERS_CACHED: f64 = 50.0;
 const SHADERS_FRESH: f64 = 125.0;
 /// Worker-seconds for one pipeline whose blob is on disk: its shaders' translations read back, its host
-/// pipeline described and its blob found (a friend's RTX 5080 log of 2026-12-18: 83,548 in 262 s on two
+/// pipeline described and its blob found (an RTX 5080 log of 2026-12-18: 83,548 in 262 s on two
 /// workers, 0.0063 each, the game running beside them; a little more so the time errs long).
 const PIPELINE_DISK: f64 = 0.008;
 /// Worker-seconds for one pipeline the driver compiles (an RTX 5070 Ti and a 9800X3D on 2026-12-06: 458 in
@@ -266,7 +263,7 @@ impl Countdown {
     /// stage's last whole count here, `compile::StageEta`), with `workers`.
     ///
     /// The stage reads the game's whole install (44 to 58 GB) and finds
-    /// most of its shaders at the end (a friend's PC on 2026-12-18: 64 at
+    /// most of its shaders at the end (one PC on 2026-12-18: 64 at
     /// 42.8 of 57.7 GB), so neither count alone is its pace: the time left is
     /// the longest of the whole stage's time on this PC less the time run,
     /// the reading's pace for the bytes still to read, and once read, the
@@ -565,7 +562,7 @@ mod tests {
         assert!((work(&b) / work(&a) - 2.0).abs() < 1e-9);
     }
 
-    /// The case the owner saw (2026-12-18): a shader stage whose reading
+    /// The case of 2026-12-18: a shader stage whose reading
     /// is done at 20 s and whose shaders come after it for a minute and a
     /// half, then the pipelines. The time is near the truth from the first
     /// second, and counts down throughout.

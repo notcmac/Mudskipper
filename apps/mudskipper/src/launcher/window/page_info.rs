@@ -1,11 +1,8 @@
 //! The Info page (2026-12-10, the launcher rework): short cards that are easy to read, in
 //! a scroll view.
 //!
-//! The user, 2026-12-10, about the tab this replaces (three columns of small
-//! text): (words left out)
-//!, (words left out), (words left out)
-//!, (words left out)
-//!.
+//! The tab this replaced (2026-12-10) was three columns of small text, too
+//! much and too small to read.
 //!
 //! The page keeps nothing of its own but where its scroll view stands, and
 //! the kit keeps that. `draw` runs while the window's state is locked: it
@@ -34,7 +31,7 @@ const GITHUB: u32 = 2;
 /// The keys in the game (2026-12-18, the launcher revamp: the built-in F11
 /// mod menu is gone; the VISE menu, which both engines load, opens with
 /// Insert): the keys and what they do (a catalog key). Each looked up again on
-/// 2026-12-28 (the owner: (words left out)): cmac's
+/// 2026-12-28: cmac's
 /// `gameinput` (F1, F10, F3, F9, F2, F4, F5, F7, F11), `gameinput/mouse.rs`
 /// (F6, F8, `[` and `]`), and VISE's own keys (Insert).
 const KEYS: [(&str, &str); 11] = [
@@ -51,8 +48,7 @@ const KEYS: [(&str, &str); 11] = [
     ("Insert", "launcher.info.key.vise"),
 ];
 
-/// The same on a controller (2026-12-28, the owner: (words left out)
-///; it stood among the keyboard's keys): what it does, then the buttons on an Xbox
+/// The same on a controller (2026-12-28; first person's stood among the keyboard's keys): what it does, then the buttons on an Xbox
 /// controller and on a PlayStation one, `{}` being the d-pad's left in the player's language. From
 /// `gameinput` (the menu's two ways, first person) and VISE's first choice of buttons.
 const PAD_KEYS: [(&str, &str, &str); 3] = [
@@ -331,8 +327,7 @@ fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     h
 }
 
-/// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day, the user: (words left out)
-///): the version as
+/// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day): the version as
 /// the card's tag, then a line for each headline, two columns wide where
 /// the card has the room. Returns the card's height.
 fn news(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {

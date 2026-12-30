@@ -1,7 +1,6 @@
 //! Event payload packing (2026-12-18): the words and codes the GPU crate's
 //! event sites put in [`crate::EventRec::p`] and [`crate::EventRec::aux`],
-//! and their unpacking for detectors and the report. The layouts are listed
-//! in `docs/blackbox.md` ("Event payloads"). Pure.
+//! and their unpacking for detectors and the report. Pure.
 
 /// `v` as 16 bits, `0xFFFF` for anything larger (saturating).
 pub const fn sat16(v: u64) -> u64 {

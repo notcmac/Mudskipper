@@ -1,13 +1,12 @@
-//! The fish's glow (2026-12-12, the user: (words left out)
-//! 
-//!).
+//! The fish's glow (2026-12-12): with the game's music while the game runs,
+//! else a breath of its own.
 //!
 //! A halo in the fish's own shape: the logo's outline blurred and tinted dusk
 //! rose above to orange below, made once at the size it is drawn at (and again
 //! when that changes), drawn behind the logo through GDI's `AlphaBlend`. (Each
 //! frame's halo is made from it at the size, place and brightness it is
-//! drawn, smoothly, since 2026-12-12 afternoon, the user: (words left out)
-//!: [`resample`], about a millisecond a frame. It was
+//! drawn, smoothly, since 2026-12-12 afternoon, as it was blocky:
+//! [`resample`], about a millisecond a frame. It was
 //! stretched by `AlphaBlend` before, which smooths nothing.) How bright it is
 //! ([`brightness`]): a slow breath while the launcher
 //! is in front ([`breath`]), still at [`STILL`] otherwise; after PLAY, the
@@ -36,35 +35,30 @@ pub(super) const SPREAD: f32 = 0.22;
 /// calm breath's pace; was 4.6 s.)
 const BREATH_MS: u64 = 4_200;
 /// The breath's dimmest and brightest, and the glow when it stands still.
-/// (Brighter since 2026-12-12, the to-do list: "more glow and audio
-/// responsive logo too and glow"; were 0.50, 0.85 and 0.70. Deeper at midday,
-/// the user: (words left out)
-///: from nearly dark to
+/// (Brighter since 2026-12-12;
+/// were 0.50, 0.85 and 0.70. Deeper at midday: from nearly dark to
 /// full, so the breath is seen at a glance; the dimmest was 0.60.)
 const REST_LOW: f32 = 0.15;
 const REST_HIGH: f32 = 1.0;
 pub(super) const STILL: f32 = 0.80;
 /// The glow with the music silent and at its loudest. (The silent glow
-/// lower, the loud one as before, so the music moves it more: 2026-12-12,
-/// "audio responsive"; was 0.30, then 0.25 until midday.)
+/// lower, the loud one as before, so the music moves it more: 2026-12-12;
+/// was 0.30, then 0.25 until midday.)
 const MUSIC_LOW: f32 = 0.08;
 const MUSIC_HIGH: f32 = 1.0;
 /// The music's level is raised to this power before it lights the glow
-/// (2026-12-12 midday, "breathe way more with the music"): the steady middle
+/// (2026-12-12 midday): the steady middle
 /// of a song sits lower and a beat stands out above it.
 const MUSIC_CURVE: f32 = 1.6;
 /// How much the halo and the fish grow from the glow's darkest to its
-/// brightest. Nothing since 2026-12-12 evening, the user: (words left out)
-///: as they grew and
+/// brightest. Nothing since 2026-12-12 evening: as they grew and
 /// shrank about their middle, the fish's head and tail (and its halo's, in
 /// the same shape) slid out and back with every breath, which reads as the
 /// fish swaying from side to side. Both now stand still at their own size and
 /// only the glow's brightness breathes (and follows the music). (Were 0.20
-/// for the halo and 0.04 for the fish, from 2026-12-12 midday, the to-do
-/// list's "audio responsive logo too and glow".)
+/// for the halo and 0.04 for the fish, from 2026-12-12 midday.)
 const HALO_GROWS: f32 = 0.0;
-// (The fish's own `LOGO_GROWS` and `logo_scale` went later that evening, the
-// user: (words left out): the
+// (The fish's own `LOGO_GROWS` and `logo_scale` went later that evening: the
 // fish is drawn as a still picture, `page_home::hero`, and has no size to grow.)
 
 /// The halo's size for a glow `brightness`, as a share of its own: always
@@ -76,7 +70,7 @@ pub(super) fn halo_scale(brightness: f32) -> f32 {
 
 /// The blur's reach as a share of the halo's side, and how much the blurred
 /// edge is strengthened (so the light hugs the fish before it fades).
-/// (Stronger since 2026-12-12, "more glow"; was 230. The reach, `SPREAD`, is
+/// (Stronger since 2026-12-12; was 230. The reach, `SPREAD`, is
 /// unchanged, so nothing around the fish moves.)
 const BLUR_SHARE: f32 = 0.045;
 const GAIN: u32 = 300;
@@ -152,8 +146,7 @@ fn tint(alpha: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// The halo made at one size (2026-12-12 afternoon, the user: (words left out)
-///): its pixels at its own size, and a
+/// The halo made at one size (2026-12-12 afternoon): its pixels at its own size, and a
 /// picture of ours as large as it grows, which each frame's halo is made in
 /// at the size and place it is drawn ([`resample`]) and drawn from as it is,
 /// pixel for pixel. (Until then the halo was one picture stretched by
@@ -221,8 +214,7 @@ const DITHER: [[u64; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15
 /// size with its top-left `ox`, `oy` pixels into `out` (`stride` pixels a
 /// row), into `out`'s first `bw` x `bh` pixels, smoothly (each pixel from
 /// the four it falls between) and at `alpha` (in 256ths), so the halo grows
-/// and moves by fractions of a pixel (2026-12-12 afternoon, the user: (words left out)
-///).
+/// and moves by fractions of a pixel (2026-12-12 afternoon).
 #[allow(clippy::too_many_arguments)]
 fn resample(src: &[u8], sw: usize, sh: usize, out: &mut [u8], stride: usize, bw: usize, bh: usize, ox: f32, oy: f32, scale: f32, alpha: u32) {
     // Where each column and row of `out` falls in `src`: the pixel before it
@@ -298,8 +290,7 @@ fn make(logo: usize, w: i32, h: i32, inset: i32) -> Option<Halo> {
 /// middle by [`halo_scale`] (2026-12-12 midday). The halo is made once at
 /// its own size; each frame it is made again from those pixels at the size
 /// and place it is drawn, smoothly and at fractions of a pixel, and drawn
-/// pixel for pixel (2026-12-12 afternoon, the user: (words left out)
-///; it was stretched by `AlphaBlend`, without smoothing).
+/// pixel for pixel (2026-12-12 afternoon; it was stretched by `AlphaBlend`, without smoothing).
 pub(super) fn draw(c: &Canvas, logo: usize, at: [i32; 4], brightness: f32) {
     let alpha = (brightness.clamp(0.0, 1.0) * 256.0).round() as u32;
     if logo == 0 || alpha == 0 {
@@ -388,8 +379,7 @@ mod tests {
 
     #[test]
     fn the_breath_is_deep_and_the_beat_shows() {
-        // (2026-12-12, the user: (words left out)
-        //: at least half the light comes and goes.)
+        // (2026-12-12: at least half the light comes and goes.)
         let (low, high) = (breath(0), breath(BREATH_MS / 2));
         assert!(high - low >= 0.75, "{low} {high}");
         // A beat at three quarters is far brighter than the music at a quarter.
@@ -400,10 +390,9 @@ mod tests {
     }
 
     /// The fish's halo stands still at its own size through the whole breath
-    /// and any beat (2026-12-12 evening, the user: (words left out)
-    ///): only the glow's
+    /// and any beat (2026-12-12 evening): only the glow's
     /// brightness changes. (The fish itself is a still picture since later
-    /// that evening, "anchor it": it has no scale left to test.)
+    /// that evening: it has no scale left to test.)
     #[test]
     fn the_fish_stands_still_and_only_the_glow_breathes() {
         for t in (0..BREATH_MS).step_by(50) {
@@ -436,8 +425,7 @@ mod tests {
     }
 
     /// The halo is made again at each size smoothly, not in blocks
-    /// (2026-12-12 afternoon, the user: (words left out)
-    ///): at its own size and place it comes out as it is; grown by a
+    /// (2026-12-12 afternoon): at its own size and place it comes out as it is; grown by a
     /// fraction of a pixel, a hard edge comes out with shades between, where
     /// a stretch without smoothing gives only the two; its brightness is in
     /// its pixels, and it stays premultiplied.

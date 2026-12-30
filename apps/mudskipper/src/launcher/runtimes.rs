@@ -1,8 +1,6 @@
 //! The Runtimes page's list: what each engine and card needs beside or inside
 //! `mudskipper.exe` on this PC, and whether it is there (2026-12-10, the launcher rework;
-//! the user: (words left out)
-//!; the page is called Components
-//! where a player sees it, the user's later word).
+//! the page is called Components where a player sees it).
 //!
 //! What is on the list was read from the two engines' code:
 //!

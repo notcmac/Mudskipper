@@ -40,7 +40,7 @@ const MAGIC: &[u8; 8] = b"CMACPACK";
 /// exe from 214 MB to about a third of that.
 const PACKED: &[u8; 8] = b"MUDPACKZ";
 /// The same with the x86 branch filter before LZMA2 (2026-12-11, `build.rs`'s
-/// `compressed`; the user: (words left out)): `MUDPACKX`.
+/// `compressed`, for a smaller exe): `MUDPACKX`.
 const PACKED_X86: &[u8; 8] = b"MUDPACKX";
 /// Written last in an unpacked folder: its files are all there.
 const DONE: &str = "unpacked.txt";

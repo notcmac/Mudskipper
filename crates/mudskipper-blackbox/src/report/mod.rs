@@ -253,7 +253,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// The user's numbers of every run in one line (lane v154-lows): `0.1%
+    /// The numbers of every run in one line (lane v154-lows): `0.1%
     /// low 41.2 fps · 1% low 52.0 · mean 61.8 · highest 142.9 (1% high
     /// 75.1) · 12 stutters · 2 hitches (frames of 50 ms or more) · 310
     /// frames over 18.2 ms (2.10%) · 120 over 20.0 ms (0.81%)`.
@@ -933,7 +933,7 @@ fn textures(s: &Session) -> (Vec<TexRow>, usize) {
         }
         match kind {
             // (Late and marked finds carry the format, width and height in p3,
-            // as re-uploads do: docs/blackbox.md "Event payloads".)
+            // as re-uploads do.)
             EventKind::LateFind | EventKind::MarkedFind | EventKind::Reupload => {
                 match kind {
                     EventKind::LateFind => r.late_finds += 1,

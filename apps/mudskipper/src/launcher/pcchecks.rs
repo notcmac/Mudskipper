@@ -17,8 +17,7 @@
 //! Windows 11's power mode) and the memory's speed against its rated one
 //! (`crate::advisor`'s reading), each only where Windows says it plainly.
 //!
-//! Taken out on 2026-12-11, for NVIDIA and AMD alike (the user: (words left out)
-//!): the checks of the graphics
+//! Taken out on 2026-12-11, for NVIDIA and AMD alike: the checks of the graphics
 //! card itself, Windows' version, the overlays running and the amount of
 //! memory, with their texts and tests. "Graphics card for the game" (the
 //! chip Windows runs the engine on), "Memory speed" and "Controller
@@ -69,7 +68,7 @@ impl Level {
 }
 
 /// Which check a row is. (Card, Windows, Overlays and Memory taken out,
-/// 2026-12-11: the user asked for those four checks to go.)
+/// 2026-12-11.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Id {
     /// The graphics card itself, its overlays and the replacement shaders.
@@ -436,7 +435,7 @@ pub(super) fn apply(window: HWND, c: &Choices, fixes: &[Fix]) -> bool {
         let left = changing.iter().filter(|f| !made(f)).count();
         let restart = changing.iter().any(|f| f.restart() && !(*f == Fix::PageFile && page == Some(PageOutcome::Holds)));
         let mut told = said(changing.len(), left, restart, why);
-        // 2026-12-18 (the launcher revamp: "says it changed but does not"):
+        // 2026-12-18 (the launcher revamp; it said changed where nothing had):
         // the page file's setting as read back from Windows after the run,
         // and whether Windows uses it now or after a restart, said as such.
         if let Some(outcome) = page {
@@ -613,8 +612,8 @@ impl Facts {
 }
 
 /// Every check for `f`, those that do not apply to its card left out. (The
-/// graphics card, Windows, overlays and memory checks taken out, 2026-12-11,
-/// on the user's word: the list starts with the driver now.)
+/// graphics card, Windows, overlays and memory checks taken out, 2026-12-11:
+/// the list starts with the driver now.)
 fn all(f: &Facts) -> Vec<Check> {
     let nvidia = f.maker == Maker::NvidiaRtx;
     let adapter = f.adapter();
@@ -641,8 +640,8 @@ fn all(f: &Facts) -> Vec<Check> {
         Maker::Amd => Some(amd_cache(f.amd_cache_off, f.cache_bytes)),
         Maker::Other => None,
     });
-    // (The "GPU used by cmac.exe" check went on 2026-12-18, the user: (words left out)
-    //: the engine
+    // (The "GPU used by cmac.exe" check went on 2026-12-18, as it
+    // kept coming back: the engine
     // is unpacked to a new folder for each version, so Windows' choice for
     // the last one never held for the next.)
     let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::cmac::runs_dlss_g(name));
@@ -672,8 +671,7 @@ fn card(maker: Maker, name: &str, vram: u64) -> Check {
 /// Overlays that hook the game's frames.
 const OVERLAYS: [(&str, &str); 2] = [("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
 
-/// Information, not a check (2026-12-18, the user: (words left out)
-///): a line only while one
+/// Information, not a check and no banner (2026-12-18): a line only while one
 /// runs, never counted, never on the tab's badge.
 fn overlays(running: &[String]) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.overlays";
@@ -849,18 +847,16 @@ enum Paging {
 }
 
 /// The least page file the check is content with, in MB, on both engines
-/// (2026-12-13, the user, after a friend's RTX 5080 benchmarks with Windows
-/// sizing it, a 1% low of 11.9 fps against 29.1 once set to 28 GB by hand:
-/// "can you add a check in launcher so that the page file is set to 28000mb
-/// or hiher could be 50gb what you think is best").
+/// (2026-12-13, after benchmarks on an RTX 5080 with Windows
+/// sizing it, a 1% low of 11.9 fps against 29.1 once set to 28 GB by hand).
 pub(super) const PAGE_FLOOR_MB: u64 = 28_000;
 
 /// The page file the fix sets and the how-to asks for, in MB (2026-12-13,
 /// as [`PAGE_FLOOR_MB`]): 32 GB, more on a PC of under 24 GB of memory so the
-/// two make 56 GB. The friend's PC committed about 47 GB in play, the game
+/// two make 56 GB. That PC committed about 47 GB in play, the game
 /// about 25 and the programs beside it about 22, and cmac's commit valve
 /// wants 4 GB left above that. A fixed size: one Windows sizes, or one set
-/// to start small, is grown while the game plays (the friend's hitch).
+/// to start small, is grown while the game plays (that PC's hitch).
 pub(super) fn page_target_mb(ram: u64) -> u64 {
     let ram_gb = (ram + GB / 2) / GB;
     32.max(56u64.saturating_sub(ram_gb)) * 1024
@@ -949,7 +945,7 @@ fn paging(setting: &str) -> Paging {
     if managed.is_empty() { Paging::Custom(first, most) } else { Paging::Managed(managed) }
 }
 
-/// The page file, on both engines. Since 2026-12-13 (the user's 28000 MB,
+/// The page file, on both engines. Since 2026-12-13 (28000 MB,
 /// [`PAGE_FLOOR_MB`]) it is good only at a set size of that or more, from the start: one
 /// Windows sizes is good only once it has grown that large (`now`, its size now in
 /// bytes), and one set to start smaller is grown while the game plays. Below that the fix
@@ -1780,7 +1776,7 @@ pub(super) fn running() -> Vec<String> {
     out
 }
 
-// 2026-12-17, page file "Fix all" persistence (the user's request of that day). What: the
+// 2026-12-17, page file "Fix all" persistence. What: the
 // administrator's part of the fixes is one run of Windows' own PowerShell (built in,
 // `-NoProfile`, its script on the command line so Windows' prompt shows it whole) in
 // place of the `reg.exe add` chain of 2026-12-13 (`reg_adds`, taken out). Why, the case:
@@ -2622,7 +2618,7 @@ mod tests {
         assert_eq!([page_drive("d:\\pagefile.sys 0 0", 'C'), page_drive("?:\\pagefile.sys", 'C'), page_drive("", 'C')], ['D', 'C', 'C']);
         assert_eq!(page_drive("C:\\pagefile.sys 1 2\0D:\\pagefile.sys 1 2\0", 'C'), 'C');
         // Windows sizing it (since 2026-12-13): good only once it has grown
-        // to the user's 28000 MB; smaller, the fix and the how-to.
+        // to 28000 MB; smaller, the fix and the how-to.
         let grown = page_file(Some("?:\\pagefile.sys"), ram, Some(30 * GB), 'C', &[('C', 100 * GB)]).unwrap();
         assert_eq!((grown.level, grown.fix), (Level::Good, None));
         assert!(grown.found.contains("30720 MB"), "{}", grown.found);
@@ -2900,7 +2896,7 @@ mod tests {
         assert_eq!(multi_text(&[b'C', 0, b':', 0, 0, 0]), "C:\0");
     }
 
-    /// 2026-12-18, "says it changed but does not": a page file set larger
+    /// 2026-12-18: a page file set larger
     /// than the one in use is not passed until Windows uses it (a restart),
     /// and what the page says after the fix names the setting read back.
     #[test]

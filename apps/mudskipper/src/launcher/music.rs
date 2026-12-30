@@ -1,7 +1,5 @@
-//! The game's music, for the fish's glow (2026-12-12, the user: (words left out)
-//! 
-//! 
-//!).
+//! The game's music, for the fish's glow (2026-12-12): it glows
+//! with the music while the game runs, and slowly by itself otherwise.
 //!
 //! From PLAY ([`listen`]), a thread of its own reads how loud the game is from
 //! the per-app meters Windows keeps for its volume mixer: each sound session's

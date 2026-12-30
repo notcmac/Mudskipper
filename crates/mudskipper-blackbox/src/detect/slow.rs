@@ -27,7 +27,7 @@ use crate::schema::{Col, EventKind, EventRec, FrameRec};
 
 /// 55 fps: frames over this (ms) are slow.
 pub const SLOW_MS: f64 = 18.2;
-/// 50 fps (the user's fallback call).
+/// 50 fps, the fallback goal.
 pub const FALLBACK_MS: f64 = 20.0;
 /// Frames this long (ms) or longer are labelled in full (the hitch rule's length).
 pub const FULL_MS: f64 = hitch::HITCH_MS;
@@ -735,7 +735,7 @@ pub fn fallback_words(low01_fps: f64) -> &'static str {
     }
 }
 
-/// Detector 559: the lows against 50 fps (the user's fallback call).
+/// Detector 559: the lows against 50 fps, the fallback goal.
 pub fn fallback_50(view: &View<'_>) -> Vec<Verdict> {
     let lw = shared(view);
     fallback_50_of(&lw)

@@ -615,7 +615,7 @@ pub fn mip_top_payload(texinfo: u64, handed: u64, given: u64, key: u64, rank: u6
 
 // ---------------------------------------------------------------- 694-699
 
-/// Swarm 6 D10 (2026-12-22): the Phase 5 visual options' ids and bits,
+/// D10 (2026-12-22): the Phase 5 visual options' ids and bits,
 /// shared by the writers (hle `rt_tune` / `vis_options` / `heap_headroom`,
 /// the app's `pool_raise`, the loader's `vis_presets`) and the detectors
 /// (`detect/visopts.rs`). Every option is off by default.
