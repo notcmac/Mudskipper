@@ -3222,8 +3222,11 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
         cmd.env("MUD_CONTROLS_DIR", dir);
     }
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
+    // (Its bar stays until the game's window is there, `super::window::playing`, 2026-12-30.)
     let spawned = cmd.spawn();
-    super::window::progress(window, None);
+    if spawned.is_err() {
+        super::window::progress(window, None);
+    }
     let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
     // The game writes CMAC's warm manifest for this profile as it runs
     // ([`MANIFEST_PROFILE`], 2026-12-19).

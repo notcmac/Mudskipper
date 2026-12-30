@@ -533,11 +533,72 @@ fn window_of(pid: u32) -> Option<HWND> {
     best.window.map(|(_, window)| window)
 }
 
+/// Waits until the game of process `pid` shows its window (true), or has ended
+/// without one (false): about ten seconds of its start in which nothing but the
+/// launcher can say that it comes (2026-12-30). A process that cannot be waited
+/// for counts as shown.
+pub(super) fn window_comes(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: a plain call; the handle is ours and closed below.
+    let game = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if game.is_null() {
+        return true;
+    }
+    // SAFETY: the handle is open for as long as the wait.
+    let came = shows_or_ends(|| window_of(pid).is_some(), || unsafe { WaitForSingleObject(game, 100) } != WAIT_TIMEOUT);
+    // SAFETY: as above.
+    unsafe { CloseHandle(game) };
+    came
+}
+
+/// [`window_comes`] with what it looks at given: `ended` waits a moment for the
+/// game's end and says whether that was it.
+fn shows_or_ends(mut shows: impl FnMut() -> bool, mut ended: impl FnMut() -> bool) -> bool {
+    loop {
+        if shows() {
+            return true;
+        }
+        if ended() {
+            return false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// The launcher steps aside when the game's window is there and no moment before; a game that
+    /// ends without one never makes it.
+    #[test]
+    fn the_launcher_waits_for_the_games_window_or_its_end() {
+        let mut looks = 0;
+        let mut waits = 0;
+        let shows = || {
+            looks += 1;
+            looks == 5
+        };
+        let ended = || {
+            waits += 1;
+            false
+        };
+        assert!(shows_or_ends(shows, ended));
+        assert_eq!((looks, waits), (5, 4), "a moment's wait between two looks");
+        let mut waits = 0;
+        let ended = || {
+            waits += 1;
+            waits == 3
+        };
+        assert!(!shows_or_ends(|| false, ended));
+        assert_eq!(waits, 3);
+        // A process that runs without a window and then ends.
+        let mut quiet = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().expect("a process");
+        assert!(!window_comes(quiet.id()));
+        quiet.wait().expect("ended");
+    }
 
     #[test]
     fn the_game_is_asked_once_and_the_deadline_stands() {
