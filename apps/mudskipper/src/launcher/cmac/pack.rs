@@ -131,11 +131,16 @@ pub(in crate::launcher) fn vcrt_beside(dir: &Path) -> Result<()> {
     vcrt_into(VCRT_PACK, dir, &runtimes::system32())
 }
 
+/// Whether Windows itself has the whole runtime.
+fn windows_has_vc(system32: &Path) -> bool {
+    runtimes::VC.iter().all(|name| system32.join(name).is_file())
+}
+
 fn vcrt_into(pack: &[u8], dir: &Path, system32: &Path) -> Result<()> {
     // One at a time: the early shader pass and the window both ask for the engine.
     static PLACING: Mutex<()> = Mutex::new(());
     let _one = PLACING.lock().unwrap_or_else(|e| e.into_inner());
-    if runtimes::VC.iter().all(|name| system32.join(name).is_file()) {
+    if windows_has_vc(system32) {
         for path in runtimes::VC.iter().map(|name| dir.join(name)).filter(|path| path.is_file()) {
             // (A game that runs with it holds it: then the next start does this.)
             std::fs::remove_file(&path).with_context(|| format!("taking {} away", path.display()))?;
@@ -322,7 +327,12 @@ pub(in crate::launcher) fn restore(home: &Path, name: &str) -> Result<Option<Pat
         std::fs::remove_file(dir.join(DONE)).with_context(|| format!("restoring {}", dir.display()))?;
     }
     match at {
-        0 => unpacked(home).map(|exe| exe.and_then(|e| e.parent().map(Path::to_path_buf))),
+        0 => {
+            let dir = unpacked(home)?.and_then(|exe| exe.parent().map(Path::to_path_buf));
+            // (Ready Check starts `cmac.exe` right after, before any Play puts it there.)
+            dir.as_deref().map_or(Ok(()), vcrt_beside)?;
+            Ok(dir)
+        }
         1 => dlss_unpacked(home),
         _ => fsr_unpacked(home),
     }
@@ -337,11 +347,26 @@ pub(in crate::launcher) fn restore(home: &Path, name: &str) -> Result<Option<Pat
 pub(in crate::launcher) fn checked(home: &Path) -> Result<(PathBuf, Vec<std::fs::File>)> {
     let exe = unpacked(home)?.context("this launcher was built without the CMAC Engine's files")?;
     let folder = exe.parent().context("a program without a folder")?.to_path_buf();
-    let held = proven(&folder, &expected("cmac", "")?, &mut || {
+    let held = proven_with_vcrt(&folder, expected("cmac", "")?, VCRT_PACK, &runtimes::system32(), &mut || {
         std::fs::remove_file(folder.join(DONE)).with_context(|| format!("restoring {}", folder.display()))?;
         unpacked(home).map(drop)
     })?;
     Ok((exe, held))
+}
+
+/// [`proven`] where `vcrt` may stand beside the program ([`vcrt_into`]): while Windows lacks the
+/// runtime its files are the folder's own, compared and held like the rest, and put back after
+/// `restore`. (They were taken for foreign ones: the folder was written anew without them, and
+/// the game did not start.)
+fn proven_with_vcrt(folder: &Path, mut files: Vec<(String, [u8; 32])>, vcrt: &[u8], system32: &Path, restore: &mut dyn FnMut() -> Result<()>) -> Result<Vec<std::fs::File>> {
+    if !windows_has_vc(system32) {
+        let plain = plain(vcrt)?;
+        files.extend(entries(&plain)?.iter().map(|(parts, bytes)| (parts.join("/"), *blake3::hash(bytes).as_bytes())));
+    }
+    proven(folder, &files, &mut || {
+        restore()?;
+        vcrt_into(vcrt, folder, system32)
+    })
 }
 
 /// The programs in `folder`, held open, once it is `files` and nothing else;
@@ -880,6 +905,48 @@ mod tests {
         std::fs::remove_file(windows.join(runtimes::VC[2])).unwrap();
         vcrt_into(&pack(&[]), &dir, &windows).unwrap();
         assert_eq!(there(), 0);
+    }
+
+    /// Play puts the runtime beside the engine and then has the folder proven for an
+    /// administrator's run: the DLLs stay, come back with a folder written anew, and a changed or
+    /// a foreign one goes.
+    #[test]
+    fn the_runtime_beside_the_engine_is_proven_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (root, windows) = (home.path().join("cmac-engine"), home.path().join("System32"));
+        std::fs::create_dir_all(&windows).unwrap();
+        let engine = pack(&[("cmac.exe", b"ours"), ("D3D12/D3D12Core.dll", b"core")]);
+        let files: Vec<(String, [u8; 32])> =
+            [("cmac.exe", b"ours"), ("D3D12/D3D12Core.dll", b"core")].map(|(name, bytes)| (name.to_owned(), *blake3::hash(bytes).as_bytes())).into();
+        let dlls: Vec<(&str, &[u8])> = runtimes::VC.iter().map(|name| (*name, name.as_bytes())).collect();
+        let vcrt = pack(&dlls);
+        let dir = unpack(&engine, "1111222233334444", &root).unwrap().unwrap();
+        let there = || runtimes::VC.iter().filter(|name| std::fs::read(dir.join(name)).is_ok_and(|b| b == name.as_bytes())).count();
+        // As `checked` does it: how often the folder was written anew, and how many files are held.
+        let prove = || {
+            let mut times = 0;
+            let held = proven_with_vcrt(&dir, files.clone(), &vcrt, &windows, &mut || {
+                times += 1;
+                std::fs::remove_file(dir.join(DONE))?;
+                unpack(&engine, "1111222233334444", &root).map(drop)
+            });
+            let held = held.unwrap().len();
+            (times, held)
+        };
+        vcrt_into(&vcrt, &dir, &windows).unwrap();
+        assert_eq!((prove(), there()), ((0, 5), 3), "nothing to restore");
+        for name in [runtimes::VC[0], "version.dll"] {
+            std::fs::write(dir.join(name), b"evil").unwrap();
+            assert_eq!((prove(), there()), ((1, 5), 3), "{name}");
+            assert!(!dir.join("version.dll").exists(), "{name}");
+        }
+        std::fs::remove_file(dir.join(runtimes::VC[1])).unwrap();
+        assert_eq!((prove(), there()), ((1, 5), 3), "one of them gone");
+        // Windows has it by now: a copy left beside the engine is a foreign file again.
+        for name in runtimes::VC {
+            std::fs::write(windows.join(name), b"new").unwrap();
+        }
+        assert_eq!((prove(), there()), ((1, 2), 0));
     }
 
     /// The carried runtime is the three x64 DLLs, named as the engine asks for them.
