@@ -3,6 +3,7 @@
 /// The NVIDIA engine's own name in files and their names (2026-12-12).
 mod engine_names;
 mod policy;
+mod private_data;
 #[cfg(test)]
 mod switches;
 
@@ -22,7 +23,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Enforce the asset policy: the repository holds only small text files
-    /// we wrote. Checks tracked and untracked-but-not-ignored files.
+    /// we wrote, and no private data. Checks tracked and
+    /// untracked-but-not-ignored files, the engine's included.
     Policy {
         /// Check only what is staged for commit (used by the pre-commit hook).
         #[arg(long)]
