@@ -3,7 +3,8 @@
 //! card has the memory for it.
 //!
 //! Each level up is up to four times the bytes of a texture, so the raise stands only while there
-//! is room ([`Gate`]). It is taken back before the layer's caches, the title's pool
+//! is room ([`Gate`]). The layer's caches give way first (they fill the card up to their own line,
+//! so a raise that went at that line would never stand); it is taken back before the title's pool
 //! (`crate::pager::hold`) and the streaming pressure ([`super::Pressure`]) have to give way for it,
 //! and comes back only with far more room than it was taken back at, after a calm that doubles
 //! each time it did not last.
@@ -85,6 +86,14 @@ impl Gate {
     /// Held back, and open with the first frame that has room.
     const NEW: Gate = Gate { open: false, short: 0, calm: 0, wait: 1, bounces: 0, stood: 0 };
 
+    /// No raise is asked for: closed, and open again with the first frame that has room, or after
+    /// the calm it still owes.
+    fn close(&mut self) {
+        if self.open {
+            *self = Gate { bounces: self.bounces, ..Gate::NEW };
+        }
+    }
+
     /// Steps by one frame: whether the raise stands, if that changed.
     fn step(&mut self, s: Sample) -> Option<bool> {
         if self.open {
@@ -114,6 +123,10 @@ pub(super) fn tick(frame: u64) {
     let asked = ASKED.load(Relaxed);
     if asked == 0 {
         NOW.store(0, Relaxed);
+        // (Asked for again later, it looks for room first: the card may have filled meanwhile.)
+        if let Ok(mut g) = GATE.try_lock() {
+            g.0.close();
+        }
         return;
     }
     if LAST.swap(frame, Relaxed) == frame {
@@ -195,6 +208,19 @@ mod tests {
         assert_eq!(until(&mut g, NEAR, LASTED), None);
         until(&mut g, SHORT, 100);
         assert_eq!(until(&mut g, FINE, 100_000), Some((CALM_FRAMES, true)));
+    }
+
+    #[test]
+    fn one_asked_for_again_looks_for_room_first() {
+        let mut g = Gate::NEW;
+        assert_eq!(g.step(FINE), Some(true));
+        g.close();
+        assert_eq!(until(&mut g, SHORT, 1000), None, "the card filled meanwhile");
+        assert_eq!(until(&mut g, FINE, 10), Some((1, true)));
+        // Off and on again does not shorten the calm of one that did not last.
+        until(&mut g, SHORT, 100);
+        g.close();
+        assert_eq!(until(&mut g, FINE, 100_000), Some((2 * CALM_FRAMES, true)));
     }
 
     #[test]

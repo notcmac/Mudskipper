@@ -1310,7 +1310,8 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 said("launcher.why.cap_none")
             } else {
                 let fps = 1000.0 / ms;
-                if c.framegen && c.fsr != 0 {
+                // (Mud-Vision: the cap holds the drawn frames alone.)
+                if c.framegen && c.fsr != 0 && !c.mud_vision_main() {
                     let times = f64::from(c.framegen_times_in_effect());
                     tf("launcher.why.cap_shows", &[&format!("{fps:.0}"), &format!("{:.0}", fps / times)])
                 } else {
@@ -1896,6 +1897,10 @@ mod tests {
             assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains("up to 3 extra frames")));
         }
         assert!(why(level, &c).is_some_and(|w| w.starts_with("Generated frames for each drawn one: 1.")), "GDFG: the row's count");
+        // The cap: the drawn frames alone with Mud-Vision, the frames shown with GDFG.
+        let capped = |c: &Choices| why(Id::Row(What::Cap), &Choices { cap: "16.667".into(), framegen_times: 2, ..c.clone() }).unwrap();
+        assert_eq!(capped(&mv), "Holds the game at 60 frames a second.");
+        assert_eq!(capped(&c), "Shows 60 frames a second; the game draws 30 of them.");
         set(id, 0, &mut mv);
         assert!(!mv.extra.contains(MUD_VISION) && !mv.mud_vision_chosen(), "{}", mv.extra);
         // Its texts are in the catalog, none shown as its key.

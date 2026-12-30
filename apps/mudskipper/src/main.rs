@@ -61,9 +61,9 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// List the files packed in this program (cmac, dlss, fsr, vise, xess: the
-    /// CMAC Engine, DLSS, FidelityFX, the VISE mod menu, Intel XeSS), one line each
-    /// (2026-12-14; xess 2026-12-29).
+    /// List the files packed in this program (cmac, dlss, fsr, vise, xess, vcrt: the
+    /// CMAC Engine, DLSS, FidelityFX, the VISE mod menu, Intel XeSS, Microsoft's Visual
+    /// C++ runtime), one line each (2026-12-14; xess 2026-12-29).
     #[cfg(windows)]
     Packs {
         /// Fail where one of these packs holds nothing (comma-separated or
@@ -122,7 +122,7 @@ enum Command {
         forget: bool,
     },
     /// Put the newest logs, recordings and settings in one zip for a bug
-    /// report, with the Windows user and computer names taken out.
+    /// report, without names, private folders, mail and network addresses.
     ZipLogs,
     /// Mark what is on screen now, while the game runs, for the support
     /// report in the logs' zip (2026-12-06, the master plan's S3.7):

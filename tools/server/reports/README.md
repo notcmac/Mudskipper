@@ -7,13 +7,15 @@ It is one file, `worker.js`, and runs as a Cloudflare Worker. The free plan is e
 
 ## What it does
 
-- takes only what the launcher makes: the message with the card's side on top, and a zip of plain text files;
+- takes only what the launcher makes: the message with the card's side on top, and a zip of plain text files, not more than 300 MB
+  unpacked;
 - takes every link out of the words, and refuses slurs, also in the usual disguises;
 - one report in 10 minutes and 3 a day from one sender, 150 a day from everybody, the same words once a day;
 - calls nobody (`@everyone` and names stay plain text);
 - writes a short code of the sender under each report. Whoever sends rubbish can be shut out by that code.
 
-A sender's address is not kept: only a code made from it with the secret `SALT`, for one day.
+A sender's address is not kept: only a code made from it with the secret `SALT`, for one day. Of an IPv6 address
+only its first half counts: the other half changes by itself.
 
 ## Setting it up (once, about ten minutes, in the browser)
 

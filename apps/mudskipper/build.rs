@@ -41,6 +41,8 @@ fn main() {
         // Intel's XeSS files (2026-12-29): XeSS frame generation on AMD and Intel cards
         // without Ready Check's download.
         s.spawn(xess_pack);
+        // Microsoft's Visual C++ runtime, for a Windows without it.
+        s.spawn(vcrt_pack);
     });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -504,6 +506,63 @@ const XESS_FILES: [(&str, &str); 4] = [
     ("libxell.dll", "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"),
     ("LICENSE.txt", "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"),
 ];
+
+/// Microsoft's Visual C++ runtime packed into `OUT_DIR/vcrt-pack.bin`: `cmac.exe` and AMD's,
+/// NVIDIA's and Intel's files import it, and a Windows without it did not start the engine.
+/// The three DLLs come from the folder `MUD_VCRT_PACK_DIR` names, else from the redistributable
+/// files of the newest Visual Studio here ([`vc_redist`]), which Microsoft lets ship beside a
+/// program; never from Git. Without them, or with `MUD_VCRT_PACK=0`, the pack is empty and the
+/// player installs Microsoft's own package. The launcher puts them beside `cmac.exe` only where
+/// Windows lacks them (`launcher/cmac/pack.rs`, `vcrt_beside`).
+fn vcrt_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_VCRT_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_VCRT_PACK_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("vcrt-pack.bin");
+    if std::env::var("MUD_VCRT_PACK").is_ok_and(|v| v.trim() == "0") {
+        write_pack(&out, &[]);
+        return;
+    }
+    let named = std::env::var_os("MUD_VCRT_PACK_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let files: Vec<(String, PathBuf)> = named
+        .or_else(vc_redist)
+        .filter(|dir| VCRT_FILES.iter().all(|name| dir.join(name).is_file()))
+        .map(|dir| VCRT_FILES.iter().map(|name| ((*name).to_owned(), dir.join(name))).collect())
+        .unwrap_or_default();
+    for (_, path) in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    if files.is_empty() {
+        println!(
+            "cargo:warning=no {} in Visual Studio's redistributable files (or MUD_VCRT_PACK_DIR): mudskipper.exe is built without Microsoft's Visual C++ runtime (the engine does not start on a Windows that lacks it)",
+            VCRT_FILES.join(", ")
+        );
+    }
+    write_pack(&out, &files);
+}
+
+/// The Visual C++ runtime's files the engine and the DLLs it loads import.
+const VCRT_FILES: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
+/// The x64 runtime's folder of the newest Visual Studio or Build Tools on this PC:
+/// `<Program Files>\Microsoft Visual Studio\<year>\<edition>\VC\Redist\MSVC\<version>\x64\Microsoft.VC<toolset>.CRT`.
+fn vc_redist() -> Option<PathBuf> {
+    let under = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let name = |path: &std::path::Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|files| under(PathBuf::from(files).join("Microsoft Visual Studio")))
+        .flat_map(under)
+        .flat_map(|edition| under(edition.join("VC").join("Redist").join("MSVC")))
+        .flat_map(|version| {
+            // ("14.44.35112"; the folder `v143` beside it holds no DLLs.)
+            let number: Vec<u32> = name(&version).split('.').filter_map(|n| n.parse().ok()).collect();
+            under(version.join("x64")).into_iter().map(move |crt| (number.clone(), crt))
+        })
+        .filter(|(_, crt)| name(crt).starts_with("Microsoft.VC") && name(crt).ends_with(".CRT"))
+        .max()
+        .map(|(_, crt)| crt)
+}
 
 /// AMD's FidelityFX files (MIT licence, `bin/fidelityfx-2.4.0`) packed into
 /// `OUT_DIR/fsr-pack.bin` (2026-12-08). They were four `include_bytes!` in

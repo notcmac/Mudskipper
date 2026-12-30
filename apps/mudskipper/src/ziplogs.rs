@@ -1,5 +1,5 @@
 //! `mudskipper zip-logs`: the newest logs, recordings and settings in one `.zip` for a
-//! bug report, with the Windows user and computer names taken out of every file.
+//! bug report, each file without what says who sent it (`crate::launcher::redact`).
 //!
 //! In the zip: `support.txt` (the last run in numbers and fixed words only,
 //! with its Observe markers: `crate::support`, 2026-12-06),
@@ -16,12 +16,15 @@
 //! the workspace's), and the launcher's bug report goes to the Desktop and
 //! keeps under [`BUG_REPORT_BUDGET`] by taking less of each file's end.
 
+use std::borrow::Cow;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+
+use crate::launcher::redact::Redactor;
 
 /// The most of one file the zip takes (its end: what came last).
 const MOST: usize = 32 << 20;
@@ -34,23 +37,6 @@ const BUG_REPORT_BUDGET: usize = 8 << 20;
 /// The ends of each file a bug report tries, the longest first
 /// (2026-12-11): the last is taken whatever its size.
 const BUG_REPORT_TAILS: [usize; 6] = [16 << 20, 8 << 20, 4 << 20, 2 << 20, 1 << 20, 512 << 10];
-
-/// `text` with the Windows user name (in paths and alone) and the
-/// computer name replaced.
-fn sanitize_text(input: &str, user: Option<&str>, computer: Option<&str>) -> String {
-    let mut out = input.to_owned();
-    if let Some(user) = user.filter(|u| u.len() >= 2) {
-        // (Its place in a path is `replace_word`'s too since 2026-12-22: the
-        // five spellings of `C:\Users\<name>` replaced here before took the
-        // start of a longer name with them, `C:\Users\Pat` of `C:\Users\Patrick`,
-        // and knew no other drive.)
-        out = replace_word(&out, user, "<user>");
-    }
-    if let Some(computer) = computer.filter(|c| c.len() >= 3) {
-        out = replace_word(&out, computer, "<computer>");
-    }
-    out
-}
 
 /// Words the logs have of their own, which name no person: the launcher, its
 /// NVIDIA engine, and the accounts Windows or a shop sets up. A user or a
@@ -74,37 +60,53 @@ const NOT_A_NAME: [&str; 9] = ["mudskipper", "cmac", "user", "admin", "administr
 /// word of [`NOT_A_NAME`] only as a profile's folder. A name that is also a
 /// plain word ("max 4096") is still replaced where it stands alone: the two
 /// cannot be told apart, and the name must not stay.
-pub(crate) fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let wanted = word.to_ascii_lowercase();
-    if wanted.is_empty() || !lower.contains(&wanted) {
-        return text.to_owned();
-    }
-    let own = NOT_A_NAME.contains(&wanted.as_str());
+pub(crate) fn replace_word<'a>(text: &'a str, word: &str, with: &str) -> Cow<'a, str> {
+    let wanted: Vec<char> = word.chars().map(small).collect();
+    let Some(&first) = wanted.first() else { return Cow::Borrowed(text) };
+    let own = NOT_A_NAME.iter().any(|own| own.eq_ignore_ascii_case(word));
     let in_a_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::new();
     // (`at`: copied up to here; `from`: looked at up to here.)
     let (mut at, mut from) = (0, 0);
-    // ASCII lower-casing keeps every byte offset, and a UTF-8 match starts
-    // and ends on character boundaries.
-    while let Some(found) = lower[from..].find(&wanted) {
-        let (start, end) = (from + found, from + found + wanted.len());
-        let (before, after) = (&lower[..start], &lower[end..]);
-        let whole = before.chars().next_back().is_none_or(|c| !in_a_word(c)) && after.chars().next().is_none_or(|c| !in_a_word(c));
+    while let Some(found) = text[from..].find(|c| small(c) == first) {
+        let start = from + found;
+        // From the match's second character on, where it is not the name.
+        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        let mut rest = text[start..].chars();
+        if !wanted.iter().all(|&c| rest.next().is_some_and(|other| small(other) == c)) {
+            continue;
+        }
+        let (before, after) = (&text[..start], rest.as_str());
+        // (`%20Pat` is a space and Pat.)
+        let sign = before.len().checked_sub(3).and_then(|n| before.get(n..)).is_some_and(|s| s.starts_with('%') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+        let whole = (sign || !before.ends_with(in_a_word)) && !after.starts_with(in_a_word);
         let folders = before.trim_end_matches(['\\', '/']);
-        let profile = folders.len() < before.len() && folders.ends_with("users");
+        let profile = folders.len() < before.len() && folders.len().checked_sub(5).and_then(|n| folders.get(n..)).is_some_and(|f| f.eq_ignore_ascii_case("users"));
         let alone = !own && !before.ends_with("::") && !after.starts_with("::");
         if whole && (profile || alone) {
             out.push_str(&text[at..start]);
             out.push_str(with);
-            (at, from) = (end, end);
-        } else {
-            // Not the name: on from the match's second character.
-            from = start + lower[start..].chars().next().map_or(1, char::len_utf8);
+            at = text.len() - after.len();
+            from = at;
         }
     }
+    if at == 0 {
+        return Cow::Borrowed(text);
+    }
     out.push_str(&text[at..]);
-    out
+    Cow::Owned(out)
+}
+
+/// `c` as a small letter, one for one, in any alphabet (Windows does not tell
+/// a name's cases apart): both of the Turkish letters i are an i.
+fn small(c: char) -> char {
+    match c {
+        'A'..='Z' => c.to_ascii_lowercase(),
+        '\0'..='\u{7f}' => c,
+        'ı' | 'İ' => 'i',
+        'ς' => 'σ',
+        _ => c.to_lowercase().next().unwrap_or(c),
+    }
 }
 
 /// A zip's checksum of `data` (the Mods page's ZIP mods are read by it too,
@@ -266,22 +268,52 @@ fn plays(logs: &Path, taken: &Path) -> Vec<PathBuf> {
 }
 
 /// A text file's last `most` bytes ([`MOST`], or less for a bug report,
-/// 2026-12-11), cleaned.
-fn cleaned(path: &Path, most: usize, user: Option<&str>, computer: Option<&str>) -> Option<Vec<u8>> {
-    let bytes = fs::read(path).ok()?;
-    let tail = &bytes[bytes.len().saturating_sub(most)..];
-    let mut text = String::from_utf8_lossy(tail).into_owned();
-    if tail.len() < bytes.len() {
-        text.insert_str(0, &format!("[zip-logs: the first {} bytes were left out]\n", bytes.len() - tail.len()));
+/// 2026-12-11), cleaned line by line as they are read.
+fn cleaned(path: &Path, most: usize, redactor: &Redactor) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let left_out = len.saturating_sub(most as u64);
+    file.seek(SeekFrom::Start(left_out)).ok()?;
+    // (No further than this: the game may write into it at the same time.)
+    let mut file = BufReader::with_capacity(1 << 16, file.take(len - left_out));
+    let (mut out, mut line) = (Vec::new(), Vec::new());
+    if left_out > 0 {
+        // The line that was cut goes whole: half a folder is known by nobody.
+        let half = file.read_until(b'\n', &mut line).ok()?;
+        out.extend_from_slice(format!("[zip-logs: the first {} bytes were left out]\n", left_out + half as u64).as_bytes());
+        line.clear();
     }
-    Some(sanitize_text(&text, user, computer).into_bytes())
+    while file.read_until(b'\n', &mut line).ok()? > 0 {
+        out.extend_from_slice(redactor.text(&String::from_utf8_lossy(&line)).as_bytes());
+        line.clear();
+    }
+    Some(out)
+}
+
+/// The end of the cleaned `text`, at most `most` bytes from a line's
+/// beginning on: a bug report tries shorter ends until it fits.
+fn end_of(text: &[u8], most: usize) -> Vec<u8> {
+    if text.len() <= most {
+        return text.to_vec();
+    }
+    let end = &text[text.len() - most..];
+    let whole = end.iter().position(|b| *b == b'\n').map_or(end.len(), |at| at + 1);
+    [b"[zip-logs: only its end is here]\n", &end[whole..]].concat()
+}
+
+/// What stands in front of the logs in every zip: the last run in numbers and
+/// fixed words only (the master plan's S3.7, 2026-12-06), and what the short
+/// names of the folders are.
+fn in_front(logs: &Path, redactor: &Redactor) -> Vec<(String, Vec<u8>)> {
+    let report = crate::support::of_last_run(logs).map(|report| ("support.txt".to_owned(), redactor.text(&report).into_bytes()));
+    report.into_iter().chain([("folders.txt".to_owned(), redactor.folders_told().into_bytes())]).collect()
 }
 
 /// The cleaned files of the user folder `home` for a zip (named as in it),
 /// and the crash dump folders left out. (Split from [`run`] on 2026-12-06 so
 /// that [`bug_report`] takes the same files.) Each file is cut to its last
 /// `most` bytes (2026-12-11: a bug report tries shorter ends until it fits).
-fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>) -> (Vec<(String, Vec<u8>)>, Vec<PathBuf>) {
+fn collect(home: &Path, most: usize, redactor: &Redactor) -> (Vec<(String, Vec<u8>)>, Vec<PathBuf>) {
     let mut wanted: Vec<(String, PathBuf)> = Vec::new();
     let logs = home.join("logs");
     // The newest run's output under its old name (2026-12-12: each run has a
@@ -331,22 +363,16 @@ fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>)
         }
     }
     let entries =
-        wanted.into_iter().filter(|(_, p)| p.is_file()).filter_map(|(name, p)| Some((name, cleaned(&p, most, user, computer)?))).collect();
+        wanted.into_iter().filter(|(_, p)| p.is_file()).filter_map(|(name, p)| Some((name, cleaned(&p, most, redactor)?))).collect();
     (entries, dumps)
 }
 
 pub fn run() -> Result<()> {
     let home = mudskipper_core::config::user_dir().context("no LOCALAPPDATA")?;
-    let user = std::env::var("USERNAME").ok();
-    let computer = std::env::var("COMPUTERNAME").ok();
-    let (user, computer) = (user.as_deref(), computer.as_deref());
+    let redactor = crate::launcher::redact::this_pc();
     let logs = home.join("logs");
-    let (mut entries, dumps) = collect(&home, MOST, user, computer);
-    // The last run's sanitised report, numbers and fixed words only, with
-    // the Observe markers (the master plan's S3.7, 2026-12-06).
-    if let Some(report) = crate::support::of_last_run(&logs) {
-        entries.insert(0, ("support.txt".into(), report.into_bytes()));
-    }
+    let (mut entries, dumps) = collect(&home, MOST, &redactor);
+    entries.splice(0..0, in_front(&logs, &redactor));
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let zip = home.join(format!("mudskipper-logs-{stamp}.zip"));
     // (The names first: the zip takes the entries, 2026-12-11.)
@@ -355,14 +381,14 @@ pub fn run() -> Result<()> {
     for name in &names {
         println!("in the zip: {name}");
     }
-    if names.is_empty() {
+    if names.iter().all(|name| name == "folders.txt") {
         println!("No logs found yet.");
     }
     for dir in &dumps {
-        println!("crash dumps (not in the zip; they hold names and paths): {}", sanitize_text(&dir.display().to_string(), user, computer));
+        println!("crash dumps (not in the zip; they hold names and paths): {}", redactor.line(&dir.display().to_string()));
     }
     let kb = fs::metadata(&zip).map_or(0, |m| m.len()).div_ceil(1024);
-    println!("Logs zipped ({kb} KB, Windows user and computer names taken out): {}", zip.display());
+    println!("Logs zipped ({kb} KB, without names, private folders and addresses): {}", zip.display());
     Ok(())
 }
 
@@ -381,23 +407,19 @@ pub fn run() -> Result<()> {
 /// printed. An empty one is left out.
 pub fn bug_report(card: &str, said: &[(&str, &str)]) -> Result<PathBuf> {
     let home = mudskipper_core::config::user_dir().context("no LOCALAPPDATA")?;
-    let user = std::env::var("USERNAME").ok();
-    let computer = std::env::var("COMPUTERNAME").ok();
-    let (user, computer) = (user.as_deref(), computer.as_deref());
+    let redactor = crate::launcher::redact::this_pc();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let folder = format!("{}_{}", date(now), topic(card));
     // The longest end of each file that keeps the zip under the budget
     // (2026-12-11): a play log of a long session is mostly its last minutes
     // that matter, and its start is said to be left out.
+    // (Cleaned once, 2026-12-30: again for every shorter end took its time.)
+    let (cleaned, _dumps) = collect(&home, BUG_REPORT_TAILS[0], &redactor);
     let mut packed = Vec::new();
     for (n, &most) in BUG_REPORT_TAILS.iter().enumerate() {
-        let (mut entries, _dumps) = collect(&home, most, user, computer);
-        if let Some(report) = crate::support::of_last_run(&home.join("logs")) {
-            entries.insert(0, ("support.txt".into(), report.into_bytes()));
-        }
-        entries.splice(0..0, first_files(said, user, computer));
-        let entries: Vec<(String, Vec<u8>)> = entries.into_iter().map(|(name, bytes)| (format!("{folder}/{name}"), bytes)).collect();
-        packed = pack(entries)?;
+        let logs = cleaned.iter().map(|(name, text)| (name.clone(), end_of(text, most)));
+        let entries = first_files(said, &redactor).into_iter().chain(in_front(&home.join("logs"), &redactor)).chain(logs);
+        packed = pack(entries.map(|(name, bytes)| (format!("{folder}/{name}"), bytes)).collect())?;
         if zip_size(&packed) <= BUG_REPORT_BUDGET || n + 1 == BUG_REPORT_TAILS.len() {
             break;
         }
@@ -410,8 +432,8 @@ pub fn bug_report(card: &str, said: &[(&str, &str)]) -> Result<PathBuf> {
 }
 
 /// The files of [`bug_report`]'s `said`, cleaned, in their order.
-fn first_files(said: &[(&str, &str)], user: Option<&str>, computer: Option<&str>) -> Vec<(String, Vec<u8>)> {
-    said.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(name, text)| ((*name).to_owned(), sanitize_text(text, user, computer).into_bytes())).collect()
+fn first_files(said: &[(&str, &str)], redactor: &Redactor) -> Vec<(String, Vec<u8>)> {
+    said.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(name, text)| ((*name).to_owned(), redactor.text(text).into_bytes())).collect()
 }
 
 /// This user's Desktop as Windows names it (the known folder: where
@@ -474,6 +496,17 @@ fn topic(card: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A PC whose user and computer are called so.
+    fn known(user: &str, computer: &str) -> Redactor {
+        Redactor::new(Vec::new(), vec![(user.to_owned(), "<user>"), (computer.to_owned(), "<computer>")])
+    }
+
+    /// The names alone taken out of `text`.
+    fn sanitized(text: &str, user: Option<&str>, computer: Option<&str>) -> String {
+        let text = replace_word(text, user.unwrap_or(""), "<user>");
+        replace_word(&text, computer.unwrap_or(""), "<computer>").into_owned()
+    }
+
     /// The bug report's folder: `<date>_<card>`, as `bug_reports\reviewed`'s
     /// (S3.7, 2026-12-06).
     #[test]
@@ -492,9 +525,9 @@ mod tests {
     /// out of them too, and nothing written leaves no empty file.
     #[test]
     fn what_the_player_says_goes_first() {
-        let files = first_files(&[("what-happened.txt", "Pat here: black windows"), ("diagnostics.txt", " \n"), ("doctor.txt", "ok")], Some("Pat"), None);
+        let files = first_files(&[("what-happened.txt", "Pat here: black windows"), ("diagnostics.txt", " \n"), ("doctor.txt", "ok")], &known("Pat", ""));
         assert_eq!(files, vec![("what-happened.txt".to_owned(), b"<user> here: black windows".to_vec()), ("doctor.txt".to_owned(), b"ok".to_vec())]);
-        assert!(first_files(&[("what-happened.txt", "")], None, None).is_empty());
+        assert!(first_files(&[("what-happened.txt", "")], &known("", "")).is_empty());
     }
 
     #[test]
@@ -506,13 +539,11 @@ mod tests {
     #[test]
     fn user_and_computer_names_are_taken_out() {
         let text = "C:\\Users\\Pat\\AppData c:/users/Pat/x user=PAT on DESKTOP-1A host desktop-1a, Ünï Pat";
-        let clean = sanitize_text(text, Some("Pat"), Some("DESKTOP-1A"));
+        let clean = sanitized(text, Some("Pat"), Some("DESKTOP-1A"));
         assert!(!clean.to_ascii_lowercase().contains("pat"), "{clean}");
         assert!(!clean.to_ascii_lowercase().contains("desktop-1a"), "{clean}");
         assert!(clean.contains("C:\\Users\\<user>\\AppData"));
         assert!(clean.contains("Ünï <user>"));
-        // Too short to take out safely.
-        assert_eq!(sanitize_text("a b", Some("a"), Some("b")), "a b");
     }
 
     /// 2026-12-22. The name goes and nothing else does: until then it was
@@ -523,27 +554,27 @@ mod tests {
         // launcher is. Its own folder came out as "<user>\cmac\cache" before.
         let line = "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\Mudskipper\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)";
         assert_eq!(
-            sanitize_text(line, Some("Mudskipper"), None),
+            sanitized(line, Some("Mudskipper"), None),
             "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\<user>\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)"
         );
         // A name inside a longer word stays that word ("<user>imum" before);
         // alone it goes, in any case.
         assert_eq!(
-            sanitize_text("the maximum is max_slots, Max's PC: D:\\Games\\MAX\\saves", Some("Max"), None),
+            sanitized("the maximum is max_slots, Max's PC: D:\\Games\\MAX\\saves", Some("Max"), None),
             "the maximum is max_slots, <user>'s PC: D:\\Games\\<user>\\saves"
         );
         // A module's path is the log's own, whatever the player is called.
-        assert_eq!(sanitize_text("WARN cmac_gpu::page: full", Some("Page"), None), "WARN cmac_gpu::page: full");
+        assert_eq!(sanitized("WARN cmac_gpu::page: full", Some("Page"), None), "WARN cmac_gpu::page: full");
         // A profile's folder on any drive, in any case, with any separator;
         // another account's longer name is not cut ("<user>rick" before).
         assert_eq!(
-            sanitize_text("d:/users/pat/x E:\\\\Users\\\\PAT\\\\y C:\\Users\\Patrick\\z", Some("Pat"), None),
+            sanitized("d:/users/pat/x E:\\\\Users\\\\PAT\\\\y C:\\Users\\Patrick\\z", Some("Pat"), None),
             "d:/users/<user>/x E:\\\\Users\\\\<user>\\\\y C:\\Users\\Patrick\\z"
         );
         // An account Windows names itself: only its folder is taken out.
-        assert_eq!(sanitize_text("user settings in C:\\Users\\User\\AppData", Some("User"), None), "user settings in C:\\Users\\<user>\\AppData");
+        assert_eq!(sanitized("user settings in C:\\Users\\User\\AppData", Some("User"), None), "user settings in C:\\Users\\<user>\\AppData");
         // The computer's name as a word of its own, as before.
-        assert_eq!(sanitize_text("on TOWER, in the towers", None, Some("Tower")), "on <computer>, in the towers");
+        assert_eq!(sanitized("on TOWER, in the towers", None, Some("Tower")), "on <computer>, in the towers");
     }
 
     /// 2026-12-22. A play that crashed is in the report after a later job
@@ -567,14 +598,67 @@ mod tests {
         let text_of = |entries: &[(String, Vec<u8>)], name: &str| {
             entries.iter().find(|(n, _)| n == name).map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
         };
-        let (entries, _) = collect(home.path(), MOST, None, None);
+        let (entries, _) = collect(home.path(), MOST, &known("", ""));
         assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("a shader pass, after the crash"));
         assert_eq!(text_of(&entries, "logs/run-2026-12-22_01-14-32-play.txt").as_deref(), Some("the game crashed here"));
         assert_eq!(text_of(&entries, "cmac/data/0000ABCD/crashes.log").as_deref(), Some("unhandled exception"));
         fs::remove_file(&shaders).unwrap();
-        let (entries, _) = collect(home.path(), MOST, None, None);
+        let (entries, _) = collect(home.path(), MOST, &known("", ""));
         assert_eq!(text_of(&entries, "logs/launcher-output.txt").as_deref(), Some("the game crashed here"));
         assert_eq!(text_of(&entries, "logs/run-2026-12-22_01-14-32-play.txt"), None);
+    }
+
+    /// 2026-12-30. Every spelling and case, also outside the English letters.
+    #[test]
+    fn a_name_is_found_in_every_spelling() {
+        let redactor = known("Zo\u{eb} \u{130}nce", "");
+        for text in ["Zo\u{eb} \u{130}nce", "ZO\u{cb} \u{131}NCE", "zo\u{eb} ince", "Zo%C3%AB%20%C4%B0nce", "zo%c3%ab%20%c4%b0nce", "Zo\u{eb}%20\u{130}nce", "Zo\\u00eb \\u0130nce", "ZO\u{cb}+\u{130}NCE"] {
+            assert_eq!(redactor.line(&format!("for {text}: one")), "for <user>: one", "{text}");
+            assert_eq!(redactor.line(&format!("in Users\\{text}\\x")), "in Users\\<user>\\x", "{text}");
+        }
+    }
+
+    /// 2026-12-30. A made-up user folder whose every file says a private
+    /// thing: the zip's files say none, and say still what they are for.
+    #[test]
+    fn no_file_of_a_report_says_who_sent_it() {
+        let home = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| {
+            let to = home.path().join(name);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, text).unwrap();
+        };
+        put("launcher.txt", "exe=E:\\Zo\u{eb}s Games\\My Copy\\game.exe\nimport_from=D:\\Old Saves of Anna\nextra=CMAC_NOTE=F:\\Secret Place\\x; CMAC_VSYNC=1\nquality=high\n");
+        put("overlay.txt", "folder=D:\\Secret Place\\pictures\nfps=1\n");
+        put("last-failure.txt", "ended with exit code 0xC0000005\n");
+        put("logs/run-2026-12-30_10-00-00-play.txt", "\u{1b}[2m2026-12-30T10:00:00.120Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mcmac::mods\u{1b}[0m: mod loaded \u{1b}[3mpath\u{1b}[0m\u{1b}[2m=\u{1b}[0mD:\\Secret Place\\one.dll \u{1b}[3msize\u{1b}[0m\u{1b}[2m=\u{1b}[0m12\n");
+        put("recordings/recording-1.txt", "sent by ZO\u{cb} from 192.168.0.7\n");
+        put("cmac/data/0000ABCD/crashes.log", "at C:\\Users\\Pat\\Desktop\\Secret Place\\two.asi+0x1f20\n");
+        let redactor = Redactor::new(vec![("E:\\Zo\u{eb}s Games\\My Copy".into(), "<game>")], vec![("Zo\u{eb}".into(), "<user>")]);
+        let (entries, _) = collect(home.path(), MOST, &redactor);
+        let all: Vec<(String, String)> = entries.into_iter().map(|(name, text)| (name, String::from_utf8(text).unwrap())).collect();
+        assert_eq!(all.len(), 6);
+        for (name, text) in &all {
+            for private in ["secret", "zo\u{eb}", "anna", "my copy", "192.168"] {
+                assert!(!text.to_lowercase().contains(private), "{name}: {text}");
+            }
+        }
+        let of = |name: &str| all.iter().find(|(n, _)| n.ends_with(name)).map_or("", |(_, text)| text);
+        assert_eq!(of("launcher.txt"), "exe=<game>\\game.exe\nimport_from=D:\\<path with spaces>\nextra=CMAC_NOTE=F:\\<path with spaces>; CMAC_VSYNC=1\nquality=high\n");
+        assert_eq!(of("launcher-output.txt"), "2026-12-30T10:00:00.120Z  INFO cmac::mods: mod loaded path=D:\\<path with spaces>\\one.dll size=12\n");
+        assert_eq!(of("crashes.log"), "at C:\\<path with spaces>\\two.asi+0x1f20\n");
+    }
+
+    /// 2026-12-30. Only the end of a long file, from a line's beginning on.
+    #[test]
+    fn a_cut_line_goes_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.log");
+        fs::write(&path, "one D:\\Secret Place\\x.dll\ntwo\nthree\n").unwrap();
+        // (From the middle of the folder's name on.)
+        assert_eq!(cleaned(&path, 22, &known("", "")).unwrap(), b"[zip-logs: the first 26 bytes were left out]\ntwo\nthree\n");
+        assert_eq!(end_of(b"one\ntwo\nthree\n", 9), b"[zip-logs: only its end is here]\nthree\n");
+        assert_eq!(end_of(b"one\n", 4), b"one\n");
     }
 
     #[test]

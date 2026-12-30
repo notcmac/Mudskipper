@@ -47,12 +47,16 @@ cover them.
 
 `apps/mudskipper/assets/mudskipper.png` and `mudskipper.ico`: Mudskipper's own
 logo, the project owner's picture (2026-12-05), with rounded corners at 1024 ×
-1024 and as an icon of 256 to 16 pixels. The launcher draws the PNG (its Home
-screen and top-left corner), and `apps/mudskipper/build.rs` compiles the icon
+1024 and as an icon of 256 to 16 pixels. The launcher draws the PNG (its Play
+page and top-left corner), and `apps/mudskipper/build.rs` compiles the icon
 into `mudskipper.exe` for Explorer, the taskbar and the windows. They are not
-from the game and are listed in `tools/xtask/src/policy.rs`. NVIDIA's Streamline
-files for DLSS are not here either: the launcher copies them from a folder the
-user picks (Game & Tools, "Add DLSS files"); nothing is downloaded.
+from the game and are listed in `tools/xtask/src/policy.rs`.
+
+NVIDIA's DLSS and Streamline files are not in this repository. A release's
+`mudskipper.exe` has them packed in, with their licence texts; a build made from
+this repository has them only if you add your own copy
+([Build it yourself](building.md#the-three-folders-that-are-not-here)). The same
+goes for Intel's XeSS files and the VISE kit.
 
 `apps/mudskipper/assets/launcher-theme.mp3` (about 354 KB): the launcher's
 opening tune, nine seconds made for Mudskipper by m3dw1g (credited in

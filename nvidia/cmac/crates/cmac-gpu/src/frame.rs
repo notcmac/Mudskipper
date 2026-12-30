@@ -504,7 +504,16 @@ static CAP_RATE: AtomicU64 = AtomicU64::new(0);
 /// generated for them, and they render at the cap itself (60 at a cap of 60)
 /// instead of at the game's share of it (30 with 2x).
 fn shown_each() -> u32 {
-    1 + crate::dlssfg::generating_now().max(crate::slfg::generated_each())
+    shown_for(crate::dlssfg::generating_now(), crate::gdfg::mudvision::on, crate::slfg::generated_each())
+}
+
+/// [`shown_each`] of the frames the layer's own generator makes (`ours`) and Streamline's. Mud-Vision
+/// (asked only while `ours` generates) is not counted: its slides fill what the title's interval leaves
+/// free on the screen, often none, so a divided cap of 60 showed 30 on a 60 Hz screen. A cap over the
+/// slides shown would swing: more slides, a lower cap, a longer interval, more slides.
+fn shown_for(ours: u32, mud_vision: impl FnOnce() -> bool, streamline: u32) -> u32 {
+    let ours = if ours != 0 && mud_vision() { 0 } else { ours };
+    1 + ours.max(streamline)
 }
 
 /// The frame-rate cap chosen (`frame_rate`, `CMAC_FRAME_RATE`): `None` or
@@ -520,6 +529,7 @@ fn shown_each() -> u32 {
 /// ([`shown_each`]): 60 with 2x holds the title at 30, with 3x at 20, with
 /// 4x at 15; uncapped stays no wait. Before, the cap held the title's own
 /// frames and the generated ones came on top (60 with 2x showed 120).
+/// Under Mud-Vision it holds the title's own frames ([`shown_for`]).
 pub fn cap(rate: Option<u32>) {
     let us = match rate {
         Some(0) => UNCAPPED,

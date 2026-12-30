@@ -52,7 +52,7 @@ mod recommend;
 /// (2026-12-26).
 mod reportsend;
 /// Names, folders, mail and network addresses taken out of what is copied.
-mod redact;
+pub(crate) mod redact;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
 /// the launcher rework).
 mod runtimes;
@@ -1245,7 +1245,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let (mut found, _) = doctor::before_play(&c, card);
     found.extend(doctor::sharing(&c, card, users.as_deref().unwrap_or_default()));
     // The page file and the disk (S3.6, 2026-12-06): always told here; Play
-    // asks about them only with MUD_PREPLAY_SYSTEM=1.
+    // looks at the free space, and at the rest only with MUD_PREPLAY_SYSTEM=1.
     let system = doctor::system_now();
     if system.is_empty() {
         println!("page file/disk nothing to tell");
@@ -1358,7 +1358,7 @@ pub(crate) fn run() -> Result<()> {
     }
     choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
-    // Which packs ride in this exe (2026-12-14): cmac, dlss, fsr, vise, xess (2026-12-29).
+    // Which packs ride in this exe (2026-12-14): cmac, dlss, fsr, vise, xess (2026-12-29), vcrt.
     let inside = cmac::pack::inside();
     if inside.contains(&"cmac") {
         tracing::info!(packs = %inside.join(", "), "files packed in mudskipper.exe");
@@ -1371,7 +1371,7 @@ pub(crate) fn run() -> Result<()> {
 
 /// `mudskipper.exe packs` (2026-12-14): each pack this program carries, its
 /// files and their size, one line each; an error where a pack named in
-/// `require` (`cmac`, `dlss`, `fsr`, `vise`, `xess`) holds nothing, so a release
+/// `require` (`cmac`, `dlss`, `fsr`, `vise`, `xess`, `vcrt`) holds nothing, so a release
 /// check can refuse an exe built without, say, the CMAC Engine.
 pub(crate) fn packs(require: &[String]) -> Result<()> {
     let listed = cmac::pack::listing()?;
@@ -1388,7 +1388,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
         match listed.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
             Some(l) if l.files > 0 => {}
             Some(_) => missing.push(name.to_owned()),
-            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, vise, xess)"),
+            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, vise, xess, vcrt)"),
         }
     }
     anyhow::ensure!(missing.is_empty(), "mudskipper.exe was built without these packs: {}", missing.join(", "));

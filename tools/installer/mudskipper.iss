@@ -80,7 +80,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 WelcomeLabel1=Install [name]
-WelcomeLabel2=This installs the Mudskipper launcher [ver] for your account.%n%nNo administrator rights are needed. Your saves and settings are kept.%n%nMudskipper contains no game files: you need your own copy of the game.
+WelcomeLabel2=This installs the Mudskipper launcher [ver] for your account.%n%nNo administrator rights are needed. Your saves and settings are kept.%n%nIt doesn't come with the game: you need your own copy.
 FinishedHeadingLabel=Mudskipper is installed
 FinishedLabel=Mudskipper is ready. The first start on a new version prepares shaders on the loading screen; later starts are quicker.
 
@@ -123,7 +123,7 @@ var
 begin
   { The caches the launcher rebuilds by itself. Never: data, cmac\data,
     save-backups, mods, launcher.txt, overlay.txt or any other settings. }
-  Names := ['cmac-engine', 'dlss-files', 'fidelityfx-files', 'shader-replace', 'logs'];
+  Names := ['cmac-engine', 'dlss-files', 'fidelityfx-files', 'xess-files', 'cmac\cache', 'shader-replace', 'logs'];
   for I := 0 to GetArrayLength(Names) - 1 do
     if DirExists(DataDir + '\' + Names[I]) then
       DelTree(DataDir + '\' + Names[I], True, True, True);
@@ -206,6 +206,7 @@ begin
   if (CurPageID = wpFinished) and Installed then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Mudskipper is up to date';
-    WizardForm.FinishedLabel.Caption := 'Mudskipper {#AppVersion} is ready, with your saves and settings as they were.';
+    WizardForm.FinishedLabel.Caption := 'Mudskipper {#AppVersion} is ready, with your saves and settings as they were.' + #13#10#13#10 +
+      'On some cards the first start of a new version prepares the shaders again.';
   end;
 end;

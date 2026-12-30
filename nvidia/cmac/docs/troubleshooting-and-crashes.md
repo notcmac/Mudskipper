@@ -1,6 +1,21 @@
-# Troubleshooting, Exit Codes & Crash Address Self-Diagnosis
+# Exit codes and crash addresses
 
-Use this guide to diagnose any startup error, exit code, or mid-game crash in seconds using `Cmac\logs\play.log` and `Cmac\data\<title id>\crashes.log`.
+> **This page came with the engine**, from [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp), the Community Enhanced Fork of LarpCity's engine. It is kept for the crash addresses, which the engine's log points to. Its `Cmac` folder and its `.cmd`, `launch.ps1` and `options.ini` files are not in Mudskipper. **Playing with Mudskipper and something broke? Go to [If something goes wrong](../../../docs/help.md) instead.**
+>
+> Where it names something you don't have:
+>
+> | Here | In Mudskipper |
+> |---|---|
+> | `series-s.cmd`, `series-x.cmd` | the launcher's **Settings**, Console: Xbox Series S or X |
+> | `stream_budget` in `options.ini` | **Settings**, Streaming budget. Leave it at Default |
+> | `Cmac\data\<title id>` | `%LOCALAPPDATA%\mudskipper\cmac\data\<title id>` |
+> | `Cmac\cache` | `%LOCALAPPDATA%\mudskipper\cmac\cache` |
+> | `configure.cmd`, `game-dir.txt` | the first setup, where you choose the game's folder |
+> | `Cmac\logs\play.log` | the newest `run-...-play.txt` in `%LOCALAPPDATA%\mudskipper\logs` |
+> | `cmac.exe nv-profile` | **Ready Check**, the NVIDIA shader heap |
+> | `cmac.exe zip-logs` | **Report a problem** in the launcher |
+
+It lists exit codes and known crashes, read from `play.log` and `crashes.log`.
 
 ---
 
@@ -9,7 +24,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 | Exit Code (Decimal) | Hex Code | Meaning | Primary Fix |
 |---|---|---|---|
 | **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `cmac.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower Texture Detail in `F10`, delete `Cmac\cache`; leave `stream_budget` at default or 2500 on 8–12 GB cards (not lower, see `+0x2279daa` in section 3). |
-| **`-1073741819`** | `0xC0000005` | Access Violation (most common during shader compile on **AMD RX 9060 XT / 9070 / 9070 XT**) | Update to **Enhanced v2+** (`SHA-256: 19FC9199...`), **delete `Cmac\cache`**, and relaunch. Check the unhandled exception in `crashes.log`: for `cmac-image-…dll+0x56edab` reading `0xe` on Windows, see section 2G. |
+| **`-1073741819`** | `0xC0000005` | Access Violation (most common during shader compile on **AMD RX 9060 XT / 9070 / 9070 XT**) | Use the newest Mudskipper, **delete `Cmac\cache`**, and relaunch. Check the unhandled exception in `crashes.log`: for `cmac-image-…dll+0x56edab` reading `0xe` on Windows, see section 2G. |
 | **`-1073740791`** | `0xC0000409` | Intentional abort (`WaterTarget: no host copy of the texture; stopping`) | **Laptops/Dual-GPU:** Force `Cmac\bin\cmac.exe` to **High Performance GPU** in Windows Graphics Settings.<br>**8 GB GPUs:** Use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
 | **`-1073740791`** | `0xC0000409` | The same code without that line: a library ended the program by itself. Rarely it is the graphics driver. Nothing is written about that by itself: with `CMAC_DRIVER_ABORT=1` set, `crashes.log` says `a library of the graphics driver ends the game by itself`, with `nvwgf2umx.dll` in the calls under the report | Start the game again. If it repeats, install another version of the driver, and report it with the `crashes.log` of a run with `CMAC_DRIVER_ABORT=1`. The memory dump beside it (`crash-….dmp`) can hold private data: share it only with a maintainer who asks. |
 | **`78`** | `0x4E` | cmac's own stop: the GPU lacks a capability cmac needs (`host device: unsupported GPU` in `play.log`). Either it does not support `SV_Barycentrics` or mesh shaders (SM 6.6), or it has no DirectX ray tracing | Not supported (see the GTX 10-Series entry in section 4). If the log line names `SV_Barycentrics` or mesh shaders, nothing bypasses it: there is no fallback. Only for the ray tracing stop does `CMAC_ALLOW_NO_RT=1` run anyway; expect a crash in 3D scenes. Under Wine/Proton these answers come from vkd3d-proton: keep it and the Vulkan driver current, and check `VKD3D_CONFIG` for `nodxr`. `host device: no usable D3D12 device` means no adapter could be used at all (the reason is in brackets, e.g. no enhanced barriers): update the GPU driver, run on the discrete GPU, and keep the `Cmac\bin\D3D12\D3D12Core.dll` the package ships. `host device: the D3D12 device was made, but ... failed` names a setup step (a queue, fence or event) and its HRESULT: that is no missing feature; update the driver, and report it with `play.log` if it repeats. |
@@ -46,7 +61,7 @@ These steps apply when the unhandled exception in `crashes.log` names `amdxc64.d
   1. When a buffer's `getDimensions` size query shared a uniform heap handle with the buffer's loads.
   2. When compiling pixel shader `cad3ecfdcdcf2a7d` (breakable-glass alpha prepass).
 - **Fix:**
-  1. Download the latest **`cmac.exe`** from [`v2026.12.05-enhanced-v2`](https://github.com/gamingwithhomie/larp/releases/tag/v2026.12.05-enhanced-v2) (or newer) and place it in `Cmac\bin\cmac.exe`.
+  1. Use the newest Mudskipper: its engine has both fixes (they came with the fork's `v2026.12.05-enhanced-v2`).
   2. **Delete the entire `Cmac\cache` folder** (mandatory — otherwise previously cached DXIL before the translator fix will still be fed to `amdxc64.dll`!).
   3. Launch `series-s.cmd`.
   4. If a specific new shader hash still faults on an experimental AMD driver, you can skip it via `$env:CMAC_LEAVE_OUT = '<16-char-hex-hash>'`.
@@ -72,7 +87,7 @@ These steps apply when the unhandled exception in `crashes.log` names `amdxc64.d
 ### F. High Memory Use: Commit and the Page File
 - **Why cmac's commit is so high:** Windows counts all of the graphics card's memory that cmac uses in the process's commit, besides the PC memory it uses. So cmac's commit is about **RAM in use + VRAM in use**: on an 8 GB card that is full, about 8 GB more than Task Manager's memory column; at 4K on a 24–32 GB card it can pass 30 GB. This is how Windows counts video memory, not a leak, and a bigger card raises it.
 - **What the log says:** the once-a-minute `memory:` line in `play.log` ends with `process commit N MB; system commit N of N MB`: cmac's own commit, and the whole PC's commit against its limit (RAM + page file). When the system commit reaches the limit, allocations fail and the game can crash or stop with an out-of-memory error.
-- **Fix:** keep the page file at **System managed size** on an SSD with free space (`Win+R`, `SystemPropertiesPerformance.exe`, **Advanced > Virtual memory**), or at least **16 GB** on PCs with 16 GB of RAM, and close other memory-heavy apps.
+- **Fix:** a page file of a fixed size on an SSD, 32 GB (40 GB on a PC with 16 GB of memory). **Ready Check** in the launcher sets it. Close other memory-heavy programs.
 
 ### G. Title-image read at `+0x56edab` on Windows
 
@@ -82,12 +97,8 @@ These steps apply when the unhandled exception in `crashes.log` names `amdxc64.d
 - **What happens now:** the object has no kind, and loading goes on. `play.log` then has a line with `gone things:`. Eighteen more places of this sort are answered the same way. If the game still ends at this address, `play.log` says at the start how many of the places are known (`the title goes on at N of N places`): send it with `cmac.exe zip-logs`.
 
 The startup message ending in `(CMAC_COMPILER_GUARD=0: not)` belongs to something else: near-null access violations inside `amdxc64.dll` while a pipeline worker is compiling.
----
 
-### F. High Memory Use: Commit and the Page File
-- **Why cmac's commit is so high:** Windows counts all of the graphics card's memory that cmac uses in the process's commit, besides the PC memory it uses. So cmac's commit is about **RAM in use + VRAM in use**: on an 8 GB card that is full, about 8 GB more than Task Manager's memory column; at 4K on a 24–32 GB card it can pass 30 GB. This is how Windows counts video memory, not a leak, and a bigger card raises it.
-- **What the log says:** in builds after v1.3.1-rc.2 the once-a-minute `memory:` line in `play.log` ends with `process commit N MB; system commit N of N MB`: cmac's own commit, and the whole PC's commit against its limit (RAM + page file). When the system commit reaches the limit, allocations fail and the game can crash or stop with an out-of-memory error.
-- **Fix:** keep the page file at **System managed size** on an SSD with free space (`Win+R`, `SystemPropertiesPerformance.exe`, **Advanced > Virtual memory**), or at least **16 GB** on PCs with 16 GB of RAM, and close other memory-heavy apps.
+---
 
 ## 3. Diagnosing `exit -2147483645` (`0x80000003`) by Exact Crash Offset
 
@@ -155,7 +166,7 @@ If you hit this breakpoint with another signature, attach the archive from `bin\
   1. Remove any low manual `stream_budget` from `Cmac\options.ini` (set it to `default`). Never set it below the automatic value.
   2. On 6–8 GB cards use `series-s.cmd` (not `series-x.cmd`) and lower **Texture Detail** in `F10` to save VRAM, rather than lowering `stream_budget`.
   3. If it still happens and the card has room (the `card memory` line in `play.log` shows its use below its budget), raise `stream_budget` a few hundred MB above the automatic value at a time.
-  4. On 16 GB RAM PCs, give Windows a page file of 16 GB or more on an SSD (one report was nearly out of commit at the crash).
+  4. Let **Ready Check** set the page file (one report was nearly out of commit at the crash).
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).
@@ -172,7 +183,7 @@ If you hit this breakpoint with another signature, attach the archive from `bin\
   - Known quirk when stretching a `3840x2160` Series X swapchain via `Alt+Enter` on certain `2560x1440` displays (opening the pause menu temporarily restores it).
   - **Workaround:** Play in the normal window (Windows DWM scales it cleanly without white-out), use a third-party borderless window utility (e.g. Borderless Gaming), or run `series-s.cmd`.
 - **Missing Voices / Audio During Phone Calls:**
-  - **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/gamingwithhomie/larp/releases/latest)+** — ported full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `cmac-formats`). Replace `Cmac\bin\cmac.exe` with the latest release.
+  - **Fixed**, since the fork's `v2026.12.05-enhanced-v5`: full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `cmac-formats`). Mudskipper's engine has it.
   - *(Note: if the caller icon or subtitles shimmer/flicker while FSR Frame Generation is enabled, try toggling **Frame Generation: Off** in `F10`.)*
 - **Windows Defender Flagging `cmac.exe` / `cmac.zip`:**
   - False positive: `cmac.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p cmac` yourself.
@@ -184,22 +195,12 @@ If you hit this breakpoint with another signature, attach the archive from `bin\
   - **Shader-capability gate:** on a card without `SV_Barycentrics` or SM 6.6 mesh shaders (e.g. GTX 10-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) cmac stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU: it does not support ...`, and cmac exits with code 78. `CMAC_ALLOW_NO_RT` does not bypass this: translated pipelines cannot be built without these capabilities.
   - **DXR gate** (checked only after the shader-capability gate passes): on a card with no DXR at all (tier 0.0, e.g. GTX 1650) cmac stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU`, and cmac exits with code 78. `CMAC_ALLOW_NO_RT=1` starts the title anyway, without host ray tracing; it is expected to stall or crash once 3D gameplay begins. A tier 1.0 card (e.g. GTX 1660) runs with a `host device: DXR tier 1.0` warning: host ray tracing stays off, so indirectly lit places are dark. Under Wine/Proton the tier comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
 - **Linux / Proton (`vkd3d-proton`):**
-  - Cmac targets Windows 10/11 x64 D3D12 + NGX directly. For Linux/Proton, **Darner** currently includes dedicated Wine/Proton `/dev/shm` memory and compiler workarounds.
+  - Made for Windows 10 and 11, 64-bit. Mudskipper has not been tested on Linux.
 - **What the pipelines banner's counts mean (Loaded / Skipped / New):**
   - The progress total counts queued work. **Loaded** means the driver accepted a cached blob. **Skipped** means a graphics cache entry was already on disk, so creation can wait until first use. **New** counts successful creations without a cached blob. These counters are sampled independently and may differ from the progress total. A large total with zero new creations is consistent with cache reuse. First use can still hitch. (From LarpCity #6016, 2026-12-11.)
 
 ---
 
-## 5. How to Report a Bug Properly (`cmac zip-logs`)
+## 5. Reporting a problem
 
-If your issue isn't solved above, bundle your logs safely in one click (this **automatically strips your Windows username** from all paths!):
-
-1. Open **PowerShell** or **Command Prompt** and run:
-   ```powershell
-   & "C:\path\to\Cmac\bin\cmac.exe" zip-logs
-   ```
-2. Find the generated `cmac-logs-<timestamp>.zip` inside **`Cmac\logs\`**.
-3. Open a new issue at **[github.com/gamingwithhomie/larp/issues](https://github.com/gamingwithhomie/larp/issues)** and attach:
-   - The `cmac-logs-*.zip` file
-   - Your **GPU model + VRAM**, **driver version**, **CPU**, and **RAM**
-   - Whether you launched **`series-s.cmd`** or **`series-x.cmd`**
+Not to the project this engine came from: it is a different program by now. In the launcher, press **Report a problem**, on the left. It puts a zip on your Desktop with the logs and what your PC has, without your Windows name and PC name. Attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose) and say what you were doing.

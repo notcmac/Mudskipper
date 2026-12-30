@@ -60,7 +60,7 @@ const ACTION_W: i32 = 210;
 static PASSED_OPEN: AtomicBool = AtomicBool::new(false);
 /// The recommended settings unfolded (2026-12-25).
 static LOW_OPEN: AtomicBool = AtomicBool::new(false);
-/// "Components" asked for (a bottom chip, the old Components page): the
+/// "Components" asked for (a chip under PLAY, the old Components page): the
 /// page scrolls there at its next paint.
 static TO_COMPONENTS: AtomicBool = AtomicBool::new(false);
 
