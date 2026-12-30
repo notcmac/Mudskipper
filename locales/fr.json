@@ -1601,7 +1601,7 @@
     "launcher.update.up_to_date": "Mudskipper {0} est à jour.",
     "launcher.update.waits": "Une mise à jour s'installe : Jouer attend qu'elle soit finie.",
     "launcher.update.earlier.label": "Version précédente",
-    "launcher.update.earlier.help": "Remet un Mudskipper précédent si une mise à jour marche moins bien sur ce PC. Vos sauvegardes restent.",
+    "launcher.update.earlier.help": "Revient en arrière si une mise à jour est moins bonne. Copie les réglages, ne touche pas aux sauvegardes : copiez-les d'abord.",
     "launcher.update.earlier.button": "Choisir...",
     "launcher.update.earlier.looking": "Recherche des versions précédentes...",
     "launcher.update.earlier.none": "Il n'y a pas de version précédente à laquelle revenir.",

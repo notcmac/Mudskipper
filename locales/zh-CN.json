@@ -1601,7 +1601,7 @@
     "launcher.update.up_to_date": "Mudskipper {0} 已是最新版本。",
     "launcher.update.waits": "正在安装更新：开始游戏会等到安装完成。",
     "launcher.update.earlier.label": "早期版本",
-    "launcher.update.earlier.help": "如果某次更新在这台电脑上表现更差，可以换回早期的 Mudskipper。你的存档保持不变。",
+    "launcher.update.earlier.help": "如果更新后表现更差，可以换回早期版本。设置文件会先复制，存档不会被改动：退回之前请先自行备份存档。",
     "launcher.update.earlier.button": "选择...",
     "launcher.update.earlier.looking": "正在查找早期版本...",
     "launcher.update.earlier.none": "没有可以退回的早期版本。",

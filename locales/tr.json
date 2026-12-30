@@ -1601,7 +1601,7 @@
     "launcher.update.up_to_date": "Mudskipper {0} güncel.",
     "launcher.update.waits": "Bir güncelleme yükleniyor: Oyna, bitene kadar bekler.",
     "launcher.update.earlier.label": "Önceki sürüm",
-    "launcher.update.earlier.help": "Bir güncelleme bu bilgisayarda daha kötü çalışırsa önceki bir Mudskipper'ı geri getirir. Kayıtların kalır.",
+    "launcher.update.earlier.help": "Güncelleme daha kötüyse geri döner. Ayarlar kopyalanır, kayıtlara dokunulmaz: önce kayıtlarının bir kopyasını al.",
     "launcher.update.earlier.button": "Seç...",
     "launcher.update.earlier.looking": "Önceki sürümler aranıyor...",
     "launcher.update.earlier.none": "Geri dönülecek önceki bir sürüm yok.",
