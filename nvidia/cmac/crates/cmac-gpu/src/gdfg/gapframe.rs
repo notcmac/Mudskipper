@@ -223,21 +223,30 @@ struct Passes {
     /// Mud-Vision's edge passes only ([`edges_source`]): the stash-mending pass and its texture with its size.
     mend: Option<ID3D12PipelineState>,
     mend_tex: Option<(ID3D12Resource, [u32; 2])>,
-    /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_field`, `follow_zone`,
+    /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_tiles`, `follow_grow`, `follow_field`,
     /// `follow_spread`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
-    follow: Option<[ID3D12PipelineState; 4]>,
+    follow: Option<[ID3D12PipelineState; 5]>,
 }
 
 /// The follow passes' textures for a stash texture of `size` (as the mended stash's: the render size inside it
 /// changes from frame to frame, the texture does not; the passes work on the used part): each frame's light (two,
-/// by frame; half floats; at rest in a shader's read), the raw field (at rest in unordered access) and the field
-/// (two, by frame; at rest in a shader's read).
+/// by frame; one half float a texel; at rest in a shader's read), the motion bounds of the stash's 32 x 32 tiles,
+/// grown along x and then along y ([`FOLLOW_TILE`]; full floats; at rest in a shader's read) and the field (two,
+/// by frame; at rest in a shader's read).
 struct FollowTex {
     size: [u32; 2],
     light: [ID3D12Resource; 2],
-    raw: ID3D12Resource,
+    tiles: ID3D12Resource,
+    across: ID3D12Resource,
+    grown: ID3D12Resource,
     field: [ID3D12Resource; 2],
 }
+
+/// The follow light's format: its one channel (`follow_lum`'s r, the same half float as in four channels).
+const LIGHT_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16_FLOAT;
+
+/// The texels a side of a tile of the follow passes' motion bounds (`follow_tiles`).
+const FOLLOW_TILE: u32 = 32;
 
 /// A follow field's key: its frame and the stash's used part it was made at.
 type FollowKey = (u64, [u32; 2]);
@@ -259,6 +268,9 @@ struct Follow {
     /// `sent` before the last settle, while the list that settled it may still fail to go
     /// ([`mudvision_follow_unsent`]).
     undo: Option<Option<FollowKey>>,
+    /// The on-card timing test's query heap (5 timestamps around the passes; `the_follow_passes_card_time`).
+    #[cfg(test)]
+    stamps: Option<ID3D12QueryHeap>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `FOLLOW`'s lock.
@@ -972,11 +984,19 @@ void mend(uint3 di : SV_DispatchThreadID) {
 }
 "#;
 
-/// Mud-Vision's shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`; `super::mudvision::edges`): three
-/// passes once per real frame, over the stash's used part (sz), whose follow field both slide paths read.
-/// - `follow_lum`: the frame's light (T1 its HUD-less picture) at each stash texel, kept for the next frame too.
+/// Mud-Vision's shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`; `super::mudvision::edges`): five
+/// passes (six dispatches) once per real frame, over the stash's used part (sz), whose follow field both slide
+/// paths read.
+/// - `follow_lum`: the frame's light (T1 its HUD-less picture) at each stash texel, kept for the next frame too
+///   (one half float a texel).
+/// - `follow_tiles` and `follow_grow` (along x, then y): the least and most motion of each 32 x 32 tile of the
+///   stash, then of every tile within the mover search's reach of each; `follow_field` skips the search (and all
+///   after it) where no motion in reach can be a mover's against the ground's. Only a gate: the field is the same
+///   bit for bit.
 /// - `follow_field`: T0 the stash, T1 this frame's light, T2 the last frame's (prm.z 1: it is the last frame's),
-///   prm.w the scale (render height / 1440). A texel is a moving shadow when it is on the ground (its motion the
+///   T3 the grown bounds, prm.w the scale (render height / 1440). Its cheap tests come first (the last frame's
+///   light; darker than half the third brightest of all 16 ring texels, before the stash is read; the bounds), and
+///   the edge marches stop at their first lit point. A texel is a moving shadow when it is on the ground (its motion the
 ///   one most of a ring of 8, R = 40 scale texels away, share; nearness on the plane of an opposite pair within
 ///   3 %), darker than half the lit ground (the third brightest of the ground in rings R and 3R), a mover lies
 ///   within 192 scale texels (the nearest along 8 directions; dark or the mover half way there), and the light of
@@ -985,9 +1005,9 @@ void mend(uint3 di : SV_DispatchThreadID) {
 ///   ground point, and its leading edge (the last dark point ahead) was lit; each edge found and on the ground
 ///   votes, any vote for still and it is not. Out: (d, 1, 0), else 0. A tree's or a parked car's shadow beside a
 ///   passing car stays: its edges were where they are.
-/// - `follow_zone` and `follow_spread`: the field copied, then each moving shadow's texel marks the ground ahead
-///   of it along d (up to two frames' worth) as beside the shadow, with its d, so the slide finds the shadow's
-///   leading edge from the lit ground it reaches. Only shadow texels work.
+/// - `follow_spread`: in place on the field, each moving shadow's texel marks the ground ahead of it along d (up
+///   to two frames' worth) as beside the shadow, with its d, so the slide finds the shadow's leading edge from the
+///   lit ground it reaches. Only shadow texels work.
 const FOLLOW_HLSL: &str = r#"
 #define MV_SHADOW_DARK 0.5
 #define MV_SHADOW_RING 40.0
@@ -1015,42 +1035,115 @@ void follow_lum(uint3 di : SV_DispatchThreadID) {
     O[id] = float4(mv_lum(T1.SampleLevel(lin, fc * sz.zw, 0).rgb), 0.0, 0.0, 1.0);
 }
 
+// The stash's motion bounds for the mover search's gate. follow_tiles: T0 the stash, prm.xy its used part; one
+// 8 x 8 group a 32 x 32 tile (16 loads a thread, each of the group's 8 x 8 side by side), out the least (xy) and
+// most (zw) motion of its texels. follow_grow, along x (prm.x 0) then y (1): T0 the tiles (sz their used part),
+// prm.w the scale; out the bounds of every tile within the search's reach (192 scale texels) of each along the
+// axis, so after both of every tile in the square of that reach. Past MV_GROW_MOST tiles, every motion.
+#define MV_GROW_MOST 16
+groupshared float4 mv_bounds[64];
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void follow_tiles(uint3 gt : SV_GroupThreadID, uint3 g : SV_GroupID, uint gi : SV_GroupIndex) {
+    int2 m = int2(prm.xy) - 1;
+    float inf = asfloat(0x7f800000);
+    float4 b = float4(inf, inf, -inf, -inf);
+    int2 o = int2(g.xy) * 32 + int2(gt.xy);
+    [unroll] for (int j = 0; j < 4; j++)
+        [unroll] for (int i = 0; i < 4; i++) {
+            float2 v = T0.Load(int3(min(o + int2(i, j) * 8, m), 0)).xy;
+            b = float4(min(b.xy, v), max(b.zw, v));
+        }
+    mv_bounds[gi] = b;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s = 32u; s > 0u; s >>= 1) {
+        if (gi < s) {
+            float4 n = mv_bounds[gi + s];
+            b = float4(min(b.xy, n.xy), max(b.zw, n.zw));
+            mv_bounds[gi] = b;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi == 0u) O[g.xy] = b;
+}
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void follow_grow(uint3 di : SV_DispatchThreadID) {
+    BEGIN
+    int2 t = int2(id);
+    int2 m = int2(sz.xy) - 1;
+    // (A tile more than the search's farthest radius: its texels lie within this many tiles of the texel's.)
+    int g = (max(1, (int)(192.0 * prm.w + 0.5)) + 32) / 32;
+    int2 ax = prm.x > 0.5 ? int2(0, 1) : int2(1, 0);
+    float4 b = T0.Load(int3(t, 0));
+    [unroll] for (int i = 1; i <= MV_GROW_MOST; i++) {
+        if (i <= g) {
+            float4 n0 = T0.Load(int3(clamp(t + ax * i, int2(0, 0), m), 0));
+            float4 n1 = T0.Load(int3(clamp(t - ax * i, int2(0, 0), m), 0));
+            b = float4(min(b.xy, min(n0.xy, n1.xy)), max(b.zw, max(n0.zw, n1.zw)));
+        }
+    }
+    float inf = asfloat(0x7f800000);
+    O[id] = g > MV_GROW_MOST ? float4(-inf, -inf, inf, inf) : b;
+}
+
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void follow_field(uint3 di : SV_DispatchThreadID) {
     BEGIN
+    float4 none = float4(0.0, 0.0, 0.0, 0.0);
+    // (Without the last frame's light there is no evidence: nothing moves, nothing is read.)
+    if (!(prm.z > 0.5)) { O[id] = none; return; }
     int2 p = int2(id);
     int2 m = int2(sz.xy) - 1;
     float k = prm.w;
     int r1 = max(8, (int)(MV_SHADOW_RING * k + 0.5));
     int2 ring[8] = { int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1) };
-    float4 none = float4(0.0, 0.0, 0.0, 0.0);
     float lp = T1.Load(int3(p, 0)).r;
     int2 rq[16];
     float rl[16];
-    float lmax = 0.0;
+    float a1 = 0.0, a2 = 0.0, a3 = 0.0;
     [unroll] for (int j = 0; j < 16; j++) {
         rq[j] = clamp(p + ring[j & 7] * (j < 8 ? r1 : 3 * r1), int2(0, 0), m);
         rl[j] = T1.Load(int3(rq[j], 0)).r;
-        lmax = max(lmax, rl[j]);
+        float l = rl[j];
+        if (l > a1) { a3 = a2; a2 = a1; a1 = l; }
+        else if (l > a2) { a3 = a2; a2 = l; }
+        else if (l > a3) { a3 = l; }
     }
-    // (Most texels: not darker than half the brightest around; nothing more is read.)
-    if (!(lp < MV_SHADOW_DARK * lmax)) { O[id] = none; return; }
+    // (A shadow is darker than half the third brightest of its ground's ring texels, some of these 16: so of all
+    // 16 too. Most texels stop here, before the stash is read.)
+    if (!(lp < MV_SHADOW_DARK * a3)) { O[id] = none; return; }
+    // (No mover within the search's reach whatever the ground: the ground's motion is a ring texel's, inside the
+    // bounds of every motion around (T3, follow_grow) when the ring lies within their reach, and no two motions
+    // in them are a mover's distance apart (the box's diagonal under 2 texels and under half its least motion;
+    // margins for rounding). Still and evenly panning ground stops here, before the stash is read.)
+    float4 bb = T3.Load(int3(p / 32, 0));
+    int reach = 32 * ((max(1, (int)(192.0 * k + 0.5)) + 32) / 32) - 31;
+    float2 span = (bb.zw - bb.xy) * sz.xy;
+    float2 low = max(max(bb.xy, -bb.zw), 0.0) * sz.xy;
+    if (3 * r1 <= reach && length(span) * 1.001 < max(2.0, 0.5 * length(low) * 0.999)) { O[id] = none; return; }
     float4 c = T0.Load(int3(p, 0));
     float4 rt[16];
     [unroll] for (int j2 = 0; j2 < 16; j2++) rt[j2] = T0.Load(int3(rq[j2], 0));
-    int bk = 0;
+    // (Which of the 8 near ring texels move as which: bit j of sm[i]; the same either way round.)
+    uint sm[8];
+    [unroll] for (int k0 = 0; k0 < 8; k0++) sm[k0] = 0u;
+    [unroll] for (int k1 = 0; k1 < 8; k1++)
+        [unroll] for (int j1 = k1; j1 < 8; j1++)
+            if (mv_same(rt[k1].xy, rt[j1].xy, sz.xy)) { sm[k1] |= 1u << j1; sm[j1] |= 1u << k1; }
     int bn = -1;
-    [unroll] for (int k1 = 0; k1 < 8; k1++) {
-        int n = 0;
-        [unroll] for (int j1 = 0; j1 < 8; j1++) n += mv_same(rt[k1].xy, rt[j1].xy, sz.xy) ? 1 : 0;
-        if (n > bn) { bn = n; bk = k1; }
+    uint gm = 0u;
+    float2 vg = rt[0].xy;
+    [unroll] for (int k5 = 0; k5 < 8; k5++) {
+        int n = (int)countbits(sm[k5]);
+        if (n > bn) { bn = n; gm = sm[k5]; vg = rt[k5].xy; }
     }
-    float2 vg = rt[bk].xy;
     float l1 = 0.0, l2 = 0.0, l3 = 0.0;
     int grounds = 0;
     [unroll] for (int k2 = 0; k2 < 16; k2++) {
-        if (mv_same(rt[k2].xy, vg, sz.xy)) {
+        if (k2 < 8 ? ((gm >> k2) & 1u) != 0u : mv_same(rt[k2].xy, vg, sz.xy)) {
             grounds++;
             float l = rl[k2];
             if (l > l1) { l3 = l2; l2 = l1; l1 = l; }
@@ -1062,19 +1155,25 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
     [unroll] for (int k3 = 0; k3 < 4; k3++) {
         float4 ta = rt[k3];
         float4 tb = rt[7 - k3];
-        if (mv_same(ta.xy, vg, sz.xy) && mv_same(tb.xy, vg, sz.xy)) {
+        if (((gm >> k3) & 1u) != 0u && ((gm >> (7 - k3)) & 1u) != 0u) {
             float pred = 0.5 * (mv_nearness(ta.z) + mv_nearness(tb.z));
             if (abs(mv_nearness(c.z) - pred) <= MV_SHADOW_PLANE * max(pred, 1e-30)) plane = true;
         }
     }
     float lit = MV_SHADOW_DARK * l3;
-    if (!(grounds >= 3 && plane && mv_same(c.xy, vg, sz.xy) && lp < lit && prm.z > 0.5)) { O[id] = none; return; }
-    int radii[8] = { 2, 4, 8, 16, 32, 64, 128, 192 };
+    if (!(grounds >= 3 && plane && mv_same(c.xy, vg, sz.xy) && lp < lit)) { O[id] = none; return; }
+    // (No mover within the search's reach: every motion around within a mover's distance of the ground's, with a
+    // margin for rounding.)
+    float2 far = max(abs(bb.xy - vg), abs(bb.zw - vg)) * sz.xy;
+    if (length(far) * 1.001 < max(2.0, 0.5 * length(vg * sz.xy))) { O[id] = none; return; }
     float bd = 1e9;
     float2 vo = float2(0.0, 0.0);
     int2 bq = p;
     int2 bdv = int2(0, 0);
     int blo = 0, bhi = 0;
+    // (Every radius loaded, unrolled: the loads go out together. Stopping at a direction's first hit, or past the
+    // nearest so far, was measured slower on the card: each load then waits on the last.)
+    int radii[8] = { 2, 4, 8, 16, 32, 64, 128, 192 };
     [unroll] for (int d2 = 0; d2 < 8; d2++) {
         bool hit = false;
         int rlo = 0;
@@ -1110,10 +1209,9 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
         float sg = side == 0 ? -1.0 : 1.0;
         float lo = 0.0, hi = -1.0;
         [loop] for (int i = 1; i <= 24; i++) {
-            if (hi < 0.0) {
-                float t = float(i) * stp;
-                if (mv_light_now(pc + sg * u * t) >= lit) hi = t; else lo = t;
-            }
+            float t = float(i) * stp;
+            if (mv_light_now(pc + sg * u * t) >= lit) { hi = t; break; }
+            lo = t;
         }
         if (hi > 0.0) {
             [unroll] for (int b = 0; b < 4; b++) {
@@ -1140,23 +1238,18 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
     O[id] = moved > 0 && still == 0 ? float4(d, vg.x + 32.0, vg.y) : none;
 }
 
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void follow_zone(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    O[id] = T0.Load(int3(id, 0));
-}
-
 // Then each moving shadow's texel spreads its d ahead of it, along its own motion, over the ground it reaches
-// in up to two frames (and 2 texels more; at most 64), wherever no moving shadow is (T0 the raw field; a write
-// may race another texel's of the same shadow: the same values).
+// in up to two frames (and 2 texels more; at most 64), wherever no moving shadow is. In place (O the field as
+// follow_field made it): only texels that are no moving shadow are written, and only with codes beside one, so
+// a moving shadow's texel and its code are the field's own whenever read; a write may race another texel's of
+// the same shadow: the same values.
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void follow_spread(uint3 di : SV_DispatchThreadID) {
     BEGIN
     int2 p = int2(id);
     int2 m = int2(sz.xy) - 1;
-    float4 c = T0.Load(int3(p, 0));
+    float4 c = O[p];
     if (mv_follow_code(c.z) < 1.5) return;
     float2 dt = c.xy * sz.xy;
     float n = min(64.0, ceil(2.0 * length(dt) + 2.0));
@@ -1164,7 +1257,7 @@ void follow_spread(uint3 di : SV_DispatchThreadID) {
     float4 zone = float4(c.xy, c.z - 16.0, c.w);
     [loop] for (float t = 1.0; t <= n; t += 1.0) {
         int2 q = clamp(int2(floor(float2(p) + 0.5 + u * t)), int2(0, 0), m);
-        if (mv_follow_code(T0.Load(int3(q, 0)).z) < 1.5) O[q] = zone;
+        if (mv_follow_code(O[q].z) < 1.5) O[q] = zone;
     }
 }
 "#;
@@ -1200,15 +1293,10 @@ impl Passes {
             }
         };
         let mend = pipe(s!("mend"))?;
-        let follow = [pipe(s!("follow_lum"))?, pipe(s!("follow_field"))?, pipe(s!("follow_zone"))?, pipe(s!("follow_spread"))?];
+        let follow = [pipe(s!("follow_lum"))?, pipe(s!("follow_tiles"))?, pipe(s!("follow_grow"))?, pipe(s!("follow_field"))?, pipe(s!("follow_spread"))?];
         p.mend = Some(mend);
         p.follow = Some(follow);
         Ok(p)
-    }
-
-    /// A half-float texture of ours of `size`, open to unordered access, made in `state`.
-    fn half_tex(&self, size: [u32; 2], state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
-        self.float_tex(size, DXGI_FORMAT_R16G16B16A16_FLOAT, state)
     }
 
     /// A texture of ours of `size` and `format`, open to unordered access, made in `state`.
@@ -1291,7 +1379,16 @@ fn build_edges(device: &ID3D12Device, camera: bool) -> Result<Passes, ()> {
 /// Builds [`Follow`] on `device`: its own edge passes (without the camera).
 fn build_follow(device: &ID3D12Device) -> Result<Follow, ()> {
     let passes = build_edges(device, false)?;
-    Ok(Follow { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None })
+    Ok(Follow {
+        passes,
+        tex: None,
+        retired: Vec::new(),
+        pending: None,
+        sent: None,
+        undo: None,
+        #[cfg(test)]
+        stamps: None,
+    })
 }
 
 impl Follow {
@@ -1312,17 +1409,19 @@ impl Follow {
         const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        let [lum, field, zone, spread] = self.passes.follow.clone()?;
+        const F32X4: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        let [lum, tiles, grow, field, spread] = self.passes.follow.clone()?;
         // SAFETY: a live resource's description.
         let sd = unsafe { stash.GetDesc() };
         let size = [sd.Width as u32, sd.Height];
         self.retired.retain(|(_, at)| n < at.saturating_add(FOLLOW_RETIRE_FRAMES));
         if self.tex.as_ref().is_none_or(|t| t.size != size) {
             let p = &self.passes;
-            let light = [p.half_tex(size, READ)?, p.half_tex(size, READ)?];
-            let raw = p.float_tex(size, FIELD_FORMAT, UAV)?;
+            let light = [p.float_tex(size, LIGHT_FORMAT, READ)?, p.float_tex(size, LIGHT_FORMAT, READ)?];
+            let grid = size.map(|s| s.div_ceil(FOLLOW_TILE));
+            let (tiles, across, grown) = (p.float_tex(grid, F32X4, READ)?, p.float_tex(grid, F32X4, READ)?, p.float_tex(grid, F32X4, READ)?);
             let field = [p.float_tex(size, FIELD_FORMAT, READ)?, p.float_tex(size, FIELD_FORMAT, READ)?];
-            if let Some(old) = self.tex.replace(FollowTex { size, light, raw, field }) {
+            if let Some(old) = self.tex.replace(FollowTex { size, light, tiles, across, grown, field }) {
                 self.retired.push((old, n));
             }
             (self.pending, self.sent, self.undo) = (None, None, None);
@@ -1336,31 +1435,59 @@ impl Follow {
             return Some(t.field[slot].clone());
         }
         let had_last = n.checked_sub(1).is_some_and(|l| self.sent == Some((l, used)));
-        let (now, last, raw, out) = (t.light[slot].clone(), t.light[1 - slot].clone(), t.raw.clone(), t.field[slot].clone());
+        let (now, last, out) = (t.light[slot].clone(), t.light[1 - slot].clone(), t.field[slot].clone());
+        let (tiles_tex, across, grown) = (t.tiles.clone(), t.across.clone(), t.grown.clone());
+        let grid = used.map(|s| s.div_ceil(FOLLOW_TILE));
         let scale = used[1] as f32 / 1440.0;
+        #[cfg(test)]
+        let stamp = {
+            let q = self.stamps.clone();
+            move |list: &ID3D12GraphicsCommandList, i: u32| {
+                if let Some(q) = &q {
+                    // SAFETY: an open list; the test's own query heap of 5.
+                    unsafe { list.EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, i) }
+                }
+            }
+        };
+        #[cfg(not(test))]
+        let stamp = |_: &ID3D12GraphicsCommandList, _: u32| {};
         let p = &mut self.passes;
         let tr = crate::host::transition;
+        let ext = [0.0, depth[0], depth[1], 0.0];
+        stamp(list, 0);
         // SAFETY: an open list; our heap; textures of ours, moved between their rest states and back.
         unsafe {
             list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
-            list.ResourceBarrier(&[tr(&now, READ, UAV)]);
+            list.ResourceBarrier(&[tr(&now, READ, UAV), tr(&tiles_tex, READ, UAV), tr(&out, READ, UAV)]);
         }
-        let table = p.table([None, Some(hudless), None, None, None], (&now, F16X4));
-        p.dispatch_with(list, &lum, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
+        let table = p.table([None, Some(hudless), None, None, None], (&now, LIGHT_FORMAT));
+        p.dispatch_with(list, &lum, table, used, [0.0, 0.0, 0.0, scale], ext, None);
+        // (One 8 x 8 group a tile.)
+        let table = p.table([Some((stash, F16X4)), None, None, None, None], (&tiles_tex, F32X4));
+        p.dispatch_with(list, &tiles, table, grid.map(|g| g * 8), [used[0] as f32, used[1] as f32, 0.0, scale], ext, None);
         // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&now, UAV, READ)]) };
-        let table = p.table([Some((stash, F16X4)), Some((&now, F16X4)), Some((&last, F16X4)), None, None], (&raw, FIELD_FORMAT));
+        unsafe { list.ResourceBarrier(&[tr(&now, UAV, READ), tr(&tiles_tex, UAV, READ), tr(&across, READ, UAV)]) };
+        stamp(list, 1);
+        let table = p.table([Some((&tiles_tex, F32X4)), None, None, None, None], (&across, F32X4));
+        p.dispatch_with(list, &grow, table, grid, [0.0, 0.0, 0.0, scale], ext, None);
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[tr(&across, UAV, READ), tr(&grown, READ, UAV)]) };
+        let table = p.table([Some((&across, F32X4)), None, None, None, None], (&grown, F32X4));
+        p.dispatch_with(list, &grow, table, grid, [1.0, 0.0, 0.0, scale], ext, None);
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[tr(&grown, UAV, READ)]) };
+        stamp(list, 2);
+        let table = p.table([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), Some((&last, LIGHT_FORMAT)), Some((&grown, F32X4)), None], (&out, FIELD_FORMAT));
         let had = if had_last { 1.0 } else { 0.0 };
-        p.dispatch_with(list, &field, table, used, [0.0, 0.0, had, scale], [0.0, depth[0], depth[1], 0.0], None);
-        // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&raw, UAV, READ), tr(&out, READ, UAV)]) };
-        let table = p.table([Some((&raw, FIELD_FORMAT)), None, None, None, None], (&out, FIELD_FORMAT));
-        p.dispatch_with(list, &zone, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
-        // SAFETY: an open list; the copy written before the spread writes over it.
+        p.dispatch_with(list, &field, table, used, [0.0, 0.0, had, scale], ext, None);
+        // SAFETY: an open list; the field written before the spread reads and writes it in place.
         unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
-        p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
+        stamp(list, 3);
+        let table = p.table([None, None, None, None, None], (&out, FIELD_FORMAT));
+        p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], ext, None);
         // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ), tr(&raw, READ, UAV)]) };
+        unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ)]) };
+        stamp(list, 4);
         self.pending = Some(key);
         self.undo = None;
         FOLLOW_FIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1913,7 +2040,7 @@ mod tests {
                 assert!(source.contains(to), "{to}");
             }
             assert!(source.contains("void mend("));
-            for entry in [s!("tiles"), s!("ahead"), s!("mend"), s!("follow_lum"), s!("follow_field"), s!("follow_zone"), s!("follow_spread")] {
+            for entry in [s!("tiles"), s!("ahead"), s!("mend"), s!("follow_lum"), s!("follow_tiles"), s!("follow_grow"), s!("follow_field"), s!("follow_spread")] {
                 if let Err(e) = crate::host::compile(&source, entry, s!("cs_5_1")) {
                     panic!("the edge passes compile: {e}");
                 }
@@ -1957,6 +2084,229 @@ mod tests {
         assert_eq!(px(&edges, 210, 15), [255, 0, 0, 255], "the HUD's box");
         let Some(reveal) = gap_frame_full(false, 0.5, 900_023, None, Some(Edges { reveal: true, ..Edges::NONE }), true, None) else { return };
         assert!(dark(px(&reveal, 110, 67)), "reveal alone: the band as plain {:?}", px(&reveal, 110, 67));
+    }
+
+    /// f32 to f16 bits (to nearest; the made scene's values are normal or zero).
+    fn f16_bits(x: f32) -> u16 {
+        let b = x.to_bits();
+        let sign = ((b >> 16) & 0x8000) as u16;
+        let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+        if x == 0.0 || e <= 0 {
+            return sign;
+        }
+        let m = b & 0x7f_ffff;
+        let mut h = ((e as u32) << 10) | (m >> 13);
+        let rest = m & 0x1fff;
+        if rest > 0x1000 || (rest == 0x1000 && h & 1 == 1) {
+            h += 1;
+        }
+        sign | h as u16
+    }
+
+    /// On the card, once by hand (`--ignored --nocapture`): [`Follow::field`]'s card time at a 2560 x 1440 render,
+    /// per pass (median of 31, after 5 untimed), on a made street: block-noise ground (light 0.3 to 0.9, so about
+    /// a quarter of it darker than half its brightest neighbour), a sloped ground plane, still dark patches
+    /// (trees), 12 movers 24 texels a frame with a shadow each that moved with them; still ground, then panning (2
+    /// to 8 texels a frame, top to bottom), then still with 3 movers only (most of the ground beyond the mover
+    /// search's reach). Prints the times, the marks and hashes of the field (all of it, and its moving shadows'
+    /// texels alone, which the spread's races never touch): the same before and after a change that keeps the
+    /// field bit for bit. (2026-12-30, RX 7900 XTX, against the passes before at 8f239ccc in the same run: 0.665,
+    /// 0.676 and 0.595 ms before; 0.429, 0.440 and 0.227 after; the same marks.)
+    #[test]
+    #[ignore = "on-card timing, run by hand"]
+    fn the_follow_passes_card_time() {
+        let Some(host) = crate::host::host() else { return };
+        let device = &host.device;
+        let (w, h) = (2560u32, 1440u32);
+        let hash = |x: u32, y: u32| {
+            let mut v = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca77);
+            v ^= v >> 15;
+            v = v.wrapping_mul(0x2c1b_3c6d);
+            v ^= v >> 12;
+            v
+        };
+        let cars: Vec<[u32; 2]> = (0..12).map(|i| [180 + (i % 4) * 600, 200 + (i / 4) * 420]).collect();
+        let shift = 24u32;
+        let on_car = |x: u32, y: u32, left: u32, n: usize| cars.iter().take(n).any(|c| (c[0] - left..c[0] + 200 - left).contains(&x) && (c[1]..c[1] + 100).contains(&y));
+        let on_shadow = |x: u32, y: u32, left: u32, n: usize| cars.iter().take(n).any(|c| (c[0] + 20 - left..c[0] + 220 - left).contains(&x) && (c[1] + 100..c[1] + 150).contains(&y));
+        let on_tree = |x: u32, y: u32| (x / 320 + y / 240) % 3 == 0 && (x % 320) < 140 && (y % 240) < 110;
+        let light_of = |x: u32, y: u32, last: bool, n: usize| -> f32 {
+            let left = if last { shift } else { 0 };
+            if on_car(x, y, left, n) {
+                return 0.95;
+            }
+            let g = 0.3 + 0.6 * (hash(x / 8, y / 8) % 1000) as f32 / 1000.0;
+            if on_shadow(x, y, left, n) {
+                g * 0.2
+            } else if on_tree(x, y) {
+                g * 0.25
+            } else {
+                g
+            }
+        };
+        let picture = |last: bool, n: usize| -> Vec<u8> {
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    let v = (light_of(x, y, last, n) * 255.0 + 0.5) as u8;
+                    [v, v, v, 255]
+                })
+                .collect()
+        };
+        const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        const RUNS: usize = 31;
+        for (pan, n) in [(false, 12), (true, 12), (false, 3)] {
+            let pics = [picture(true, n), picture(false, n)];
+            let ground = |y: u32| if pan { (2.0 + 6.0 * y as f32 / h as f32) / w as f32 } else { 0.0 };
+            let stash: Vec<u8> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    let (vx, z) = if on_car(x, y, 0, n) { (ground(y) - shift as f32 / w as f32, 0.9) } else { (ground(y), 0.1 + 0.3 * y as f32 / h as f32) };
+                    [vx, 0.0, z, 0.0]
+                })
+                .flat_map(|v| f16_bits(v).to_le_bytes())
+                .collect();
+            let Ok(mut f) = build_follow(device) else { panic!("the follow passes build") };
+            // SAFETY: plain creations; each list is waited for before the next and before reading.
+            unsafe {
+                let queue: ID3D12CommandQueue =
+                    device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).expect("queue");
+                let ticks = queue.GetTimestampFrequency().expect("ticks") as f64;
+                let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
+                let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).expect("list");
+                let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("fence");
+                let mut fv = 0u64;
+                let mut run = |list: &ID3D12GraphicsCommandList| {
+                    list.Close().expect("close");
+                    queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().unwrap())]);
+                    fv += 1;
+                    queue.Signal(&fence, fv).unwrap();
+                    let event = CreateEventW(None, false, false, None).unwrap();
+                    fence.SetEventOnCompletion(fv, event).unwrap();
+                    WaitForSingleObject(event, INFINITE);
+                    let _ = windows::Win32::Foundation::CloseHandle(event);
+                    allocator.Reset().unwrap();
+                    list.Reset(&allocator, None).unwrap();
+                };
+                let resource = |desc: D3D12_RESOURCE_DESC, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> ID3D12Resource {
+                    let mut made: Option<ID3D12Resource> = None;
+                    device.CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made).expect("resource");
+                    made.unwrap()
+                };
+                let tex = |format: DXGI_FORMAT| D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: u64::from(w),
+                    Height: h,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    ..Default::default()
+                };
+                let buf = |bytes: u64| D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: bytes,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                };
+                let placed = |r: &ID3D12Resource, format: DXGI_FORMAT, texel: u32| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(r),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: 0,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: w * texel },
+                        },
+                    },
+                };
+                let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(r),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let mut ups = Vec::new();
+                let mut filled = |list: &ID3D12GraphicsCommandList, format: DXGI_FORMAT, texel: u32, bytes: &[u8]| -> ID3D12Resource {
+                    let t = resource(tex(format), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+                    let up = resource(buf(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                    let mut data = std::ptr::null_mut();
+                    up.Map(0, None, Some(&mut data)).unwrap();
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                    up.Unmap(0, None);
+                    list.CopyTextureRegion(&at(&t), 0, 0, 0, &placed(&up, format, texel), None);
+                    list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, READ)]);
+                    ups.push(up);
+                    t
+                };
+                let st = filled(&list, F16X4, 8, &stash);
+                let pic = [filled(&list, DXGI_FORMAT_R8G8B8A8_UNORM, 4, &pics[0]), filled(&list, DXGI_FORMAT_R8G8B8A8_UNORM, 4, &pics[1])];
+                run(&list);
+                drop(ups);
+                let mut queries: Option<ID3D12QueryHeap> = None;
+                device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 5, NodeMask: 0 }, &mut queries).unwrap();
+                let stamps = resource(buf(5 * 8), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+                let back = resource(buf(u64::from(w * h * 16)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+                let (used, depth) = ([w, h], [0.0f32, 1.0]);
+                let mut times: Vec<[f64; 4]> = Vec::new();
+                let mut out = None;
+                for r in 0..(RUNS + 5) as u64 {
+                    // (Frame 2r + 1 from the last picture, untimed, then frame 2r + 2 from this one, timed, with
+                    // the last frame's light as sent.)
+                    f.stamps = None;
+                    f.field(&list, &st, used, depth, (&pic[0], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 1).expect("the last frame's field");
+                    (f.pending, f.sent) = (None, Some((2 * r + 1, used)));
+                    f.stamps = queries.clone();
+                    out = Some(f.field(&list, &st, used, depth, (&pic[1], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 2).expect("the field"));
+                    (f.pending, f.sent) = (None, Some((2 * r + 2, used)));
+                    list.ResolveQueryData(queries.as_ref().unwrap(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, &stamps, 0);
+                    run(&list);
+                    let mut data = std::ptr::null_mut();
+                    stamps.Map(0, None, Some(&mut data)).unwrap();
+                    let s = std::slice::from_raw_parts(data.cast::<u64>(), 5).to_vec();
+                    stamps.Unmap(0, None);
+                    if r >= 5 {
+                        times.push(std::array::from_fn(|i| (s[i + 1] - s[i]) as f64 * 1000.0 / ticks));
+                    }
+                }
+                let out = out.unwrap();
+                let tr = crate::host::transition;
+                list.ResourceBarrier(&[tr(&out, READ, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.CopyTextureRegion(&placed(&back, FIELD_FORMAT, 16), 0, 0, 0, &at(&out), None);
+                list.ResourceBarrier(&[tr(&out, D3D12_RESOURCE_STATE_COPY_SOURCE, READ)]);
+                run(&list);
+                let mut data = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut data)).unwrap();
+                let px = std::slice::from_raw_parts(data.cast::<[f32; 4]>(), (w * h) as usize).to_vec();
+                back.Unmap(0, None);
+                let code = |z: f32| ((z + 8.0) / 16.0).floor();
+                let fnv = |it: &mut dyn Iterator<Item = &[f32; 4]>| {
+                    it.flat_map(|t| t.iter().flat_map(|v| v.to_bits().to_le_bytes()).collect::<Vec<u8>>())
+                        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+                };
+                let shadows = px.iter().filter(|t| code(t[2]) > 1.5).count();
+                let beside = px.iter().filter(|t| (0.5..1.5).contains(&code(t[2]))).count();
+                let (all, marks) = (fnv(&mut px.iter()), fnv(&mut px.iter().filter(|t| code(t[2]) > 1.5)));
+                let med = |i: usize| {
+                    let mut v: Vec<f64> = times.iter().map(|t| t[i]).collect();
+                    v.sort_by(f64::total_cmp);
+                    v[v.len() / 2]
+                };
+                let total: f64 = (0..4).map(med).sum();
+                println!(
+                    "pan {pan}, {n} movers: follow card time ms (median of {RUNS}): lum+tiles {:.4} grow x+y {:.4} field {:.4} spread {:.4} total {total:.4}",
+                    med(0),
+                    med(1),
+                    med(2),
+                    med(3)
+                );
+                println!("pan {pan}, {n} movers: {shadows} shadow texels, {beside} beside; fnv all {all:016x}, marks {marks:016x}");
+                assert!(shadows > 0 || pan, "the made street's shadows are marked");
+            }
+        }
     }
 
     /// A camera at `x` looking down -z (16:9, reversed infinite depth, near 0.1: device depth 0.1 is 1 away).
