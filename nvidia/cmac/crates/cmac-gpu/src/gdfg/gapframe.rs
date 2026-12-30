@@ -905,15 +905,12 @@ const MEND_SOURCE: &str = r#"
 // moves with it. A texel whose first other-motion neighbour is not at its depth (a see-through hole, an edge)
 // keeps its own. Within a pixel of motion is the same motion (prm.w bit 1).
 // Then (prm.w bit 2) one texel more of dilation: the nearest of the 3 x 3 around, where it is nearer by more than
-// 2 % (the stash pass took the nearest of 3 x 3 already; a mover's soft visible edge is wider than that).
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void mend(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    int2 p = int2(id);
+// 2 % (the stash pass took the nearest of 3 x 3 already; a mover's soft visible edge is wider than that), with
+// that texel's mended motion: a texel that takes a glass texel takes the glass's mended motion, not the camera's.
+// mv_mend_xy: the holes walk at texel p, whose stash value is c (c's own motion without bit 1).
+float2 mv_mend_xy(int2 p, float4 c) {
     int2 m = int2(sz.xy) - 1;
     uint bits = (uint)(prm.w + 0.5);
-    float4 c = T0.Load(int3(p, 0));
     float nc = mv_nearness(c.z);
     int2 dirs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
     int radii[5] = { 2, 4, 8, 16, 24 };
@@ -942,18 +939,33 @@ void mend(uint3 di : SV_DispatchThreadID) {
     }
     bool lr = got[0] && got[1] && length((hit[0] - hit[1]) * sz.xy) <= MV_HOLE_MOTION;
     bool ud = got[2] && got[3] && length((hit[2] - hit[3]) * sz.xy) <= MV_HOLE_MOTION;
-    if (lr && ud) c.xy = 0.25 * (hit[0] + hit[1] + hit[2] + hit[3]);
-    else if (lr) c.xy = 0.5 * (hit[0] + hit[1]);
-    else if (ud) c.xy = 0.5 * (hit[2] + hit[3]);
+    if (lr && ud) return 0.25 * (hit[0] + hit[1] + hit[2] + hit[3]);
+    if (lr) return 0.5 * (hit[0] + hit[1]);
+    if (ud) return 0.5 * (hit[2] + hit[3]);
+    return c.xy;
+}
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void mend(uint3 di : SV_DispatchThreadID) {
+    BEGIN
+    int2 p = int2(id);
+    int2 m = int2(sz.xy) - 1;
+    uint bits = (uint)(prm.w + 0.5);
+    float4 c = T0.Load(int3(p, 0));
+    float nc = mv_nearness(c.z);
+    c.xy = mv_mend_xy(p, c);
     if ((bits & 2u) != 0u) {
         float4 best = c;
+        int2 bq = p;
         float nb = nc * (1.0 + MV_DILATE_NEARER);
         [unroll] for (int j = -1; j <= 1; j++)
             [unroll] for (int i = -1; i <= 1; i++) {
-                float4 t = T0.Load(int3(clamp(p + int2(i, j), int2(0, 0), m), 0));
+                int2 q = clamp(p + int2(i, j), int2(0, 0), m);
+                float4 t = T0.Load(int3(q, 0));
                 float nt = mv_nearness(t.z);
-                if (nt > nb) { nb = nt; best = t; }
+                if (nt > nb) { nb = nt; best = t; bq = q; }
             }
+        if (any(bq != p)) best.xy = mv_mend_xy(bq, best);
         c = best;
     }
     O[id] = c;

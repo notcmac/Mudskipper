@@ -306,70 +306,80 @@ pub(crate) mod twin {
     }
 
     /// The `mend` pass over the whole stash (`holes`: bit 1, `dilate`: bit 2).
+    /// The dilation keeps the chosen texel's mended motion (a texel taking a glass texel moves with the glass's car).
     pub(crate) fn mend(stash: &Img, holes: bool, dilate: bool) -> Img {
-        let size = [stash.w as f32, stash.h as f32];
         Img::new(stash.w, stash.h, |x, y| {
             let mut c = stash.load(x as i32, y as i32);
             let nc = c[2];
-            let dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)];
-            let mut hit = [[0.0f32; 2]; 4];
-            let mut got = [false; 4];
-            for (d, (dx, dy)) in dirs.iter().enumerate() {
-                let mut stop = false;
-                for r in [2, 4, 8, 16, 24] {
-                    let q = (x as i32 + dx * r, y as i32 + dy * r);
-                    if q.0 < 0 || q.1 < 0 || q.0 >= stash.w as i32 || q.1 >= stash.h as i32 {
-                        stop = true;
-                    }
-                    if !stop && !got[d] && holes {
-                        let t = stash.load(q.0, q.1);
-                        if len(mul(sub([t[0], t[1]], [c[0], c[1]]), size)) > HOLE_MOTION {
-                            let nt = t[2];
-                            if (nt - nc).abs() <= HOLE_DEPTH * nt.max(nc).max(1e-30) {
-                                hit[d] = [t[0], t[1]];
-                                got[d] = true;
-                            } else {
-                                stop = true;
-                            }
-                        }
-                    }
-                }
-            }
-            let lr = got[0] && got[1] && len(mul(sub(hit[0], hit[1]), size)) <= HOLE_MOTION;
-            let ud = got[2] && got[3] && len(mul(sub(hit[2], hit[3]), size)) <= HOLE_MOTION;
-            let avg = |ks: &[usize]| -> [f32; 2] {
-                let n = ks.len() as f32;
-                [ks.iter().map(|&k| hit[k][0]).sum::<f32>() / n, ks.iter().map(|&k| hit[k][1]).sum::<f32>() / n]
-            };
-            let v = if lr && ud {
-                Some(avg(&[0, 1, 2, 3]))
-            } else if lr {
-                Some(avg(&[0, 1]))
-            } else if ud {
-                Some(avg(&[2, 3]))
-            } else {
-                None
-            };
-            if let Some(v) = v {
-                c[0] = v[0];
-                c[1] = v[1];
-            }
+            [c[0], c[1]] = mend_xy(stash, holes, (x as i32, y as i32), c);
             if dilate {
                 let mut best = c;
+                let mut bq = (x as i32, y as i32);
                 let mut nb = nc * (1.0 + DILATE_NEARER);
                 for j in -1..=1 {
                     for i in -1..=1 {
-                        let t = stash.load(x as i32 + i, y as i32 + j);
+                        let q = ((x as i32 + i).clamp(0, stash.w as i32 - 1), (y as i32 + j).clamp(0, stash.h as i32 - 1));
+                        let t = stash.load(q.0, q.1);
                         if t[2] > nb {
                             nb = t[2];
                             best = t;
+                            bq = q;
                         }
                     }
+                }
+                if bq != (x as i32, y as i32) {
+                    [best[0], best[1]] = mend_xy(stash, holes, bq, best);
                 }
                 c = best;
             }
             c
         })
+    }
+
+    /// `mv_mend_xy`: the holes walk at texel (x, y), whose stash value is c (c's own motion without `holes`).
+    fn mend_xy(stash: &Img, holes: bool, (x, y): (i32, i32), c: [f32; 4]) -> [f32; 2] {
+        let size = [stash.w as f32, stash.h as f32];
+        let nc = c[2];
+        let dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+        let mut hit = [[0.0f32; 2]; 4];
+        let mut got = [false; 4];
+        for (d, (dx, dy)) in dirs.iter().enumerate() {
+            let mut stop = false;
+            for r in [2, 4, 8, 16, 24] {
+                let q = (x + dx * r, y + dy * r);
+                if q.0 < 0 || q.1 < 0 || q.0 >= stash.w as i32 || q.1 >= stash.h as i32 {
+                    stop = true;
+                }
+                if !stop && !got[d] && holes {
+                    let t = stash.load(q.0, q.1);
+                    if len(mul(sub([t[0], t[1]], [c[0], c[1]]), size)) > HOLE_MOTION {
+                        let nt = t[2];
+                        if (nt - nc).abs() <= HOLE_DEPTH * nt.max(nc).max(1e-30) {
+                            hit[d] = [t[0], t[1]];
+                            got[d] = true;
+                        } else {
+                            stop = true;
+                        }
+                    }
+                }
+            }
+        }
+        let lr = got[0] && got[1] && len(mul(sub(hit[0], hit[1]), size)) <= HOLE_MOTION;
+        let ud = got[2] && got[3] && len(mul(sub(hit[2], hit[3]), size)) <= HOLE_MOTION;
+        let avg = |ks: &[usize]| -> [f32; 2] {
+            let n = ks.len() as f32;
+            [ks.iter().map(|&k| hit[k][0]).sum::<f32>() / n, ks.iter().map(|&k| hit[k][1]).sum::<f32>() / n]
+        };
+        let v = if lr && ud {
+            Some(avg(&[0, 1, 2, 3]))
+        } else if lr {
+            Some(avg(&[0, 1]))
+        } else if ud {
+            Some(avg(&[2, 3]))
+        } else {
+            None
+        };
+        v.unwrap_or([c[0], c[1]])
     }
 
     /// The `tiles` pass: per 32 output pixels, the largest motion (xy) and the farthest surface's (zw).
@@ -734,6 +744,47 @@ mod tests {
         assert!((row(&truth, y) - 0.30).abs() < 0.05, "the body there at time a {}", row(&truth, y));
         assert!(row(&plain, y) < 0.15, "plain: the glass stayed {}", row(&plain, y));
         assert!((row(&all, y) - row(&truth, y)).abs() < 0.12, "mended: the body {} vs {}", row(&all, y), row(&truth, y));
+    }
+
+    /// Glass 4 % nearer than its car (drawn after the motion pass, the camera's motion only): the dilation's
+    /// body texels beside it take the glass (nearer by more than 2 %), and with it the glass's mended motion, the
+    /// car's, not the camera's (the 2026-12-30 flight's glass and dash blocks on moving cars).
+    #[test]
+    fn glass_nearer_than_its_car_moves_with_it() {
+        let scene = Scene::flight_like();
+        let (car, bg) = (scene.car, scene.bg);
+        let near = 0.5 * 1.04;
+        let stash = scene.stash();
+        let glass = Img::new(stash.w, stash.h, |x, y| {
+            let mut s = stash.load(x as i32, y as i32);
+            if s[2] == 0.5 && s[0] == bg[0] && s[1] == bg[1] {
+                s[2] = near;
+            }
+            s
+        });
+        let size = [glass.w as f32, glass.h as f32];
+        let off = |v: [f32; 4]| (((v[0] - car[0]) * size[0]).powi(2) + ((v[1] - car[1]) * size[1]).powi(2)).sqrt();
+        let m = twin::mend(&glass, true, true);
+        let (mut car_texels, mut beside, mut wrong) = (0, 0, Vec::new());
+        for y in 0..glass.h {
+            for x in 0..glass.w {
+                let s = glass.load(x as i32, y as i32);
+                if s[2] < 0.5 {
+                    continue;
+                }
+                car_texels += 1;
+                // (An interior body texel beside the glass: the dilation takes the glass there.)
+                let by_glass = s[2] == 0.5 && (-1..=1).any(|j| (-1..=1).any(|i| glass.load(x as i32 + i, y as i32 + j)[2] == near));
+                if by_glass {
+                    beside += 1;
+                }
+                if off(m.load(x as i32, y as i32)) > 1.0 {
+                    wrong.push((x, y, by_glass));
+                }
+            }
+        }
+        assert!(beside > 20, "body texels beside the glass {beside}");
+        assert!(wrong.is_empty(), "{} of {car_texels} car texels ({beside} beside the glass) kept the camera's motion: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
     }
 
     /// A see-through hole (its depth the road's) keeps its own motion: the mending pass leaves it.
