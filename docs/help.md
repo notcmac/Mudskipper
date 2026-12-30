@@ -9,7 +9,7 @@
 | "Device Removed" on NVIDIA | Open **Ready Check**: it raises the driver's shader heap for you. Windows asks for administrator rights; say Yes. |
 | Low frame rate | Pick a faster upscaler setting (DLSS or FSR Balanced) or lower ray tracing. Your card's settings are in [best settings by card](best-settings-by-card.md). |
 | It got slower after you raised Texture detail | Put it back to **Default**. +1 and +2 need more video memory. |
-| A key does nothing, or does the wrong thing | Look at **Info** in the launcher: every key is there, and a click changes it. |
+| A key does nothing, or does the wrong thing | Look at **Info** in the launcher: every key of ours is there, and a click changes it. The game's own are on [the engine's page on controls](../nvidia/cmac/docs/controls-and-input.md). |
 | It slows down after hours of play | Restart the game. The engine's memory grows in very long sessions. We've worked on it, but haven't proven it's better. |
 | An update made it worse | **Settings**, **Launcher**, **Earlier version** puts an older one back. It leaves the saves alone and copies the launcher's settings files first. Going back from 2.2.5 to 2.2.4 has not been tested, so keep a copy of your saves. |
 
