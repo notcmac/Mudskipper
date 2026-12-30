@@ -993,10 +993,21 @@ const RUNTIME_ONLY_CUT_DIAG: [&str; 2] = ["CMAC_CUT_DIAG", "CMAC_TWIN_READERS"];
 const RUNTIME_ONLY_CUT_TIMER: [&str; 1] = ["CMAC_CARD_TIMES_BY_NAME"];
 /// Nor do the AMD parts that may be tried on another card (2026-12-29; `crate::amd_speed::NVIDIA_TRIAL`):
 /// when tile mappings go to the queue, a lock left out where freed view slots are given back, a depth
-/// texture's copy out left out, and where the loading picture's lit texels are counted. Never a
-/// pipeline's description, so a trial flight keeps the warm manifest.
-const RUNTIME_ONLY_NVIDIA_TRIAL: [&str; 4] =
-    ["CMAC_AMD_TILES_FIRST", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT"];
+/// texture's copy out left out, and where the loading picture's lit texels are counted; and since
+/// 2026-12-30 sizes, a wait, targets, queries and lists the layer records or not, and the clear value a
+/// texture is made with. Never a pipeline's description, so a trial flight keeps the warm manifest.
+const RUNTIME_ONLY_NVIDIA_TRIAL: [&str; 10] = [
+    "CMAC_AMD_TILES_FIRST",
+    "CMAC_AMD_SLOT_BATCH",
+    "CMAC_AMD_TWIN_OUT_SKIP",
+    "CMAC_AMD_LOADING_CARD_COUNT",
+    "CMAC_AMD_RT_SKIP_DEAD_POST",
+    "CMAC_AMD_CLEAR_HINT",
+    "CMAC_AMD_WINDOW_MASK_ONCE",
+    "CMAC_AMD_SKIP_SAME_TARGETS",
+    "CMAC_AMD_FOLD_BARRIER_LISTS",
+    "CMAC_AMD_QUERY_IDLE_KEEP",
+];
 /// Nor will the native path's next parts (2026-12-29; the parts it has are in
 /// [`RUNTIME_ONLY_LMB_DRAW_SMALL`]): how a changed table, a record, the title's state and a draw are told
 /// to the threads that make the host lists. NOTHING READS THESE FOUR YET: they are listed ahead of the

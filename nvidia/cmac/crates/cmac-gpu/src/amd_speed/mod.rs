@@ -168,9 +168,9 @@ pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
 /// The parts that may be tried on a card that is not AMD's, Intel's included (2026-12-29): one named
 /// here is on there when set to anything but an off word or an empty value (`CMAC_AMD_X=1`; an
 /// unknown word warns and reads as on, `cmac_core::switch`), and off unset, in [`AMD_DEFAULT_ON`] or
-/// not. An AMD card does not read this list. A name belongs here only if [`Switch`] or [`switch`] is
-/// all that holds its part to AMD cards (no `on_for`, `amd` or vendor check of its own) and it is no
-/// translator switch.
+/// not. An AMD card does not read this list. A name belongs here only if [`Switch`], [`switch`] or a
+/// gate of its own that asks [`on_for_name`] is all that holds its part to AMD cards (no other
+/// `on_for`, `amd` or vendor check) and it is no translator switch.
 pub const NVIDIA_TRIAL: &[&str] = &[
     // `pieces_host::tiles_first`: the order of tile mappings on the graphics queue.
     "CMAC_AMD_TILES_FIRST",
@@ -181,6 +181,19 @@ pub const NVIDIA_TRIAL: &[&str] = &[
     "CMAC_AMD_TWIN_OUT_SKIP",
     // `overlay::loading::card_count`: checks itself against the processor's count at a run's start.
     "CMAC_AMD_LOADING_CARD_COUNT",
+    // `twin_frame::post_skip` (2026-12-30, this one and those below): a flight must read 0 readers
+    // and 0 refused on its line, and "the skip on", with ray tracing on.
+    "CMAC_AMD_RT_SKIP_DEAD_POST",
+    // `twin_frame::clear_hint`: the clear value a texture is made with, no texel of it.
+    "CMAC_AMD_CLEAR_HINT",
+    // `crate::barriercut`, its own gate: one wait of the layer's own; a flight at night, by windows.
+    "CMAC_AMD_WINDOW_MASK_ONCE",
+    // `draw_indirect::same_targets`: the title's sets alone; a set of ours makes the next one go.
+    "CMAC_AMD_SKIP_SAME_TARGETS",
+    // `submission::fold_lists`: which host list a small recording goes in, never the order.
+    "CMAC_AMD_FOLD_BARRIER_LISTS",
+    // `crate::queryreport`, its own gate and its own AMD default: no list above names it.
+    "CMAC_AMD_QUERY_IDLE_KEEP",
 ];
 
 /// The parts of [`NVIDIA_TRIAL`] whose flight proved them, moved here: on on a card that is not

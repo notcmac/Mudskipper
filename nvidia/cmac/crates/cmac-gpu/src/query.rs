@@ -320,6 +320,9 @@ impl Queries {
         if crate::queryreport::on() {
             crate::queryreport::idle_boundary(keep);
         }
+        if keep {
+            crate::queryreport::kept_open();
+        }
         keep
     }
 
