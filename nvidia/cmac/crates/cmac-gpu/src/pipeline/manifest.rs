@@ -1784,6 +1784,12 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     if crate::vodka077::on() {
         hash.update(b"translator vodka077");
         hash.update(&crate::vodka077::key());
+        // 2026-12-30. And the shortened forms in place (`CMAC_SHORTENED_PROGRAMS`): what is in the
+        // folder, as its path says nothing of that. Nothing without the switch.
+        if let Some(own) = crate::vodka077::shortened_key() {
+            hash.update(b"shortened programs");
+            hash.update(&own);
+        }
     }
     // 2026-12-22. And the four programs' form for reflections at the screen's resolution while it
     // is asked for (`crate::shader_cache::ask_full_res_reflections`): the shader cache has it in

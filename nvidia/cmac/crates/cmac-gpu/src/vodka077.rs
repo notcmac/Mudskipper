@@ -19,6 +19,10 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 use cmac_shader::emit::{HostShader, Strips};
 use larp_shader::emit as theirs;
 
+// Shortened forms of programs in their translations' place (`CMAC_SHORTENED_PROGRAMS`, off).
+mod shortened;
+pub(crate) use shortened::key as shortened_key;
+
 /// Where a raw view's byte shift lies in its own slot word, for a stage with packed shifts
 /// ([`packed_shifts`]): two bits, the shift's bits 2 and 3.
 #[allow(dead_code)]
@@ -182,9 +186,14 @@ pub(crate) fn strips(container: &[u8], asked: Strips) -> Strips {
     Strips { vignette: s.vignette, gradient: s.gradient, dof: s.dof, heat_haze: s.heat_haze }
 }
 
-/// `emit::rules_for`: the digest of its rules by hash for the program.
+/// `emit::rules_for`: the digest of its rules by hash for the program, and its shortened form where one may run in its
+/// place ([`shortened`]).
 pub(crate) fn rules_for(container: &[u8]) -> [u8; 32] {
-    theirs::rules_for(container)
+    let rules = theirs::rules_for(container);
+    match shortened::mark(container) {
+        Some(mark) => *blake3::Hasher::new().update(&rules).update(&mark).finalize().as_bytes(),
+        None => rules,
+    }
 }
 
 /// `emit::differs_by_diagnostics`.
@@ -202,7 +211,11 @@ pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: 
     let made = theirs::with_postfx_strips(their_strips(strips), || {
         if unpromoted { theirs::with_promote_cbvs_disabled(translate) } else { translate() }
     });
-    let made = made.map_err(|e| e.to_string())?;
+    let mut made = made.map_err(|e| e.to_string())?;
+    // (Its plain translation alone: any other is another program, some with the same bindings.)
+    if !quad && !unpromoted && !strips.any() && !own_waves(container) {
+        made = shortened::in_place(container, made);
+    }
     let reduced = made.stage == larp_shader::HwStage::Ms && outputs(container) > outputs(&made.dxil);
     Ok(ours(made, reduced))
 }
