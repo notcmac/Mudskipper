@@ -1182,6 +1182,13 @@ float blend_factor(float factor) {
 }
 #endif
 
+// No number and below nothing: black. Past what the format holds: held, not black (as in `super::layers`).
+float3 held_radiance(float3 c) {
+    return float3(c.r > 0.0 ? min(c.r, 65000.0) : 0.0,
+                  c.g > 0.0 ? min(c.g, 65000.0) : 0.0,
+                  c.b > 0.0 ? min(c.b, 65000.0) : 0.0);
+}
+
 void store_sample(uint2 p, float3 rgb) {
     rgb.r = (flags & 16u) != 0u ? rgb.r * tint_scale(flags) : rgb.r;
     uint word = pack_title_rgb9e5(rgb);
@@ -1248,7 +1255,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
                     if (isfinite(mat.a) && mat.a >= 0.0 && mat.a <= 1.0) {
                         bool own = ox == 0u && oy == 0u;
                         float3 c = own ? own_rgb : samples[uint2(coord)].rgb;
-                        c = isfinite(c) ? max(c, 0.0) : 0.0;
+                        c = held_radiance(c);
                         if (own) {
                             InterlockedOr(tile_has_traced, 1u);
                         }
@@ -1295,7 +1302,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
                 scale = blend_factor(scale);
 #endif
-                raw = (isfinite(raw) ? max(raw, 0.0) : 0.0) * scale;
+                raw = held_radiance(raw) * scale;
             }
             store_sample(dtid.xy, filled ? 0.0 : raw);
         }
@@ -1396,7 +1403,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
     factor = blend_factor(factor);
 #endif
-    float3 weighted = isfinite(own_rgb) ? max(own_rgb, 0.0) : 0.0;
+    float3 weighted = held_radiance(own_rgb);
     store_sample(dtid.xy, weighted * factor);
 }
 "#;
@@ -2016,6 +2023,48 @@ pub(super) mod tests {
                 .all(|read| read.u32_words().into_iter().all(|word| red(word) == 8.0))
         );
         assert!((mean(&oracle) - mean(&two_stage(&original, frame[0], 0.0, 3))).abs() > 0.01);
+    }
+
+    /// Infinity in one channel or in all stays bright and leaves the other channels alone; no number
+    /// stays black, and so does the pixel's word where it is all of that. Weighed ([`SOURCE`]'s end)
+    /// and only scaled (its early return with an exposure of no use).
+    #[test]
+    fn rrraw_energy_holds_an_infinite_sample_bright_and_drops_no_number() {
+        let rgb = |r: u32, g: u32, b: u32| r | (g << 11) | (b << 22);
+        let (inf, nan) = (31 << 6, (31 << 6) | 1);
+        let (one, blue_inf, blue_nan, blue_one) = (15 << 6, 31 << 5, (31 << 5) | 1, 15 << 5);
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, PACKING, SOURCE);
+        let cases = [rgb(inf, inf, blue_inf), rgb(inf, one, blue_one), rgb(nan, nan, blue_nan), rgb(nan, one, blue_one)]
+            .map(|word| EnergyTextures::of_words(&mut f, &[word], &[0x8000_0000], &[0.5]));
+        // One ray in four was kept: each counts four times.
+        let settings = |frame| Params {
+            scales: Constants::Cpu([1.0, 1.0]),
+            frame: Constants::Cpu(frame),
+            keep_mask: 7,
+            force_unit_factor: 0.0,
+            tint: 1.0,
+        };
+        for t in &cases {
+            t.dispatch_with(&mut f, &pass, settings([1.0, 1.0, 1.0]));
+        }
+        let weighed = cases.each_ref().map(|t| t.read(&f));
+        for t in &cases {
+            // A constant that is no number: nothing is weighed, the rate alone counts.
+            t.dispatch_with(&mut f, &pass, settings([f32::NAN, 1.0, 1.0]));
+        }
+        let scaled = cases.each_ref().map(|t| t.read(&f));
+        f.run();
+        let rgb_of = |word: u32| [0, 9, 18].map(|at| ((word >> at) & 0x1ff) as f32 * 2.0f32.powi((word >> 27) as i32 - 24));
+        for reads in [&weighed, &scaled] {
+            for target in 0..2 {
+                let [white, red, none, rest] = [0, 1, 2, 3].map(|case| rgb_of(reads[case][target].u32_words()[0]));
+                assert!(white.iter().all(|&c| (60_000.0..=65_408.0).contains(&c)), "{white:?}");
+                assert!(red[0] >= 60_000.0 && red[1] < 200.0 && red[2] < 200.0, "{red:?}");
+                assert_eq!(none, [0.0; 3]);
+                assert!(rest[0] == 0.0 && rest[1] > 0.0 && rest[1] == rest[2], "{rest:?}");
+            }
+        }
     }
 
     /// A lone dot of pure blue is held down as one of another colour is; an even blue surface and
