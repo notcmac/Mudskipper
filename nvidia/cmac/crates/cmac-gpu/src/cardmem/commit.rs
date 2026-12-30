@@ -105,7 +105,15 @@ fn give_back() -> u64 {
     crate::rt::trim_transients();
     crate::mips::readpool::empty();
     crate::heapfeed::keep::empty();
+    GAVE_AT.store(crate::host::now_ms().max(1), Relaxed);
     trimmed.saturating_add(heaps)
+}
+
+/// When memory was last given back here ([`crate::host::now_ms`]); 0: never.
+static GAVE_AT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn gave_at() -> Option<u64> {
+    Some(GAVE_AT.load(Relaxed)).filter(|&at| at != 0)
 }
 
 /// How long a retry ([`retrying`]) gives nothing back after giving back did not
