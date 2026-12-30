@@ -65,10 +65,12 @@ pub(crate) mod twin {
         pub holes: bool,
         pub dilate: bool,
         pub reveal: bool,
+        /// `CMAC_AMD_MUDVISION_STEADY`'s sharp (the ahead pass's ext.w bit 2, `gapframe.rs`'s `mv_sharp`).
+        pub sharp: bool,
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true };
+    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, sharp: false };
+    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, sharp: false };
 
     const REVEAL_FARTHER: f32 = 0.95;
     const HOLE_MOTION: f32 = 1.0;
@@ -216,6 +218,15 @@ pub(crate) mod twin {
         r.max(0.0)
     }
 
+    /// `mv_sharp`: c plus what it has over the bilinear sample at uv, within the 2 x 2 texels around uv.
+    pub(crate) fn sharp(pic: &Img, uv: [f32; 2], c: f32) -> f32 {
+        let b = pic.linear(uv)[0].max(0.0);
+        let (x0, y0) = ((uv[0] * pic.w as f32 - 0.5).floor() as i32, (uv[1] * pic.h as f32 - 0.5).floor() as i32);
+        let q = [pic.load(x0, y0)[0], pic.load(x0 + 1, y0)[0], pic.load(x0, y0 + 1)[0], pic.load(x0 + 1, y0 + 1)[0]].map(|v| v.max(0.0));
+        let (lo, hi) = (q.iter().copied().fold(f32::MAX, f32::min), q.iter().copied().fold(f32::MIN, f32::max));
+        (c + 1.0 * (c - b)).clamp(lo, hi)
+    }
+
     /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
     /// the caller with `parts.holes`).
     pub(crate) fn ahead(stash: &Img, pic: &Img, s: f32, parts: Parts) -> Img {
@@ -293,7 +304,10 @@ pub(crate) mod twin {
                 }
                 bp = pick;
             }
-            let c = cubic(pic, bp);
+            let mut c = cubic(pic, bp);
+            if parts.sharp {
+                c = sharp(pic, bp, c);
+            }
             [c, c, c, 1.0]
         })
     }

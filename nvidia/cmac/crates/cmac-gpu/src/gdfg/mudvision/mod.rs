@@ -19,6 +19,7 @@ pub(crate) mod frame;
 pub(crate) mod gates;
 pub(crate) mod inputcam;
 pub(crate) mod inputs;
+pub(crate) mod masks;
 pub(crate) mod memory;
 pub(crate) mod phase;
 pub(crate) mod present;

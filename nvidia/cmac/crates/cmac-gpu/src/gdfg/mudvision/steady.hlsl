@@ -4,10 +4,11 @@
 // A wire under one render texel wide is in only some of N+1's texels (the jitter moves it), so a slide pixel on
 // it landed on the sky, and the covered test (N's dilated wire nearer than N+1's raw sky) sent it to the sky
 // 4 to 32 pixels away: the wire in dashes on the slides made with N+1's motion, whole on the real frames.
-// - DIL (bit 20): after the landing, N+1's nearest of 3 x 3 around it; when that is nearer (by 2 %) and its own
-//   motion lands x again (as the starts land), that surface is taken. The covered test then weighs N's stash
-//   against N+1's nearest of 3 x 3 at the landing, like for like. A mover's soft edge goes with it (as EDGES'
-//   dilate does for the gap slides); a thin wire stays whole.
+// - DIL (bit 20): after the landing, N+1's nearest of 3 x 3 around it; when that is nearer (by 2 %), THIN (both
+//   texels beside it farther, across or down) and its own motion lands x again (as the starts land), that surface is
+//   taken: a wire missed by N+1's raw texels is landed on again, and then N's stash agrees with it. Thick edges and
+//   points that found no surface are left as they were (review: dilating every edge dragged a band of background
+//   with poles under parallax, and tore the road ahead of fast movers).
 // (Bit 21 is not used: landings judged within a render texel, tried in the twin, took a mover's inside for the
 // pixel just past its leading edge at a = 0.75; research note.)
 // - REACT (bit 22): no pull of reactive points toward N's unmoved point in mode 0. The gap slides never pull, so
@@ -19,45 +20,75 @@
 //   (and N 8 pixels to each side of it) moved with the landed one to within a render texel over the frame, and is
 //   of no class, revealed nothing: N there is taken. (A classed mover, or one beside a moving body, is revealed
 //   as before.)
+// - SHARP (bit 24): the slides were softer than the real frames (water detail -18 to -40 %, the road -16 to -27 %:
+//   evidence-water-pics), a crisp-soft-soft-soft beat at the real-frame rate. The resample's softening is given back:
+//   what the Catmull-Rom sample has over the bilinear one at the same point, once more, held within the 2 x 2 texels
+//   around it (no ringing). At a texel's centre both are the texel, so an unmoved picture is unchanged. The gap
+//   slides do the same (gapframe.rs EDGE_EDITS, ext.w bit 2).
+// - MASKS (bit 25; asked for by name, not on by default): the game's reactive and transparency masks reach N's stash
+//   (masks.rs, copied at the upscaler's dispatch). A covered landing whose N point the masks call reactive or
+//   transparent (level 2 of 7 or more: water, glass, smoke, drawn over what is behind them) revealed nothing: N there
+//   is taken, not N 4 to 32 pixels away.
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
 #define MV_FLAG_STEADY_STILL (1u << 23)
+#define MV_FLAG_STEADY_SHARP (1u << 24)
+#define MV_FLAG_STEADY_MASKS (1u << 25)
+// (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
+#define MV_STEADY_MASK_LEVEL (2.0 / 7.0)
+#define MV_STEADY_SHARP 1.0
 #define MV_STEADY_NEARER 1.02
 #define MV_STEADY_STILL_TEXELS 1.0
 
-// N+1's nearest texel of the 3 x 3 around uv (the centre first, so a tie keeps it): its nearness, and its motion in
-// shares in m.
-float mv_steady_dil(float2 uv, out float2 m) {
+// N+1's nearness at render texel t (clamped to the grid).
+float mv_steady_near_at(int2 t) {
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    float d = MvNextDepth.Load(int3(clamp(t, int2(0, 0), last), 0)).r;
+    return isnan(d) ? 0.0 : mv_near_next(d);
+}
+
+// N+1's nearest texel of the 3 x 3 around uv (the centre first, so a tie keeps it): its nearness, its motion in shares
+// in m, the texel in t.
+float mv_steady_dil(float2 uv, out float2 m, out int2 t) {
     int2 last = int2(max(render_size, 1.0)) - 1;
     int2 c = clamp(int2(floor(saturate(uv) * render_size)), int2(0, 0), last);
-    float d0 = MvNextDepth.Load(int3(c, 0)).r;
-    float bn = isnan(d0) ? 0.0 : mv_near_next(d0);
-    int2 bt = c;
+    float bn = mv_steady_near_at(c);
+    t = c;
     [unroll] for (int dy = -1; dy <= 1; dy++) {
         [unroll] for (int dx = -1; dx <= 1; dx++) {
-            int2 t = clamp(c + int2(dx, dy), int2(0, 0), last);
-            float d = MvNextDepth.Load(int3(t, 0)).r;
-            float n = isnan(d) ? 0.0 : mv_near_next(d);
-            if (n > bn) { bn = n; bt = t; }
+            int2 q = clamp(c + int2(dx, dy), int2(0, 0), last);
+            float n = mv_steady_near_at(q);
+            if (n > bn) { bn = n; t = q; }
         }
     }
-    m = MvNextMotion.Load(int3(bt, 0)).xy * motion_scale;
+    m = MvNextMotion.Load(int3(t, 0)).xy * motion_scale;
     if (any(isnan(m)) || any(isinf(m))) m = 0.0;
     m = clamp(m, -0.5, 0.5);
     return bn;
 }
 
-// DIL: the landing (q, m, nearness n; found or not) moved onto N+1's nearest surface around it where that one
-// lands x too. dn: N+1's nearest of 3 x 3 at the landing kept (for the covered test).
-void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout float2 m, inout float n, out float dn) {
+// A thin surface at texel t (nearness n): both texels beside it, left and right or above and below, farther by 2 %.
+// A wire is; a pole's, a fence's or a car's edge is not (one side of it is the same surface).
+bool mv_steady_thin(int2 t, float n) {
+    float f = n / MV_STEADY_NEARER;
+    bool across = mv_steady_near_at(t - int2(1, 0)) < f && mv_steady_near_at(t + int2(1, 0)) < f;
+    bool down = mv_steady_near_at(t - int2(0, 1)) < f && mv_steady_near_at(t + int2(0, 1)) < f;
+    return across || down;
+}
+
+// DIL: the landing (q, m, nearness n; found or not) moved onto a THIN surface of N+1 within its 3 x 3 (nearer by 2 %)
+// where that one lands x too. Any other edge keeps its landing, and a point that found none keeps the background path
+// (review 2026-12-30: a background band dragged along thick edges, tears ahead of fast movers).
+void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout float2 m, inout float n) {
     float2 dm;
-    float2 at = found ? q : x;
-    dn = mv_steady_dil(at, dm);
-    if (!found || dn > n * MV_STEADY_NEARER + 1e-6) {
+    int2 dt;
+    float dn = mv_steady_dil(found ? q : x, dm, dt);
+    if ((!found || dn > n * MV_STEADY_NEARER + 1e-6) && mv_steady_thin(dt, dn)) {
         float2 q2 = x - s * dm;
         float2 dm2;
-        float dn2 = mv_steady_dil(q2, dm2);
+        int2 dt2;
+        float dn2 = mv_steady_dil(q2, dm2, dt2);
         float e = length((q2 + s * dm2 - x) * out_size);
         bool inside = all(q2 >= 0.0) && all(q2 <= 1.0);
         if (inside && e < 1.0 + 0.05 * length(s * dm2 * out_size) && (!found || dn2 > n * MV_STEADY_NEARER + 1e-6)) {
@@ -65,11 +96,9 @@ void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout f
             q = q2;
             m = dm2;
             n = dn2;
-            dn = dn2;
         }
     }
 }
-
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
 bool mv_steady_still(float2 was, float2 bm) {
@@ -82,4 +111,17 @@ bool mv_steady_still(float2 was, float2 bm) {
         still = still && length(d) < MV_STEADY_STILL_TEXELS;
     }
     return still;
+}
+// SHARP: c (N's Catmull-Rom sample at uv) with the resample's softening given back, within the 2 x 2 texels of N around
+// uv.
+float3 mv_steady_sharp(float2 uv, float3 c) {
+    float3 b = max(MvN.SampleLevel(MvLin, uv, 0).rgb, 0.0);
+    int2 last = int2(out_size) - 1;
+    int2 i0 = int2(floor(uv * out_size - 0.5));
+    float3 t00 = max(MvN.Load(int3(clamp(i0, int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t10 = max(MvN.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t01 = max(MvN.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t11 = max(MvN.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 lo = min(min(t00, t10), min(t01, t11)), hi = max(max(t00, t10), max(t01, t11));
+    return clamp(c + MV_STEADY_SHARP * (c - b), lo, hi);
 }
