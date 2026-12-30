@@ -187,8 +187,8 @@ fn by_mouse(stage: &Stage) {
     stage.mouse(WM_LBUTTONDOWN, stage.at(line(5)).unwrap());
     stage.closed(5, "a line pressed");
     // A press anywhere else gives back what was in use, and does not go through: on another
-    // page's tab, a place of the Settings, the Console, PLAY, the box itself and the empty bottom.
-    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Play), BOX];
+    // page's tab, a place of the Settings, the Console, Discord, the box itself and the empty bottom.
+    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Discord), BOX];
     for at in nav.map(|hit| stage.at(hit).unwrap_or_else(|| panic!("{hit:?}"))).into_iter().chain([(600, HEIGHT - 4)]) {
         for message in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
             stage.open(5);
@@ -292,7 +292,19 @@ fn by_keys(stage: &Stage) {
     assert_eq!(skin::current(), 0);
     switch_page(stage.0, Page::Info);
     assert!(!list::is_open() && skin::current() == last);
+    // Enter with nothing chosen by the keys, and a press on how things stand,
+    // open the Play page and start nothing (2026-12-30: PLAY is there alone).
+    stage.paint();
+    assert_eq!(controls::focused(), None);
+    stage.key(enter);
+    assert_eq!(with(|s| s.page), Some(Page::Home), "Enter");
+    assert!(!BUSY.load(Ordering::Acquire));
     switch_page(stage.0, Page::Settings);
+    if let Some(at) = stage.at(Hit::Own(Own::ToPlay)) {
+        stage.mouse(WM_LBUTTONDOWN, at);
+        assert_eq!(with(|s| s.page), Some(Page::Home), "how things stand");
+        switch_page(stage.0, Page::Settings);
+    }
 }
 
 /// The grounds of the last six themes tried on are kept while the list is open, each made once, and

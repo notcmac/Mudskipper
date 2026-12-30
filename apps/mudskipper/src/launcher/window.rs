@@ -1,8 +1,8 @@
 //! The launcher's window, drawn by us (GDI+ for artwork, translucent dusk-plum
 //! layers, and vector shapes; GDI for ClearType text). Styled after the game's
 //! native Settings & Pause UI: Mudskipper's logo in the middle of Home with
-//! PLAY under it, the logo again in the top-left corner, and a slim panel
-//! down the left with PLAY on every other page.
+//! PLAY under it (the page is called Play since 2026-12-30), the logo again in
+//! the top-left corner, and a slim panel down the left of every other page.
 
 
 use std::path::Path;
@@ -341,6 +341,9 @@ enum Own {
     /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
     Problem,
     Discord,
+    /// How things stand, at the left panel's top on every page but the Play
+    /// page, which it opens ([`shell::state_aside`]).
+    ToPlay,
     /// The top bar's arrow: one step back (2026-12-23, [`go_back`]).
     Back,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
@@ -1726,7 +1729,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // (The progress banner over the page went on 2026-12-18: what stands under
     // PLAY shows the same progress.)
     match s.page {
-        // (PLAY in the middle of Home; on every other page it is the left panel's.)
+        // (PLAY stands on this page alone.)
         Page::Home => {
             let [play, state] = page_home::draw(ui, area, &s.choices);
             shell::large_play(ui, s, &checks, play, state);
@@ -1747,7 +1750,9 @@ fn draw_over(ui: &mut Ui, s: &State) {
     }
     ui.unbound();
     setup::offer(ui, s.page, whole_page);
-    ui.sheet(whole_page, kit::NIGHT, 1.0 - shown);
+    // (Over the whole window on the Play page, whose ground is one: the page's edges would show.)
+    let faded = if s.page == Page::Home { [0, 0, lw(), lh()] } else { whole_page };
+    ui.sheet(faded, kit::NIGHT, 1.0 - shown);
     // The text boxes are real controls over the painting, which neither
     // slide nor fade: they come once the page is in place.
     if shown < 1.0 {
@@ -2361,7 +2366,7 @@ fn show_page(window: HWND, page: Page, kept: bool) {
     // (A list open on the page that goes is left as by Escape.)
     drop_down::give_back(window);
     // 2026-12-18: the Components page folds into Ready Check; opening it
-    // (a bottom chip) opens Ready Check at its components.
+    // (a chip under PLAY) opens Ready Check at its components.
     let page = if page == Page::Runtimes {
         page_checks::to_components();
         Page::Checks
@@ -2557,6 +2562,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 switch_page(window, page);
             }
         }
+        Own::ToPlay => switch_page(window, Page::Home),
         Own::Discord => act(window, What::Discord),
         Own::Problem => bug_report(window),
         // A scroll view's thumb is taken hold of: it follows the mouse until
@@ -4120,7 +4126,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_RETURN) => {
-            if !BUSY.load(Ordering::Acquire) && !play_menu::is_open() {
+            // (With nothing chosen by the keys it is PLAY's on the Play page. On
+            // the others, which have no PLAY since 2026-12-30, it opens that page.)
+            if setup::open() {
+                return 0;
+            }
+            if with(|s| s.page != Page::Home).unwrap_or(false) {
+                switch_page(window, Page::Home);
+            } else if !BUSY.load(Ordering::Acquire) && !play_menu::is_open() {
                 play_menu::forget();
                 act(window, What::Play);
             }
@@ -5546,7 +5559,7 @@ mod tests {
             for page in Page::ALL {
                 let tables = shot(&format!("{prefix}-{page:?}").to_ascii_lowercase(), &state_of(c, page));
                 // The tabs, the window's three
-                // buttons (maximise since 2026-12-11), PLAY with its arrow, and the
+                // buttons (maximise since 2026-12-11), and the
                 // left panel's Console, Info and links are there to click on every
                 // page (Components has no tab since 2026-12-11), each once.
                 for page in Page::TABS.into_iter().chain([Page::Console, Page::Info]) {
@@ -5559,13 +5572,15 @@ mod tests {
                 }
                 // (The GitHub link too since 2026-12-12 late evening, the
                 // repository public.)
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::PlaySettings, Own::Problem, Own::Discord, Own::Do(What::Github)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Problem, Own::Discord, Own::Do(What::Github)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
-                // (All is well: no check has a chip. PLAY is in the left panel but on Home.)
-                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "{prefix} {page:?}");
-                let play = tables.regions().iter().find(|r| r.hit == Hit::Own(Own::Play)).unwrap().at;
-                assert_eq!(play[0] + play[2] <= SIDE_W, page != Page::Home, "{prefix} {page:?}: {play:?}");
+                // (PLAY with its arrow is on the Play page alone, 2026-12-30.)
+                for own in [Own::Play, Own::PlaySettings] {
+                    assert_eq!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), page == Page::Home, "{prefix} {page:?}: {own:?}");
+                }
+                // (All is well: no check has a chip, and the left panel nothing to say.)
+                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_) | Own::ToPlay))), "{prefix} {page:?}");
                 // Nothing clickable lies outside the window.
                 for r in tables.regions() {
                     let [x, y, w, h] = r.at;
@@ -5600,10 +5615,11 @@ mod tests {
             assert_eq!(answers.len(), 2, "{prefix}: the dialog's answers");
             let (left, right) = (answers.iter().map(|a| a[0]).min().unwrap_or(0), answers.iter().map(|a| a[0] + a[2]).max().unwrap_or(0));
             assert!(left > WIDTH / 3 && right < WIDTH - 200, "{prefix}: the dialog in the middle: {left}..{right}");
-            // The Play settings menu open from PLAY's arrow (2026-12-18), on Home
-            // and from the left panel: only its four choices answer the mouse
-            // then, and they stand inside the window, clear of PLAY.
-            for page in [Page::Home, Page::Mods] {
+            // The Play settings menu open from PLAY's arrow (2026-12-18): only its
+            // four choices answer the mouse then, and they stand inside the
+            // window, clear of PLAY.
+            {
+                let page = Page::Home;
                 let state = state_of(c, page);
                 let name = format!("{prefix}-play-menu-{page:?}").to_ascii_lowercase();
                 let play = shot(&format!("{name}-shut"), &state).regions().iter().find(|r| r.hit == Hit::Own(Own::Play)).unwrap().at;
@@ -5735,10 +5751,11 @@ mod tests {
                 status: "Logs: D:\\Games\\mudskipper\\logs".into(),
                 ..state_of(c, Page::Checks)
             };
-            // Under PLAY on Home each has its chip, which opens its page; in the
-            // left panel the line itself is the way there.
+            // Under PLAY each has its chip, which opens its page; on the others
+            // the left panel has one line, the way to the Play page.
             let chips = |tables: &Tables| tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))).count();
-            assert_eq!(chips(&shot(&format!("{prefix}-state-attention"), &attention)), 1, "{prefix}");
+            let tables = shot(&format!("{prefix}-state-attention"), &attention);
+            assert_eq!((chips(&tables), tables.regions().iter().filter(|r| r.hit == Hit::Own(Own::ToPlay)).count()), (0, 1), "{prefix}");
             let wrong = shell::readiness(&shell::seen(&attention)).iter().filter(|c| matches!(c.tone, Tone::Bad | Tone::Warn)).count();
             assert!(wrong > 0, "{prefix}");
             let attention = State { page: Page::Home, ..attention };
@@ -5765,12 +5782,14 @@ mod tests {
         let tables = shot("state-progress", &running);
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "CANCEL is PLAY's place");
         assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "the progress stands where the checks were");
-        // Compiling before play: PLAY NOW beside CANCEL (2026-12-06), on every page.
+        // Compiling before play: PLAY NOW beside CANCEL (2026-12-06) on the Play
+        // page, and on the others the job in the left panel.
         for page in [Page::Home, Page::Settings] {
             let first = State { compile: CompileUi { first: true }, progress: Some(warming.clone()), ..state_of(&nv_sample, page) };
             let tables = shot(&format!("state-play-now-{page:?}").to_ascii_lowercase(), &first);
-            for own in [Own::PlayNow, Own::Play] {
-                assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{page:?}: {own:?}");
+            for own in [Own::PlayNow, Own::Play, Own::ToPlay] {
+                let there = tables.regions().iter().any(|r| r.hit == Hit::Own(own));
+                assert_eq!(there, (page == Page::Home) == (own != Own::ToPlay), "{page:?}: {own:?}");
             }
             assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{page:?}: no arrow while a job runs");
         }

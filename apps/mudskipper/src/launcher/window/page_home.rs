@@ -1,6 +1,7 @@
-//! The Home page (2026-12-10, the launcher rework). Calm and clear, one screen, nothing to scroll:
+//! The Home page (2026-12-10, the launcher rework; its tab says Play since 2026-12-30). Calm and clear, one screen, nothing to scroll:
 //!
-//! - **the hero**, in the middle of the room left of the cards: the logo over
+//! - **the hero**, in the middle of the window (2026-12-30; of the room left
+//!   of the cards before): the logo over
 //!   a soft glow, the name, and under it the engine the next run plays: where
 //!   there are two, the choice between them (2026-12-28,
 //!   Settings' row before), else its name with the version;
@@ -12,8 +13,8 @@
 //!   (numbered, one sentence on what to pick, Browse) until the game is
 //!   chosen, then one small line with where it is and a "Change" (2026-12-28;
 //!   the page's whole width before);
-//! - **three cards of one size**, one under the other in the bottom right
-//!   corner (2026-12-28; in the middle up and down until 2026-12-30): the **extras**, a switch each for the Ultimate Edition and the
+//! - **three cards of one width**, each as high as what it says, one under the
+//!   other in the bottom right corner (2026-12-30): the **extras**, a switch each for the Ultimate Edition and the
 //!   Vice City Pack, off until the player says they own it; the
 //!   **achievements** (`super::achievements`): how many the engine has recorded
 //!   as complete, their score and share, a click opens their page
@@ -86,23 +87,34 @@ const NV_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
 const DONE_H: i32 = 34;
-/// The widest the game's row is once the game is chosen (2026-12-28).
+/// The widest the game's row is once the game is chosen (2026-12-28), and
+/// until it is.
 const DONE_W: i32 = 470;
+const ROW_MOST: i32 = 720;
 /// The game's row along the page's bottom (2026-12-11): the room kept
 /// between it and what stands above it. (Under it, and under the cards,
 /// [`FOOT_PAD`].)
 const ROW_ABOVE: i32 = 16;
-/// The cards at the page's right end, one under the other and all of one size
-/// (2026-12-28): their width, the least height they have (they grow together by
-/// what the last session has to say), the room between two, and the least kept
-/// over the first.
-const CARDS_W: i32 = 330;
-const CARD_LEAST: i32 = 128;
+/// The cards at the page's right end, one under the other and all of one width,
+/// each as high as what it says (2026-12-30; all of one size, 330 wide,
+/// before): their width, the room between two, and the least kept over the
+/// first.
+const CARDS_W: i32 = 264;
 const CARDS_GAP: i32 = 12;
 const CARDS_EDGE: i32 = 12;
-/// The room at a card's sides and over its first line.
-const CARD_PAD: i32 = 16;
-const CARD_TOP: i32 = 12;
+/// The room at a card's sides, over its first line and under its last, its
+/// first line's height, and that of a small line under it.
+const CARD_PAD: i32 = 14;
+const CARD_TOP: i32 = 10;
+const CARD_FOOT: i32 = 12;
+const HEAD_H: i32 = 22;
+const SMALL_LINE: i32 = 18;
+/// The heights of the extras' card (a switch's line in it), and of the
+/// achievements' (what stands under its title).
+const EXTRA_H: i32 = 30;
+const EXTRAS_H: i32 = CARD_TOP + HEAD_H + SMALL_LINE + 4 + 2 * EXTRA_H + CARD_FOOT - 4;
+const BADGE: i32 = 44;
+const ACHIEVEMENTS_H: i32 = CARD_TOP + HEAD_H + 8 + BADGE + CARD_FOOT;
 /// The least width the hero's column keeps clear beside the cards, and the
 /// room between the two: its widest line is the updater's, which changes with
 /// what it says, and the column must not move with that.
@@ -253,10 +265,10 @@ fn stack(top: i32, room: i32, tag_h: i32) -> Stack {
     Stack { side, seen, top: from, name, tag, update, play, state: play + PLAY_H + STATE_ABOVE, end: from + all }
 }
 
-/// Where everything on the page stands (2026-12-28): the cards one under the
-/// other in the bottom right corner; in the room left of
-/// them the hero's column, over the game's row at the bottom. The row and the
-/// last card stand on one line.
+/// Where everything on the page stands: the cards one under the other in the
+/// bottom right corner; in the window's middle, as far as the cards and the
+/// left buttons let it, the hero's column over the game's row at the bottom.
+/// The row and the last card stand on one line.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Layout {
     /// The column's middle, and the width it has.
@@ -270,34 +282,43 @@ struct Layout {
 }
 
 /// What the page's layout is made for: the game's row's height, the
-/// updater's width, what stands under the name ([`stack`]), and how many
-/// cards there are and how high each wants to be.
+/// updater's width, what stands under the name ([`stack`]), and how high the
+/// last session's card is, once there is one.
 #[derive(Clone, Copy)]
 struct Wants {
     row_h: i32,
     update_w: i32,
     tag_h: i32,
-    cards: i32,
-    card_h: i32,
+    session_h: Option<i32>,
 }
 
-/// The width of the room left of the cards in `area`: the game's row's.
-fn row_width(area: Rect) -> i32 {
-    area[2] - 2 * PAGE_PAD - CARDS_W - COLUMN_GAP
+/// The middle of the hero's column in `area` and the width of the game's row
+/// under it: the window's middle (the page ends where the window does), moved
+/// only as far as what stands there needs to keep clear of the left buttons
+/// and the cards.
+fn middle(area: Rect, update_w: i32) -> (i32, i32) {
+    let (left, right) = (area[0] + 4, area[0] + area[2] - PAGE_PAD - CARDS_W - COLUMN_GAP);
+    let half = update_w.max(COLUMN_LEAST).max(STATE_W).min(right - left) / 2;
+    let cx = ((area[0] + area[2]) / 2).clamp(left + half, right - half);
+    (cx, (2 * (cx - left).min(right - cx)).min(ROW_MOST))
 }
 
 /// The page's layout in `area` (layout units).
 fn layout(area: Rect, wants: Wants) -> Layout {
     let [ax, ay, aw, ah] = area;
-    let Wants { row_h, update_w, tag_h, cards: n, card_h } = wants;
-    let (x, w) = (ax + PAGE_PAD, row_width(area));
+    let Wants { row_h, update_w, tag_h, session_h } = wants;
+    let (cx, w) = middle(area, update_w);
     let foot = ay + ah - FOOT_PAD;
-    let row = [x, foot - row_h, w, row_h];
-    let gaps = (n - 1) * CARDS_GAP;
-    let h = card_h.max(CARD_LEAST).min((ah - CARDS_EDGE - FOOT_PAD - gaps) / n);
-    let from = foot - n * h - gaps;
-    let cards = (0..n).map(|i| [ax + aw - PAGE_PAD - CARDS_W, from + i * (h + CARDS_GAP), CARDS_W, h]).collect();
-    Layout { cx: x + w / 2, column_w: update_w.max(COLUMN_LEAST).min(w), stack: stack(ay, row[1] - ROW_ABOVE - ay, tag_h), cards, row }
+    let row = [cx - w / 2, foot - row_h, w, row_h];
+    let mut cards: Vec<Rect> = Vec::with_capacity(3);
+    let mut under = foot;
+    // (Only as high as the window leaves it, whatever a session had to say.)
+    let most = foot - ay - CARDS_EDGE - ACHIEVEMENTS_H - EXTRAS_H - 2 * CARDS_GAP;
+    for h in session_h.map(|h| h.min(most)).into_iter().chain([ACHIEVEMENTS_H, EXTRAS_H]) {
+        cards.insert(0, [ax + aw - PAGE_PAD - CARDS_W, under - h, CARDS_W, h]);
+        under -= h + CARDS_GAP;
+    }
+    Layout { cx, column_w: update_w.max(COLUMN_LEAST).min(w), stack: stack(ay, row[1] - ROW_ABOVE - ay, tag_h), cards, row }
 }
 
 #[cfg(test)]
@@ -339,11 +360,10 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) -> [Rect; 2] {
     let session = v.session.as_ref().filter(|_| v.game.is_some()).map(|s| session_said(ui, s, &v.recap));
     let said = updater_says(ui, &v.update);
     let wants = Wants {
-        row_h: step_height(ui, row_width(area), v.game.is_some()),
+        row_h: step_height(ui, middle(area, said.w).1, v.game.is_some()),
         update_w: said.w,
         tag_h: if v.native.is_some() { ENGINE_H } else { TAG_H },
-        cards: 2 + i32::from(session.is_some()),
-        card_h: session.as_ref().map_or(0, |s| s.h),
+        session_h: session.as_ref().map(|s| s.h),
     };
     let l = layout(area, wants);
 
@@ -367,27 +387,25 @@ fn ground(ui: &Ui, at: Rect, over: f32) {
 
 /// A card's first line: its picture and its title. Returns where the line's text ends.
 fn headed(ui: &mut Ui, [x, y, ..]: Rect, icon: Icon, title: &str) -> i32 {
-    ui.icon(icon, [x + CARD_PAD, y + CARD_TOP, 20, 22], 14, ROSE);
-    let (left, title_w) = (x + CARD_PAD + 28, ui.c.text_width(title, 14, 600));
-    line(ui, title, [left, y + CARD_TOP, title_w + 2, 22], 14, 600, INK, LINE);
+    ui.icon(icon, [x + CARD_PAD, y + CARD_TOP, 18, HEAD_H], 13, ROSE);
+    let (left, title_w) = (x + CARD_PAD + 24, ui.c.text_width(title, 13, 600));
+    line(ui, title, [left, y + CARD_TOP, title_w + 2, HEAD_H], 13, 600, INK, LINE);
     left + title_w
 }
 
 /// The game's paid extras in `at` (2026-12-21): what to do about them, then each one's name and
 /// its switch, a line each.
 fn extras(ui: &mut Ui, at: Rect, v: &View) {
-    let [x, y, w, h] = at;
+    let [x, y, w, _] = at;
     ground(ui, at, 0.0);
     headed(ui, at, Icon::Add, t("launcher.home.owned.title"));
     let (left, right) = (x + CARD_PAD, x + w - CARD_PAD);
-    line(ui, t("launcher.home.owned.sub"), [left, y + CARD_TOP + 22, right - left, 18], 12, 400, DIM, LINE);
-    // (The two switches at the card's foot, no further apart than a hand is wide in a high one.)
-    let row_h = ((h - CARD_TOP - 22 - 18 - 10) / 2).min(38);
-    let from = y + h - 8 - 2 * row_h;
+    let sub = y + CARD_TOP + HEAD_H;
+    line(ui, t("launcher.home.owned.sub"), [left, sub, right - left, SMALL_LINE], 12, 400, DIM, LINE);
     for (n, name) in [t("launcher.home.owned.ultimate"), t("launcher.home.owned.vice_city")].into_iter().enumerate() {
-        let top = from + n as i32 * row_h;
-        line(ui, name, [left, top, right - SWITCH_W - 12 - left, row_h], 13, 600, if v.owned[n] { INK } else { SUBTEXT }, LINE);
-        ui.switch([right - SWITCH_W, top + (row_h - SWITCH_H) / 2, SWITCH_W, SWITCH_H], v.owned[n], v.owned_enabled, Hit::Page(EXTRA + n as u32));
+        let top = sub + SMALL_LINE + 4 + n as i32 * EXTRA_H;
+        line(ui, name, [left, top, right - SWITCH_W - 12 - left, EXTRA_H], 13, 600, if v.owned[n] { INK } else { SUBTEXT }, LINE);
+        ui.switch([right - SWITCH_W, top + (EXTRA_H - SWITCH_H) / 2, SWITCH_W, SWITCH_H], v.owned[n], v.owned_enabled, Hit::Page(EXTRA + n as u32));
     }
 }
 
@@ -397,49 +415,65 @@ fn extras(ui: &mut Ui, at: Rect, v: &View) {
 /// With nothing recorded one quiet line says so. A click opens their page.
 fn achievements(ui: &mut Ui, at: Rect, shown: Shown) {
     use mudskipper_menu::badge::Kind;
-    let [x, y, w, h] = at;
+    let [x, y, w, _] = at;
     let over = ui.hit(at, ACHIEVEMENTS);
     ground(ui, at, over);
     let titled = headed(ui, at, Icon::Star, t("launcher.home.achievements.title"));
     let lit = mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, over) & 0x00ff_ffff;
     let end = x + w - CARD_PAD;
-    ui.icon(Icon::Right, [end - 12, y + CARD_TOP, 12, 22], 9, lit);
+    ui.icon(Icon::Right, [end - 12, y + CARD_TOP, 12, HEAD_H], 9, lit);
     let open = t("launcher.home.achievements.open");
     let open_w = ui.c.text_width(open, 12, 600);
     if titled + 12 + open_w + 16 <= end {
-        line(ui, open, [end - 16 - open_w, y + CARD_TOP, open_w + 2, 22], 12, 600, lit, LINE);
+        line(ui, open, [end - 16 - open_w, y + CARD_TOP, open_w + 2, HEAD_H], 12, 600, lit, LINE);
     }
-    const BADGE: i32 = 56;
     let (kind, ratio) = match &shown {
         Shown::Counts(sums) => (super::page_achievements::crown_of(sums), Some(sums.percent() as f32 / 100.0)),
         _ => (Kind::Locked, None),
     };
-    // (In the middle of what the title leaves.)
-    let body = y + CARD_TOP + 22;
-    let mid = body + (y + h - body) / 2;
+    let mid = y + CARD_TOP + HEAD_H + 8 + BADGE / 2;
     super::page_achievements::badge(ui, kind, [x + CARD_PAD, mid - BADGE / 2, BADGE, BADGE]);
-    let left = x + CARD_PAD + BADGE + 14;
+    let left = x + CARD_PAD + BADGE + 12;
     let (whose, count) = shown.words();
+    // (The widest count of a long language a little smaller.)
+    let fit = |weight: i32| if ui.c.text_width(&count, 13, weight) <= end - left { 13 } else { 12 };
     match ratio {
         Some(ratio) => {
-            line(ui, &count, [left, mid - 29, end - left, 20], 13, 600, INK, LINE);
-            ui.progress([left, mid - 3, end - left, 6], Some(ratio), true);
-            line(ui, whose.unwrap_or(""), [left, mid + 9, end - left, 18], 12, 400, DIM, LINE);
+            line(ui, &count, [left, mid - 25, end - left, 20], fit(600), 600, INK, LINE);
+            ui.progress([left, mid - 2, end - left, 5], Some(ratio), true);
+            line(ui, whose.unwrap_or(""), [left, mid + 6, end - left, SMALL_LINE], 12, 400, DIM, LINE);
         }
-        None => line(ui, &count, [left, mid - 10, end - left, 20], 13, 400, DIM, LINE),
+        None => line(ui, &count, [left, mid - 10, end - left, 20], fit(400), 400, DIM, LINE),
     }
 }
 
 /// What the last session's card says, and the height it takes for that.
 struct SessionSaid {
-    when: String,
-    stats: String,
+    when: Vec<String>,
+    stats: Vec<String>,
     recap: Vec<String>,
     h: i32,
 }
 
 /// The width of a card's lines.
 const CARD_ROOM: i32 = CARDS_W - 2 * CARD_PAD;
+
+/// `parts` in lines of a card, as many beside each other as fit, so that none
+/// is broken in its middle.
+fn lines_of(ui: &Ui, parts: Vec<String>, size: i32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in parts {
+        if let Some(last) = lines.last_mut() {
+            let both = format!("{last}  \u{b7}  {part}");
+            if ui.c.text_width(&both, size, 400) <= CARD_ROOM {
+                *last = both;
+                continue;
+            }
+        }
+        lines.push(part);
+    }
+    lines
+}
 
 /// The last session (2026-12-18, `super::session`): when it began, then how
 /// long it ran, its average frame rate and its slowest 5%, as the engine
@@ -451,10 +485,10 @@ fn session_said(ui: &Ui, s: &super::session::Session, recap: &[String]) -> Sessi
     let played = if minutes >= 60 { tf("launcher.home.session.hours", &[&(minutes / 60), &(minutes % 60)]) } else { tf("launcher.home.session.minutes", &[&minutes.max(1)]) };
     // With frame generation the time goes beside the date, and the line under
     // it tells the frames drawn from those shown (2026-12-21).
-    let mut when = s.began.clone();
+    let mut when = vec![s.began.clone()];
     let mut parts = match s.shown {
         Some(shown) => {
-            when = format!("{when}  \u{b7}  {played}");
+            when.push(played);
             vec![
                 tf("launcher.home.session.drawn", &[&format!("{:.0}", s.average)]),
                 tf("launcher.home.session.shown", &[&format!("{shown:.0}")]),
@@ -465,9 +499,10 @@ fn session_said(ui: &Ui, s: &super::session::Session, recap: &[String]) -> Sessi
     if let Some(low) = s.low {
         parts.push(tf("launcher.home.session.low", &[&format!("{low:.0}")]));
     }
-    let stats = parts.join("  \u{b7}  ");
-    let lines = std::iter::once(&stats).chain(recap).map(|l| 2 + ui.c.text_height(l, CARD_ROOM, 13, 400)).sum::<i32>();
-    SessionSaid { when, stats, recap: recap.to_vec(), h: CARD_TOP + 22 + 18 + 2 + lines + 10 }
+    let (when, stats) = (lines_of(ui, when, 12), lines_of(ui, parts, 13));
+    let lines = stats.iter().chain(recap).map(|l| 2 + ui.c.text_height(l, CARD_ROOM, 13, 400)).sum::<i32>();
+    let h = CARD_TOP + HEAD_H + when.len() as i32 * SMALL_LINE + 2 + lines + CARD_FOOT;
+    SessionSaid { when, stats, recap: recap.to_vec(), h }
 }
 
 /// The last session's card in `at`.
@@ -476,9 +511,13 @@ fn last_session(ui: &mut Ui, at: Rect, s: &SessionSaid) {
     ground(ui, at, 0.0);
     headed(ui, at, Icon::Clock, t("launcher.home.session.title"));
     let left = x + CARD_PAD;
-    line(ui, &s.when, [left, y + CARD_TOP + 22, CARD_ROOM, 18], 12, 400, DIM, LINE);
-    let mut top = y + CARD_TOP + 22 + 18 + 2;
-    for (l, ink) in std::iter::once((&s.stats, INK)).chain(s.recap.iter().map(|l| (l, SUBTEXT))) {
+    let mut top = y + CARD_TOP + HEAD_H;
+    for when in &s.when {
+        line(ui, when, [left, top, CARD_ROOM, SMALL_LINE], 12, 400, DIM, LINE);
+        top += SMALL_LINE;
+    }
+    top += 2;
+    for (l, ink) in s.stats.iter().map(|l| (l, INK)).chain(s.recap.iter().map(|l| (l, SUBTEXT))) {
         let text_h = ui.c.text_height(l, CARD_ROOM, 13, 400);
         ui.c.text(l, [left, top + 2, CARD_ROOM, text_h], 13, 400, ink, DT_WORDBREAK);
         top += 2 + text_h;
@@ -780,7 +819,7 @@ mod tests {
     };
 
     use super::super::super::choices::Maker;
-    use super::super::kit::{self, Canvas, Hit, Motion, Tables, meet};
+    use super::super::kit::{Canvas, Hit, Motion, Tables, meet};
     use super::*;
 
     /// The window and the page's area in it, as the shell gives them: the
@@ -788,8 +827,6 @@ mod tests {
     /// 700 and the page at `[200, 52, 960, 568]` before).
     const WINDOW: (i32, i32) = (super::super::WIDTH, super::super::HEIGHT);
     const AREA: Rect = super::super::PAGE;
-    /// The window's bars, drawn as plain bands round the page.
-    const BARS: (i32, i32) = (super::super::TOP_H, super::super::SIDE_W);
 
     thread_local! {
         /// PLAY's place and what is under it, as the last [`picture`] had them.
@@ -850,13 +887,8 @@ mod tests {
                 let canvas = Canvas::new(graphics, dc);
                 tables.instant = true;
                 let mut ui = Ui::new(&canvas, &mut tables, 5_000);
-                // The window's ground (as the shell's backdrop has it), and
-                // its two bars as plain dark bands.
-                let (top, side) = BARS;
-                ui.c.fill_rect_argb([0, 0, width, height], with_alpha(kit::NIGHT, 1.0));
-                ui.c.gradient_v_argb([side, top, width - side, height - top], 0x30281a3c, 0x00281a3c);
-                ui.c.radial_glow(width - 60, -28, 560, 380, 0x34d8487e);
-                ui.c.radial_glow(320, height + 120, 520, 320, 0x305a2a8a);
+                // (On the window's own ground, which has no bars on this page.)
+                super::super::shell::backdrop(&mut ui);
                 ui.bound(area);
                 let places = match of {
                     Of::Choices(c) => draw(&mut ui, area, c),
@@ -864,12 +896,6 @@ mod tests {
                 };
                 PLACES.set(places);
                 ui.unbound();
-                // (Only round the window's own area: another is a test of fit alone.)
-                if area == AREA {
-                    for band in [[0, 0, width, top], [0, top, side, height - top]] {
-                        ui.c.fill_rect_argb(band, 0xff110b1b);
-                    }
-                }
                 ui.finish();
             }
             GdipDeleteGraphics(graphics);
@@ -1012,30 +1038,42 @@ mod tests {
         assert!(!code.contains("headline_now") && !code.contains("\"launcher.ready."), "Home draws no line of state");
     }
 
-    /// The cards stand in the bottom right corner, one under the other and all
-    /// of one size (2026-12-28), on one line with the game's row left of them
-    /// (2026-12-30). The hero's column fits above that,
-    /// in the middle of the room there; the logo is as large as the rest allows.
+    /// The cards stand in the bottom right corner, one under the other, all of
+    /// one width and each as high as what it says, on one line with the game's
+    /// row (2026-12-30). The hero's column fits above that, in the middle of the
+    /// window as long as it is clear of the cards and the left buttons; the logo
+    /// is as large as the rest allows.
     #[test]
-    fn the_cards_are_one_size_and_the_column_fits_beside_them() {
-        let wants = Wants { row_h: DONE_H, update_w: 300, tag_h: ENGINE_H, cards: 3, card_h: 0 };
-        for (row_h, cards, card_h) in [(DONE_H, 3, 0), (64, 2, 0), (110, 2, 0), (DONE_H, 3, 170), (DONE_H, 3, 900)] {
-            let l = layout(AREA, Wants { row_h, cards, card_h, ..wants });
+    fn the_cards_are_one_width_and_the_column_stands_in_the_windows_middle() {
+        let wants = Wants { row_h: DONE_H, update_w: 300, tag_h: ENGINE_H, session_h: Some(130) };
+        for (row_h, update_w, session_h) in [(DONE_H, 300, Some(130)), (64, 300, None), (110, 600, None), (DONE_H, 420, Some(300)), (64, 900, Some(90))] {
+            let l = layout(AREA, Wants { row_h, update_w, session_h, ..wants });
             let [row_x, row_y, row_w, h] = l.row;
             assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - FOOT_PAD, row_h), "{l:?}: at the page's bottom");
-            assert_eq!(l.cards.len() as i32, cards);
-            let first = l.cards[0];
-            assert!(first[3] >= CARD_LEAST.max(card_h.min(180)), "{l:?}: high enough");
-            for (n, card) in l.cards.iter().enumerate() {
-                assert_eq!(*card, [AREA[0] + AREA[2] - PAGE_PAD - CARDS_W, first[1] + n as i32 * (first[3] + CARDS_GAP), CARDS_W, first[3]], "{l:?}");
+            let heights: Vec<i32> = l.cards.iter().map(|c| c[3]).collect();
+            assert_eq!(heights, [EXTRAS_H, ACHIEVEMENTS_H].into_iter().chain(session_h).collect::<Vec<_>>());
+            for card in &l.cards {
+                assert_eq!((card[0], card[2]), (AREA[0] + AREA[2] - PAGE_PAD - CARDS_W, CARDS_W), "{l:?}");
             }
-            let last = l.cards[l.cards.len() - 1];
+            assert!(l.cards.windows(2).all(|c| c[0][1] + c[0][3] + CARDS_GAP == c[1][1]), "{l:?}: the same gaps");
+            let (first, last) = (l.cards[0], l.cards[l.cards.len() - 1]);
             assert_eq!(last[1] + last[3], row_y + h, "{l:?}: on one line with the row");
             assert!(first[1] - AREA[1] >= CARDS_EDGE, "{l:?}: room over them");
             assert!(l.stack.end + ROW_ABOVE <= row_y && l.stack.top >= AREA[1] + 4, "{l:?}: the column above the row");
-            assert_eq!(l.cx, row_x + row_w / 2, "{l:?}: in the middle of what the cards leave");
-            assert!(row_x + row_w + COLUMN_GAP == first[0] && l.column_w <= row_w, "{l:?}: clear of the cards");
+            assert_eq!(row_x + row_w / 2, l.cx, "{l:?}: the row under the column");
+            assert!(row_x > AREA[0] && row_x + row_w + COLUMN_GAP <= first[0] && l.column_w <= row_w, "{l:?}: clear of the buttons and the cards");
+            if update_w <= 600 {
+                assert_eq!(l.cx, WINDOW.0 / 2, "{l:?}: in the window's middle");
+            }
         }
+        // A session with more to say than there is room for keeps the cards in the window.
+        let full = layout(AREA, Wants { session_h: Some(2_000), ..wants });
+        assert_eq!(full.cards[0][1], AREA[1] + CARDS_EDGE);
+        // In a narrower window it moves to the left, no further than it must.
+        let narrow = [AREA[0], AREA[1], 920, AREA[3]];
+        let (cx, w) = middle(narrow, 300);
+        assert_eq!((cx + STATE_W / 2, w), (narrow[0] + narrow[2] - PAGE_PAD - CARDS_W - COLUMN_GAP, STATE_W));
+        assert!(cx < (narrow[0] + narrow[2]) / 2);
         // Little in the column: the logo at its largest, a third of the room
         // that is left over the column and two under it.
         let roomy = layout(AREA, wants);
@@ -1095,10 +1133,10 @@ mod tests {
     }
 
     /// What the last session's card says under its figures (2026-12-22): the
-    /// card grows by its lines, and the others with it, so that they stay one
-    /// size (2026-12-28); the rest of the page stays where it is.
+    /// card grows by its lines, and the others move up as they are
+    /// (2026-12-30); the rest of the page stays where it is.
     #[test]
-    fn the_cards_grow_together_by_what_the_session_says() {
+    fn the_last_card_grows_by_what_the_session_says() {
         let places = |name: &str, v: &View| {
             let (tables, cut) = picture(name, None, AREA, Of::View(v));
             check(name, AREA, v, &tables, &cut);
@@ -1109,7 +1147,7 @@ mod tests {
         assert_eq!(said.recap.len(), 3, "every line it has");
         let quiet = View { recap: Vec::new(), ..view(Maker::NvidiaRtx, true) };
         let (short, tall) = (places("home-recap-none", &quiet), places("home-recap-all", &said));
-        assert!(tall.0[3] > short.0[3], "{short:?} {tall:?}");
+        assert!(tall.0[3] == short.0[3] && tall.0[1] < short.0[1], "{short:?} {tall:?}");
         assert_eq!((short.1, short.2), (tall.1, tall.2), "the rest where it was");
     }
 

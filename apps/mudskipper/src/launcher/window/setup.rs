@@ -585,6 +585,8 @@ pub(super) fn after_job(window: HWND, code: u32) {
         enter(window);
     }
     if PLAY_AFTER.take() && code == 0 && !open() {
+        // (PLAY stands on its own page alone.)
+        super::switch_page(window, Page::Home);
         clicked(window, Hit::Own(Own::Play), 0, false);
     }
 }
