@@ -38,6 +38,13 @@ pub(crate) fn to_say(count: u64) -> bool {
     count.is_power_of_two()
 }
 
+/// A jump to `ours` from anywhere: `jmp [rip+0]`, and the address behind it.
+pub(crate) fn jump(ours: usize) -> [u8; 14] {
+    let mut code = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    code[6..].copy_from_slice(&(ours as u64).to_le_bytes());
+    code
+}
+
 /// Where the direct call or jump at `at` in `site` goes.
 #[cfg(test)]
 pub(crate) fn goes_to(site: &Site, at: usize) -> usize {
@@ -71,7 +78,7 @@ pub(crate) mod image {
     };
 
     /// Past every offset the guards name.
-    pub const SIZE: usize = 0xA00_0000;
+    pub const SIZE: usize = 0xB00_0000;
 
     pub struct Image {
         pub base: usize,
