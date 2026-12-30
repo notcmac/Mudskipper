@@ -975,7 +975,7 @@
     "launcher.hub.prompts": "Iconos de mando",
     "launcher.hub.stop": "DETENER",
     "launcher.hub.closing": "Cerrando...",
-  "launcher.lowend.about": "Elegidos según la generación y la memoria de tu tarjeta: la mejor imagen que mueve con fluidez. Series S solo en tarjetas de 8 GB o menos; texturas reducidas solo por debajo de 7 GB. Nada cambia hasta que pulses Aplicar.",
+  "launcher.lowend.about": "Elegidos según la generación y la memoria de tu tarjeta: la mejor imagen que mueve con fluidez. Series S solo en tarjetas de 8 GB o menos; texturas reducidas solo por debajo de 10 GB. Nada cambia hasta que pulses Aplicar.",
   "launcher.lowend.card_matches": "Tus ajustes coinciden con la recomendación para tu {0} ({1} GB).",
   "launcher.lowend.for_card": "Recomendado para tu {0} ({1} GB):",
   "launcher.lowend.game_own": "Del juego",

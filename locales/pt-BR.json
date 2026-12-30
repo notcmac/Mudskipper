@@ -975,7 +975,7 @@
     "launcher.hub.prompts": "Ícones do controle",
     "launcher.hub.stop": "PARAR",
     "launcher.hub.closing": "Fechando...",
-  "launcher.lowend.about": "Escolhidas pela geração e memória da sua placa: a melhor imagem que ela roda com fluidez. Series S só em placas de 8 GB ou menos; texturas reduzidas só abaixo de 7 GB. Nada muda até você clicar em Aplicar.",
+  "launcher.lowend.about": "Escolhidas pela geração e memória da sua placa: a melhor imagem que ela roda com fluidez. Series S só em placas de 8 GB ou menos; texturas reduzidas só abaixo de 10 GB. Nada muda até você clicar em Aplicar.",
   "launcher.lowend.card_matches": "Suas configurações correspondem à recomendação para sua {0} ({1} GB).",
   "launcher.lowend.for_card": "Recomendado para sua {0} ({1} GB):",
   "launcher.lowend.game_own": "Do jogo",

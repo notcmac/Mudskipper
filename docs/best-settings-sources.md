@@ -12,6 +12,9 @@
 > (not an RTX 3090), else Medium (`recommend::profile_for`); "Made for your graphics card" then fits it
 > to the card, as Custom where that changes anything. The
 > Max FPS, Performance, Balanced and CMAC presets named below are the earlier launcher's.
+>
+> **Since 2026-12-25** the launcher shows them as Potato, Performance, Balanced, Quality and Best
+> picture, in that order; since 2026-12-30 a card of 7 to 9 GB is advised what Performance sets.
 
 Every recommendation in `best-settings-by-card.md` / `BEST-SETTINGS.txt`, with where it comes from.
 Paths are in this repository unless marked **upstream** (larpcity/larp

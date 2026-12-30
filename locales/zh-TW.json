@@ -975,7 +975,7 @@
     "launcher.hub.prompts": "控制器按鈕圖示",
     "launcher.hub.stop": "停止",
     "launcher.hub.closing": "正在關閉...",
-  "launcher.lowend.about": "依顯示卡的世代和記憶體挑選：流暢執行下的最佳畫面。僅 8 GB 及以下的顯示卡使用 Series S，僅低於 7 GB 時降低材質。按「套用」之前不會變更任何設定。",
+  "launcher.lowend.about": "依顯示卡的世代和記憶體挑選：流暢執行下的最佳畫面。僅 8 GB 及以下的顯示卡使用 Series S，僅低於 10 GB 時降低材質。按「套用」之前不會變更任何設定。",
   "launcher.lowend.card_matches": "你的設定與 {0}（{1} GB）的推薦一致。",
   "launcher.lowend.for_card": "為你的 {0}（{1} GB）推薦：",
   "launcher.lowend.game_own": "遊戲內建",

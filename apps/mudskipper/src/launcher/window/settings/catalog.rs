@@ -856,6 +856,8 @@ pub(in super::super) fn label(id: Id) -> &'static str {
     match id {
         Id::Row(what) => super::super::lang::label(what),
         Id::Key(key) => key_row(key).map_or(key, |k| t(k.label)),
+        // (On Quick setup, so in the launcher's language, by the words F1 has for it, 2026-12-30.)
+        Id::Ini("directional_shadow_quality") => t("setting.directional_shadow_quality.label"),
         Id::Ini(key) => experimental::field(key).map_or(key, |f| f.label),
         Id::Start(key) => start_label(key).0,
         Id::Mine(Mine::Minimise) => t("launcher.hub.minimise"),
@@ -887,6 +889,7 @@ pub(in super::super) fn help(id: Id) -> &'static str {
         Id::Row(what) => super::super::lang::short(what),
         // (A key of the catalog, or English as it is.)
         Id::Key(key) => key_row(key).map_or("", |k| t(k.help)),
+        Id::Ini("directional_shadow_quality") => t("setting.directional_shadow_quality.about"),
         Id::Ini(key) => experimental::field(key).map_or("", |f| f.about),
         Id::Start(key) => start_label(key).1,
         Id::Mine(Mine::Minimise) => "The launcher steps aside while you play.",
@@ -993,10 +996,13 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
             // No Auto (2026-12-20, the owner: (words left out)): not set
             // shows what F1 holds now ([`ini_shown`]).
             let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key, c));
-            // (On and Off in the launcher's language, the rest with a capital, 2026-12-23.)
+            // (On, Off and the levels in the launcher's language, the rest with a capital, 2026-12-23.)
             let shown = |v: &str| match v {
                 "on" => t("launcher.value.on").to_owned(),
                 "off" => t("launcher.value.off").to_owned(),
+                "low" => t("launcher.graphics.low").to_owned(),
+                "medium" => t("launcher.graphics.medium").to_owned(),
+                "high" => t("launcher.graphics.high").to_owned(),
                 _ => v[..1].to_uppercase() + &v[1..].replace('_', " "),
             };
             (f.values.iter().map(|v| shown(v)).collect(), at)
@@ -1607,6 +1613,24 @@ mod tests {
         let c = Choices { maker, ..Choices::default() };
         let cmac = true;
         (c, cmac)
+    }
+
+    /// 2026-12-30: "Sun shadow quality", a row of the Quick setup, has its name, its line and
+    /// its levels in every language.
+    #[test]
+    fn sun_shadow_quality_is_in_every_language() {
+        use mudskipper_core::i18n::{languages, messages};
+        let id = Id::Ini("directional_shadow_quality");
+        assert_eq!((label(id), help(id)), ("Sun shadow quality", "Quality of the sun's shadows."));
+        assert_eq!(listed(id, &Choices::default()).0, ["Low", "Medium", "High", "Ultra"]);
+        let english = messages("en").unwrap();
+        for (tag, _) in languages().filter(|(tag, _)| *tag != "en") {
+            let said = messages(tag).unwrap();
+            for key in ["setting.directional_shadow_quality.label", "setting.directional_shadow_quality.about", "launcher.graphics.low", "launcher.graphics.medium", "launcher.graphics.high"] {
+                let of = |all: &[(&str, &str)]| all.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned());
+                assert!(of(said).is_some_and(|v| Some(v) != of(english)), "{tag}: {key}");
+            }
+        }
     }
 
     /// Every setting has a name and its line, each stands once, and each

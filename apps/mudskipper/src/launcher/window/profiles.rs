@@ -196,8 +196,11 @@ pub(super) fn console(c: &mut Choices, at: usize) {
 // 2026-12-17. Typed entries have the same precedence as the Advanced box.
 // Preserve everything unrelated, even entries this launcher cannot parse.
 pub(super) fn extra<'a>(c: &'a Choices, key: &str) -> Option<&'a str> {
-    c.extra
-        .split([';', '\n'])
+    row_in(&c.extra, key)
+}
+/// The value of `key` in `rows`, written as the Extra settings are.
+fn row_in<'a>(rows: &'a str, key: &str) -> Option<&'a str> {
+    rows.split([';', '\n'])
         .rev()
         .filter_map(|s| s.split_once('='))
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
@@ -428,9 +431,24 @@ const START_LAYERED: [&str; 17] = [
     "start.inline_compute_v2",
 ];
 
-/// Whether `a` and `b` hold the same of [`START_LAYERED`].
-fn same_layers(a: &Choices, b: &Choices) -> bool {
-    START_LAYERED.iter().all(|key| extra(a, key).unwrap_or("") == extra(b, key).unwrap_or(""))
+/// Whether `c` holds the same of [`START_LAYERED`] as the preset's choices `preset`, but for the
+/// rows still as they are in `older` ([`List::older`]).
+fn same_layers(preset: &Choices, c: &Choices, older: &str) -> bool {
+    START_LAYERED.iter().all(|key| {
+        let now = extra(c, key).unwrap_or("");
+        now == extra(preset, key).unwrap_or("") || row_in(older, key) == Some(now)
+    })
+}
+
+/// The rows of [`START_LAYERED`] in which `c` is not the preset `index`, for [`List::older`].
+fn other_layers(c: &Choices, index: usize) -> String {
+    let mut plain = c.clone();
+    preset(&mut plain, index);
+    let other = START_LAYERED.iter().filter_map(|key| {
+        let now = extra(c, key).unwrap_or("");
+        (now != extra(&plain, key).unwrap_or("")).then(|| format!("{key}={now}"))
+    });
+    other.collect::<Vec<_>>().join("; ")
 }
 
 /// What a preset takes off in Extra beside the levels a profile carries, for [`Undo`].
@@ -997,11 +1015,17 @@ struct Undo {
     before: String,
     /// The profile in use before it ([`List::base`]).
     base: Option<String>,
-    /// DLSS 5 as it was, where the action turned it off: Trim to fit's alone
-    /// (2026-12-22; it is no part of a profile's picture, whose file stays as
-    /// it is). `None` after every other action, which leaves DLSS 5 as the
-    /// player has it.
+    /// [`List::older`] before it.
+    older: String,
+    /// DLSS 5, its eight controls, DLSS INT8, XeSS and XeSS frame generation as they were, each
+    /// where the action changed it: Trim to fit (2026-12-22), a preset picked (2026-12-30). They
+    /// are no part of a profile's picture, whose file stays as it is. `None` where the action
+    /// left it as the player has it.
     neural: Option<usize>,
+    neural_more: Option<[usize; super::super::choices::NEURAL_ROWS.len()]>,
+    int8: Option<usize>,
+    xess_sr: Option<bool>,
+    xess_fg: Option<usize>,
     /// Whether a preset still waited to be written whole ([`cmac::preset_picked`]) before what is
     /// taken back: a preset or a saved profile picked, an import, or a Reset all after this
     /// action ([`reset_all`]). `None`: nothing of these, and Undo leaves what waits alone.
@@ -1016,14 +1040,27 @@ impl Undo {
             layers: layers().map(|k| extra(c, k).unwrap_or("").to_owned()).collect(),
             before: c.before_preset.clone(),
             base: None,
+            older: String::new(),
             neural: None,
+            neural_more: None,
+            int8: None,
+            xess_sr: None,
+            xess_fg: None,
             whole: None,
         }
     }
 
-    /// What Trim to fit takes back: `before` it, where it made `after`.
-    fn of_trim(before: &Choices, after: &Choices) -> Undo {
-        Undo { neural: (after.neural != before.neural).then_some(before.neural), ..Undo::capture(before) }
+    /// What Undo takes back of an action (Trim to fit, a preset or a saved profile picked):
+    /// `before` it, where it made `after`.
+    fn of(before: &Choices, after: &Choices) -> Undo {
+        Undo {
+            neural: (after.neural != before.neural).then_some(before.neural),
+            neural_more: (after.neural_more != before.neural_more).then_some(before.neural_more),
+            int8: (after.int8 != before.int8).then_some(before.int8),
+            xess_sr: (after.xess_sr != before.xess_sr).then_some(before.xess_sr),
+            xess_fg: (after.xess_fg != before.xess_fg).then_some(before.xess_fg),
+            ..Undo::capture(before)
+        }
     }
 
     fn apply(&self, c: &mut Choices) {
@@ -1037,9 +1074,11 @@ impl Undo {
                 set(c, k, v);
             }
         }
-        if let Some(neural) = self.neural {
-            c.neural = neural;
-        }
+        c.neural = self.neural.unwrap_or(c.neural);
+        c.neural_more = self.neural_more.unwrap_or(c.neural_more);
+        c.int8 = self.int8.unwrap_or(c.int8);
+        c.xess_sr = self.xess_sr.unwrap_or(c.xess_sr);
+        c.xess_fg = self.xess_fg.unwrap_or(c.xess_fg);
     }
 }
 
@@ -1053,6 +1092,12 @@ struct List {
     /// The preset in use and the day kept with it, where a preset's settings changed after that
     /// ([`PRESETS_OF`]): asked about once where they did on this card ([`renew`]).
     renew: Option<(usize, String)>,
+    /// Rows of [`START_LAYERED`] that stood beside the preset in use when a launcher before
+    /// [`LAYERS_OF`] kept it (2026-12-30): it did not count them, and its player changed nothing
+    /// since, so while they are as they were they are no change of the preset. Written as the
+    /// Extra settings are, one not set with no value; the third line of [`BASE_FILE`]. Empty
+    /// again with the next pick.
+    older: String,
 }
 
 /// The presets' names in files ([`BASE_FILE`]).
@@ -1066,15 +1111,20 @@ const BASE_FILE: &str = "profile-in-use.txt";
 /// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
 /// a preset kept there without it was picked in an earlier launcher.
 const PRESETS_OF: &str = "2026-12-29";
+/// The day from which a row of [`START_LAYERED`] set beside a preset is a change of it
+/// ([`same_layers`]).
+const LAYERS_OF: &str = "2026-12-29";
 
 /// The day the settings of the preset `index` last changed on a card of `maker`, one under
 /// 10.5 GB or not (`small`); `None`: never since a day is kept. (A file from before holds the
 /// settings themselves, so nothing changes by itself.) On 2026-12-26 Balanced's, Quality's and
 /// Best picture's upscaler mode, on every card. On 2026-12-29 Performance, on every card, and
 /// Balanced's rays from High to Medium: no change on an RTX card, where the two are the same
-/// ([`rt_level_on`]), nor on a small card, which has none.
+/// ([`rt_level_on`]), nor on a small card, which has none; and Potato on an AMD card
+/// ([`AMD_POTATO_LEFT`]).
 fn renewed(index: usize, maker: Maker, small: bool) -> Option<&'static str> {
     match index {
+        POTATO if maker == Maker::Amd => Some("2026-12-29"),
         LOW => Some("2026-12-29"),
         MEDIUM if maker != Maker::NvidiaRtx && !small => Some("2026-12-29"),
         MEDIUM | HIGH | ULTRA => Some("2026-12-26"),
@@ -1145,13 +1195,19 @@ fn put(l: &List, c: &mut Choices, index: usize) {
 fn is_exactly(l: &List, c: &Choices, index: usize) -> bool {
     let mut copy = c.clone();
     put(l, &mut copy, index);
-    Picture::capture(&copy) == Picture::capture(c) && (index >= CUSTOM || same_layers(&copy, c))
+    Picture::capture(&copy) == Picture::capture(c) && (index >= CUSTOM || same_layers(&copy, c, &l.older))
 }
 
 /// Keeps which profile is in use, for the next start too.
 fn keep_base(root: &Path, base: Option<&str>) {
+    keep_base_with(root, base, "");
+}
+
+/// [`keep_base`] with the rows of [`List::older`].
+fn keep_base_with(root: &Path, base: Option<&str>, older: &str) {
+    let third = if older.is_empty() { "" } else { "\n" };
     let _ = match base {
-        Some(base) => fs::write(root.join(BASE_FILE), format!("{base}\n{PRESETS_OF}\n")),
+        Some(base) => fs::write(root.join(BASE_FILE), format!("{base}\n{PRESETS_OF}\n{older}{third}")),
         None => fs::remove_file(root.join(BASE_FILE)),
     };
 }
@@ -1159,7 +1215,7 @@ fn keep_base(root: &Path, base: Option<&str>) {
 /// Keeps what `c` is now, for Undo, before a preset or the console profile
 /// changes it.
 pub(super) fn keep_for_undo(c: &Choices) {
-    LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), ..Undo::capture(c) }));
+    LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), older: l.older.clone(), ..Undo::capture(c) }));
 }
 /// For the pictures: the preset or Custom `index` in use, or a saved profile
 /// named `name` with the settings `c`; with neither, none picked.
@@ -1232,6 +1288,7 @@ pub(super) fn refresh() {
     LIST.with_borrow_mut(|l| {
         l.saved = saved;
         l.renew = base.as_deref().and_then(picked_before);
+        l.older = base.as_deref().and_then(|b| b.lines().nth(2)).unwrap_or_default().trim().to_owned();
         l.base = base.and_then(|b| base_of(l, &b));
     });
 }
@@ -1239,10 +1296,13 @@ pub(super) fn refresh() {
 /// The profile in use, and whether its settings were changed since it was
 /// picked or saved. One picked stays the one in use while its settings are
 /// changed (2026-12-21, the owner: (words left out)); with
-/// none picked, the one the settings are to the letter, else Custom.
+/// none picked, the one the settings are to the letter, else Custom. (A preset an earlier
+/// launcher kept is not said to be changed before [`renew`] has looked at it, 2026-12-30: what
+/// differs may be the preset's own change.)
 fn in_use(l: &List, c: &Choices) -> (usize, bool) {
     if let Some(index) = l.base.as_deref().and_then(|b| at_key(l, b)) {
-        return (index, index != CUSTOM && !is_exactly(l, c, index));
+        let waits = l.renew.as_ref().is_some_and(|(n, _)| *n == index);
+        return (index, index != CUSTOM && !waits && !is_exactly(l, c, index));
     }
     let saved = (CUSTOM + 1..=CUSTOM + l.saved.len()).find(|&n| is_exactly(l, c, n));
     (saved.or_else(|| (0..CUSTOM).find(|&n| is_exactly(l, c, n))).unwrap_or(CUSTOM), false)
@@ -1289,7 +1349,7 @@ pub(in crate::launcher) fn look_word(c: &Choices) -> &'static str {
     let is = |n: usize| {
         let mut copy = c.clone();
         preset(&mut copy, n);
-        Picture::capture(&copy) == Picture::capture(c) && same_layers(&copy, c)
+        Picture::capture(&copy) == Picture::capture(c) && same_layers(&copy, c, "")
     };
     (0..CUSTOM).find(|&n| is(n)).map_or("own", |n| IDS[n])
 }
@@ -1327,21 +1387,27 @@ pub(super) fn renew(window: HWND) {
     if busy || ask::modal() || setup::open() {
         return;
     }
+    let Ok(root) = home() else { return };
     let c = chosen(window);
-    let name = LIST.with_borrow_mut(|l| {
-        l.renew = None;
-        asks_renew(l, &c, index, &day).then(|| title(l, index))
-    });
-    // (Nothing new on this card, or its new settings are the ones in use: nothing to ask. The
-    // player's settings, changed or not, and F1's stay, 2026-12-29. Only the day is kept.)
-    let Some(name) = name else {
-        if let Ok(root) = home() {
-            keep_base(&root, Some(IDS[index]));
-        }
-        return;
-    };
+    let Some(name) = LIST.with_borrow_mut(|l| looked_at(&root, l, &c, index, &day)) else { return };
     let take = ask::yes(window, renew_box(index, &name));
     act(window, Action::Use(if take { index } else { CUSTOM }));
+}
+
+/// The preset `index` kept on `day`, looked at for [`renew`]: its name, where its player is to be
+/// asked. Else nothing is new on this card, or its new settings are the ones in use: the player's
+/// settings, changed or not, and F1's stay (2026-12-29). Only the day is kept, and what stood
+/// beside the preset uncounted until now ([`List::older`]).
+fn looked_at(root: &Path, l: &mut List, c: &Choices, index: usize, day: &str) -> Option<String> {
+    l.renew = None;
+    if asks_renew(l, c, index, day) {
+        return Some(title(l, index));
+    }
+    if day < LAYERS_OF {
+        l.older = other_layers(c, index);
+    }
+    keep_base_with(root, Some(IDS[index]), &l.older);
+    None
 }
 
 /// The preset in use for a start of the game (`Choices::preset`): its name in files, changed
@@ -1866,8 +1932,11 @@ fn mark_whole(root: &Path, a: Action) -> bool {
 fn picked(root: &Path, c: &mut Choices, a: Action, n: usize) {
     let whole = (n != CUSTOM).then(|| mark_whole(root, a));
     LIST.with_borrow_mut(|l| {
-        l.undo = Some(Undo { base: l.base.clone(), whole, ..Undo::capture(c) });
+        let before = c.clone();
         put(l, c, n);
+        l.undo = Some(Undo { base: l.base.clone(), older: std::mem::take(&mut l.older), whole, ..Undo::of(&before, c) });
+        // (Picked now: nothing of an earlier launcher's to look at.)
+        l.renew = None;
         l.base = key_at(l, n);
         keep_base(root, l.base.as_deref());
     });
@@ -1880,8 +1949,8 @@ fn undone(root: &Path, c: &mut Choices) -> bool {
     if let Some(whole) = undo.whole {
         cmac::preset_unpicked(root, whole);
     }
-    keep_base(root, undo.base.as_deref());
-    LIST.with_borrow_mut(|l| l.base = undo.base);
+    keep_base_with(root, undo.base.as_deref(), &undo.older);
+    LIST.with_borrow_mut(|l| (l.base, l.older) = (undo.base, undo.older));
     true
 }
 
@@ -1968,7 +2037,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             let Some(trimmed) = card.and_then(|card| super::super::memory::trim(&c, card)) else { return Ok(()) };
             // (With DLSS 5, which Trim turns off first since 2026-12-22: Undo
             // gives it back too.)
-            LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), ..Undo::of_trim(&c, &trimmed) }));
+            LIST.with_borrow_mut(|l| l.undo = Some(Undo { base: l.base.clone(), older: l.older.clone(), ..Undo::of(&c, &trimmed) }));
             c = trimmed;
         }
         Action::Undo => {
@@ -2610,11 +2679,13 @@ mod tests {
                 for n in 0..CUSTOM {
                     // Picked in a launcher of 2026-12-26: Performance everywhere; Balanced only where
                     // its rays went from High to Medium, so on no RTX card and on none under 10.5 GB.
-                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small;
+                    // And Potato on an AMD card (2026-12-30: it was never asked about).
+                    let amd_potato = n == POTATO && maker == Maker::Amd;
+                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small || amd_potato;
                     assert_eq!(asked(maker, small, &format!("{}\n2026-12-26\n", IDS[n])), new.then_some(n), "{maker:?} small={small}");
-                    // Picked before that: every one but Potato.
+                    // Picked before that: every one but another card's Potato.
                     for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
-                        assert_eq!(asked(maker, small, &kept), (n != POTATO).then_some(n), "{maker:?} small={small} {kept:?}");
+                        assert_eq!(asked(maker, small, &kept), (n != POTATO || amd_potato).then_some(n), "{maker:?} small={small} {kept:?}");
                     }
                     // Picked in this one: never.
                     assert_eq!(asked(maker, small, &format!("{}\n{PRESETS_OF}\n", IDS[n])), None);
@@ -2924,22 +2995,156 @@ mod tests {
     }
 
     /// 2026-12-22. Undo after Trim to fit gives DLSS 5 back, which Trim turns
-    /// off first; a trim that left it alone, and every other action's Undo,
-    /// leave DLSS 5 as the player has it by then.
+    /// off first; a trim that left it alone, and the Undo of every other action that
+    /// did, leave DLSS 5 as the player has it by then.
     #[test]
     fn undo_after_trim_gives_dlss_5_back() {
         let before = Choices { maker: Maker::NvidiaRtx, dlss: true, neural: 2, ray_tracing: true, rt_level: 1, ..Choices::default() };
         let after = Choices { neural: 0, ray_tracing: false, rt_level: 0, ..before.clone() };
-        let undo = Undo::of_trim(&before, &after);
+        let undo = Undo::of(&before, &after);
         assert_eq!(undo.neural, Some(2));
         let mut c = after.clone();
         undo.apply(&mut c);
         assert!(c.neural == 2 && c.ray_tracing && c.rt_level == 1, "{c:?}");
 
-        assert_eq!(Undo::of_trim(&before, &Choices { ray_tracing: false, ..before.clone() }).neural, None);
+        assert_eq!(Undo::of(&before, &Choices { ray_tracing: false, ..before.clone() }).neural, None);
         let mut later = Choices { neural: 1, ..after };
         Undo::capture(&before).apply(&mut later);
         assert!(later.neural == 1 && later.ray_tracing, "{later:?}");
+    }
+
+    /// 2026-12-30: a preset turns DLSS 5, DLSS INT8, XeSS and XeSS frame generation off; Undo
+    /// brings each back as it was. A saved profile leaves them, and so does its Undo.
+    #[test]
+    fn undo_of_a_preset_gives_dlss_5_int8_and_xess_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let more = |c: &Choices| (c.neural, c.neural_more, c.int8, c.xess_sr, c.xess_fg);
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            let before = Choices {
+                maker,
+                dlss: maker == Maker::NvidiaRtx,
+                neural: 2,
+                neural_more: [2, 1, 3, 4, 2, 5, 1, 2],
+                int8: 3,
+                xess_sr: true,
+                xess_fg: 2,
+                ..Choices::default()
+            };
+            for n in 0..CUSTOM {
+                LIST.with_borrow_mut(|l| *l = List::default());
+                let mut c = before.clone();
+                picked(root, &mut c, Action::Pick(n), n);
+                assert_eq!((c.neural, c.int8, c.xess_sr, c.xess_fg), (0, 0, false, 0), "{maker:?} {n}");
+                assert!(undone(root, &mut c), "{maker:?} {n}");
+                assert_eq!(more(&c), more(&before), "{maker:?} {n}");
+            }
+            // A saved profile: DLSS 5 changed after it stays the player's.
+            LIST.with_borrow_mut(|l| {
+                *l = List::default();
+                l.saved.push(Named { path: PathBuf::from("a.mudprofile"), name: "Mine".into(), picture: Picture::capture(&Choices { sharpen: 4, ..before.clone() }) });
+            });
+            let mut c = before.clone();
+            picked(root, &mut c, Action::Use(CUSTOM + 1), CUSTOM + 1);
+            assert_eq!((c.sharpen, more(&c)), (4, more(&before)), "{maker:?}");
+            c.neural = 1;
+            assert!(undone(root, &mut c), "{maker:?}");
+            assert_eq!((c.sharpen, c.neural), (before.sharpen, 1), "{maker:?}");
+        }
+        LIST.with_borrow_mut(|l| *l = List::default());
+    }
+
+    /// 2026-12-30: after an update a preset kept by an earlier launcher is not said to be changed
+    /// for a row that launcher did not count, and the row stays as the player has it; a row
+    /// changed after that is a change; a pick starts afresh and its Undo brings back both.
+    #[test]
+    fn an_update_calls_no_untouched_preset_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for n in [POTATO, MEDIUM, HIGH, ULTRA] {
+            let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            preset(&mut c, n);
+            // (Best picture has the rain fix on: here it is as F1 has it.)
+            for (key, value) in [("ini.vignette", "off"), ("start.aniso16", "0"), ("ini.rain_fix", "")] {
+                set(&mut c, key, value);
+            }
+            let kept = c.clone();
+            let mut l = List { base: key_at(&List::default(), n), renew: Some((n, "2026-12-26".into())), ..List::default() };
+            assert_eq!(in_use(&l, &c), (n, false), "{n}: not looked at yet");
+            assert_eq!(looked_at(root, &mut l, &c, n, "2026-12-26"), None, "{n}");
+            assert_eq!((in_use(&l, &c), &c), ((n, false), &kept), "{n}");
+            // Kept for the next start of the launcher.
+            let file = fs::read_to_string(root.join(BASE_FILE)).unwrap();
+            assert_eq!((base_of(&l, &file).as_deref(), picked_before(&file), file.lines().nth(2)), (Some(IDS[n]), None, Some(l.older.as_str())), "{n}");
+            assert!(l.older.contains("ini.vignette=off") && l.older.contains("start.aniso16=0"), "{}", l.older);
+            // Changed since then.
+            for (key, value) in [("ini.vignette", ""), ("start.full_reflections", "1"), ("ini.mirror_quality", "medium")] {
+                let mut own = c.clone();
+                set(&mut own, key, value);
+                assert_eq!(in_use(&l, &own), (n, key != "ini.vignette"), "{n}: {key}");
+            }
+            LIST.with_borrow_mut(|list| *list = l);
+            picked(root, &mut c, Action::Use(n), n);
+            LIST.with_borrow(|l| assert!(l.older.is_empty() && in_use(l, &c) == (n, false), "{n}"));
+            assert_eq!(fs::read_to_string(root.join(BASE_FILE)).unwrap(), format!("{}\n{PRESETS_OF}\n", IDS[n]));
+            assert!(undone(root, &mut c));
+            LIST.with_borrow(|l| assert_eq!(in_use(l, &c), (n, false), "{n}: Undo"));
+            assert_eq!((extra(&c, "ini.vignette"), extra(&c, "start.aniso16")), (Some("off"), Some("0")), "{n}");
+        }
+        // One this launcher kept: a row set beside it is a change, today as after the next update.
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, MEDIUM);
+        set(&mut c, "ini.vignette", "off");
+        let mut l = List { base: key_at(&List::default(), MEDIUM), ..List::default() };
+        assert_eq!(looked_at(root, &mut l, &c, MEDIUM, LAYERS_OF), None);
+        assert_eq!(in_use(&l, &c), (MEDIUM, true));
+        LIST.with_borrow_mut(|l| *l = List::default());
+    }
+
+    /// 2026-12-30: Potato as an AMD card had it before 2026-12-29 is asked about, not called
+    /// changed by its player.
+    #[test]
+    fn an_older_amd_potato_is_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Choices { maker: Maker::Amd, ..Choices::default() };
+        preset(&mut c, POTATO);
+        c.sharpen = 0;
+        for (key, value) in POTATO_KEYS {
+            set(&mut c, key, value);
+        }
+        for (key, value) in POTATO_LEVELS {
+            set(&mut c, &pro_key(key), value);
+        }
+        for day in ["", "2026-12-26"] {
+            let mut l = List { base: key_at(&List::default(), POTATO), renew: Some((POTATO, day.into())), ..List::default() };
+            assert_eq!(in_use(&l, &c), (POTATO, false), "{day}");
+            assert_eq!(looked_at(dir.path(), &mut l, &c, POTATO, day).as_deref(), Some(t(CHOICES[POTATO])), "{day}");
+        }
+    }
+
+    /// 2026-12-30: on a card of 7 to 9 GB the card's advice is Performance itself; the output is
+    /// all it can change.
+    #[test]
+    fn the_advice_for_a_small_card_keeps_performance() {
+        use crate::launcher::recommend;
+        SMALL_FOR_TEST.set(true);
+        for (maker, name) in [
+            (Maker::NvidiaRtx, "NVIDIA GeForce RTX 4060"),
+            (Maker::NvidiaRtx, "NVIDIA GeForce RTX 3070"),
+            (Maker::Amd, "AMD Radeon RX 7600"),
+            (Maker::Other, "Intel Arc A750"),
+        ] {
+            for gb in 7..=9u64 {
+                let bytes = gb << 30;
+                assert_eq!(recommend::profile_for(recommend::card(name, bytes), Some(1440)), IDS[LOW], "{name} {gb}");
+                let mut c = Choices { maker, ..Choices::default() };
+                preset(&mut c, LOW);
+                let plain = c.clone();
+                recommend::apply(&mut c, &recommend::advice(&plain, name, Some(bytes), Some(1440)));
+                assert_eq!(c, Choices { output: 1, ..plain }, "{name} {gb}");
+            }
+        }
+        SMALL_FOR_TEST.set(false);
     }
 
     // End to end (2026-12-24): what each preset hands the engine, read from what Play passes
