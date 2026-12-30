@@ -42,7 +42,7 @@ const RENDER: [usize; 2] = [0x23c_efb0, 0x23c_efe0];
 /// The job workers, and the audio mixer, told apart by the level they ask for.
 const JOBS_AND_MIXER: usize = 0x221_c1f0;
 /// `THREAD_PRIORITY_HIGHEST`.
-const HIGHEST: i32 = 2;
+pub(super) const HIGHEST: i32 = 2;
 
 /// Where the title's threads start, by handle.
 static STARTS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -55,7 +55,7 @@ fn jobs_level(roles: Option<&str>, jobs: Option<&str>) -> Option<i32> {
     Some(jobs.and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0).clamp(-2, 2))
 }
 
-fn jobs() -> Option<i32> {
+pub(super) fn jobs() -> Option<i32> {
     static JOBS: OnceLock<Option<i32>> = OnceLock::new();
     *JOBS.get_or_init(|| {
         let level = jobs_level(

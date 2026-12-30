@@ -117,6 +117,8 @@ use crate::{HleModule, hle_export};
 
 // The title's threads by their part of a frame.
 mod roles;
+// The job workers a step higher while the frame waits for the title's tick (`CMAC_JOB_RAISE`).
+pub mod raise;
 
 /// `GROUP_AFFINITY`.
 #[repr(C)]
@@ -976,7 +978,10 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     // (Merged 2026-12-22: the level by the thread's role first, unless `CMAC_THREAD_ROLES=0`; the mixer
     // below is told by what the title itself asked for.)
     let given = title_priority(roles::priority(thread, priority), title_priority_max());
-    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, given);
+    // (A job worker raised now, `CMAC_JOB_RAISE`, stays so and goes back to `given`; 2026-12-30.)
+    let set = raise::title_sets(thread, given, |level| {
+        host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, level)
+    });
     // The title's own time-critical thread is its mixer.
     if set != 0 && priority == TIME_CRITICAL && AudioCores::get() == AudioCores::Primary && mode() != Mode::Title {
         bind_audio(thread);

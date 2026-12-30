@@ -25,15 +25,20 @@ git clone https://github.com/notcmac/Mudskipper.git
 cd Mudskipper
 
 # 1. CMAC first: mudskipper.exe packs it inside.
+#    It needs the BCPack tables beside its texture reader (docs/asset-policy.md).
+Copy-Item bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
 cd nvidia\cmac
 cargo build --locked --release -p cmac
 cd ..\..
 
-# 2. Mudskipper and the launcher.
+# 2. Mudskipper and the launcher, without the files that are not in the repository.
+$env:MUD_DLSS_PACK = '0'; $env:MUD_VISE_PACK = '0'; $env:MUD_XESS_PACK = '0'
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`.
+The program is `target\release\mudskipper.exe`. The [README](README.md#build-it-yourself) says what the three left-out folders are and how to build with your own copies of them.
+
+For a build of the launcher that logs more: `cargo build --locked --profile diag -p mudskipper --features diagnostics`.
 
 ## Before you send a change
 
@@ -51,6 +56,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+- `cargo xtask install-hooks`, once per clone, checks the asset policy at every commit.
+- The engine has rules of its own, on shaders, caches, switches and measuring: [nvidia/cmac/CONTRIBUTING.md](nvidia/cmac/CONTRIBUTING.md).
 - A `MUD_*` switch a document names must be read somewhere in the Rust sources (`cargo test -p xtask` checks it).
 - New text that players see goes in all nine files in `locales/`.
 - Do not claim a check passed unless you ran it and it passed.
@@ -60,7 +67,8 @@ cargo test --workspace --locked
 - One change per commit. The subject is `<type>(optional-scope): <short imperative summary>`, lowercase, no full stop, 72 characters or fewer. Types: `feat`, `fix`, `docs`, `ci`, `refactor`, `test`, `build`, `chore`. Example: `fix(launcher): restore window after game exits`.
 - Work on a branch named `<kind>/<short-description>` (for example `fix/launcher-startup`) and open a pull request against `main`. Pull requests are squash-merged.
 - Keep a change focused. Do not reformat code you are not changing.
-- If your change carries someone else's work, name the project, the commit and its author in the commit message and in a comment where the code goes, and add the project to [CREDITS.md](CREDITS.md). Only code under a licence compatible with GPL-3.0-or-later can be taken.
+- If `main` has moved on, merge it into your branch. Do not force-push a branch others have read. In a conflict keep both sides' changes.
+- If your change carries someone else's work, name the project, the commit and its author in the commit message and in a comment where the code goes, and add the project to [CREDITS.md](CREDITS.md) and, for the engine, the change to [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md). Only code under a licence compatible with GPL-3.0-or-later can be taken.
 
 ## Reporting a problem
 

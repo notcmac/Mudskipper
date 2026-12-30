@@ -8,7 +8,7 @@
 //! CMAC records the title's barriers as they come, so LMB's `barriers::flush` has nothing to do here.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -203,6 +203,19 @@ impl TitleView {
     ) -> Facts<'a> {
         let desc = unsafe { self.copy.texture.GetDesc() };
         let (format, view_plain, mip, plane) = self.shape(desc.Format);
+        let layout = PREFIX_LAYOUTS.with(|prefix| {
+            let prefix = prefix.borrow();
+            if self.copy.pooled() {
+                None
+            } else if let Some(prefix) = prefix.as_ref() {
+                list.layout_from(&self.copy, 0, prefix_layout0(prefix, &self.copy))
+            } else {
+                list.guide_layout_of_now(&self.copy, 0)
+            }
+        });
+        if matches!(layout, None | Some(barriers::LAYOUT_UNDEFINED)) {
+            without_layout(&self.copy, &desc);
+        }
         Facts {
             id: self.copy.texture.as_raw() as usize,
             usage,
@@ -222,16 +235,7 @@ impl TitleView {
             writable: desc
                 .Flags
                 .contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-            layout: PREFIX_LAYOUTS.with(|prefix| {
-                let prefix = prefix.borrow();
-                if self.copy.pooled() {
-                    None
-                } else if let Some(prefix) = prefix.as_ref() {
-                    list.layout_from(&self.copy, 0, prefix_layout0(prefix, &self.copy))
-                } else {
-                    list.guide_layout_of_now(&self.copy, 0)
-                }
-            }),
+            layout,
         }
     }
 }
@@ -808,6 +812,8 @@ pub(crate) struct Counts {
     pub water_dropped: u64,
     pub glass_dropped: u64,
     pub owners_dropped: u64,
+    /// Times the title put one of them back to no layout ([`put_back`]).
+    pub put_back: u64,
     pub water_no_owners: u64,
     pub glass_no_owners: u64,
     pub water_unused: u64,
@@ -825,6 +831,7 @@ static GLASS: AtomicU64 = AtomicU64::new(0);
 static WATER_DROPPED: AtomicU64 = AtomicU64::new(0);
 static GLASS_DROPPED: AtomicU64 = AtomicU64::new(0);
 static OWNERS_DROPPED: AtomicU64 = AtomicU64::new(0);
+static PUT_BACK: AtomicU64 = AtomicU64::new(0);
 
 static WATER_NO_OWNERS: AtomicU64 = AtomicU64::new(0);
 static GLASS_NO_OWNERS: AtomicU64 = AtomicU64::new(0);
@@ -844,6 +851,7 @@ pub(crate) fn counts() -> Counts {
         water_dropped: WATER_DROPPED.load(Relaxed),
         glass_dropped: GLASS_DROPPED.load(Relaxed),
         owners_dropped: OWNERS_DROPPED.load(Relaxed),
+        put_back: PUT_BACK.load(Relaxed),
         water_no_owners: WATER_NO_OWNERS.load(Relaxed),
         glass_no_owners: GLASS_NO_OWNERS.load(Relaxed),
         water_unused: WATER_UNUSED.load(Relaxed),
@@ -857,6 +865,33 @@ pub(crate) fn counts() -> Counts {
 
 fn said(n: u64) -> bool {
     n <= 8 || n.is_power_of_two()
+}
+
+/// `CMAC_RR_RAW_KEEP_LAYOUT` (`1`; off, 2026-12-30). The title gives several of its targets the same memory pages, and
+/// as it takes the pages for one it puts the others back to UNDEFINED. Which ones goes by how it packed them, so by the
+/// drawn size and the title's own settings: at 1712x960 the owners of the water's rays, at 1968x1104 the water's
+/// distances. The guides read them behind that, at the upscaler's turn, and refuse a texture in no layout. With the
+/// switch the host copy of one met that way stays in the layout it was in (`crate::barriers`), from the next frame on.
+pub(crate) fn keeps_layout() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::rrraw::switched_on("CMAC_RR_RAW_KEEP_LAYOUT"))
+}
+
+/// The title puts a surface the guides met in no layout before ([`without_layout`]) back to UNDEFINED: counted, for the
+/// proof that this is what takes its layout. Whether it is to stay in the layout it is in ([`keeps_layout`]).
+pub(crate) fn put_back() -> bool {
+    PUT_BACK.fetch_add(1, Relaxed);
+    keeps_layout()
+}
+
+/// `copy` is in no layout where the guides want to read it, or shares its memory: said once a texture.
+fn without_layout(copy: &HostTexture, desc: &D3D12_RESOURCE_DESC) {
+    if !copy.note_read_late() {
+        tracing::info!(
+            "CMAC_RR_RAW_SURFACE_NO_LAYOUT {}x{} format={} shared_memory={} kept_from_here={}",
+            desc.Width, desc.Height, desc.Format.0, copy.pooled(), keeps_layout() && !copy.pooled()
+        );
+    }
 }
 
 fn dropped(counter: &AtomicU64, layer: &str, why: &'static str) {
@@ -1174,12 +1209,14 @@ mod tests {
         submitted(key, Arc::new(prefix.clone()), || {
             assert_eq!(request.facts(&evaluate).layout, Some(SHADER_RESOURCE));
         });
+        assert!(!copy.read_late());
         record(&producer, SHADER_RESOURCE, barriers::LAYOUT_UNDEFINED);
         producer.raw_surface_prefix_layouts(&mut prefix);
         submitted(key, Arc::new(prefix), || {
             assert_eq!(request.facts(&evaluate).layout, Some(barriers::LAYOUT_UNDEFINED));
             assert!(plan_access(&[request.facts(&evaluate)]).is_err());
         });
+        assert!(copy.read_late(), "one met in no layout is noted, for the title's next barriers of it");
         producer.close();
         evaluate.close();
     }

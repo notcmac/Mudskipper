@@ -3,12 +3,11 @@
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
 use super::super::choices::{DRAW, RT_MEDIUM, rt_level_on};
-use super::super::more_better;
+use super::super::{more_better, settings_file};
 use super::*;
 use kit::{INK, Icon, mix, with_alpha};
 use std::cell::RefCell;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::result::Result::Ok;
 use std::sync::atomic::AtomicBool;
@@ -1207,7 +1206,7 @@ fn keep_base(root: &Path, base: Option<&str>) {
 fn keep_base_with(root: &Path, base: Option<&str>, older: &str) {
     let third = if older.is_empty() { "" } else { "\n" };
     let _ = match base {
-        Some(base) => fs::write(root.join(BASE_FILE), format!("{base}\n{PRESETS_OF}\n{older}{third}")),
+        Some(base) => settings_file::write(&root.join(BASE_FILE), &format!("{base}\n{PRESETS_OF}\n{older}{third}")),
         None => fs::remove_file(root.join(BASE_FILE)),
     };
 }
@@ -1812,8 +1811,13 @@ fn own_profile(dir: &Path, path: &Path) -> Result<(String, Picture)> {
 /// own file written again with its settings as they are.
 fn rename(dir: &Path, path: &Path, name: &str) -> Result<()> {
     let (_, picture) = own_profile(dir, path)?;
-    fs::write(path, picture.encode(name))?;
-    Ok(())
+    write_profile(path, name, &picture)
+}
+
+/// A profile's file written whole or not at all: the old one stays where the PC stops or the
+/// disk is full.
+fn write_profile(path: &Path, name: &str, picture: &Picture) -> Result<()> {
+    Ok(settings_file::write(path, &picture.encode(name))?)
 }
 
 /// A copy of the saved profile at `path` named `name` (2026-12-22): a new
@@ -1924,8 +1928,8 @@ fn create(dir: &Path, name: &str, picture: &Picture) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let path = dir.join(format!("Mudskipper-{id}.mudprofile"));
-    let mut file = fs::File::create_new(&path)?;
-    file.write_all(picture.encode(name).as_bytes())?;
+    anyhow::ensure!(!path.exists(), "{} is there already", path.display());
+    write_profile(&path, name, picture)?;
     Ok(path)
 }
 
@@ -2052,7 +2056,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Save => {
             let picture = Picture::capture(&c);
             let Some((path, name)) = LIST.with_borrow(|l| saved_of(l, &c).map(|s| (s.path.clone(), s.name.clone()))) else { return Ok(()) };
-            fs::write(&path, picture.encode(&name))?;
+            write_profile(&path, &name, &picture)?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
             ask::toast(window, Tone::Good, &tf("launcher.profile.saved", &[&name]));
@@ -2793,6 +2797,26 @@ mod tests {
         assert_eq!(fs::read_to_string(&stray).unwrap(), "kept");
         assert!(!made.exists() && files() == before, "a refusal makes no file");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A profile saved again takes the old one's place whole: the old file itself is never cut
+    /// or written into, so a stop in the middle leaves it.
+    #[test]
+    fn a_saved_profile_is_never_half_written() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().unwrap();
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let p = Picture::capture(&c);
+        let path = create(root.path(), "first", &p).unwrap();
+        let old = fs::read_to_string(&path).unwrap();
+        let mut open = fs::File::open(&path).unwrap();
+        rename(root.path(), &path, "second").unwrap();
+        let mut still = String::new();
+        open.read_to_string(&mut still).unwrap();
+        assert_eq!(still, old, "written into the old file");
+        assert_eq!(read_profile(&path), Some(("second".to_owned(), p)));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     /// 2026-12-22. A profile's name is refused in words where it is empty,

@@ -79,7 +79,7 @@ The launcher, setup, F1 menu, F3 performance panel, VISE mod menu, keys and save
 
 ### The CMAC Engine
 
-The CMAC Engine starts from LarpCity's open-source engine and brings together the best work of the open-source projects for this title, each credited in [CREDITS.md](CREDITS.md) down to the change ([port notes](nvidia/cmac-port-notes.md)). On top sits our own work:
+The CMAC Engine starts from LarpCity's open-source engine and brings together the best work of the open-source projects for this title, each credited in [CREDITS.md](CREDITS.md) down to the change ([where the code came from](docs/where-the-code-came-from.md)). On top sits our own work:
 
 - **DLSS, DLSS frame generation and Reflex** on RTX cards, NVIDIA's own, packed in; **FSR** on Radeon cards.
 - **Faster shaders.** The game's GPU programs are translated with a tuned translator, and the heaviest passes run in hand-optimised forms.

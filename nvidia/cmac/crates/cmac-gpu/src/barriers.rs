@@ -1365,7 +1365,21 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
-        let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        let (mut after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (2026-12-30, Beer RR: a surface its guides read later in the frame, which the title puts back to
+        // UNDEFINED as it takes the pages for another texture. The host copy shares no memory, so with
+        // `CMAC_RR_RAW_KEEP_LAYOUT` it stays in the layout it is in, open to any later read; the title's next
+        // entry leaves UNDEFINED, which any layout may be left as. Without the switch: counted alone.)
+        if r.layout[1] == LAYOUT_UNDEFINED && copy.read_late() && !copy.pooled() {
+            use crate::rrraw::guides::surfaces;
+            if r.layout[0] != LAYOUT_UNDEFINED {
+                if surfaces::put_back() {
+                    after = (before.0, ACCESS_COMMON, SYNC_ALL);
+                }
+            } else if surfaces::keeps_layout() {
+                return;
+            }
+        }
         // (sc-barriers-15, AMD speed plan, counted only: a terminal entry `after_side` widened, a
         // depth entry `side` took to the common layout.)
         crate::amd_speed::barrier_tally::texture_entry(

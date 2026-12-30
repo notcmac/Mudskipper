@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
 
+use super::super::super::settings_file;
 use super::{PARKED, RUNTIMES, VISE_CORE, fresh, is64, mod_name, move_all, tidy, under};
 
 /// The Marketplace's installs (2026-12-28).
@@ -194,6 +195,11 @@ fn placed(mods: &Path, rel: &str) -> Option<PathBuf> {
     std::iter::once(under(mods, rel)).chain(parked).find(|path| path.exists())
 }
 
+/// Where VISE's file `rel` stands under `root` while it is off.
+fn parked(root: &Path, rel: &str) -> PathBuf {
+    under(&under(root, folder_of(rel).trim_end_matches('/')).join(".disabled"), file_of(rel))
+}
+
 /// Refuses `plan` where one of its files is in `mods` already.
 pub(super) fn check_free(plan: &Plan, mods: &Path) -> Result<()> {
     match plan.files.iter().find_map(|(rel, _)| placed(mods, rel)) {
@@ -212,17 +218,12 @@ pub(super) fn install(plan: &Plan, home: &Path, mods: &Path) -> Result<PathBuf> 
     }
     // A mod whose files were all deleted by hand: its record may name the
     // same files as this one's.
-    for old in record_files(&records).into_iter().filter(|path| read(path, mods).is_none()) {
+    for old in record_files(&records).into_iter().filter(|path| gone(path, mods)) {
         let _ = fs::remove_file(old);
     }
     // The record first: an install that is cut off can still be removed.
     let record = fresh(&records, &plan.name, ".txt");
-    let mut text = String::from("The files of a mod the launcher installed from a ZIP, in its mods folder.\n");
-    for (rel, _) in &plan.files {
-        text.push_str(rel);
-        text.push('\n');
-    }
-    fs::write(&record, text).with_context(|| format!("writing {}", record.display()))?;
+    settings_file::write(&record, &record_text(plan)).with_context(|| format!("writing {}", record.display()))?;
     let mut made = Vec::new();
     let done = plan.files.iter().try_for_each(|(rel, bytes)| write_new(&under(mods, rel), bytes, &mut made));
     if done.is_err() {
@@ -250,10 +251,30 @@ fn record_files(records: &Path) -> Vec<PathBuf> {
     fs::read_dir(records).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect()
 }
 
+/// The record of the mod `plan` installs.
+fn record_text(plan: &Plan) -> String {
+    let mut text = String::from("The files of a mod the launcher installed from a ZIP, in its mods folder.\n");
+    for (rel, _) in &plan.files {
+        text.push_str(rel);
+        text.push('\n');
+    }
+    text
+}
+
+/// The files a record names; `None` where it cannot be read.
+fn named(record: &Path) -> Option<Vec<String>> {
+    Some(fs::read_to_string(record).ok()?.lines().skip(1).filter(|line| plain(line)).map(str::to_owned).collect())
+}
+
+/// Whether none of a record's files is there any more, on or off. Not said of
+/// a record that cannot be read.
+fn gone(record: &Path, mods: &Path) -> bool {
+    named(record).is_some_and(|files| !files.iter().any(|rel| placed(mods, rel).is_some() || parked(mods, rel).exists()))
+}
+
 /// The mod of a record; `None` where none of its files is there any more.
 fn read(record: &Path, mods: &Path) -> Option<Zipped> {
-    let text = fs::read_to_string(record).ok()?;
-    let files: Vec<String> = text.lines().skip(1).filter(|line| plain(line)).map(str::to_owned).collect();
+    let files = named(record)?;
     files.iter().any(|rel| placed(mods, rel).is_some()).then(|| Zipped {
         name: record.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         record: record.to_path_buf(),

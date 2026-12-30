@@ -63,9 +63,45 @@ pub(super) fn read(path: &Path) -> Found {
     }
 }
 
+/// `path`'s text to change some of its lines and [`write`] it again: nothing where there is no
+/// such file, and an error where it cannot be opened, for it must not be written over then. A
+/// damaged one is kept as `.bak` first.
+pub(super) fn to_change(path: &Path) -> std::io::Result<String> {
+    let bytes = match patiently(|| std::fs::read(path)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    let (text, whole) = decode(&bytes);
+    if !whole {
+        keep_copy(path, &bytes)?;
+    }
+    Ok(text)
+}
+
 /// Writes `text` as `path`: whole or not at all. Nothing is written where the
 /// file holds just that.
 pub(super) fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    write_by(path, text, |file| {
+        std::io::Write::write_all(file, text.as_bytes())?;
+        file.sync_all()
+    })
+}
+
+/// [`write`] for one of many changes of a file in a row: Windows brings it to the disk when it
+/// likes, and [`settle`] after the last one at once. (Waiting for the disk at every row of a
+/// preset would hold a start up.)
+pub(super) fn write_of_many(path: &Path, text: &str) -> std::io::Result<()> {
+    write_by(path, text, |file| std::io::Write::write_all(file, text.as_bytes()))
+}
+
+/// Waits until what `path` holds is on the disk.
+pub(super) fn settle(path: &Path) -> std::io::Result<()> {
+    std::fs::File::options().write(true).open(path)?.sync_all()
+}
+
+/// [`write`], the new file filled by `fill`.
+fn write_by(path: &Path, text: &str, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let old = match patiently(|| std::fs::read(path)) {
         Ok(old) => Some(old),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -78,6 +114,10 @@ pub(super) fn write(path: &Path, text: &str) -> std::io::Result<()> {
             opened(path);
             return Ok(());
         }
+        // (The player's own lock on it: waiting does not open it.)
+        if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(std::io::Error::from(ErrorKind::PermissionDenied));
+        }
         if was_shut {
             keep_copy(path, &old)?;
         }
@@ -85,12 +125,19 @@ pub(super) fn write(path: &Path, text: &str) -> std::io::Result<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
     let staged = PathBuf::from(staged);
-    let whole = std::fs::File::create(&staged)
-        .and_then(|mut file| {
-            std::io::Write::write_all(&mut file, text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| patiently(|| std::fs::rename(&staged, path)));
+    let whole = match std::fs::File::create(&staged) {
+        Ok(mut file) => {
+            let filled = fill(&mut file);
+            drop(file);
+            if let Err(e) = filled {
+                // (A full disk, 2026-12-30: the old file would be cut to nothing by the way below.)
+                let _ = std::fs::remove_file(&staged);
+                return Err(e);
+            }
+            patiently(|| std::fs::rename(&staged, path))
+        }
+        Err(e) => Err(e),
+    };
     if whole.is_err() {
         // A folder that lets no file be made or put in another's place:
         // written into the file itself, as before.
@@ -106,7 +153,7 @@ fn opened(path: &Path) {
 }
 
 /// `what` done again for half a second while another program holds the file.
-fn patiently<T>(what: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(super) fn patiently<T>(what: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     /// Windows' "in use by another program", "a part of it is locked" and
     /// "access denied" (what a rename over a file held open gives).
     const HELD: [i32; 3] = [32, 33, 5];
@@ -242,6 +289,30 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("overlay.txt.bak")).unwrap(), b"fsr_profile=quality\n");
         write(&path, "fsr_profile=quality\n").unwrap();
         assert_eq!(files(dir.path()), ["overlay.txt", "overlay.txt.bak"], "only the once");
+    }
+
+    #[test]
+    fn a_full_disk_leaves_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mudprofile");
+        std::fs::write(&path, "old\n").unwrap();
+        let full = write_by(&path, "new\n", |_| Err(std::io::Error::from(ErrorKind::StorageFull)));
+        assert_eq!(full.unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old\n");
+        assert_eq!(files(dir.path()), ["a.mudprofile"]);
+    }
+
+    #[test]
+    fn a_file_to_change_is_whole_or_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        assert_eq!(to_change(&path).unwrap(), "", "no file yet");
+        std::fs::write(&path, b"a = 1\nb = \xFF\n").unwrap();
+        assert_eq!(to_change(&path).unwrap(), "a = 1\n");
+        assert_eq!(files(dir.path()), ["settings.ini", "settings.ini.bak"]);
+        let held = std::fs::File::options().read(true).share_mode(0).open(&path).unwrap();
+        assert!(to_change(&path).is_err());
+        drop(held);
     }
 
     #[test]

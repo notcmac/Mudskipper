@@ -54,7 +54,9 @@ pub(crate) mod placeline;
 mod room;
 pub(crate) use room::{kept_follow, pressure_figures, sample_id};
 use room::{cached_tight_budget, zero_unknown};
-// Idle memory let go by age, and one more try for a refused allocation.
+// Idle memory let go by age, one more try for a refused allocation, and when to
+// ask again for what was refused then too.
+pub(crate) mod again;
 pub(crate) mod commit;
 pub(crate) mod trim;
 #[cfg(test)]
