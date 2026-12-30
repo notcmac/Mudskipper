@@ -25,7 +25,8 @@ pub(super) fn asked() -> bool {
     })
 }
 
-fn opt_in(value: Option<&str>) -> bool {
+/// For `CMAC_DSTORAGE_LATE_FIRST` too (`super::late`).
+pub(super) fn opt_in(value: Option<&str>) -> bool {
     value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
 }
 
