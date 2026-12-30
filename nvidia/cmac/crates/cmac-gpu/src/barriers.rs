@@ -1899,8 +1899,7 @@ fn card_copy_scopes(compute: bool, writers: CopyWriters) -> CardCopy {
 /// D3D12 refuses a whole list as it closes (0x80070057, and a list that does not close ends the
 /// program) when a barrier names an access its buffer was not made for. So unordered access is
 /// named for a buffer made with it alone; one made without it has copies as its only writers;
-/// and one in upload memory, which nothing on the card can write, is named by no barrier. The
-/// rule is agent beer-core's.
+/// and one in upload memory, which nothing on the card can write, is named by no barrier.
 ///
 /// Every host copy's buffer is made for unordered access, and none lies in upload or read-back
 /// memory (`crate::shadow`: the card's memory, card memory the CPU maps, system memory the CPU
@@ -3991,7 +3990,7 @@ mod scope_hardware_test;
 // Buffer barriers for the passes of Beer RR (`crate::rrraw`): `Buffer` and `record_buffers` of another port,
 // 2026-12-22. (Its `card_copy_before` and `card_copy_after` are not here twice: Beer RR's copies take the one
 // implementation above, [`card_copy_before`] and [`card_copy_after`], whose rule for the copied buffer,
-// [`CopyWriters`], is the one agent beer-core found for them on the card. Merged 2026-12-22.)
+// [`CopyWriters`], is the one found for them on the card. Merged 2026-12-22.)
 /// A buffer barrier over a whole host buffer (`D3D12_BUFFER_BARRIER`'s
 /// layout): sync and access before and after, the buffer (borrowed: whoever
 /// records the barrier holds it).

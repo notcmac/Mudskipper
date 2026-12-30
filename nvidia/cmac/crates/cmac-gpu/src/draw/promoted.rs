@@ -607,8 +607,8 @@ const TABLE_LISTS_AT_HAND: usize = 4;
 /// **A trial only, not to be offered as it is** (2026-12-18): the copy reads its sources in
 /// the shader-visible heap (`HostHeap::copy_views`), which D3D12 does not allow. The condition
 /// for offering `CMAC_PROMOTE_BUNDLE` is a second heap that is not shader-visible, written
-/// beside every staged, single and null slot, for the copies to read
-/// (`nvidia/cmac-port-notes.md`). With the switch unset nothing here runs: no stage has a
+/// beside every staged, single and null slot, for the copies to read.
+/// With the switch unset nothing here runs: no stage has a
 /// bundle, so no run is cut and nothing is copied.
 #[derive(Default)]
 pub(super) struct Bundles {

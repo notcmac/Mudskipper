@@ -8,13 +8,13 @@
 //! `crate::hudfirst` and `crate::host::multi` are the AMD engine's present path, which in cmac is
 //! [`crate::dlssfg`]'s, so the lane and the gap frames there are not here):
 //!
-//! > GDFG, game data frame generation (the name since 2026-12-12, the user's;
+//! > GDFG, game data frame generation (the name since 2026-12-12;
 //! > "MVFG", motion vector frame generation, in the plans before): frame
 //! > generation's in-between frames made by passes of our own from the game's
 //! > own data: its motion vectors and depth, its camera (`crate::fgcamera`),
 //! > its UI layer (`crate::framegen::ui_layer`) and its stencil classes
 //! > (`MUD_FRAMEGEN_VECTORS`; on, the only method the launcher and the menu
-//! > offer; `docs/framegen-plan.md`). Since 2026-12-12 every generated frame
+//! > offer). Since 2026-12-12 every generated frame
 //! > is ours: FSR's frame generation (its interpolation and its swap chain)
 //! > was removed, and our own thread shows the frames (`crate::host::multi`).
 //! > (The gap frames, the last frame carried on while the next is late, are
@@ -65,7 +65,7 @@ const BASE_WIDTH: u32 = 1600;
 /// The new method's motion at the in-between time at most this size (the
 /// render size of a 4K picture upscaled 2x; smaller pictures: theirs).
 const MOTION_MOST: [u32; 2] = [1920, 1080];
-/// `MUD_FRAMEGEN_STATIC` (on unless `0`; 2026-12-12, the user's fast drives:
+/// `MUD_FRAMEGEN_STATIC` (on unless `0`; 2026-12-12, seen in fast drives:
 /// the minimap garbled and the shadow under the car smeared into black bands
 /// in every in-between frame): what stays put on the screen while the
 /// game's motion there says it moves (the minimap and other panels drawn
@@ -1107,9 +1107,8 @@ impl Interp {
         // The new method works from the game's motion for this frame only;
         // without it (the game's menus, paused), the in-between frames are
         // this frame as it is, and the next frame starts afresh (no last frame
-        // kept). Since 2026-12-12 (the user: (words left out)
-        // 
-        //): before, FSR's interpolation made them, which moves the
+        // kept). Since 2026-12-12 (the interface was garbled when the game was
+        // paused as the camera moved): before, FSR's interpolation made them, which moves the
         // picture by motion it finds in it, the menu with it.
         let vectors = matches!(view, 0 | 5 | 7) && vectors_on_here();
         let stash_any = r.game.and_then(|id| self.stashes.iter().position(|s| s.frame == id && id != 0));
@@ -3663,7 +3662,7 @@ mod tests {
     /// No cut in the moving square's scene (most points are the same surface
     /// as where their motion says they were, the motion small and steady):
     /// the cut check leaves the in-between frame as it was. A cut, where the
-    /// last frame shows another place altogether, is the user's drive's (a
+    /// last frame shows another place altogether, is a real drive's (a
     /// camera switch).
     #[test]
     fn the_cut_check_finds_no_cut_in_a_steady_scene() {

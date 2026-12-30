@@ -690,7 +690,7 @@ mod tests {
         assert!(streaming_room(card(7 << 30, 1 << 30)));
         assert!(!streaming_room(card(7 << 30, 3 << 30)));
         assert!(!streaming_room(card(6 << 30, 8 << 30)));
-        // The user's 16 GB card early in a run.
+        // A 16 GB card early in a run.
         assert!(streaming_room(card(15 << 30, 2 << 30)));
         assert_eq!(block_size(None, true, false, BIG, true), BLOCK_STREAMING);
         assert_eq!(block_size(None, false, false, BIG, true), BLOCK_STREAMING);

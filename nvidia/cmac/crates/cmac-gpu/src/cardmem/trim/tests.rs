@@ -45,7 +45,7 @@ fn the_switch_is_on_unless_turned_off() {
     assert_eq!(rule_of(Some("lmb")), Rule::Everywhere);
 }
 
-/// The highest use seen on the owner's card (11,873 MB), on the smallest
+/// The highest use seen on an RTX 5070 Ti (11,873 MB), on the smallest
 /// budget seen (13,299 MB): no source is asked, nothing goes.
 #[test]
 fn a_card_with_room_is_not_even_looked_through() {

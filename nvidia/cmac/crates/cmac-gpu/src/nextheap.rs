@@ -2,7 +2,7 @@
 //! (`CMAC_NEXT_HEAP_AHEAD`; on by default, `0` turns it off: heaps are then
 //! made by the asks, as before, and nothing of this file runs).
 //!
-//! **On by default** since 2026-12-22 (the owner: everything on). It is this
+//! **On by default** since 2026-12-22. It is this
 //! tree's own addition on a path every player meets, and nobody has seen it
 //! in the game yet, nor beside the release thread another port of the same
 //! day adds (`crate::releases`, which holds releases back while a creation

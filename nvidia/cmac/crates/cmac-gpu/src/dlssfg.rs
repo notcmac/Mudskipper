@@ -327,8 +327,8 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
 /// Whether DLSS frame generation can generate in this run (an RTX 40 or 50
 /// card with its model, nothing given up). For the settings menu, which
 /// offers FSR's frame generation on an NVIDIA card only where DLSS's cannot
-/// (an RTX 20 or 30 card; 2026-12-11, the user: (words left out)
-///).
+/// (an RTX 20 or 30 card; 2026-12-11: each maker's card is offered its own
+/// settings).
 pub fn dlss_generates() -> bool {
     can(Generator::Dlss)
 }
@@ -347,8 +347,7 @@ fn chosen() -> Generator {
 
 /// The generator with none named: DLSS where it can generate (an NVIDIA RTX 40 or 50 card), else GDFG
 /// where it can (any card: an AMD card's), else DLSS (its reason said). Never FSR's frame generation
-/// (2026-12-22, the user: (words left out)
-///); FSR's is had only by naming it (`CMAC_FRAME_GENERATOR=fsr`). Pure.
+/// (2026-12-22); FSR's is had only by naming it (`CMAC_FRAME_GENERATOR=fsr`). Pure.
 fn auto_choice(dlss: bool, gdfg: bool) -> Generator {
     if !dlss && gdfg { Generator::Gdfg } else { Generator::Dlss }
 }
@@ -513,8 +512,8 @@ const PASSED_OVER_FOR_FULL_RATE: u32 = 4;
 /// [`PASSED_OVER_FOR_FULL_RATE`] frames in a row had none. Added 2026-12-09:
 /// with the cap at 60 and 2x the game rendered 30 and showed 60, but the map
 /// (which gives the upscaler nothing, so nothing is generated for it) was
-/// held at 30 rendered and showed 30; the user: (words left out)
-///. Now the map renders at the cap itself, and the first generated
+/// held at 30 rendered and showed 30, unlike the game. Now the map
+/// renders at the cap itself, and the first generated
 /// frame after it puts the game back to 30 rendered.
 pub fn generating_now() -> u32 {
     counted(generated_each(), PASSED_OVER.load(Relaxed))
@@ -2233,7 +2232,7 @@ fn a_generator_outside_one_to_five_is_the_default() {
     }
 }
 
-/// With none named: DLSS where it can, else GDFG, never FSR's frame generation (2026-12-22, the user).
+/// With none named: DLSS where it can, else GDFG, never FSR's frame generation (2026-12-22).
 #[cfg(test)]
 #[test]
 fn the_default_generator_is_dlss_else_gdfg_never_fsr() {
@@ -3205,8 +3204,7 @@ impl Presenting {
         // shown or gone: a vehicle spawned, the mod menu used): the frame's
         // own pictures are kept, and a plane's copy is one made before for a
         // plane of its width, height and format where there is one
-        // (2026-12-12 late evening, the user: (words left out)
-        //. Every
+        // (2026-12-12 late evening, from a run's log. Every
         // change of the planes made all of them again before: the kept
         // frame and each generated one at the window's size, 2560x1440 HDR
         // there, a 40-57 ms frame (the hitch line's `dlssfg_ms`) at each

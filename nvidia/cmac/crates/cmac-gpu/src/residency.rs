@@ -201,8 +201,8 @@ pub(crate) fn alias_pool() -> bool {
 /// Streamed textures stay at the default, so under pressure the system moves those out first.
 ///
 /// Off at first: open upstream with the review's evidence split, an 8 GB card's paging stalls of over 1 GB past its budget gone with the tiers on, a 6 GB card
-/// slower with them (18.4 against 21.6 fps on average). On by default since 2026-12-12 evening, the user: (words left out), for the 8 to 12
-/// GB cards the to-do list names, read as this module's other switches ([`flag_on`]); it read `1`, `on`, `true` or `yes` only before.
+/// slower with them (18.4 against 21.6 fps on average). On by default since 2026-12-12 evening, for fps on the 8 to 12
+/// GB cards, read as this module's other switches ([`flag_on`]); it read `1`, `on`, `true` or `yes` only before.
 pub(crate) fn placed_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

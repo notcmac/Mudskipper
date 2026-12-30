@@ -13,7 +13,7 @@
 //! pixels too: `host.rs` `shown_client_size`, the window pick, the erase-background fill and the
 //! Alt+Enter borderless switch; each of those reads and sets in the one coordinate space, so they
 //! stay consistent with each other. The title's own client-rect queries change as well, so its
-//! internal render size may change: that is a picture change, the user's call (PLAN.md row
+//! internal render size may change: that is a picture change (PLAN.md row
 //! sc-gpu-01, picdiff). Frame generation's code is not touched; its pacing follows the present
 //! mode and is checked in one FG-on flight.
 //!

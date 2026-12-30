@@ -29,7 +29,7 @@
 //! - [`end_clean`] beside each normal `blackbox::stop()`, [`lost`] in the card-lost path.
 //! - The `cmac tune` command's work: [`status`], [`export`], [`reset`], [`pack_command`].
 //!
-//! The owner's rule (Q4, 2026-12-23): a winner is used in play only once a (words left out) run
+//! The rule (Q4, 2026-12-23): a winner is used in play only once a "Tune my PC" run
 //! confirmed it (whole frame); in quiet play a `Won` variant waits.
 //!
 //! The progress of a "Tune my PC" run goes to `cache\tuning\progress.txt` (no new switch: the
@@ -187,7 +187,7 @@ pub(crate) static ACTIVE: AtomicU64 = AtomicU64::new(0);
 ///
 /// - a duel's arm B: in `1` or `session`, the program under test, a verdict that may duel;
 /// - a confirmation's arm B: in `session` only, a `Won` or `Adopted` variant;
-/// - the choice: `Adopted` (the owner's Q4: confirmed by a (words left out) run).
+/// - the choice: `Adopted` (Q4: confirmed by a "Tune my PC" run).
 pub(crate) fn may_run_live(program: u64, variant: VariantId, why: LiveUse) -> bool {
     let mode = mode();
     if mode == Mode::Off {
@@ -1349,7 +1349,7 @@ pub(crate) const CONFIRM_LISTED: usize = live::MOST - 2;
 
 /// The end marker's entries at a run's start (design-b5b6b8 §4.2): in a "Tune my PC" run the
 /// `Won` variants its whole-frame confirmation may run, the heaviest programs' first. Quiet play
-/// never runs a `Won` variant (the owner's Q4), so it lists none: a crash there is not theirs.
+/// never runs a `Won` variant (Q4), so it lists none: a crash there is not theirs.
 fn unconfirmed_entries(r: &Run) -> Vec<(Kind, u64, VariantId)> {
     if r.mode != Mode::Session {
         return Vec::new();

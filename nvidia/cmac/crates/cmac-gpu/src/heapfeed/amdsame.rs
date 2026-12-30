@@ -1,6 +1,6 @@
 //! `CMAC_AMD_HEAP_SAME` (AMD cards only, vendor 0x1002; on by default on an AMD card since 2026-12-29, =0 turns it off): of the fed graphics
 //! heap's announcements, only the 1 KiB blocks the card does not hold already go over the copy
-//! queue. Ours, 2026-12-29 (waste hunt item 1, the user's OK for this memory-system item).
+//! queue. Ours, 2026-12-29 (waste hunt item 1).
 //!
 //! **Why.** Flight F0 (2026-12-29, `CMAC_SAME_COUNT`) [measured]: the heap is announced at
 //! 30.4 MB a frame in the world; 20.3 MB of it (67 %) lies in whole blocks exactly as they were

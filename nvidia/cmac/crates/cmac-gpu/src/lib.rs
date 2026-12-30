@@ -236,7 +236,7 @@ mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
-// The F1 menu's Tools buttons, as on Mudskipper (2026-12-07, the user's word:
+// The F1 menu's Tools buttons, as on Mudskipper (2026-12-07:
 // Mudskipper's menu items in cmac's menu).
 pub mod menutools;
 pub mod object;
@@ -399,8 +399,8 @@ pub use thread_hooks::{
 pub use hostmem::title_wc_heap;
 
 /// Whether the host device was made on an NVIDIA card (false before it is).
-/// Cmac's settings menu leaves the FSR version out there (2026-12-09, the
-/// user: (words left out)).
+/// Cmac's settings menu leaves the FSR version out there (since
+/// 2026-12-09).
 pub fn card_is_nvidia() -> bool {
     cmac_shader::emit::host_nvidia()
 }

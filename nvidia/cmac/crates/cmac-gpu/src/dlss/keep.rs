@@ -892,7 +892,7 @@ mod tests {
         assert!(prewarm_room(11 << 30, 9 << 30));
     }
 
-    /// CMAC's own: the owner's card (RTX 5070 Ti, 16 GB) by the figures of
+    /// CMAC's own: an RTX 5070 Ti (16 GB) by the figures of
     /// its play logs of 2026-12-22 (`card memory` lines, 32 sessions; MB).
     /// Both features are made at the first dispatches and neither is let go
     /// or made again: the Super Resolution feature stays through every

@@ -531,7 +531,7 @@ static POOLS_WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// line shows are asked only when it is written.
 pub(crate) fn second() {
     // (The card memory guard, `crate::cardmem::guard`, called here from
-    // 2026-12-06, taken out 2026-12-08 at the user's word: it starved 8 GB
+    // 2026-12-06, taken out 2026-12-08: it starved 8 GB
     // cards' textures.)
     let start = *START.get_or_init(Instant::now);
     let now = (start.elapsed().as_millis() as u64).max(1);
@@ -632,8 +632,8 @@ fn short_line(now: u64) {
 /// pipelines, descriptor heaps), the free space of the layer's heaps, the kept mip textures, the
 /// pipelines made so far, and each pool's size, largest first. Added 2026-12-08 for 8 GB cards
 /// that lock at a few frames a second once the card's use passes its budget in a long session
-/// (the user: (words left out)
-///; an RTX 4060's release log of 2026-12-06 had only the totals, 6.4 to 6.8 GB of 6.3, and
+/// (locked at 7 fps right after it crossed the budget; an RTX 4060's release log of 2026-12-06 had
+/// only the totals, 6.4 to 6.8 GB of 6.3, and
 /// could not say what grew). The kept mip textures' bytes are read under the mip handles' lock,
 /// once a line.
 fn pools_line(own: [u64; 4], shared: [u64; 4]) {

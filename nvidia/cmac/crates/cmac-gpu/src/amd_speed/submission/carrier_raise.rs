@@ -5,7 +5,7 @@
 //! recordings and `CMAC_CARRIER_MAX_WORDS` words, and a run of free recordings is not shared out
 //! among the threads below `CMAC_CARRIER_RUN_WORDS`. Each list boundary inside one
 //! `ExecuteCommandLists` call costs the card a list start (about 60-67 a frame, 0.25-0.36 ms
-//! [measured, profiling swarm 2]). With the switch on, the limits a run does not set itself are
+//! [measured]). With the switch on, the limits a run does not set itself are
 //! raised to [`RAISED`] (each twice the default), so more recordings fold into one list. The p11-s3
 //! counter (`carrier_limit`, black-box 801) names the limit that still binds.
 //!

@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn a_bundle_served_by_its_smaller_ask_is_not_counted_as_unmade() {
-        // The owner's session of 2026-12-22 14:58: an ask for 64 refused
+        // A play session of 2026-12-22 14:58: an ask for 64 refused
         // once, the bundle's own count served. Nothing was left unmade.
         let (unmade, before) = unmade_by(0, 64);
         assert!(!unmade);

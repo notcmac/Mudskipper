@@ -16,7 +16,7 @@
 //!      over the title's newer ones.
 //! - `CMAC_TEXTURE_ASYNC_UPLOAD`: an upload into textures that no view and no list can
 //!   name yet does not wait for the compute flights in the air. Off; on here unless `0`,
-//!   by the owner's word of 2026-12-22.
+//!   since 2026-12-22.
 
 use super::*;
 

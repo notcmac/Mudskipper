@@ -12,7 +12,7 @@
 //! green and magenta fringes (banded skies, "blocky clouds" and stepped colours). Which
 //! samplers a pipeline gets depends on the order the title's threads asked for them, so
 //! it changes from start to start: cmac's picture was wrong after one restart and right
-//! after the next (a user's report, 2026-12-05).
+//! after the next (reported 2026-12-05).
 //!
 //! What is done:
 //! - Every distinct static sampler is written to a list beside the blobs
