@@ -80,7 +80,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{
@@ -4510,11 +4510,58 @@ pub(crate) fn present(
     true
 }
 
+/// How often in a row a change of the swap chain was put off: lists of ours that name its
+/// buffers still ran after the 2 s they are waited for.
+static PUT_OFF: AtomicU32 = AtomicU32::new(0);
+
+/// The most in a row, about 20 s in which the window keeps its last picture: past that the
+/// card does not come back, and the run ends with a report.
+const PUT_OFF_MOST: u32 = 10;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Now,
+    /// At a later present: the buffers are still the card's.
+    PutOff,
+    Never,
+}
+
+/// What becomes of a change of the swap chain, by whether all lists of ours `ran`.
+fn change(ran: bool, put_off: &AtomicU32) -> Change {
+    if ran {
+        put_off.store(0, Relaxed);
+        Change::Now
+    } else if put_off.fetch_add(1, Relaxed) + 1 < PUT_OFF_MOST {
+        Change::PutOff
+    } else {
+        Change::Never
+    }
+}
+
+/// Waits for `p`'s lists; whether the swap chain may be changed now. If not, it stays as it
+/// is until the next present.
+fn may_change(p: &mut Presenting) -> bool {
+    let settled = p.settle();
+    match change(settled.is_ok(), &PUT_OFF) {
+        Change::Now => true,
+        Change::PutOff => {
+            tracing::warn!(?settled, "frame generation: lists of ours still ran after 2 s, so the swap chain is not changed yet; tried again at the next present");
+            false
+        }
+        Change::Never => crate::host::fail(format_args!(
+            "frame generation: lists of ours still ran after {PUT_OFF_MOST} waits of 2 s ({settled:?}); the swap chain cannot be changed"
+        )),
+    }
+}
+
 // Take the pacer's state out while waiting. A timed-out queue still owns its buffers, so
 // keep the old presenter intact and retry on the next picture.
 pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     if !crate::rev5::chain() {
-        before_resize();
+        if !before_resize() {
+            let _ = for_streamline(false);
+            return None;
+        }
         crate::slfg::resizing();
         return Some(());
     }
@@ -4529,10 +4576,8 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
         p.anchor = None;
         p.anew = true;
         p.earlier = None;
-        if p.settle().is_err() {
+        if !may_change(p) {
             *held(&PRESENTING) = old;
-            static WARN: Once = Once::new();
-            WARN.call_once(|| tracing::warn!("frame generation: retrying resize after a busy fence"));
             let _ = for_streamline(false);
             return None;
         }
@@ -4554,11 +4599,13 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours
-/// waits to be shown, and no list of ours that names a buffer still runs.
-pub(crate) fn before_resize() {
+/// waits to be shown, and, if true, no list of ours that names a buffer still
+/// runs. False: they must not be made again yet.
+#[must_use]
+fn before_resize() -> bool {
     MIDFRAME_TARGET.store(0, Release);
     let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return };
+    let Some(p) = presenting.as_mut() else { return true };
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
@@ -4567,10 +4614,7 @@ pub(crate) fn before_resize() {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
-    if let Err(e) = p.settle() {
-        static SAID: Once = Once::new();
-        SAID.call_once(|| tracing::warn!(?e, "frame generation: lists of ours still ran at a resize after 2 s"));
-    }
+    may_change(p)
 }
 
 /// Whether the steps between shown pictures start when the card has made
@@ -5679,8 +5723,8 @@ mod midframe_tests {
 #[cfg(test)]
 mod fence_tests {
     use super::{
-        AtomicU64, Finished, Mutex, Publication, Release, ResizeError, completion, current_inputs, next_signal, preflight,
-        publish_current, retire_completed, start_worker,
+        AtomicU32, AtomicU64, Change, Finished, Mutex, PUT_OFF_MOST, Publication, Release, ResizeError, change, completion,
+        current_inputs, next_signal, preflight, publish_current, retire_completed, start_worker,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -5724,6 +5768,22 @@ mod fence_tests {
         );
         assert_eq!(sleeps, [200, 50]);
         assert_eq!(done, Ok([Finished(7); 2]));
+    }
+
+    /// The buffers of a swap chain are the card's until our lists have run.
+    #[test]
+    fn a_change_of_the_swap_chain_waits_for_our_lists_and_never_for_good() {
+        let put_off = AtomicU32::new(0);
+        assert_eq!(change(true, &put_off), Change::Now);
+        for _ in 0..3 {
+            for _ in 1..PUT_OFF_MOST {
+                assert_eq!(change(false, &put_off), Change::PutOff);
+            }
+            // The lists ran after all: the count begins anew.
+            assert_eq!(change(true, &put_off), Change::Now);
+        }
+        (1..PUT_OFF_MOST).for_each(|_| drop(change(false, &put_off)));
+        assert_eq!(change(false, &put_off), Change::Never);
     }
 
     #[test]
