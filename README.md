@@ -7,7 +7,7 @@
 <!-- The picture is drawn by the launcher's own render test (MUD_LAUNCHER_SHOTS) on a sample PC and kept as a file
      of the "screenshots" release, not in the repository: the asset policy allows no pictures here. -->
 <p align="center">
-  <img src="{{PICTURE: the launcher's Home page, new, from the render test}}" alt="Mudskipper's Home page with the Play button" width="820">
+  <img src="{{PICTURE: the launcher's Play page, new, from the render test}}" alt="Mudskipper's Play page" width="820">
 </p>
 
 <table align="center">
@@ -72,7 +72,7 @@ On 8 GB, play at 1080p with ray tracing off. Every other card is in [best settin
 
 ## Stuck?
 
-Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the left of the launcher's Home page, packs the logs and takes your Windows name and PC name out of them.
+Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the left of the launcher, packs the logs and takes your Windows name and PC name out of them.
 
 ## The rest
 

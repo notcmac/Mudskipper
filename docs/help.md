@@ -13,6 +13,6 @@
 | It slows down after hours of play | Restart the game. The engine's memory grows in very long sessions. We've worked on it, but haven't proven it's better. |
 | An update made it worse | **Settings**, **Launcher**, **Earlier version** puts an older one back. It leaves the saves alone and copies the launcher's settings files first. Going back from 3.0.0 to 2.2.4 has not been tested, so keep a copy of your saves. |
 
-To report a bug, press `F4` in the game when it happens. Then press **Report a problem** on the left of the launcher's Home page: it puts a zip on your Desktop. Attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose). For quick help, ask on [Discord](https://discord.com/invite/UjhwgXUuue).
+To report a bug, press `F4` in the game when it happens. Then press **Report a problem** on the left of the launcher: it puts a zip on your Desktop. Attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose). For quick help, ask on [Discord](https://discord.com/invite/UjhwgXUuue).
 
 More on single crashes and error codes is in [the engine's troubleshooting page](../nvidia/cmac/docs/troubleshooting-and-crashes.md).
