@@ -103,7 +103,7 @@ struct Heaps {
     // The size of a heap of each pool.
     UINT64 sizes[5];
     // The bytes of the pieces taken in each heap of the pools, and the heap's pool (Darner bfa34126,
-    // 2026-12-25).
+    // 2026-12-25); a texture's own heap too, of pool -1 (`cmac_d3d12ma_heaps_held`).
     struct Held {
         UINT64 taken;
         int pool;
@@ -129,7 +129,7 @@ struct Piece final : IUnknown {
 
     // Counting it is the last step: where that throws, nothing is counted.
     Piece(Heaps* h, D3D12MA::Allocation* a, int p) : heaps(h), allocation(a), heap(a->GetHeap()), size(a->GetSize()), pool(p) {
-        if (pool < 0) return;
+        if (!heap) return;
         std::lock_guard<std::mutex> g(heaps->lock);
         Heaps::Held& held = heaps->taken[heap];
         held.taken += size;
@@ -149,7 +149,7 @@ struct Piece final : IUnknown {
     ULONG STDMETHODCALLTYPE Release() override {
         const ULONG left = --refs;
         if (left != 0) return left;
-        if (pool >= 0) {
+        if (heap) {
             std::lock_guard<std::mutex> g(heaps->lock);
             auto it = heaps->taken.find(heap);
             if (it != heaps->taken.end()) {
@@ -492,6 +492,30 @@ extern "C" UINT64 cmac_d3d12ma_heap_of(ID3D12Resource* texture) {
     const UINT64 heap = moves(piece->pool) ? reinterpret_cast<UINT64>(piece->heap) : 0;
     piece->Release();
     return heap;
+}
+
+// The heap `texture`'s piece lies in, of whichever pool or its own, with a reference; null: not placed here.
+extern "C" ID3D12Heap* cmac_d3d12ma_heap_held(ID3D12Resource* texture) {
+    Piece* piece = piece_of(texture);
+    if (!piece) return nullptr;
+    ID3D12Heap* const heap = piece->heap;
+    if (heap) heap->AddRef();
+    piece->Release();
+    return heap;
+}
+
+// The heaps with something placed in them, each with a reference: at most `cap`, in `held`. How many.
+// (A heap leaves `taken` before it can go: `Piece::Release`.)
+extern "C" UINT64 cmac_d3d12ma_heaps_held(Heaps* heaps, ID3D12Heap** held, UINT64 cap) {
+    std::lock_guard<std::mutex> g(heaps->lock);
+    UINT64 count = 0;
+    for (const auto& [heap, in] : heaps->taken) {
+        if (count == cap) break;
+        if (!heap) continue;
+        heap->AddRef();
+        held[count++] = heap;
+    }
+    return count;
 }
 
 // The heaps that hold at most `most` thousandths of their size, least full first, at most `cap` of

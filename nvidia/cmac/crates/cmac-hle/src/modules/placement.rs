@@ -965,6 +965,11 @@ fn title_priority(asked: i32, max: Option<i32>) -> i32 {
     }
 }
 
+/// The priority a title's thread that asks for `asked` really runs at on this processor.
+pub(super) fn capped_title_priority(asked: i32) -> i32 {
+    title_priority(asked, title_priority_max())
+}
+
 /// A title image's thread priority: the one its part of a frame needs ([`roles`],
 /// 2026-12-22), then as [`title_priority`] gives it.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {

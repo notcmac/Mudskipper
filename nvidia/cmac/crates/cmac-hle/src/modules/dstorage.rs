@@ -876,6 +876,10 @@ fn dstorage_workers_for(
 mod reclaim;
 mod topology;
 
+/// Late reads at the title's own priority (off unless asked).
+#[cfg(windows)]
+mod late;
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -1141,12 +1145,19 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
             continue;
         };
         drop(lanes);
+        // (Level with the title's threads with `CMAC_DSTORAGE_LATE_FIRST=1`; else the guard's step.)
         #[cfg(windows)]
-        let boosted = guard
+        let late = late::raise(job.class, job.at.elapsed(), base);
+        #[cfg(windows)]
+        let boosted = late.is_none()
+            && guard
             && urgent_read(job.class, job.at.elapsed())
             && set_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL);
         #[cfg(windows)]
+        let late = std::cell::Cell::new(late);
+        #[cfg(windows)]
         let lower = || {
+            drop(late.take());
             if boosted {
                 set_priority(base);
             }
@@ -1169,6 +1180,8 @@ fn work(scheduler: &'static Scheduler, guard: bool) {
         if let Some(said) = lanes.minute.due() {
             drop(lanes);
             said.say();
+            #[cfg(windows)]
+            late::say();
             // (Where the streaming is measured: the minute's work line beside it, Phase 0.)
             if cmac_gpu::blackbox::storage::active() {
                 minute::work_line(scheduler.workers_started.load(Ordering::Relaxed));

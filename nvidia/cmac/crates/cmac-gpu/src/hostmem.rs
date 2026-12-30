@@ -543,6 +543,8 @@ pub(crate) fn second() {
     if !debug {
         short_line(now);
     }
+    // (What Windows moved off the card is watched for on a thread of its own, begun here.)
+    crate::residency::strayed::begin();
     let over = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
     if over && !OVER.swap(over, Ordering::Relaxed) {
         PASS_UNSAID.store(true, Ordering::Relaxed);

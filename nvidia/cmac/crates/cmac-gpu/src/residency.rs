@@ -42,6 +42,8 @@
 //! device's `ID3D12Device1` is cast once and kept (`crate::amd_speed::texture_upload`); off, and on
 //! every other card, every call casts as before. The priorities themselves do not change.
 
+pub(crate) mod strayed;
+
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -86,7 +88,7 @@ impl Priority {
 
     /// [`Priority::raw`] of a heap of `bytes`: with `windows`, [`Priority::Critical`] has the size in steps of
     /// 10 MB in its low 16 bits, as Windows' own default has it.
-    const fn raw_of_heap(self, bytes: u64, windows: bool) -> D3D12_RESIDENCY_PRIORITY {
+    pub(crate) const fn raw_of_heap(self, bytes: u64, windows: bool) -> D3D12_RESIDENCY_PRIORITY {
         let raw = self.raw();
         match self {
             Self::Critical if windows => {

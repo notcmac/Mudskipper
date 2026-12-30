@@ -568,7 +568,7 @@ impl Pending {
     /// decoration bake draws its characters' skin once, while it loads.
     fn lasting(&self) -> bool {
         self.computes()
-            || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+            || self.shaders.iter().any(|s| s.decorates || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
     /// Its graphics state, its base pipeline's for a quad mask variant.
@@ -2155,7 +2155,7 @@ enum BudgetedWait {
 
 /// Wait policy for pipelines not yet ready in [`ready`]:
 ///
-/// - `lasting` pipelines (compute + `BAKE_PIXEL_SHADERS`, including lasting
+/// - `lasting` pipelines (compute, `BAKE_PIXEL_SHADERS` and a character's decorations, including lasting
 ///   quad mask variants) always use `DefaultPath`.
 /// - Non-lasting quad mask variants are never waited for unless
 ///   `CMAC_QUAD_VARIANT_WAIT=1` ([`quad_variant_waits`], #1640) — and even then
@@ -7592,6 +7592,19 @@ mod tests {
     fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
         let shader = Arc::new(Shader::for_test(stage, name));
         Arc::new(Pending::new(vec![shader], None))
+    }
+
+    /// A program that draws a character's decorations is waited for, by its mark; one drawn each
+    /// frame is not.
+    #[test]
+    fn a_character_s_decorations_are_waited_for() {
+        for decorates in [true, false] {
+            let mut shader = Shader::for_test("pixel", "of no list");
+            shader.decorates = decorates;
+            let p = Arc::new(Pending::new(vec![Arc::new(Shader::for_test("vertex", "v")), Arc::new(shader)], None));
+            assert_eq!(p.lasting(), decorates);
+            assert_eq!(Pending::quad_of(&p).lasting(), decorates, "its quad mask variant");
+        }
     }
 
     /// 2026-12-15. Repeated binds and early draws never mint spare slots.

@@ -61,10 +61,24 @@ pub(crate) fn in_chain(name: &str) -> bool {
         || n == "CS_Visibility"
 }
 
-/// Whether a `stage` shader with `container` is part of the culling chain
-/// (compute and pixel programs only, as DropItLikeItsHot).
-pub(crate) fn of_container(stage: &str, container: &[u8]) -> bool {
-    matches!(stage, "compute" | "pixel") && program_name(container).is_some_and(in_chain)
+/// Whether the pixel program named `name` draws tattoos and other decorations onto a character's
+/// skin or clothes: `PS_BakeDecorations_*` (322 programs of the title's) or
+/// `PS_DecorationBlend_*` (17). It draws once, as the character loads, and which of them a
+/// character needs shows only then, so all are waited for in full (`crate::pipeline::make`'s
+/// `lasting`).
+fn decorates(name: &str) -> bool {
+    name.contains("PS_BakeDecorations_") || name.contains("PS_DecorationBlend_")
+}
+
+/// What a `stage` shader with `container` is by its name, looked for once: part of the culling
+/// chain (compute and pixel programs only, as DropItLikeItsHot; never with the switch off), and
+/// one that [`decorates`].
+pub(crate) fn marks(stage: &str, container: &[u8]) -> (bool, bool) {
+    if !matches!(stage, "compute" | "pixel") {
+        return (false, false);
+    }
+    let name = program_name(container);
+    (on() && name.is_some_and(in_chain), stage == "pixel" && name.is_some_and(decorates))
 }
 
 /// Whether a `CMAC_CULL_FIRST` value leaves it on: all but `0` and `off`.
@@ -120,8 +134,24 @@ mod tests {
         for n in ["CS_LodBlend", "CS_ExampleResolve", "PS_Visibility2", "CS_Tonemap_0123abcd"] {
             assert!(!in_chain(n), "{n}");
         }
-        assert!(of_container("compute", b"a:CS_Tree_BatchCull_0123abcd_Wrapped"));
-        assert!(!of_container("vertex", b"a:CS_Tree_BatchCull_0123abcd_Wrapped"));
+        assert_eq!(marks("compute", b"a:CS_Tree_BatchCull_0123abcd_Wrapped"), (on(), false));
+        assert_eq!(marks("vertex", b"a:CS_Tree_BatchCull_0123abcd_Wrapped"), (false, false));
+    }
+
+    /// Every form of a character's decorations by its name, and no other pixel program.
+    #[test]
+    fn a_character_s_decorations_are_known_whichever_program_draws_them() {
+        let forms = (0..16).flat_map(|n| {
+            [format!("g:PS_BakeDecorations_{n:04b}_583f45fe"), format!("PS_DecorationBlend_{n:04b}_ff00f5de")]
+        });
+        for form in forms.chain(["PS_BakeDecorations_0656b4af".to_owned()]) {
+            let container = format!("DXBC..\0{form}_Wrapped\0..");
+            assert_eq!(marks("pixel", container.as_bytes()), (false, true), "{form}");
+            assert_eq!(marks("mesh", container.as_bytes()), (false, false), "{form}");
+        }
+        for name in ["PS_DeferredTextured_c5fd36bb", "PS_Decal_Dynamic_Forward_0123abcd", "PS_Bake"] {
+            assert!(!marks("pixel", format!("DXBC..\0{name}_Wrapped\0..").as_bytes()).1, "{name}");
+        }
     }
 
     /// The switch.

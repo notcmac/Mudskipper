@@ -25,6 +25,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+use mouse::hotkeys::Hotkey;
 mod situations;
 
 /// Whether the keys follow where the player is (`CMAC_KBM_SITUATIONS`).
@@ -672,15 +673,15 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
 }
 
 /// The performance panel's keys, F9 and F3 (F3 as Mudskipper's own HUD,
-/// `cmac_gpu::overlay::perf`): each press shows the next size or hides the
-/// panel. The title is not given the keys.
+/// `cmac_gpu::overlay::perf`), or those set in `controls.ini`
+/// ([`mouse::hotkeys`]): each press shows the next size or hides the panel.
+/// The title is not given the keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
-    const F3: u8 = 0x72;
-    // (The panel also reads F9 itself now and then, for when the title does
+    // (The panel also reads its keys itself now and then, for when the title does
     // not poll; F3 is Mudskipper's own HUD key, R5-3 merge 2026-12-07.)
-    cmac_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9 || k.virtual_key == F3));
-    keys.retain(|k| k.virtual_key != F9 && k.virtual_key != F3);
+    let shows = |k: &KeyState| mouse::hotkeys::is(Hotkey::Panel, k.virtual_key);
+    cmac_gpu::overlay::perf::key(keys.iter().any(shows));
+    keys.retain(|k| !shows(k));
     keys
 }
 
@@ -691,24 +692,24 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 ///
 /// Since 2026-12-07 the keys are the shared hotkey table's
 /// (`mudskipper_menu::keys`, plan UI-9): each acts with exactly its
-/// modifiers, as in Mudskipper.
+/// modifiers, as in Mudskipper. Each can be another key by `controls.ini`
+/// ([`mouse::hotkeys`]), then alone too.
 fn recording_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    use mudskipper_menu::keys::{self, Action, vk};
-    const TAKEN: [(Action, u8); 3] = [(Action::Recording, vk::F2), (Action::Mark, vk::F4), (Action::Specs, vk::F5)];
+    const TAKEN: [Hotkey; 3] = [Hotkey::Recording, Hotkey::Mark, Hotkey::Specs];
     static HELD: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
     let held: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    for (i, (act, _)) in TAKEN.into_iter().enumerate() {
-        let down = keys::pressed(act, &held);
-        if HELD[i].swap(down, Ordering::Relaxed) != down && down {
-            match act {
-                Action::Recording => cmac_gpu::overlay::record::toggle(),
-                Action::Mark => cmac_gpu::overlay::record::mark(),
+    for (hotkey, was) in TAKEN.into_iter().zip(&HELD) {
+        let down = mouse::hotkeys::pressed(hotkey, &held);
+        if was.swap(down, Ordering::Relaxed) != down && down {
+            match hotkey {
+                Hotkey::Recording => cmac_gpu::overlay::record::toggle(),
+                Hotkey::Mark => cmac_gpu::overlay::record::mark(),
                 _ => cmac_gpu::overlay::specs::toggle(),
             }
         }
     }
-    // The title is not given a key the table took (Alt+F4 stays the window's).
-    keys.retain(|k| !TAKEN.iter().any(|&(act, key)| k.virtual_key == key && keys::pressed(act, &held)));
+    // The title is not given a key taken here (Alt+F4 stays the window's).
+    keys.retain(|k| !TAKEN.iter().any(|&h| mouse::hotkeys::is(h, k.virtual_key) && mouse::hotkeys::pressed(h, &held)));
     keys
 }
 
@@ -769,14 +770,12 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F10 and F1, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
-    // the row, the tab).
-    const KEYS: [(u8, u32); 16] = [
-        (0x79, menu::TOGGLE),
-        // F1, as Mudskipper's menu.
-        (0x70, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
+    // the row, the tab). Beside them the hotkeys, F10 and F1 (as Mudskipper's
+    // menu) and F7 unless `controls.ini` has others.
+    const HOTKEYS: [(Hotkey, u32); 2] = [(Hotkey::Menu, menu::TOGGLE), (Hotkey::FirstPerson, menu::FIRST_PERSON)];
+    const KEYS: [(u8, u32); 13] = [
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -807,6 +806,11 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    for (hotkey, action) in HOTKEYS {
+        if keys.iter().any(|k| mouse::hotkeys::is(hotkey, k.virtual_key)) {
+            held |= action;
+        }
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -1378,6 +1382,8 @@ impl Hub {
         let read = pads;
         let first_person = lock(&VIEW_CHORD).read(&mut pads, Instant::now(), crate::mapmouse::is_map_active());
         let menu = menu_input(&read, &keys, first_person);
+        // (A key the player gave to a hotkey is no longer the title's.)
+        let keys: Vec<KeyState> = keys.into_iter().filter(|k| !mouse::hotkeys::own(k.virtual_key)).collect();
         let pipelines = cmac_gpu::pipeline::holding_input();
         start_presses(&pads, &keys, pipelines && !menu);
         let blocked = menu || pipelines;

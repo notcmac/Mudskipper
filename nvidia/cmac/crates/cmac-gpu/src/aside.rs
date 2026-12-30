@@ -18,14 +18,22 @@
 //! core. Nothing is bound on a processor with fewer than eight threads.
 //!
 //! Its priority is left alone (they are at the lowest already), the processors left over
-//! beside the title's are ours. Its quieting of Streamline's flip tracker is here as a
-//! trial by turns alone (`quiettracker` in `crate::turns`).
+//! beside the title's are ours.
+//!
+//! Streamline's flip tracker is quieted here too, by a switch of its own (`CMAC_QUIET_TRACKER=1`,
+//! off by default) or as a trial by turns (`quiettracker` in `crate::turns`). It times the flips of
+//! generated frames and spins with none to time. While no generator runs, nor is about to, it goes
+//! to those same processors at the idle priority; once one is switched on in play it is back at its
+//! own priority on every processor within [`GLANCE`]. On a processor with fewer than eight threads
+//! only its priority changes. (Nothing is started where `CMAC_D3D12_BG_MODE=no-work` took effect,
+//! `crate::driverwork`.)
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SWITCH: &str = "CMAC_DRIVER_THREADS_ASIDE";
+const QUIET_SWITCH: &str = "CMAC_QUIET_TRACKER";
 /// The name D3D12 gives its threads.
 const NAME: &str = "D3D Background Thread";
 /// Streamline's thread that times the flips of generated frames: it spins on a hardware thread of
@@ -36,6 +44,8 @@ const TRACKER: &str = "nv.sl.dlss_g.thread.flip-tracker";
 const OFTEN: Duration = Duration::from_secs(3);
 const RARELY: Duration = Duration::from_secs(20);
 const OFTEN_ROUNDS: u32 = 40;
+/// How often the switch for the tracker asks whether frames are generated: two plain reads.
+const GLANCE: Duration = Duration::from_millis(200);
 /// Fewer processors than this, and nothing is bound.
 const FEWEST: u32 = 8;
 
@@ -72,9 +82,41 @@ static TRACKERS: Mutex<Vec<(u32, i32)>> = Mutex::new(Vec::new());
 fn place_trackers(aside: bool) {
     let Some(&(mask, process)) = MASKS.get() else { return };
     let idle = aside && crate::dlssfg::generating_now() == 0;
-    for &(id, own) in TRACKERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    let mut trackers = TRACKERS.lock().unwrap_or_else(|e| e.into_inner());
+    // (One that ended may have left its number to another thread.)
+    trackers.retain(|&(id, _)| crate::stall::name_of(id) == TRACKER);
+    for &(id, own) in trackers.iter() {
         bind(id, if aside { mask } else { process });
         prioritise(id, if idle { windows_sys::Win32::System::Threading::THREAD_PRIORITY_IDLE } else { own });
+    }
+}
+
+/// Whether the tracker has nothing to time: no generator runs or will (`effective`, true across a
+/// menu's pause too), and none `generated` a frame of late.
+fn nothing_to_time(effective: bool, generated: u32) -> bool {
+    !effective && generated == 0
+}
+
+/// For `pause`, keeps the trackers aside while they have nothing to time. `aside` is where they
+/// were put last, `None` for new ones.
+fn quiet_for(pause: Duration, aside: &mut Option<bool>) {
+    let until = Instant::now() + pause;
+    while Instant::now() < until {
+        let away = nothing_to_time(crate::dlssfg::generator_effective(), crate::dlssfg::generating_now());
+        if *aside != Some(away) {
+            place_trackers(away);
+            // (Said when they move, not when new ones are left where they are.)
+            if away || aside.is_some() {
+                tracing::info!(
+                    aside = away,
+                    trackers = TRACKERS.lock().unwrap_or_else(|e| e.into_inner()).len(),
+                    "driver threads: Streamline's flip tracker {} ({QUIET_SWITCH})",
+                    if away { "set aside, no frame is generated" } else { "back in its place, frames are generated" }
+                );
+            }
+            *aside = Some(away);
+        }
+        std::thread::sleep(GLANCE);
     }
 }
 
@@ -107,23 +149,40 @@ pub(crate) fn turn() {
 pub(crate) fn start() {
     let asked = on(std::env::var(SWITCH).ok().as_deref());
     let by_turns = crate::turns::takes(crate::turns::Way::DriverThreadsAside);
-    if !asked && !by_turns && !crate::turns::takes(crate::turns::Way::QuietTracker) {
+    let quiet_by_turns = crate::turns::takes(crate::turns::Way::QuietTracker);
+    // (The trial by turns moves the tracker itself: not both.)
+    let quiet = !quiet_by_turns && on(std::env::var(QUIET_SWITCH).ok().as_deref());
+    if !asked && !by_turns && !quiet_by_turns && !quiet {
         return;
     }
     let (process, title) = (process_mask(), crate::thread_hooks::frame_mask());
-    let Some(mask) = place(process, title) else {
+    let room = place(process, title);
+    if room.is_none() {
         tracing::info!(process = format_args!("{process:#x}"), "driver threads: left where they are, this processor has too few cores");
-        return;
-    };
+        if !quiet || process == 0 {
+            return;
+        }
+    }
+    let mask = room.unwrap_or(process);
     let _ = MASKS.set((mask, process));
+    if quiet {
+        tracing::info!(
+            processors = format_args!("{mask:#x}"),
+            of = format_args!("{process:#x}"),
+            "driver threads: Streamline's flip tracker is set aside while no frame is generated ({QUIET_SWITCH})"
+        );
+    }
     let started = std::thread::Builder::new().name("cmac-aside".into()).spawn(move || {
+        let mut aside = None;
         for round in 0u32.. {
             // (By turns they start where they were: [`turn`] moves them.)
             let mask = if asked && !by_turns { mask } else { process };
-            let (new, all) = {
+            let (new, all) = if asked || by_turns {
                 let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
                 let bound = bound.get_or_insert_default();
                 (bind_new(mask, bound), bound.len())
+            } else {
+                (0, 0)
             };
             if new != 0 {
                 tracing::info!(
@@ -136,8 +195,14 @@ pub(crate) fn start() {
             }
             if find_trackers() != 0 {
                 tracing::info!("driver threads: Streamline's flip tracker found");
+                aside = None;
             }
-            std::thread::sleep(if round < OFTEN_ROUNDS { OFTEN } else { RARELY });
+            let pause = if round < OFTEN_ROUNDS { OFTEN } else { RARELY };
+            if quiet && !TRACKERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                quiet_for(pause, &mut aside);
+            } else {
+                std::thread::sleep(pause);
+            }
         }
     });
     if let Err(error) = started {
@@ -244,6 +309,45 @@ mod tests {
         assert_eq!(place(0x1ff, 0xff), Some(0x180));
         // All 64.
         assert_eq!(place(u64::MAX, 0), Some(0xc000_0000_0000_0000));
+    }
+
+    #[test]
+    fn the_tracker_is_set_aside_only_with_nothing_to_time() {
+        assert!(nothing_to_time(false, 0));
+        // Switched on, before its first frame and across a menu's pause.
+        assert!(!nothing_to_time(true, 0));
+        // Switched off with its last frames still to be shown.
+        assert!(!nothing_to_time(false, 1));
+        assert!(!nothing_to_time(true, 3));
+    }
+
+    /// A thread of the tracker's name goes to the last core at the idle priority, and gets its own
+    /// priority and every processor back.
+    #[test]
+    fn the_tracker_goes_aside_and_comes_back() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThreadId, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_IDLE};
+        let process = process_mask();
+        let _ = MASKS.set((place(process, 0).unwrap_or(process), process));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (said, id) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name(TRACKER.into())
+            .spawn(move || {
+                // SAFETY: a plain query.
+                said.send(unsafe { GetCurrentThreadId() }).unwrap();
+                let _ = wait.recv();
+            })
+            .unwrap();
+        let id = id.recv().unwrap();
+        prioritise(id, THREAD_PRIORITY_ABOVE_NORMAL);
+        assert!(find_trackers() >= 1);
+        place_trackers(true);
+        assert_eq!(priority_of(id), THREAD_PRIORITY_IDLE);
+        place_trackers(false);
+        assert_eq!(priority_of(id), THREAD_PRIORITY_ABOVE_NORMAL);
+        TRACKERS.lock().unwrap().clear();
+        drop(go);
+        thread.join().unwrap();
     }
 
     #[test]

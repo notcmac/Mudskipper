@@ -14,7 +14,7 @@ use cmac_formats::texture;
 mod idle;
 mod landing;
 
-pub(crate) use idle::{idle_low, residency_tick};
+pub(crate) use idle::{Seen, idle_low, lower, noting, raise, residency_tick, seen};
 pub(crate) use landing::{Landing, texels};
 
 use crate::object::{

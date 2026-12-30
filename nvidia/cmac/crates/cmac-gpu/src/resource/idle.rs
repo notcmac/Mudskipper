@@ -7,9 +7,13 @@
 //!
 //! Off unless asked for: a texture shaders only reach through the descriptor heap is not
 //! seen in use here. Its counts are said here.
+//!
+//! What a texture notes of its use serves `crate::residency::strayed` too, only while that asks for it
+//! ([`noting`]): when a frame last named each target ([`HostTexture::note_drawn`]), which of them there are
+//! ([`seen`]), and forgotten ones ranked last until something names them again ([`lower`], [`raise`]).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -48,13 +52,25 @@ pub(super) struct Idle {
     noted: AtomicBool,
     /// Its priority is lowered, or about to be.
     low: AtomicBool,
+    /// It has a memory of its own.
+    own: bool,
+    /// The frame a command last named it in while [`noting`].
+    frame: AtomicU32,
 }
 
 impl Idle {
     /// For a title texture's copy with resource flags `flags`, `committed`:
     /// with a memory of its own.
     pub(super) fn of(committed: bool, flags: u32, rest: Option<u32>) -> Idle {
-        Idle { ok: eligible(committed, flags, rest), ..Idle::default() }
+        Idle { ok: eligible(committed, flags, rest), own: committed && rest.is_none(), ..Idle::default() }
+    }
+
+    /// A command names it in frame `frame`; whether its priority is to be raised.
+    fn note_frame(&self, frame: u32) -> bool {
+        if self.frame.load(Relaxed) != frame {
+            self.frame.store(frame, Relaxed);
+        }
+        self.low.load(SeqCst) && self.low.swap(false, SeqCst)
     }
 
     /// A command names it at `now`; whether its priority is to be raised.
@@ -112,21 +128,113 @@ impl HostTexture {
     /// A command names it.
     #[inline]
     pub(crate) fn note_drawn(self: &Arc<Self>) {
-        if self.idle.ok && idle_low() && self.idle.note(now_ms()) {
-            // (Weak: one let go meanwhile is not kept for this.)
-            let mut queue = RAISE.lock().unwrap_or_else(|e| e.into_inner());
-            queue.push_back(Arc::downgrade(self));
-            RAISE_PENDING.store(true, Release);
+        if NOTING.load(Relaxed) && self.idle.note_frame(crate::frame::current() as u32) {
+            self.ask_raise();
+            crate::residency::strayed::wake();
         }
+        if self.idle.ok && idle_low() && self.idle.note(now_ms()) {
+            self.ask_raise();
+        }
+    }
+
+    fn ask_raise(self: &Arc<Self>) {
+        // (Weak: one let go meanwhile is not kept for this.)
+        let mut queue = RAISE.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push_back(Arc::downgrade(self));
+        RAISE_PENDING.store(true, Release);
+    }
+
+    /// The priority it has while it is in use: what shaders only read the default one, a target
+    /// what Windows gives it (`crate::residency`).
+    fn usual_priority(&self) -> D3D12_RESIDENCY_PRIORITY {
+        let windows = crate::residency::as_windows();
+        crate::residency::for_texture_flags(self.flags, windows)
+            .map_or(D3D12_RESIDENCY_PRIORITY_NORMAL, |tier| tier.raw_of_heap(self.bytes, windows))
     }
 }
 
-fn set_priority(batch: &[Arc<HostTexture>], priority: D3D12_RESIDENCY_PRIORITY) -> bool {
+/// The frame each texture is named in is noted, for `crate::residency::strayed`: off unless
+/// Windows moved memory of ours off the card.
+static NOTING: AtomicBool = AtomicBool::new(false);
+
+/// Turns [`NOTING`] on or off.
+pub(crate) fn noting(on: bool) {
+    NOTING.store(on, Relaxed);
+}
+
+/// A texture of the title's as `crate::residency::strayed` looks at it.
+pub(crate) struct Seen {
+    pub(crate) copy: Arc<HostTexture>,
+    /// The colour texture shaders write in place of a depth texture.
+    pub(crate) twin: Option<Arc<HostTexture>>,
+    /// It has a memory of its own; else it lies in a heap.
+    pub(crate) own: bool,
+    /// It is a target, a depth buffer or written by shaders.
+    pub(crate) written: bool,
+    /// Its title memory (0: not known) and the bytes of its host copy.
+    pub(crate) at: u64,
+    pub(crate) bytes: u64,
+    pub(crate) size: [u64; 2],
+    /// The frame a command last named it in while [`noting`]; 0: in none.
+    pub(crate) last: u32,
+    /// Its priority is lowered.
+    pub(crate) low: bool,
+}
+
+/// The title's textures that have a host copy of their own, apart from the alias pool's.
+pub(crate) fn seen() -> Vec<Seen> {
+    // (As in [`lower_idle`].)
+    let all = super::textures();
+    all.iter()
+        .filter_map(|&at| {
+            let r = super::resource(at as crate::object::This);
+            let made = r.host.made.try_read().ok()?;
+            let (copy, twin) = made.as_ref()?;
+            (copy.rest.is_none() && !copy.pooled).then(|| Seen {
+                copy: copy.clone(),
+                twin: twin.as_ref().map(|t| t.colour.clone()),
+                own: copy.idle.own,
+                written: copy.flags & 7 != 0,
+                at: r.data() as u64,
+                bytes: copy.bytes,
+                size: [r.desc.width, r.desc.height.into()],
+                last: copy.idle.frame.load(Relaxed),
+                low: copy.idle.low.load(Relaxed),
+            })
+        })
+        .collect()
+}
+
+/// Ranks `these`, each with a memory of its own, last until a command names one again
+/// (while [`noting`]). How many.
+pub(crate) fn lower(these: &[Arc<HostTexture>]) -> usize {
+    let mut lowered = 0;
+    for batch in these.chunks(BATCH) {
+        for copy in batch {
+            copy.idle.low.store(true, SeqCst);
+        }
+        if set_priority(batch, |_| D3D12_RESIDENCY_PRIORITY_LOW) {
+            lowered += batch.len();
+        } else {
+            batch.iter().for_each(|copy| copy.idle.low.store(false, SeqCst));
+        }
+    }
+    lowered
+}
+
+/// Gives those named again since [`lower`] their priority back.
+pub(crate) fn raise() {
+    if RAISE_PENDING.load(Acquire) {
+        raise_pending();
+    }
+}
+
+fn set_priority(batch: &[Arc<HostTexture>], priority: impl Fn(&HostTexture) -> D3D12_RESIDENCY_PRIORITY) -> bool {
     let Some(host) = crate::host::host() else { return false };
     let Ok(device) = host.device.cast::<ID3D12Device1>() else { return false };
     let objects: Result<Vec<_>, _> = batch.iter().map(|copy| copy.texture.cast::<ID3D12Pageable>().map(Some)).collect();
     let Ok(objects) = objects else { return false };
-    let priorities = vec![priority; objects.len()];
+    let priorities: Vec<_> = batch.iter().map(|copy| priority(copy)).collect();
     let start = std::time::Instant::now();
     // SAFETY: two arrays of one length, each object with a memory of its own
     // and held for the call.
@@ -152,7 +260,7 @@ fn raise_pending() {
     if raised.is_empty() {
         return;
     }
-    if set_priority(&raised, D3D12_RESIDENCY_PRIORITY_NORMAL) {
+    if set_priority(&raised, HostTexture::usual_priority) {
         RAISED.fetch_add(raised.len() as u64, Relaxed);
     } else {
         let mut queue = RAISE.lock().unwrap_or_else(|e| e.into_inner());
@@ -178,7 +286,7 @@ fn lower_idle(now: u64) {
     if batch.is_empty() {
         return;
     }
-    if set_priority(&batch, D3D12_RESIDENCY_PRIORITY_LOW) {
+    if set_priority(&batch, |_| D3D12_RESIDENCY_PRIORITY_LOW) {
         let lowered = LOWERED.fetch_add(batch.len() as u64, Relaxed) + batch.len() as u64;
         tracing::info!(
             lowered,
@@ -243,6 +351,18 @@ mod tests {
         assert!(!idle.mark(70_001 + IDLE_MS - 1));
         assert!(!idle.note(60_000), "the clock is not moved back");
         assert_eq!(idle.drawn.load(Relaxed), 70_001);
+    }
+
+    /// A target ranked last is raised by the first frame that names it, and by that one only.
+    #[test]
+    fn a_target_ranked_last_is_raised_by_its_next_use() {
+        let idle = Idle::of(true, 1, None);
+        assert!(idle.own && !idle.ok);
+        assert!(!Idle::of(true, 1, Some(0)).own && !Idle::of(false, 1, None).own);
+        assert!(!idle.note_frame(7), "at its usual priority");
+        idle.low.store(true, SeqCst);
+        assert!(idle.note_frame(7) && !idle.note_frame(8));
+        assert_eq!(idle.frame.load(Relaxed), 8);
     }
 
     #[test]
