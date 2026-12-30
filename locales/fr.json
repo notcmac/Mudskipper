@@ -986,7 +986,6 @@
   "launcher.lowend.tag": "Recommandé",
   "launcher.lowend.tag_ok": "OK",
   "launcher.lowend.textures": "Texture detail",
-  "launcher.lowend.textures_full": "Full",
   "launcher.lowend.textures_one": "1 level down",
   "launcher.lowend.textures_two": "2 levels down",
   "launcher.lowend.unknown": "The card's video memory is not known, so nothing is recommended.",

@@ -391,7 +391,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
         help: "launcher.texture_detail.help",
-        values: &[("", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
+        // (From the coarsest to the finest, what is not set in the middle: 2026-12-30.)
+        values: &[("2", "\u{2212}2"), ("1", "\u{2212}1"), ("", "menu.value.default"), ("up1", "+1"), ("up2", "+2")],
     },
     KeyRow {
         key: "CMAC_DRAW_SCALE",
@@ -1996,6 +1997,32 @@ mod tests {
         // Its names are texts, not keys.
         assert_ne!(label(id), "setting.varied_weather.label");
         assert!(options(id, &c).0.iter().all(|v| !v.contains('.')), "{:?}", options(id, &c).0);
+    }
+
+    /// 2026-12-30: the texture detail from two down to two up with Default in the middle, which is
+    /// no switch at all; every other value reaches the engine as its switch and shows where it was
+    /// set, and one kept by an older launcher shows where it did.
+    #[test]
+    fn the_texture_quality_goes_from_two_down_to_two_up_around_the_default() {
+        const KEY: &str = "CMAC_TEXTURE_DETAIL";
+        let id = Id::Key(KEY);
+        let home = tempfile::tempdir().unwrap();
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let row = ["\u{2212}2", "\u{2212}1", t("menu.value.default"), "+1", "+2"];
+        assert_eq!(options(id, &c), (row.map(str::to_owned).to_vec(), 2));
+        assert_eq!(default_of(id, &defaults(&c)), 2);
+        for (n, value) in [Some("2"), Some("1"), None, Some("up1"), Some("up2")].into_iter().enumerate() {
+            let mut changed = c.clone();
+            set(id, n, &mut changed);
+            assert_eq!(profiles::extra(&changed, KEY), value);
+            assert_eq!(options(id, &changed).1, n);
+            let (env, line) = launcher::cmac::started(&changed, home.path());
+            assert_eq!(env.get(KEY).map(String::as_str), value, "handed to the engine");
+            assert!(line.contains(&format!(" texture_detail={}", value.unwrap_or("default"))), "{line}");
+        }
+        for (kept, at) in [("0", 2), ("1", 1), ("2", 0)] {
+            assert_eq!(options(id, &Choices { extra: format!("{KEY}={kept}"), ..c.clone() }).1, at, "{kept}");
+        }
     }
 
     /// The rows beside ray tracing quality: cmac's alone, each once, not set (off, or the
