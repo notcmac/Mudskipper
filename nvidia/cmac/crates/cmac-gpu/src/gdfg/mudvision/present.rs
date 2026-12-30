@@ -490,6 +490,19 @@ fn follow_line() -> Option<[u64; 3]> {
     d
 }
 
+/// Slide 1's even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): its counts as last said.
+static EVEN_SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+
+/// 1021 aux [`super::slide1::EVEN_LINE`] since the last one: [uneven with N+1's camera, uneven without it, steady,
+/// N+1's camera known]. None when nothing happened (gap and camera mode: never).
+fn even_line() -> Option<[u64; 4]> {
+    let now = super::slide1::even_counts();
+    let mut said = EVEN_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let d = slide1_line(now, *said, 0);
+    *said = now;
+    d
+}
+
 fn micros(d: Duration) -> u32 {
     u32::try_from(d.as_micros()).unwrap_or(u32::MAX)
 }
@@ -1259,7 +1272,8 @@ fn passes_warm(host: &Host) -> bool {
     let (start, ready) = warm_step(WARM.load(Acquire));
     if start && WARM.compare_exchange(WARM_NOT, WARM_BUILDING, AcqRel, Acquire).is_ok() {
         let device = host.device.clone();
-        let camera = switches::config().slide1 == switches::Slide1::Camera;
+        // (Camera mode, and even mode, whose uneven frames take the camera passes: built here, never in a present.)
+        let camera = switches::config().slide1 != switches::Slide1::Gap;
         let spawned = std::thread::Builder::new().name("mud-vision warm".into()).spawn(move || {
             let gap = crate::gdfg::gapframe::mudvision_warm(&device, camera);
             let slide = super::slide::warm(&device);
@@ -1865,6 +1879,9 @@ pub(crate) fn say() {
     }
     if let Some(p) = slide1 {
         events::emit(events::SLIDE1, 0, p);
+    }
+    if let Some(p) = even_line() {
+        events::emit(events::SLIDE1, super::slide1::EVEN_LINE, p);
     }
     if let Some([fields, gap, next]) = follow_line() {
         events::emit(events::SHADOW, SHADOW_FOLLOW, [fields, gap, next, l.spacing[3]]);

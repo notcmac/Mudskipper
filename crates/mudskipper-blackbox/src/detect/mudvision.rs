@@ -80,6 +80,10 @@ pub const PACE_RING: u16 = 3;
 /// Every slide keeps its own path: the field is a step both paths read.
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
+/// 1021's `aux` for slide 1's even line (`CMAC_AMD_MUDVISION_SLIDE1=even`, 2026-12-30): uneven camera steps
+/// made with N+1's camera, uneven ones without it (made as gap frames), steady ones, and of all of them those that
+/// found N+1's camera known when recorded. Not the counts' line (aux 0).
+pub const SLIDE1_EVEN: u16 = 1;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
 pub const RING_LOST_WARN_PCT: u64 = 2;
 /// 1022's `aux` for the ring's safety line (2026-12-29 night): the swap chain's presentation mode at the window's end
@@ -446,11 +450,12 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
 
 /// `mudvision_slides_made` (1021 `mudvision_slide1`, with 1022 `mudvision_pace`).
 pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
-    let s1 = of(view, EventKind::MudvisionSlide1);
+    let (s1, even): (Vec<&EventRec>, Vec<&EventRec>) =
+        of(view, EventKind::MudvisionSlide1).into_iter().partition(|e| e.aux != SLIDE1_EVEN);
     let (safety, rest): (Vec<&EventRec>, Vec<&EventRec>) =
         of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux == PACE_SAFETY);
     let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux != PACE_RING);
-    if s1.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() {
+    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -470,6 +475,15 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
             sum(&ring, 0),
             sum(&ring, 2),
             sum(&ring, 3)
+        ));
+    }
+    if !even.is_empty() {
+        what.push_str(&format!(
+            "; slide 1 even: uneven with N+1's camera {}, uneven without it {}, steady {}, N+1's camera known {}",
+            sum(&even, 0),
+            sum(&even, 1),
+            sum(&even, 2),
+            sum(&even, 3)
         ));
     }
     let watchdog = sum(&safety, 2);
@@ -506,6 +520,7 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     };
     v.what = what;
     let mut cited = s1;
+    cited.extend(even);
     cited.extend(pace);
     cited.extend(ring);
     cited.extend(safety);
@@ -778,6 +793,13 @@ mod tests {
         let v = slides_made(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("20 of 110"), "{}", v[0].title);
+        // Slide 1's even line (1021 aux 1) is read apart: it adds no slides to the counts above.
+        let e = [ev(1, EventKind::MudvisionSlide1, 0, [12, 188, 0, 0]), ev(2, EventKind::MudvisionSlide1, SLIDE1_EVEN, [12, 9, 179, 110])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info, "{}", v[0].title);
+        assert!(v[0].what.contains("made camera 12, made gap 188, fell back 0, not made 0"), "{}", v[0].what);
+        assert!(v[0].what.contains("uneven with N+1's camera 12, uneven without it 9, steady 179, N+1's camera known 110"), "{}", v[0].what);
+        assert_eq!(v[0].events.len(), 2);
         // The picture ring's line (1022 aux 3) is apart from the pacer's: info, then a warning past 2 % lost.
         let e = [
             ev(1, EventKind::MudvisionPace, 2, [0, 0, 0, 300]),

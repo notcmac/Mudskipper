@@ -4961,7 +4961,9 @@ event_kinds! {
     MudvisionCapture = 1020, "mudvision_capture", ["frames_written", "bytes", "", ""];
     /// Speed plan mud-vision (`mudvision_slide1`): slide 1 over the window: made in camera mode, made
     /// in gap mode, fell back (from N+1's motion to slide 1), not made (also the slides with N+1's
-    /// motion that were not made).
+    /// motion that were not made). `aux` 1 (`CMAC_AMD_MUDVISION_SLIDE1=even`): uneven camera steps made with
+    /// N+1's camera, uneven ones with N+1's camera not known yet (made as gap frames), steady ones, and of all of
+    /// them those that found N+1's camera known.
     MudvisionSlide1 = 1021, "mudvision_slide1", ["made_camera", "made_gap", "fell_back", "not_made"];
     /// Speed plan mud-vision (`mudvision_pace`): the pacer over the window (`aux` 1 with
     /// `CMAC_AMD_MUDVISION_FRAC=fence`, `aux` 2 on the card grid `CMAC_AMD_MUDVISION_GRID=card`, where the last

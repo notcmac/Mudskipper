@@ -8,6 +8,12 @@
 //!   of N's camera motion carried on. What remains of N's motion once N's own camera move (N−1 → N) is taken off
 //!   is the surface's own motion, carried on as before. Without N+1's, N's or N−1's camera (or a projection
 //!   that makes no matrix) it falls back to the gap frame.
+//! - **Even mode** (`=even`, opt-in until flown): the gap frame on steady frames, camera mode's passes on
+//!   uneven ones ([`pick`]): where the camera's step N−1 → N and the step N → N+1 differ by more than
+//!   [`UNEVEN_RATIO`] (the title's camera held still for one real frame, or caught up two at once). Slides 0-1
+//!   then move along N+1's camera, the span slide 2 (`slide.hlsl` mode 0) already uses, instead of standing still
+//!   and leaving slide 2 to jump. Without N+1's camera yet it is the gap frame, as in gap mode. Counted for the
+//!   black box as 1021 aux [`EVEN_LINE`].
 //! - **Edges** (`CMAC_AMD_MUDVISION_EDGES`, all parts on by default): either mode through the edge passes
 //!   (`gapframe::record_edges`, `super::edges`): glass and like parts move with their mover, a mover no longer
 //!   grows into what it reveals, and what it reveals comes from behind it.
@@ -36,6 +42,55 @@ static MADE_GAP: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 
+/// Even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): slides made on an uneven step with N+1's camera; uneven, but
+/// N+1's camera not known yet (made as the gap frame); steady (the gap frame); and of every even-mode slide, those
+/// that found N+1's camera known when they were recorded (the rule's coverage).
+static EVEN_USED: AtomicU64 = AtomicU64::new(0);
+static EVEN_NO_NEXT: AtomicU64 = AtomicU64::new(0);
+static EVEN_STEADY: AtomicU64 = AtomicU64::new(0);
+static EVEN_NEXT_KNOWN: AtomicU64 = AtomicU64::new(0);
+
+/// 1021's `aux` for the even line (the black box's `detect::mudvision::SLIDE1_EVEN`): [uneven with N+1's camera,
+/// uneven without it, steady, N+1's camera known] over the window. Not the counts' line (aux 0).
+pub(crate) const EVEN_LINE: u16 = 1;
+
+/// Even mode's counts since the start ([`EVEN_LINE`]'s four words).
+pub(crate) fn even_counts() -> [u64; 4] {
+    [EVEN_USED.load(Relaxed), EVEN_NO_NEXT.load(Relaxed), EVEN_STEADY.load(Relaxed), EVEN_NEXT_KNOWN.load(Relaxed)]
+}
+
+/// One camera step over the other past this share is uneven ([`uneven`]).
+pub(crate) const UNEVEN_RATIO: f32 = 1.5;
+/// ...and only when the larger step is past this (metres; degrees): a camera standing still, or creeping, is steady.
+pub(crate) const UNEVEN_FLOOR_M: f32 = 0.01;
+pub(crate) const UNEVEN_FLOOR_DEG: f32 = 0.05;
+
+/// Whether two consecutive camera steps (metres, degrees: [`super::camera::jump_between`]) are uneven: in
+/// distance or in turn, the larger is past its floor and more than [`UNEVEN_RATIO`] times the smaller. Pure.
+pub(crate) fn uneven(a: (f32, f32), b: (f32, f32)) -> bool {
+    let part = |x: f32, y: f32, floor: f32| {
+        let (lo, hi) = (x.min(y), x.max(y));
+        hi.is_finite() && hi > floor && hi > UNEVEN_RATIO * lo
+    };
+    part(a.0, b.0, UNEVEN_FLOOR_M) || part(a.1, b.1, UNEVEN_FLOOR_DEG)
+}
+
+/// The camera override slide 1 records with, for frame `this` between its `last` frame's camera and `next` (N+1's,
+/// when known). Pure.
+/// - Camera mode: N+1's camera whenever all three are known ([`override_of`]).
+/// - Gap mode: none (the gap frame).
+/// - Even mode: none on steady steps (the gap frame, byte for byte); N+1's camera where the step N−1 → N and the
+///   step N → N+1 are [`uneven`]; none without N+1's camera.
+pub(crate) fn pick(mode: Slide1, this: Option<&Camera>, last: Option<&Camera>, next: Option<&Camera>) -> Option<CameraOverride> {
+    let (this, last, next) = (this?, last?, next?);
+    let wanted = match mode {
+        Slide1::Gap => false,
+        Slide1::Camera => true,
+        Slide1::Even => uneven(super::camera::jump_between(last, this), super::camera::jump_between(this, next)),
+    };
+    if wanted { override_of(this, next, last) } else { None }
+}
+
 /// Slide 1 counts since the start: (made with the camera, made as a plain gap frame, of those camera mode
 /// asked but fell back to gap, not made). The present side says them per window as 1021 `mudvision_slide1`
 /// (1006's four words are taken).
@@ -62,8 +117,13 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
         out: (src.out, crate::dlssfg::SLIDE_OUT_STATE),
         ahead: a,
     };
-    let asked = super::switches::config().slide1 == Slide1::Camera;
-    let camera = if asked { camera_override(n) } else { None };
+    let mode = super::switches::config().slide1;
+    let asked = mode == Slide1::Camera;
+    let camera = match mode {
+        Slide1::Gap => None,
+        Slide1::Camera => camera_override(n),
+        Slide1::Even => even_override(n),
+    };
     // (The edge parts, `super::edges`: on by default under the master; off, the gap passes as they are. Shadows
     // follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, only with an edge part on: N's follow field.)
     let edges = super::switches::config().edges;
@@ -88,13 +148,36 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
 /// N+1's, N's and N−1's cameras as the passes' matrices; None when any is missing or makes none.
 fn camera_override(n: FrameId) -> Option<CameraOverride> {
     let next = super::camera::next_camera(n)?;
-    let (this, last) = {
-        let ring = super::frame::ring();
-        let this = ring.get(n)?.camera?;
-        let last = ring.get(FrameId(n.0.checked_sub(1)?))?.camera?;
-        (this, last)
+    let [this, last, _] = ring_cameras(n);
+    pick(Slide1::Camera, this.as_ref(), last.as_ref(), Some(&next))
+}
+
+/// The ring's cameras of N, N−1 and N−2 (each None when not kept).
+fn ring_cameras(n: FrameId) -> [Option<Camera>; 3] {
+    let ring = super::frame::ring();
+    std::array::from_fn(|back| n.0.checked_sub(back as u64).and_then(|id| ring.get(FrameId(id))?.camera))
+}
+
+/// Even mode's override for N ([`pick`]), counted ([`even_counts`]). Without N+1's camera, whether the step was
+/// uneven is told from the two steps before it (N−2 → N−1 → N): that is the "uneven, no N+1 camera" count.
+fn even_override(n: FrameId) -> Option<CameraOverride> {
+    let next = super::camera::next_camera(n);
+    let [this, last, before] = ring_cameras(n);
+    let picked = pick(Slide1::Even, this.as_ref(), last.as_ref(), next.as_ref());
+    let counter = match (&picked, &next, this, last, before) {
+        (Some(_), _, _, _, _) => &EVEN_USED,
+        (None, None, Some(t), Some(l), Some(b))
+            if uneven(super::camera::jump_between(&b, &l), super::camera::jump_between(&l, &t)) =>
+        {
+            &EVEN_NO_NEXT
+        }
+        _ => &EVEN_STEADY,
     };
-    override_of(&this, &next, &last)
+    counter.fetch_add(1, Relaxed);
+    if next.is_some() {
+        EVEN_NEXT_KNOWN.fetch_add(1, Relaxed);
+    }
+    picked
 }
 
 /// The passes' matrices for frame `this` between its `last` frame's camera and its `next`'s. Pure.
@@ -252,6 +335,68 @@ mod tests {
         // (A point 1 ahead of `this`; the other camera 5 ahead of it, looking the same way.)
         let ahead = camera([0.0, 0.0, -5.0], 0.0, [0.0, 0.1]);
         assert_eq!(apply(&reprojection(&this, &ahead).unwrap(), [0.5, 0.5], 0.1), None);
+    }
+
+    /// The title's camera stands still for one real frame (or catches up two): slides 0-1 (the gap path along
+    /// N−1 → N) and slide 2 (N → N+1) used to move along different spans, so the shown pictures held, jumped or
+    /// went back. In even mode an uneven step takes N+1's camera, and every shown picture of the cycle steps the
+    /// same way; steady steps stay the gap frame (none), and so does a frame whose N+1 camera is not known.
+    #[test]
+    fn an_uneven_camera_step_slides_on_n1s_camera() {
+        const D: f32 = 0.1;
+        let c = |x: f32| camera([x * D, 0.0, 0.0], 0.0, [0.0, 0.1]);
+        // 1) The choice.
+        assert!(pick(Slide1::Even, Some(&c(0.0)), Some(&c(0.0)), Some(&c(2.0))).is_some(), "N stood still: N+1's camera");
+        assert!(pick(Slide1::Even, Some(&c(0.0)), Some(&c(-1.0)), Some(&c(1.0))).is_none(), "steady: the gap frame");
+        assert!(pick(Slide1::Even, Some(&c(0.0)), Some(&c(0.0)), None).is_none(), "no N+1 camera: the gap frame");
+        assert!(pick(Slide1::Even, Some(&c(0.0)), Some(&c(0.0)), Some(&c(0.0))).is_none(), "no motion at all: steady");
+        assert!(pick(Slide1::Gap, Some(&c(0.0)), Some(&c(0.0)), Some(&c(2.0))).is_none(), "gap mode is as it was");
+        assert!(pick(Slide1::Camera, Some(&c(0.0)), Some(&c(-1.0)), Some(&c(1.0))).is_some(), "camera mode is as it was");
+        // 2) The timeline of one ground point: real N (a = 0), slides 0 and 1 (a = 0.25, 0.5, slide 1's path), slide 2
+        // (a = 0.75, N+1's motion) and real N+1 (a = 1).
+        let (p, depth) = ([0.5f32, 0.65], 0.2);
+        let shown = |mode: Slide1, last: f32, this: f32, next: f32| -> [f32; 5] {
+            let (l, t, x) = (c(last), c(this), c(next));
+            let landing = apply(&reprojection(&t, &x).unwrap(), p, depth).unwrap()[0];
+            // (The gap frame carries N on along N's own motion: from where the point was in N−1 to where it is.)
+            let was = apply(&reprojection(&t, &l).unwrap(), p, depth).unwrap()[0];
+            let slide1 = |a: f32| match pick(mode, Some(&t), Some(&l), Some(&x)) {
+                Some(o) => p[0] + a * (apply(&o.next, p, depth).unwrap()[0] - p[0]),
+                None => p[0] + a * (p[0] - was),
+            };
+            let next = |a: f32| p[0] + a * (landing - p[0]);
+            [p[0], slide1(0.25), slide1(0.5), next(0.75), next(1.0)]
+        };
+        let even = |x: [f32; 5]| {
+            let steps: [f32; 4] = std::array::from_fn(|i| x[i + 1] - x[i]);
+            let mean = steps.iter().sum::<f32>() / 4.0;
+            if mean.abs() < 1e-6 {
+                return steps.iter().all(|s| s.abs() < 1e-6);
+            }
+            steps.iter().all(|s| s * mean > 0.0 && (0.5..=1.5).contains(&(s / mean)))
+        };
+        // (N stood still and N+1 caught up two steps; N+1 will stand still; a double step, then a normal one.)
+        let cycles = [(0.0, 0.0, 2.0), (-1.0, 0.0, 0.0), (-2.0, 0.0, 1.0)];
+        for (last, this, next) in cycles {
+            let x = shown(Slide1::Even, last, this, next);
+            assert!(even(x), "even mode {last} {this} {next}: {x:?}");
+            assert!(!even(shown(Slide1::Gap, last, this, next)), "gap mode held or went back here {last} {this} {next}");
+        }
+        // A steady cycle is the same picture either way.
+        assert_eq!(shown(Slide1::Even, -1.0, 0.0, 1.0), shown(Slide1::Gap, -1.0, 0.0, 1.0));
+        assert!(even(shown(Slide1::Gap, -1.0, 0.0, 1.0)));
+    }
+
+    /// Two steps are uneven past 1.5x in distance or in turn, the larger past its floor.
+    #[test]
+    fn uneven_steps_need_a_ratio_and_a_floor() {
+        assert!(uneven((0.0, 0.0), (0.2, 0.0)));
+        assert!(uneven((0.1, 0.0), (0.2, 0.0)));
+        assert!(!uneven((0.1, 0.0), (0.14, 0.0)));
+        assert!(!uneven((0.0, 0.0), (0.005, 0.01)), "creeping: under both floors");
+        assert!(uneven((0.1, 0.0), (0.1, 1.0)), "the same distance but a turn begun");
+        assert!(!uneven((0.0, 0.0), (0.0, 0.0)));
+        assert!(!uneven((f32::NAN, 0.0), (0.0, 0.0)));
     }
 
     #[test]

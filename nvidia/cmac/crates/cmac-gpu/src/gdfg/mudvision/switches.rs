@@ -80,8 +80,14 @@ pub(crate) enum Slides {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slide1 {
+    /// N carried on along N's own motion (N-1 -> N): GDFG's gap frame. The default.
     Gap,
+    /// Always N+1's camera where it is known (`super::slide1`).
     Camera,
+    /// `even` (opt-in, off until flown): the gap frame on steady frames, N+1's camera where the camera's step
+    /// is uneven (one step over 1.5x the other: the title's camera stood still for a frame, or caught up two) and
+    /// N+1's camera is known, so slides 0-1 move along the same span slide 2 does (`super::slide1::pick`).
+    Even,
 }
 /// What the slide along N's own motion does about moving things' edges (`CMAC_AMD_MUDVISION_EDGES`, under the master;
 /// `super::edges`): `all` (the default), `off` (GDFG's gap passes as they are), or one part alone (`holes`,
@@ -343,7 +349,7 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
             AntiLag::Plain,
         ),
         slides,
-        slide1: pick(SLIDE1, get(SLIDE1).as_deref(), &["gap", "camera"], &[Slide1::Gap, Slide1::Camera], Slide1::Gap),
+        slide1: pick(SLIDE1, get(SLIDE1).as_deref(), &["gap", "camera", "even"], &[Slide1::Gap, Slide1::Camera, Slide1::Even], Slide1::Gap),
         sim: pick(
             SIMSTEP,
             get(SIMSTEP).as_deref(),
@@ -761,6 +767,8 @@ mod tests {
         assert_eq!(cfg(&[(FRAC, "x")], true).frac, Frac::Record);
         assert_eq!(cfg(&[(ANTILAG, "marks")], true).antilag, AntiLag::Marks);
         assert_eq!(cfg(&[(SLIDE1, "camera")], true).slide1, Slide1::Camera);
+        assert_eq!(cfg(&[(SLIDE1, "even")], true).slide1, Slide1::Even);
+        assert_eq!(cfg(&[(SLIDE1, "x")], true).slide1, Slide1::Gap);
         assert_eq!(cfg(&[(SIMSTEP, "hook")], true).sim, SimSource::Hook);
         assert_eq!(cfg(&[(LOWMEM, "1")], true).lowmem, LowMem::On);
         assert_eq!(cfg(&[(LOWMEM, "0")], true).lowmem, LowMem::Off);
