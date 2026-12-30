@@ -3221,6 +3221,12 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // 2026-12-30: the game's menus and panels are painted in the theme picked here
     // (`window::skin`, whose files are in this folder).
     cmd.env("CMAC_THEME_DIR", home);
+    // 2026-12-30: a key changed on the Info page while the game runs is taken there at once
+    // (`window::page_info`). By its other name: `CMAC_CONTROLS_WATCH` counts among the switches
+    // that have every pipeline prepared again.
+    if !env.contains_key("CMAC_CONTROLS_WATCH") {
+        cmd.env("MUD_CONTROLS_WATCH", "1");
+    }
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);

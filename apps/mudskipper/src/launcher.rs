@@ -65,6 +65,8 @@ mod outputs;
 /// The saves the next Play starts with: a fresh game or an imported save
 /// (2026-12-12).
 mod saves;
+/// The files the keys in the game are kept in, for the Info page.
+mod keys_file;
 /// The settings files, read and written so that a damaged or a held one is not lost.
 mod settings_file;
 /// "Add to Steam": this launcher in the player's Steam library as a non-Steam game.

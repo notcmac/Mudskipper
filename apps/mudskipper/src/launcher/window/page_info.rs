@@ -10,11 +10,17 @@
 
 #[cfg(not(test))]
 use mudskipper_core::i18n::text as t;
+use mudskipper_menu::keys::bind::{Hotkey, PadAction};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_WORDBREAK};
 
 use super::super::choices::{Choices, Maker};
-use super::kit::{BUTTON_H, Button, CHIP_H, DIM, INK, Icon, LINE, ROSE, Rect, SUBTEXT, TEAL, Tone, Ui};
+use super::super::keys_file::{VISE_COMBOS, Vise};
+use super::kit::{AMBER, BUTTON_H, Button, CHIP_H, DIM, INK, Icon, LINE, NIGHT, ROSE, Rect, SUBTEXT, TEAL, Tone, Ui, mix, with_alpha};
+use rebind::{Keys, Who};
+
+/// A click on a key gives it another.
+mod rebind;
 // (In the tests the text is looked up in the language the test asks for, on
 // its own thread: the display language itself is shared by every test.)
 #[cfg(test)]
@@ -27,35 +33,71 @@ const VIEW: &str = "info";
 const DISCORD: u32 = 1;
 const GITHUB: u32 = 2;
 // (3, Check for updates, went to Home's updater on 2026-12-18.)
+/// The caps, each a number of its own ([`id_of`]), then the resets of the keys' rows and of the
+/// controller's, and of all of them.
+const CAPS: u32 = 100;
+const RESET_KEYS: u32 = 300;
+const RESET_PADS: u32 = 320;
+const RESET_ALL: u32 = 400;
+
+/// The keys of a row: the engine's, as they are set (2026-12-30), one nobody can change, and
+/// VISE's.
+enum Of {
+    Hotkeys(&'static [Hotkey]),
+    Fixed(&'static str),
+    Vise,
+}
 
 /// The keys in the game (2026-12-18, the launcher revamp: the built-in F11
-/// mod menu is gone; the VISE menu, which both engines load, opens with
-/// Insert): the keys and what they do (a catalog key). Each looked up again on
-/// 2026-12-28: cmac's
-/// `gameinput` (F1, F10, F3, F9, F2, F4, F5, F7, F11), `gameinput/mouse.rs`
-/// (F6, F8, `[` and `]`), and VISE's own keys (Insert).
-const KEYS: [(&str, &str); 11] = [
-    ("F1 / F10", "launcher.info.key.menu"),
-    ("F2", "launcher.info.key.record"),
-    ("F3 / F9", "launcher.info.key.perf"),
-    ("F4", "launcher.info.key.mark"),
-    ("F5", "launcher.info.key.specs"),
-    ("F6", "launcher.info.key.mouse"),
-    ("F7", "launcher.info.key.first_person"),
-    ("F8", "launcher.info.key.car_camera"),
-    ("F11", "launcher.info.key.full_screen"),
-    ("[ / ]", "launcher.info.key.mouse_speed"),
-    ("Insert", "launcher.info.key.vise"),
+/// mod menu is gone; the VISE menu, which both engines load, has a key of its
+/// own) and what they do (a catalog key). The keys themselves are the ones that are set
+/// ([`rebind::keys`]).
+const KEYS: [(Of, &str); 11] = [
+    (Of::Hotkeys(&[Hotkey::Menu]), "launcher.info.key.menu"),
+    (Of::Hotkeys(&[Hotkey::Recording]), "launcher.info.key.record"),
+    (Of::Hotkeys(&[Hotkey::Panel]), "launcher.info.key.perf"),
+    (Of::Hotkeys(&[Hotkey::Mark]), "launcher.info.key.mark"),
+    (Of::Hotkeys(&[Hotkey::Specs]), "launcher.info.key.specs"),
+    (Of::Hotkeys(&[Hotkey::MouseCapture]), "launcher.info.key.mouse"),
+    (Of::Hotkeys(&[Hotkey::FirstPerson]), "launcher.info.key.first_person"),
+    (Of::Hotkeys(&[Hotkey::AutoCenter]), "launcher.info.key.car_camera"),
+    (Of::Fixed("F11"), "launcher.info.key.full_screen"),
+    (Of::Hotkeys(&[Hotkey::MouseSlower, Hotkey::MouseFaster]), "launcher.info.key.mouse_speed"),
+    (Of::Vise, "launcher.info.key.vise"),
 ];
 
-/// The same on a controller (2026-12-28; first person's stood among the keyboard's keys): what it does, then the buttons on an Xbox
-/// controller and on a PlayStation one, `{}` being the d-pad's left in the player's language. From
-/// `gameinput` (the menu's two ways, first person) and VISE's first choice of buttons.
-const PAD_KEYS: [(&str, &str, &str); 3] = [
-    ("launcher.info.key.menu", "View + Menu / LB + RB + View", "Create + Options / L1 + R1 + Create"),
-    ("launcher.info.key.first_person", "View + R3", "Create + R3"),
-    ("launcher.info.key.vise", "RB + {}", "R1 + {}"),
+/// The same on a controller (2026-12-28): what it does and whose buttons they are. (No action:
+/// VISE's.)
+const PAD_KEYS: [(&str, Option<PadAction>); 3] = [
+    ("launcher.info.key.menu", Some(PadAction::Menu)),
+    ("launcher.info.key.first_person", Some(PadAction::FirstPerson)),
+    ("launcher.info.key.vise", None),
 ];
+
+/// The number of `who`'s cap among this page's regions; a controller's stand there twice, for
+/// Xbox and for PlayStation (`second`).
+fn id_of(who: Who, second: bool) -> u32 {
+    let n = match who {
+        Who::Key(hotkey, at) => hotkey as u32 * 4 + at as u32,
+        Who::ViseKey => 60,
+        Who::Pad(action, at) => 70 + action as u32 * 2 + at as u32,
+        Who::VisePad => 80,
+    };
+    CAPS + 2 * n + u32::from(second)
+}
+
+/// Every cap there can be.
+fn every_cap() -> impl Iterator<Item = Who> {
+    let keys = KEYS.iter().flat_map(|(of, _)| match of {
+        Of::Hotkeys(hotkeys) => hotkeys.iter().flat_map(|&h| (0..4).map(move |at| Who::Key(h, at))).collect(),
+        Of::Fixed(_) => Vec::new(),
+        Of::Vise => vec![Who::ViseKey],
+    });
+    keys.chain(PAD_KEYS.iter().flat_map(|&(_, action)| match action {
+        Some(action) => vec![Who::Pad(action, 0), Who::Pad(action, 1)],
+        None => vec![Who::VisePad],
+    }))
+}
 
 /// The gap between two cards, a card's margin inside, the height of its
 /// title (from its top to its content), and the room under the last card.
@@ -73,6 +115,10 @@ const CAP_W: i32 = 42;
 const CAP_GAP: i32 = 6;
 /// The keys stand three in a row.
 const KEY_COLS: usize = 3;
+/// The most room a row's caps take: more of them stand under each other.
+const CAPS_W: i32 = 160;
+/// The height of a row's "Reset", under what it does.
+const RESET_H: i32 = 20;
 
 // (`CMAC_PLUS`, the mod menu card's "CMAC" tag, went with that card on
 // 2026-12-18.)
@@ -109,9 +155,7 @@ const LABEL: Style = style(12, 600, DIM);
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
-    // Whether cmac's engine (CMAC) plays the next run: the keys only it
-    // has are lit then, and the card says so.
-    let cmac = true;
+    let set = rebind::keys(c, ui.now());
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;
     let right = x + w - half;
@@ -119,8 +163,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     // Measured first, then drawn: a card's ground is drawn before what
     // stands on it, and two cards side by side are as high as the higher.
     let news_h = news(ui, false, [x, 0, w]);
-    let keys_h = keys(ui, false, [x, 0, w], cmac);
-    let second = vise(ui, false, [x, 0, half]).max(about(ui, false, [right, 0, half]));
+    let keys_h = keys(ui, false, [x, 0, w], &set);
+    let second = vise(ui, false, [x, 0, half], &set).max(about(ui, false, [right, 0, half]));
     let third = pages(ui, false, [x, 0, half]).max(credits(ui, false, [right, 0, half]));
     let fourth = plus(ui, false, [x, 0, half], amd).max(community(ui, false, [right, 0, half]));
     let licence_h = licence(ui, false, [x, 0, w]);
@@ -140,12 +184,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     at += news_h + GAP;
     if ui.visible(at, keys_h) {
         ui.card([x, at, w, keys_h]);
-        keys(ui, true, [x, at, w], cmac);
+        keys(ui, true, [x, at, w], &set);
     }
     at += keys_h + GAP;
     if ui.visible(at, second) {
         ui.card([x, at, half, second]);
-        vise(ui, true, [x, at, half]);
+        vise(ui, true, [x, at, half], &set);
         ui.card([right, at, half, second]);
         about(ui, true, [right, at, half]);
     }
@@ -182,8 +226,59 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
                 super::open_link(window, url);
             }
         }
-        _ => {}
+        RESET_ALL => rebind::reset_all(),
+        _ => {
+            let row = |from: u32| id.checked_sub(from).map(|n| n as usize);
+            if let Some((_, action)) = row(RESET_PADS).and_then(|n| PAD_KEYS.get(n)) {
+                rebind::reset(action.map_or(Who::VisePad, |action| Who::Pad(action, 0)), &[]);
+            } else if let Some((of, _)) = row(RESET_KEYS).and_then(|n| KEYS.get(n)) {
+                match of {
+                    Of::Hotkeys(hotkeys) => rebind::reset(Who::Key(hotkeys[0], 0), hotkeys),
+                    Of::Fixed(_) => {}
+                    Of::Vise => rebind::reset(Who::ViseKey, &[]),
+                }
+            } else if let Some(who) = every_cap().find(|&who| id == id_of(who, false) || id == id_of(who, true)) {
+                rebind::begin(who);
+            }
+        }
     }
+}
+
+/// Whether a cap waits for its new key or buttons: what is pressed meanwhile is for it alone.
+pub(super) fn waits() -> bool {
+    rebind::waits().is_some()
+}
+
+/// Whether it is the controller's buttons that are waited for.
+pub(super) fn waits_for_buttons() -> bool {
+    rebind::waits().is_some_and(Who::pads)
+}
+
+/// The key `vk` went down while a cap waits. (Not one held down since before: bit 30 of `l`.)
+pub(super) fn key(vk: usize, l: isize) {
+    if l & (1 << 30) == 0 {
+        rebind::key(vk as u8);
+    }
+}
+
+/// Whether `vk` is the key that ended the last wait.
+pub(super) fn was_given(vk: usize) -> bool {
+    rebind::last() == Some(vk as u8)
+}
+
+/// Another button of the mouse than the left one, while a cap waits.
+pub(super) fn mouse() {
+    rebind::mouse();
+}
+
+/// The controller as it is held while a cap waits. Returns whether to paint again.
+pub(super) fn held(buttons: Option<u32>) -> bool {
+    rebind::pad(buttons)
+}
+
+/// No cap waits any more: a click elsewhere, or the window lost the keyboard.
+pub(super) fn stop_waiting() {
+    rebind::cancel();
 }
 
 /// The mouse wheel turned over this page: the kit moves the scroll view.
@@ -237,92 +332,256 @@ fn cap_width(ui: &Ui, key: &str) -> i32 {
     (ui.c.text_width(key, 13, 600) + 22).max(CAP_W)
 }
 
-/// The width the caps of `names` take ("F1 / F10" is two keys).
-fn caps_width(ui: &Ui, names: &str) -> i32 {
-    names.split(" / ").map(|key| cap_width(ui, key) + CAP_GAP).sum::<i32>() - CAP_GAP
+/// How a cap stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Look {
+    Set,
+    /// Nobody can change it here.
+    Fixed,
+    /// The action has none.
+    Empty,
+    /// It waits for its new key.
+    Waits,
 }
 
-/// The caps of `names` from `x`, `y`: each a key seen from above, its face
-/// a shade lighter than the rim under it. Quieter where not `lit` (a key
-/// the engine chosen does not have).
-fn caps(ui: &Ui, names: &str, x: i32, y: i32, lit: bool) {
-    let (rim, edge, face, ink) = if lit { (0x16ffffff, 0x40ffffff, 0x1cffffff, INK) } else { (0x0cffffff, 0x20ffffff, 0x0cffffff, DIM) };
-    let mut cx = x;
-    for key in names.split(" / ") {
-        let w = cap_width(ui, key);
-        ui.c.round_argb([cx, y, w, CAP_H], 7, rim);
-        ui.c.stroke_round_argb([cx, y, w, CAP_H], 7, 1.0, edge);
-        ui.c.round_argb([cx + 2, y + 2, w - 4, CAP_H - 7], 5, face);
-        ui.c.text(key, [cx, y - 2, w, CAP_H], 13, 600, ink, LINE | DT_CENTER);
-        cx += w + CAP_GAP;
+/// A cap: what it says, how it stands, and the region a click on it is.
+struct Cap {
+    says: String,
+    look: Look,
+    id: Option<u32>,
+}
+
+/// The caps of `who`s with what each says; "None" where there is not one, and the one that
+/// `waits` says so.
+fn caps_of(set: Vec<(Who, String)>, none: Who, second: bool, clickable: bool, waits: Option<Who>) -> Vec<Cap> {
+    let empty = || vec![(none, String::new())];
+    let set = if set.is_empty() { empty() } else { set };
+    set.into_iter()
+        .map(|(who, says)| {
+            let id = clickable.then(|| id_of(who, second));
+            match says.as_str() {
+                _ if waits == Some(who) => Cap { says: rebind::waiting_cap(), look: Look::Waits, id },
+                "" => Cap { says: t("launcher.info.keys.none").to_owned(), look: Look::Empty, id },
+                _ => Cap { says, look: if clickable { Look::Set } else { Look::Fixed }, id },
+            }
+        })
+        .collect()
+}
+
+/// The caps of a row of [`KEYS`], one of them the one that `waits`.
+fn key_caps(of: &Of, set: &Keys, waits: Option<Who>) -> Vec<Cap> {
+    match of {
+        Of::Hotkeys(hotkeys) => {
+            let one = |&hotkey: &Hotkey| {
+                let keys = set.found.shown(hotkey).into_iter().enumerate().map(|(at, key)| (Who::Key(hotkey, at), rebind::cap(key)));
+                caps_of(keys.collect(), Who::Key(hotkey, 0), false, true, waits)
+            };
+            hotkeys.iter().flat_map(one).collect()
+        }
+        Of::Fixed(key) => vec![Cap { says: (*key).to_owned(), look: Look::Fixed, id: None }],
+        // (Not installed: the key it comes with.)
+        Of::Vise => caps_of(vec![(Who::ViseKey, rebind::cap(set.vise.unwrap_or_default().key))], Who::ViseKey, false, set.vise.is_some(), waits),
     }
 }
 
+/// The caps of a row of [`PAD_KEYS`] for Xbox and for PlayStation, the d-pad's names as `chord`
+/// has them, one of them the one that `waits`.
+fn pad_caps(action: Option<PadAction>, set: &Keys, chord: fn(u32, bool) -> String, waits: Option<Who>) -> [Vec<Cap>; 2] {
+    let chords: Vec<(Who, u32)> = match action {
+        Some(action) => set.pads.shown(action).into_iter().enumerate().map(|(at, chord)| (Who::Pad(action, at), chord)).collect(),
+        None => vec![(Who::VisePad, VISE_COMBOS[set.vise.unwrap_or_default().combo])],
+    };
+    let none = action.map_or(Who::VisePad, |action| Who::Pad(action, 0));
+    [false, true].map(|second| {
+        let caps = chords.iter().map(|&(who, held)| (who, chord(held, second))).collect();
+        caps_of(caps, none, second, action.is_some() || set.vise.is_some(), waits)
+    })
+}
+
+/// Where `caps` stand from 0, 0 in `room`: one after the other, under each other where the room
+/// is used up. With the width and the height they take.
+fn laid(ui: &Ui, caps: &[Cap], room: i32) -> (Vec<[i32; 3]>, i32, i32) {
+    let (mut x, mut y, mut widest) = (0, 0, 0);
+    let mut places = Vec::new();
+    for cap in caps {
+        let w = cap_width(ui, &cap.says);
+        if x > 0 && x + w > room {
+            (x, y) = (0, y + CAP_H + CAP_GAP);
+        }
+        places.push([x, y, w]);
+        widest = widest.max(x + w);
+        x += w + CAP_GAP;
+    }
+    (places, widest, y + CAP_H)
+}
+
+/// The `caps` from `x`, `y`: each a key seen from above, its face a shade lighter than the rim
+/// under it, and lighter under the mouse where a click changes it.
+fn caps(ui: &mut Ui, caps: &[Cap], x: i32, y: i32, room: i32) {
+    let (places, ..) = laid(ui, caps, room);
+    for (cap, [cx, cy, w]) in caps.iter().zip(places) {
+        let at = [x + cx, y + cy, w, CAP_H];
+        let hover = cap.id.map_or(0.0, |id| ui.hit(at, id));
+        let (rim, edge, face, ink) = match cap.look {
+            Look::Set => (0x16ffffff, 0x40ffffff, 0x1cffffff, INK),
+            Look::Fixed | Look::Empty => (0x0cffffff, 0x20ffffff, 0x0cffffff, DIM),
+            Look::Waits => (with_alpha(ROSE, 0.16), with_alpha(ROSE, 0.9), with_alpha(ROSE, 0.12), INK),
+        };
+        ui.c.round_argb(at, 7, mix(rim, 0x30ffffff, hover));
+        ui.c.stroke_round_argb(at, 7, 1.0, mix(edge, if cap.look == Look::Waits { edge } else { 0xb0ffffff }, hover));
+        ui.c.round_argb([at[0] + 2, at[1] + 2, w - 4, CAP_H - 7], 5, face);
+        ui.c.text(&cap.says, [at[0], at[1] - 2, w, CAP_H], 13, 600, ink, LINE | DT_CENTER);
+    }
+}
+
+/// "Reset" for a row, from `x`, `y`.
+fn reset(ui: &mut Ui, x: i32, y: i32, id: u32) {
+    let link = Button::link(t("launcher.info.keys.reset"));
+    let w = ui.button_w(&link);
+    // (Its words under the row's: a link's stand 2 in from its edge.)
+    ui.button([x - 2, y, w, RESET_H], &link, id);
+}
+
 /// Keys in the game: a grid of key caps, each with what it does in a word
-/// or two, and "CMAC only" under the ones the CMAC engine alone has
-/// (`super::INFO_KEYS`). Under the grid, what that means for the engine the
-/// next run plays. Returns the card's height.
-fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
-    let mut at = title(ui, paint, [x, y, w], Icon::Keyboard, t("launcher.info.heading.keys"), None);
+/// or two; a click on one gives it another key (2026-12-30). Under the title, how, and what came
+/// of the last one. Returns the card's height.
+fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Keyboard, t("launcher.info.heading.keys"), None) - 10;
     let inner = w - 2 * PAD;
+    if paint && set.changed() {
+        let all = Button::link(t("launcher.info.keys.reset_all"));
+        let all_w = ui.button_w(&all);
+        ui.button([x + w - PAD - all_w, y + 16, all_w, 26], &all, RESET_ALL);
+    }
+    let (said, style) = if rebind::line_of_pads() { (t("launcher.info.keys.help").to_owned(), NOTE) } else { said() };
+    at += para(ui, paint, &said, [x + PAD, at, inner], style) + 8;
     let col_w = (inner - (KEY_COLS as i32 - 1) * GAP) / KEY_COLS as i32;
-    // The words begin at the same place in every cell: after the widest caps.
-    let caps_w = KEYS.iter().map(|(names, _)| caps_width(ui, names)).max().unwrap_or(CAP_W);
-    let (label_x, label_w) = (caps_w + 14, col_w - caps_w - 14);
-    // Each key's words: their height (two lines where a language needs
-    // them), and with the line under them.
-    let heights: Vec<i32> = KEYS.iter().map(|(_, what)| ui.c.text_height(t(what), label_w, 14, 600)).collect();
-    // (No key is the CMAC engine's alone since 2026-12-18: the note on that
-    // under the grid went.)
-    let _ = cmac;
-    for (keys, heights) in KEYS.chunks(KEY_COLS).zip(heights.chunks(KEY_COLS)) {
-        let row_h = heights.iter().copied().max().unwrap_or(0).max(CAP_H) + 16;
+    let rows: Vec<_> = KEYS
+        .iter()
+        .enumerate()
+        .map(|(n, (of, what))| {
+            let changed = match of {
+                Of::Hotkeys(hotkeys) => hotkeys.iter().any(|&h| set.found.changed(h)),
+                Of::Fixed(_) => false,
+                Of::Vise => set.vise.is_some_and(|vise| vise.key != Vise::default().key),
+            };
+            (key_caps(of, set, rebind::waits()), t(what), changed.then_some(RESET_KEYS + n as u32))
+        })
+        .collect();
+    // The words begin at the same place in every cell: after the widest caps. (As they are when
+    // none waits: the others stay where they are.)
+    let caps_w = KEYS.iter().map(|(of, _)| laid(ui, &key_caps(of, set, None), CAPS_W).1).max().unwrap_or(CAP_W);
+    // Each cell: where its words begin, their height (two lines where a language needs them) and
+    // all of its height.
+    let cells: Vec<[i32; 3]> = rows
+        .iter()
+        .map(|(caps, what, reset)| {
+            let (_, own_w, own_h) = laid(ui, caps, CAPS_W);
+            let label_x = caps_w.max(own_w) + 14;
+            let label_h = ui.c.text_height(what, col_w - label_x, 14, 600);
+            #[cfg(test)]
+            for word in what.split_whitespace() {
+                tests::fits(word, ui.c.text_width(word, 14, 600), col_w - label_x);
+            }
+            [label_x, label_h, own_h.max(label_h + if reset.is_some() { RESET_H } else { 0 })]
+        })
+        .collect();
+    for (rows, cells) in rows.chunks(KEY_COLS).zip(cells.chunks(KEY_COLS)) {
+        let row_h = cells.iter().map(|c| c[2]).max().unwrap_or(CAP_H) + 16;
         if paint && ui.visible(at, row_h) {
-            for (col, ((names, what), label_h)) in keys.iter().zip(heights).enumerate() {
+            for (col, ((key_caps, what, again), &[label_x, label_h, _])) in rows.iter().zip(cells).enumerate() {
                 let cx = x + PAD + col as i32 * (col_w + GAP);
-                caps(ui, names, cx, at + (row_h - CAP_H) / 2, true);
-                let ty = at + (row_h - label_h) / 2;
-                ui.c.text(t(what), [cx + label_x, ty, label_w, *label_h], 14, 600, INK, DT_WORDBREAK);
+                let caps_h = laid(ui, key_caps, CAPS_W).2;
+                caps(ui, key_caps, cx, at + (row_h - caps_h) / 2, CAPS_W);
+                let ty = at + (row_h - label_h - if again.is_some() { RESET_H } else { 0 }) / 2;
+                ui.c.text(what, [cx + label_x, ty, col_w - label_x, label_h], 14, 600, INK, DT_WORDBREAK);
+                if let Some(id) = *again {
+                    reset(ui, cx + label_x, ty + label_h, id);
+                }
             }
         }
         at += row_h;
     }
-    at + pad_keys(ui, paint, [x + PAD, at + 10, inner]) + 10 + 8 - y
+    at + pad_keys(ui, paint, [x + PAD, at + 10, inner], set) + 10 + 8 - y
+}
+
+/// The line on what is waited for or came of it, and its look.
+fn said() -> (String, Style) {
+    let (said, refused) = rebind::line();
+    (said, Style { rgb: if refused { AMBER } else { SUBTEXT }, ..NOTE })
 }
 
 /// The controller's buttons under the keys: a line each, in two columns, Xbox and PlayStation.
-/// Returns their height.
-fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+/// Under them what came of the last change of one. Returns their height.
+fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
     const HEAD_H: i32 = 34;
     const ROW_H: i32 = CAP_H + 12;
     const BETWEEN: i32 = 28;
-    let h = HEAD_H + PAD_KEYS.len() as i32 * ROW_H;
+    let mut h = HEAD_H + PAD_KEYS.len() as i32 * ROW_H;
+    if rebind::line_of_pads() {
+        let (said, style) = said();
+        h += para(ui, paint, &said, [x, y + h, w], style) + 6;
+    }
     if !paint || !ui.visible(y, h) {
         return h;
     }
-    let left = t("launcher.info.pad.left");
-    let rows = PAD_KEYS.map(|(what, xbox, playstation)| (t(what), xbox.replace("{}", left), playstation.replace("{}", left)));
     let heading = t("launcher.info.heading.controller");
-    let mut widest = [ui.c.text_width(heading, 15, 600) + 32, 0];
-    for (what, xbox, _) in &rows {
-        widest[0] = widest[0].max(ui.c.text_width(what, 14, 600));
-        widest[1] = widest[1].max(caps_width(ui, xbox));
+    let words = PAD_KEYS.iter().map(|(what, _)| ui.c.text_width(t(what), 14, 600)).fold(ui.c.text_width(heading, 15, 600) + 32, i32::max);
+    // The rows' caps and the width of each column, as when none waits. (One that waits says it
+    // over both.)
+    let rows_of = |ui: &Ui, chord| {
+        let still = PAD_KEYS.map(|(_, action)| pad_caps(action, set, chord, None));
+        let wide = [0, 1].map(|n| still.iter().map(|r| laid(ui, &r[n], w).1).max().unwrap_or(CAP_W));
+        (PAD_KEYS.map(|(_, action)| pad_caps(action, set, chord, rebind::waits())), wide)
+    };
+    let (mut rows, mut widest) = rows_of(ui, rebind::chord);
+    if words + 2 * BETWEEN + widest[0] + widest[1] > w {
+        (rows, widest) = rows_of(ui, rebind::short_chord);
     }
-    let xbox_x = x + widest[0] + BETWEEN;
-    let other_x = xbox_x + widest[1] + BETWEEN;
+    let xbox_x = x + words + BETWEEN;
+    let other_x = xbox_x + widest[0] + BETWEEN;
     ui.hairline(x, y - 4, w);
     ui.icon(Icon::Game, [x, y + 4, 22, 24], 15, ROSE);
-    line(ui, heading, [x + 32, y + 4, widest[0] - 32 + 2, 24], Style { size: 15, ..MAIN }, 0);
+    line(ui, heading, [x + 32, y + 4, words - 32 + 2, 24], Style { size: 15, ..MAIN }, 0);
     for (name, at) in [("Xbox", xbox_x), ("PlayStation", other_x)] {
         ui.c.text(name, [at, y + 4, 120, 24], 12, 600, DIM, LINE);
     }
-    for (n, (what, xbox, playstation)) in rows.iter().enumerate() {
+    let mut hint = None;
+    for (n, ((what, action), [xbox, playstation])) in PAD_KEYS.iter().zip(&rows).enumerate() {
         let top = y + HEAD_H + n as i32 * ROW_H;
-        line(ui, what, [x, top, widest[0] + 2, CAP_H], MAIN, 0);
-        caps(ui, xbox, xbox_x, top, true);
-        caps(ui, playstation, other_x, top, true);
+        let changed = match action {
+            Some(action) => set.pads.changed(*action),
+            None => set.vise.is_some_and(|vise| vise.combo != Vise::default().combo),
+        };
+        line(ui, t(what), [x, if changed { top - 7 } else { top }, words + 2, CAP_H], MAIN, 0);
+        if changed {
+            reset(ui, x, top + 17, RESET_PADS + n as u32);
+        }
+        if let Some(waits) = xbox.iter().position(|c| c.look == Look::Waits) {
+            caps(ui, &xbox[waits..=waits], xbox_x, top, w);
+            continue;
+        }
+        caps(ui, xbox, xbox_x, top, w);
+        caps(ui, playstation, other_x, top, w);
         #[cfg(test)]
-        tests::fits(playstation, other_x - x + caps_width(ui, playstation), w);
+        tests::fits(&playstation[0].says, other_x - x + laid(ui, playstation, w).1, w);
+        if playstation.iter().any(|c| c.says.contains("Create") && c.id.is_some_and(|id| ui.hot(id))) {
+            hint = Some(top);
+        }
+    }
+    if let Some(top) = hint {
+        // Which button that is, over the row: its name stands on no controller.
+        let words = t("launcher.info.pad.create");
+        let hint_w = (ui.c.text_width(words, 13, 400) + 24).min(340);
+        let words_h = ui.c.text_height(words, hint_w - 24, 13, 400);
+        // (Under the row where the view ends above it.)
+        let over = top - words_h - 22;
+        let hint_y = if ui.visible(over, 1) { over } else { top + CAP_H + 6 };
+        let at = [other_x.min(x + w - hint_w), hint_y, hint_w, words_h + 16];
+        ui.c.round_argb(at, 8, 0xff00_0000 | NIGHT);
+        ui.c.round_argb(at, 8, 0x1cffffff);
+        ui.c.stroke_round_argb(at, 8, 1.0, 0x50ffffff);
+        ui.c.text(words, [at[0] + 12, at[1] + 8, hint_w - 24, words_h], 13, 400, INK, DT_WORDBREAK);
     }
     h
 }
@@ -373,15 +632,17 @@ fn step(ui: &mut Ui, paint: bool, icon: Icon, tint: u32, text: &str, [x, y, w]: 
 /// The VISE menu (2026-12-18, in place of the built-in F11 mod menu's
 /// card): how to open it on a keyboard and on a controller, and where to
 /// turn it off. Both engines load VISE. Returns the card's height.
-fn vise(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+fn vise(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
     let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.vise"), None);
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
-    for (icon, key) in [
-        (Icon::Keyboard, "launcher.info.vise.keyboard"),
-        (Icon::Game, "launcher.info.vise.controller"),
-        (Icon::Layers, "launcher.info.vise.mods"),
+    let opens = set.vise.unwrap_or_default();
+    let chord = |playstation| rebind::chord(VISE_COMBOS[opens.combo], playstation);
+    for (icon, words) in [
+        (Icon::Keyboard, t("launcher.info.vise.keyboard").replace("{0}", &rebind::cap(opens.key))),
+        (Icon::Game, t("launcher.info.vise.controller").replace("{0}", &chord(false)).replace("{1}", &chord(true))),
+        (Icon::Layers, t("launcher.info.vise.mods").to_owned()),
     ] {
-        at += step(ui, paint, icon, ROSE, t(key), place(at), MAIN) + 12;
+        at += step(ui, paint, icon, ROSE, &words, place(at), MAIN) + 12;
     }
     at - 12 + 18 - y
 }
@@ -575,6 +836,7 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use mudskipper_core::i18n;
+    use mudskipper_menu::keys::bind::pad;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::Graphics::GdiPlus::*;
 
@@ -588,6 +850,8 @@ mod tests {
         /// The language this thread's page is drawn in; `None`: the
         /// display language, as outside the tests.
         static LANGUAGE: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// The region the mouse is over in this thread's pictures.
+        static HOT: Cell<Option<u32>> = const { Cell::new(None) };
         /// The texts that did not fit their place in this thread's draws.
         static TIGHT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
@@ -646,7 +910,7 @@ mod tests {
             tables.instant = true;
             tables
         };
-        let mut tables = instant(Tables::default());
+        let mut tables = instant(HOT.get().map_or_else(Tables::default, |id| Tables::with_hot(Hit::Page(id))));
         LANGUAGE.set(Some(language));
         SAMPLE.set(sample);
         TIGHT.take();
@@ -709,7 +973,7 @@ mod tests {
     /// too.
     #[test]
     fn every_text_this_page_names_is_in_the_catalog() {
-        let source = include_str!("page_info.rs");
+        let source = concat!(include_str!("page_info.rs"), include_str!("page_info/rebind.rs"));
         let mut seen = 0;
         for piece in source.split("\"launcher.").skip(1) {
             let rest = piece.split('"').next().unwrap_or_default();
@@ -761,22 +1025,122 @@ mod tests {
         }
     }
 
-    /// "F1 / F10" is two keys' caps, side by side; the names thanked are
+    /// The keys' card in every language: as it is, while a key and while buttons are waited for,
+    /// and with much changed. Nothing is cut off, and what can be clicked stands in the page.
+    #[test]
+    fn the_keys_can_be_changed_in_every_language() {
+        const CHANGED: &str = "hotkey_menu = PageDown, Backspace\nhotkey_panel = NumMultiply, Insert, F3\nhotkey_specs = F7\nhotkey_first_person = none\nhotkey_mouse_slower = Num4\n\
+            pad_menu = DpadLeft+DpadRight+View, View+Menu+R3\npad_first_person = LB+DpadUp+R3\n";
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let press = |who, second| click(null_mut(), id_of(who, second), &c);
+        for (tag, _) in i18n::languages() {
+            let shown = |state: &str, wanted: &[u32]| {
+                let name = format!("{tag}-keys-{state}");
+                // (The card is not whole in the view from the page's top.)
+                let mut found = Vec::new();
+                for sample in [0, 2] {
+                    let (tables, tight) = picture(&format!("{name}-{sample}"), tag, &c, sample);
+                    assert!(tight.is_empty(), "{name}: {tight:?}");
+                    for r in tables.regions() {
+                        let [x, y, w, h] = r.at;
+                        assert!(x >= PAGE[0] && y >= PAGE[1] && x + w <= PAGE[0] + PAGE[2] && y + h <= PAGE[1] + PAGE[3], "{name}: {r:?}");
+                        found.push(r.hit);
+                    }
+                }
+                for &id in wanted {
+                    assert!(found.contains(&Hit::Page(id)), "{name}: {id}");
+                }
+                found
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let vise = dir.path().join("VISE");
+            for folder in [dir.path().join("cmac"), vise.join("plugins")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(vise.join("vise_core.dll"), b"MZ").unwrap();
+            std::fs::write(vise.join("plugins/vise-menu.asi"), b"MZ").unwrap();
+            let files = || rebind::at(Some(super::super::super::keys_file::Place { home: dir.path().to_owned(), vise: Some(vise.clone()), ..Default::default() }));
+            files();
+            let menu = id_of(Who::Key(Hotkey::Menu, 0), false);
+            // (With the mouse over the PlayStation column's first chord: which button Create is.)
+            HOT.set(Some(id_of(Who::Pad(PadAction::Menu, 0), true)));
+            let found = shown("set", &[menu, menu + 2, id_of(Who::ViseKey, false), id_of(Who::Pad(PadAction::Menu, 1), true), id_of(Who::VisePad, false)]);
+            HOT.set(None);
+            assert!(!found.contains(&Hit::Page(RESET_ALL)) && !found.contains(&Hit::Page(RESET_KEYS)), "{tag}: nothing to reset");
+            press(Who::Key(Hotkey::FirstPerson, 0), false);
+            assert!(waits());
+            shown("waits", &[id_of(Who::Key(Hotkey::FirstPerson, 0), false)]);
+            LANGUAGE.set(Some(tag));
+            key(0x7A, 0);
+            assert!(waits());
+            shown("refused", &[id_of(Who::Key(Hotkey::FirstPerson, 0), false)]);
+            // (Held down since before: not a new press.)
+            key(0x1B, 1 << 30);
+            assert!(waits());
+            key(0x1B, 0);
+            assert!(!waits() && was_given(0x1B));
+            press(Who::Pad(PadAction::Menu, 1), true);
+            shown("buttons", &[id_of(Who::Pad(PadAction::Menu, 1), false)]);
+            // One button alone: refused, and the longest line the controller's rows can have.
+            LANGUAGE.set(Some(tag));
+            for buttons in [0, pad::LB, 0] {
+                held(Some(buttons));
+            }
+            assert!(waits() && rebind::line_of_pads());
+            LANGUAGE.set(Some(tag));
+            assert_eq!(rebind::line(), (t("launcher.info.keys.no.few").to_owned(), true));
+            shown("few", &[id_of(Who::Pad(PadAction::Menu, 1), false)]);
+            stop_waiting();
+            assert!(!waits());
+            // The second key of the menu's taken by the specs, which had F5: said in a line.
+            press(Who::Key(Hotkey::Specs, 0), false);
+            LANGUAGE.set(Some(tag));
+            key(0x79, 0);
+            assert!(!waits());
+            shown("moved", &[RESET_ALL, RESET_KEYS, RESET_KEYS + 4]);
+            // (There was none: it was made where an update leaves it.)
+            let own = dir.path().join("cmac-engine/controls.ini");
+            assert!(own.is_file());
+            std::fs::write(&own, CHANGED).unwrap();
+            files();
+            shown("changed", &[RESET_ALL, RESET_KEYS, RESET_KEYS + 2, RESET_KEYS + 4, RESET_KEYS + 6, RESET_KEYS + 9, RESET_PADS, RESET_PADS + 1]);
+            // One row, then all of them.
+            click(null_mut(), RESET_KEYS + 9, &c);
+            click(null_mut(), RESET_PADS + 1, &c);
+            let text = || std::fs::read_to_string(&own).unwrap();
+            assert!(!text().contains("mouse_slower") && !text().contains("pad_first") && text().contains("hotkey_specs"), "{}", text());
+            click(null_mut(), RESET_ALL, &c);
+            assert_eq!(text(), "");
+            rebind::at(None);
+        }
+    }
+
+    /// Without a change the caps are the keys the game always had; the names thanked are
     /// the ones the Info tab had.
     #[test]
-    fn keys_split_into_caps_and_the_thanks_are_kept() {
-        assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
-        // The built-in F11 mod menu is gone; the VISE menu is listed with its
-        // key (2026-12-18), and F11 is the full screen's (2026-12-27).
-        assert!(KEYS.contains(&("F11", "launcher.info.key.full_screen")));
-        assert!(KEYS.iter().any(|(names, what)| *names == "Insert" && *what == "launcher.info.key.vise"));
-        // The brackets are two keys, and what a controller does stands with the controller's
-        // buttons alone (2026-12-28), first person among it.
-        assert_eq!("[ / ]".split(" / ").collect::<Vec<_>>(), ["[", "]"]);
-        assert!(KEYS.iter().all(|(names, _)| !names.contains("View") && !names.contains("R3")));
-        assert!(PAD_KEYS.contains(&("launcher.info.key.first_person", "View + R3", "Create + R3")));
-        for (what, xbox, playstation) in PAD_KEYS {
-            assert!(i18n::english(what).is_some() && xbox != playstation, "{what}");
+    fn the_caps_are_todays_keys_and_the_thanks_are_kept() {
+        let set = Keys { vise: Some(Vise::default()), ..Keys::default() };
+        let says = |caps: Vec<Cap>| caps.into_iter().map(|c| c.says).collect::<Vec<_>>();
+        let keys: Vec<_> = KEYS.iter().map(|(of, _)| says(key_caps(of, &set, None)).join(" / ")).collect();
+        assert_eq!(keys, ["F1 / F10", "F2", "F3 / F9", "F4", "F5", "F6", "F7", "F8", "F11", "[ / ]", "Insert"]);
+        let pads = PAD_KEYS.map(|(_, action)| pad_caps(action, &set, rebind::short_chord, None).map(|caps| says(caps).join(" / ")));
+        assert_eq!(
+            pads,
+            [["View + Menu / LB + RB + View", "Create + Options / L1 + R1 + Create"], ["View + R3", "Create + R3"], ["RB + \u{2190}", "R1 + \u{2190}"]]
+        );
+        // F11 is the full screen's, and VISE's are not to be clicked where it is not installed.
+        let clickable = |caps: Vec<Cap>| caps.iter().all(|c| c.id.is_some());
+        assert_eq!(KEYS.iter().filter(|(of, _)| !clickable(key_caps(of, &set, None))).count(), 1);
+        let without = Keys::default();
+        assert!(!clickable(key_caps(&Of::Vise, &without, None)) && pad_caps(None, &without, rebind::chord, None).into_iter().all(|c| !clickable(c)));
+        // Every cap has a number of its own, clear of the page's others.
+        let mut ids: Vec<u32> = every_cap().flat_map(|who| [id_of(who, false), id_of(who, true)]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 2 * every_cap().count());
+        assert!(ids.iter().all(|&id| (CAPS..RESET_KEYS).contains(&id)));
+        for (what, _) in PAD_KEYS {
+            assert!(i18n::english(what).is_some(), "{what}");
         }
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
