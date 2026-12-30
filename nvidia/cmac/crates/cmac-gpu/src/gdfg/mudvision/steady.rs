@@ -20,7 +20,9 @@
 //! lands on the wire, not the ground beside it), `step` (the stash motion, N-1 to N, scaled by the camera step N -> N+1
 //! over N-1 -> N before every motion comparison: a receding car not shredded into bands at an uneven pace), `stay` (a
 //! covered landing whose N surface is still beside it in N+1, moving with it there, not revealed: no sky dots along a
-//! treetop or a car roof where the jitter put N's texel on the leaf and N+1's on the sky).
+//! treetop or a car roof where the jitter put N's texel on the leaf and N+1's on the sky), `chase` (a chase camera's
+//! subject over streaming ground), `needle` (with N's own depth: a landing in a jitter puncture of a nearer surface N
+//! had, or on one no start found, is that surface's: no sand dots between pine needles).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -58,7 +60,7 @@ pub(crate) mod flag {
     /// its depth by N's own phase-82 depth (leaves over a moving road).
     pub const GAPS: u32 = 1 << 29;
     /// The parts that read N's own phase-82 depth (t5): its copy is made and bound when any is on.
-    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS | SURFACE | STAY;
+    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS | SURFACE | STAY | NEEDLE;
     /// A landing whose N surface is another mover nearer by only 1 % (a tyre over its road) is covered too, and the
     /// reveal search skips such points.
     pub const BEHIND: u32 = 1 << 30;
@@ -74,8 +76,13 @@ pub(crate) mod flag {
     /// point at its depth along its own motion line, and the gap slides' reveal and dilation (`gapframe.rs` ext.w bit 8,
     /// the mending pass's bit 4) leave the background moving. Bit 17, the free bit below STAY.
     pub const CHASE: u32 = 1 << 17;
+    /// A landing in a jitter puncture of a nearer surface N+1 has on both sides of it (a hole of 1 or 2 render texels
+    /// along a row, a column or a diagonal) that N had there by its own phase-82 depth, carried by that surface's motion:
+    /// that surface's landing (thin pine needles over far sand: the reveal search pasted sand dots between them on
+    /// slide 2). Bit 16, the free bit below CHASE.
+    pub const NEEDLE: u32 = 1 << 16;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -85,8 +92,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 25] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase"];
-    const BITS: [u32; 25] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE];
+    const WORDS: [&str; 26] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle"];
+    const BITS: [u32; 26] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -203,6 +210,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::STAY, 0, "stay on by default");
         assert_eq!(parse(Some("chase"), true), flag::CHASE);
         assert_ne!(flag::ALL & flag::CHASE, 0, "chase on by default");
+        assert_eq!(parse(Some("needle"), true), flag::NEEDLE);
+        assert_ne!(flag::ALL & flag::NEEDLE, 0, "needle on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -238,7 +247,7 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_GAPS (1u << 29)"));
         assert_eq!(flag::HALO, 1 << 28);
         assert_eq!(flag::GAPS, 1 << 29);
-        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE | flag::STAY);
+        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE | flag::STAY | flag::NEEDLE);
         assert!(src.contains("#define MV_FLAG_STEADY_SURFACE (1u << 21)"));
         assert_eq!(flag::SURFACE, 1 << 21);
         // (Every steady bit its own, and none among the lanes' bits 0-10.)
@@ -246,9 +255,11 @@ mod tests {
         assert_eq!(flag::STAY, 1 << 18);
         assert!(src.contains("#define MV_FLAG_STEADY_CHASE (1u << 17)"));
         assert_eq!(flag::CHASE, 1 << 17);
+        assert!(src.contains("#define MV_FLAG_STEADY_NEEDLE (1u << 16)") && src.contains("#define MV_STEADY_NEEDLE_GAP 2"));
+        assert_eq!(flag::NEEDLE, 1 << 16);
         // (follow.hlsl comes before steady.hlsl: its CHASE and STEP bits are written out.)
         assert!(include_str!("follow.hlsl").contains("((1u << 17) | (1u << 19))") && flag::CHASE == 1 << 17 && flag::STEP == 1 << 19);
-        let bits = [flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        let bits = [flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -1716,7 +1727,8 @@ mod tests {
         for a in [0.5f32, 0.75] {
             // (The bush's inside at a: 3 texels in from its sides, picture rows 6-13.)
             let (l, r) = (48.0 + 6.0 * a + 6.0, 96.0 + 6.0 * a - 6.0);
-            let off = s.slide(a, BASE | (flag::ALL & !flag::SURFACE));
+            // (NEEDLE lands the punctures on the bush too: off with it, the scene as SURFACE first met it.)
+            let off = s.slide(a, BASE | (flag::ALL & !flag::SURFACE & !flag::NEEDLE));
             let before = bright_in(&off, l..r, 6..14);
             let all = s.slide(a, BASE | flag::ALL);
             let after = bright_in(&all, l..r, 6..14);
@@ -1882,7 +1894,8 @@ mod tests {
         let (s, truth) = jittered(0.3, 0.0, (24.0, 104.0));
         let mut before_all = 0;
         for a in [0.25f32, 0.5, 0.75] {
-            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY)), &truth, a, 0.0);
+            // (NEEDLE lands the edge texels on the canopy too: off with it, the scene as STAY first met it.)
+            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY & !flag::NEEDLE)), &truth, a, 0.0);
             let all = s.slide(a, BASE | flag::ALL);
             let (after, wa) = dots(&all, &truth, a, 0.0);
             let (alone, _) = dots(&s.slide(a, BASE | flag::REVEAL | flag::SURFACE | flag::STAY), &truth, a, 0.0);
@@ -1903,7 +1916,7 @@ mod tests {
         let (s, truth) = jittered(0.3, vel, (36.0, 84.0));
         let mut before_all = 0;
         for a in [0.25f32, 0.5, 0.75] {
-            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY)), &truth, a, vel);
+            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY & !flag::NEEDLE)), &truth, a, vel);
             let (after, wa) = dots(&s.slide(a, BASE | flag::ALL), &truth, a, vel);
             eprintln!("car roof pan a {a}: wall chips on the roof without STAY {before}, with it {after}; wrong {wb} -> {wa}");
             before_all += before;
@@ -2080,5 +2093,121 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- NEEDLE (the sand dots between the pine needles of slide 2, 13:56 book quads 598/602).
+
+    /// Pine needles (`wpx` picture pixels wide: 1 or 2 render texels; dark, nearness 0.4, `v` render texels a frame,
+    /// class `class`) every 9 pixels over far sand (bright, 0.1, 0.6 v): a strafe's parallax. N+1's raw depth has
+    /// jitter punctures through the needles onto the sand (`punct`, two texels tall), N has them whole.
+    fn needles(v: f32, wpx: f32, class: f32, holes: bool) -> (Wide, impl Fn(f32, f32, f32) -> Vec<Surf>) {
+        let at = move |x: f32, y: f32, t: f32| {
+            let g = x - 2.0 * 0.6 * v * t;
+            let mut s = vec![(0.1f32, 0.6 * v, 0.0f32, 0.8 + 0.05 * (0.5 * g + 0.3 * y).sin())];
+            let u = x - 2.0 * v * t;
+            if (2.0..22.0).contains(&y) && (20.0..110.0).contains(&u) && (u - 20.0).rem_euclid(9.0) < wpx {
+                s.push((0.4, v, class, 0.15 + 0.03 * (0.7 * u + 0.4 * y).sin()));
+            }
+            s
+        };
+        let punct = move |tx: i32, ty: i32| holes && (tx * 5 + (ty / 2) * 3).rem_euclid(4) == 0;
+        (wide2(&at, &punct), at)
+    }
+
+    /// Sand dots the punctures made: pixels the slide of the whole needles (no punctures, same flags) has dark and
+    /// the punctured one bright; and the other way (needle pasted onto the sand). Rows 2..22, 12 pixels in.
+    fn puncture_dots(holed: &Img, whole: &Img, at: &dyn Fn(f32, f32, f32) -> Vec<Surf>, a: f32, inner: bool) -> (usize, usize) {
+        let (mut dots, mut ghost) = (0, 0);
+        for y in 2..22 {
+            for x in 12..TW - 12 {
+                let (h, w) = (holed.at(x, y)[0], whole.at(x, y)[0]);
+                let nd = |d: f32| at(x as f32 + 0.5 + d, y as f32 + 0.5, a).iter().any(|s| s.0 > 0.2);
+                let needle = nd(0.0) && (!inner || (nd(-1.0) && nd(1.0)));
+                if needle && w < 0.5 && h > 0.5 {
+                    dots += 1;
+                }
+                if !needle && w > 0.5 && h < 0.5 {
+                    ghost += 1;
+                }
+            }
+        }
+        (dots, ghost)
+    }
+
+    /// NEEDLE (the 13:56 book's quads 598/602: sand dots between the needles on slide 2, far copies 3.5x the
+    /// morning's): needles 1 or 2 render texels wide over sand under a strafe of 2 to 5 texels a frame, classed or not.
+    /// The dots the punctures make (against the same slide of whole needles), on every needle pixel and on the inner
+    /// ones (both neighbours needle too), fall to under a third; no more needle pasted on the sand.
+    #[test]
+    fn pine_needles_over_sand_keep_no_sand_dots() {
+        let (mut before, mut after) = ([0usize; 3], [0usize; 3]);
+        for v in [2.0f32, 3.0, 4.0, 5.0] {
+            for wpx in [2.0f32, 4.0] {
+                for class in [0.0f32, 8.0] {
+                    let (h, at) = needles(v, wpx, class, true);
+                    let (w, _) = needles(v, wpx, class, false);
+                    for a in [0.25f32, 0.5, 0.75] {
+                        let count = |fl: u32| {
+                            let (hs, ws) = (h.slide(a, BASE | fl), w.slide(a, BASE | fl));
+                            let ((d, g), (i, _)) = (puncture_dots(&hs, &ws, &at, a, false), puncture_dots(&hs, &ws, &at, a, true));
+                            [d, i, g]
+                        };
+                        let (b, n) = (count(flag::ALL & !flag::NEEDLE), count(flag::ALL));
+                        eprintln!("needles v {v} w {wpx} class {class} a {a}: (dots, inner dots, needle on the sand) without NEEDLE {b:?}, with it {n:?}");
+                        assert!(n[0] <= b[0] && n[1] <= b[1], "v {v} w {wpx} class {class} a {a}: {b:?} -> {n:?}");
+                        for k in 0..3 {
+                            before[k] += b[k];
+                            after[k] += n[k];
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("needles in all: without NEEDLE {before:?}, with it {after:?}");
+        assert!(before[0] >= 500 && before[1] >= 200, "the scene shows the dots ({before:?})");
+        assert!(after[0] * 3 <= before[0] && after[1] * 3 <= before[1], "{before:?} -> {after:?}");
+        assert!(after[2] <= before[2], "needle on the sand {} -> {}", before[2], after[2]);
+    }
+
+    /// NEEDLE's guards: the movers' scenes (the car's rear, starting off, receding, the tyre band, the pole beside a
+    /// car, the poles under parallax; classed or not) with N's own depth held are as without it, byte for byte; and
+    /// without N's own depth (slide.rs drops the bit then) it does nothing.
+    #[test]
+    fn needle_keeps_every_reveal_of_a_mover() {
+        let road_car = |near: f32, vel: f32, span: (f32, f32)| [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near, vel, span: Some(span), tex: car }];
+        let scenes: Vec<Vec<Layer>> = vec![
+            road_car(0.3, -4.0, (16.0, 24.0)).into(),
+            road_car(0.102, -6.0, (20.0, 32.0)).into(),
+            road_car(0.3, 4.0, (16.0, 24.0)).into(),
+            vec![
+                Layer { near: 0.1, vel: 0.0, span: None, tex: road },
+                Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car },
+                Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole },
+            ],
+            vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((20.0, 26.0)), tex: pole }],
+            vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((20.0, 22.0)), tex: pole }],
+        ];
+        for layers in &scenes {
+            for classed in [false, true] {
+                let mut s = layered(layers);
+                if classed {
+                    s.stash = Img::new(RW, RH, |x, y| {
+                        let mut v = s.stash.at(x, y);
+                        if v[2] > 0.1 {
+                            v[3] = 8.0;
+                        }
+                        v
+                    });
+                }
+                let own = Img::new(RW, RH, |tx, _| [top(layers, (tx * 2 + 1) as f32, 0.0).map_or(0.0, |(k, _)| layers[k].near), 0.0, 0.0, 0.0]);
+                let held = s.with_own(own);
+                for a in [0.25f32, 0.5, 0.75] {
+                    assert_eq!(held.slide(a, BASE | flag::ALL), held.slide(a, BASE | (flag::ALL & !flag::NEEDLE)), "classed {classed} a {a}");
+                }
+            }
+        }
+        let (t, _) = needles(4.0, 4.0, 8.0, true);
+        let t = t.unheld();
+        assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::NEEDLE)));
     }
 }
