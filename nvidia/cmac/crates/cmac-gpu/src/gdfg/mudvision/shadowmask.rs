@@ -1,12 +1,12 @@
-//! M3 shadows, the screen mask (`CMAC_AMD_MUDVISION_SHADOW_MASK`, PLAN.md M3, L23 note 5): the title's own
+//! Shadows, the screen mask (`CMAC_AMD_MUDVISION_SHADOW_MASK`): the title's own
 //! screen-space sun shadow mask of N and N+1, copied, so the slide's shadow step can take each frame's lit share
 //! from it (`shadow.hlsl`, flags bit 2) instead of looking the world point up in the first sun cascade.
 //!
-//! # Source (2026-12-29, read in code and in the on-disk research; no capture taken)
+//! # Source
 //!
 //! - The screen mask is written in phase 1 (lighting) by `CS_GenerateShadowMasks_Checkerboard_NoHair`
 //!   (5cf00dc39042edaf), one dispatch every frame over the whole render picture (278 × 156 groups of 4 × 8)
-//!   [measured, research `cut-plan/map/M10-targets.md`]; its siblings `CS_GenerateShadowMasks` (bc76c37f9fa3672b)
+//!   [measured]; its siblings `CS_GenerateShadowMasks` (bc76c37f9fa3672b)
 //!   and `_Raytraced` (12b0005a30bc18a9) are the same program without the checkerboard and with traced rays
 //!   [read in code, `cmac-shader` by-hash tables]. `CS_GenerateShadowMasks_HairOnly` runs in the same 2-command
 //!   group (so the same list) and is not needed to find the target. The tiled cascade programs
@@ -15,12 +15,12 @@
 //!   (its unordered-access views), and [`pick`] takes the largest plain 2D one as the mask [estimate: one
 //!   capture with resource ids would confirm the slot]. Its first channel is read as the lit share (1 lit,
 //!   0 shadowed) [estimate: the channel layout is unknown].
-//! - **It is final late:** phase 1 ends at about 12.6-14.9 ms of a 20.9 ms frame (`motion-timing.md` §5), and
+//! - **It is final late:** phase 1 ends at about 12.6-14.9 ms of a 20.9 ms frame, and
 //!   most slides of N are recorded before N+1 gets there. So the mask is only used where N+1's copy has
 //!   *already finished* on the card when the slide is recorded (a CPU read of the fence, no wait added:
 //!   [`masks_for`]); otherwise the slide uses the cascades as before. 1012's `mask_in_time` counts the uses.
 //!
-//! # Hooks (other owners' files; the exact lines are in the lane's report)
+//! # Hooks
 //!
 //! - `draw.rs` `Draw::dispatch`: while [`wanted`] and [`is_mask_program`], [`at_dispatch`] with the list and
 //!   the program's written textures. If the mask is never seen, the switch logs once ([`cascade_frame`]) and

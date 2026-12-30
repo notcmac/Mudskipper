@@ -1,4 +1,4 @@
-//! The HIGH-priority COMPUTE queue that runs only Mud-Vision work and its fence (interfaces §1.5, L04).
+//! The HIGH-priority COMPUTE queue that runs only Mud-Vision work and its fence.
 //!
 //! Made once, at the first ask, and only when `CMAC_AMD_MUDVISION_QUEUE=compute` (under the master) or
 //! `CMAC_AMD_MUDVISION_PROBE=compute` asks for it ([`wanted`]); `config()` reads every switch off on a
@@ -389,7 +389,7 @@ pub(crate) fn run_slide(
         SlideQueue::Compute if !compute_ok => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                tracing::warn!("Mud-Vision: QUEUE=compute, but the slide's states are not compute-legal yet; slides stay on the present queue");
+                tracing::warn!("Mud-Vision: QUEUE=compute is not available; the present queue is used");
             });
             slides(kind, Outcome::Inline);
             return SlideRun::Inline;

@@ -1,31 +1,30 @@
-//! M3 reflections (interfaces §1.17, L24), behind `CMAC_AMD_MUDVISION_REFLECT` (off by default, and only under
+//! Reflections, behind `CMAC_AMD_MUDVISION_REFLECT` (off by default, and only under
 //! the master on an AMD card).
 //!
-//! # Research note (2026-12-29, read in code and in the on-disk research; no capture taken)
+//! # What is known of the title's reflections
 //!
-//! The question (PLAN.md M3, unknown 11): is there a separate reflection layer, and when is it final?
+//! The question: is there a separate reflection layer, and when is it final?
 //!
 //! - **Phase 18 "reflection map" is not a screen layer.** Its programs are the sky radiance cache
-//!   (`CS_SkyRadianceCache` 9938c251a313fe28 and its chain, 8x8 groups, one 128² draw) [measured, research
-//!   `next-plan/n1/onewave-3.md`]. It runs at about 0.4-2.0 ms of a 19 ms card frame, before the G-buffer
-//!   (`lookahead/motion-timing.md` §2). It is a view-independent environment input to lighting, so warping it
-//!   gives a slide nothing.
+//!   (`CS_SkyRadianceCache` 9938c251a313fe28 and its chain, 8x8 groups, one 128² draw).
+//!   It runs at about 0.4-2.0 ms of a 19 ms card frame, before the G-buffer. It is a
+//!   view-independent environment input to lighting, so warping it gives a slide nothing.
 //! - **Phase 43 "mirror reflection"** (the phase table in `cmac-game` hooks) is the title's planar mirror pass.
-//!   It is rare (interiors with mirrors) and was never seen in the 12-24 captures [unknown when it runs].
-//! - **The screen reflections are phase 11's ray-traced chain** (`cut-plan/raw/phase11-A11-raytracing.md` §2.1):
+//!   It is rare (interiors with mirrors); when it runs is not known.
+//! - **The screen reflections are phase 11's ray-traced chain**:
 //!   the V-buffer trace (6d7fe7745ab9c6d8) feeds two per-material resolve groups (`CS_RaytracingResolve`, 162-220
 //!   indirect dispatches each), and `CS_ApplyCombinedDeferred` ([`COMBINE_PROGRAM`]) folds the result into the
-//!   lit scene. So a separate layer exists between the second resolve group and the combine [read in research;
-//!   the exact SRV slot of the combine that holds it is unknown: needs one capture with resource ids].
+//!   lit scene. So a separate layer exists between the second resolve group and the combine (the
+//!   exact SRV slot of the combine that holds it is unknown: needs one capture with resource ids).
 //! - **It is final late:** phase 11 runs at about 13.1-16.0 ms of 19 (68-84 %), the combine near its end
 //!   [measured order, scaled]. Slides 2-3 record at about 7-14 ms of N+1's card frame, so for nearly every slide
 //!   N+1's layer is not ready. At most slide 3 can use it, the same way slide 3 may use the shadow mask
 //!   (a bonus, gated by time). [estimate]
-//! - **No hit distance is known**, so the plan's "virtual-depth reflection motion" cannot be computed; the
+//! - **No hit distance is known**, so a virtual-depth reflection motion cannot be computed; the
 //!   shader uses a screen-space correction instead (`reflect.hlsl`) [design, estimate method].
 //!
 //! **Verdict:** the layer exists but is final too late for the main slides. The default stays "N's reflections
-//! slide with their surface" (today's look). This module carries the plumbing so one flight can show whether
+//! slide with their surface" (today's look). This module carries the plumbing so a run can show whether
 //! slide 3 ever gets the layer in time: a layer is only used when the hook that sees the combine's dispatch
 //! reports it ([`at_combine`]), [`usable`] finds it final before the slide's record point, and the switch is on.
 //! The slide pass asks for it itself (`slide.rs` `reflect_layer`, through [`for_slide`]) for mode-0 slides
@@ -48,7 +47,7 @@ use super::events;
 use super::frame::FrameId;
 
 /// `CS_ApplyCombinedDeferred`: the phase-11 program that combines the ray-traced reflection resolves into the
-/// lit scene; the reflection layer is one of its inputs [measured hash, cut-plan phase 11 research].
+/// lit scene; the reflection layer is one of its inputs.
 pub(crate) const COMBINE_PROGRAM: u64 = 0x5772_4872_8544_d74b;
 
 /// The layer must be final this long before a slide's record point (the card's queue start delay plus the
@@ -212,11 +211,11 @@ mod tests {
 
     #[test]
     fn off_by_default() {
-        // Skeleton switches (and any non-AMD card): nothing is asked, so nothing is returned or stored.
+        // The default switches (and any non-AMD card): nothing is asked, so nothing is returned or stored.
         assert!(!wanted());
         assert!(layer_for(FrameId(3)).is_none());
         assert!(usable(FrameId(3), u32::MAX).is_none());
-        frame_done(FrameId(3)); // no emit while off (emit would assert in debug before L21 merges)
+        frame_done(FrameId(3)); // no emit while off
         assert_eq!(state().window, Window::default());
     }
 

@@ -1,20 +1,20 @@
-// Mud-Vision slide shader: bindings and constants (interfaces §1.10, L12). Joined before the fragments.
-// Root signature limit: 64 DWORDs; 62 root constants + 2 descriptor tables = 64 (see "L00 changes").
+// Mud-Vision slide shader: bindings and constants. Joined before the fragments.
+// Root signature limit: 64 DWORDs; 62 root constants + 2 descriptor tables = 64.
 #define RS "RootFlags(0), RootConstants(num32BitConstants=62, b0), DescriptorTable(SRV(t0, numDescriptors=16)), DescriptorTable(UAV(u0, numDescriptors=2)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 // t0 N hudless   t1 N final (with HUD)   t2 N stash (GDFG: motion + class/reactive)   t3 N+1 motion
-// t4 N+1 depth   t5 N depth (stash)      t6 UI plane (none in cmac)                t7-t8 N+1 shadow cascades (M3)
-// t9-t10 N shadow cascades (M3)          t11 N+1 albedo  t12 N+1 normal (M3 fill)   t13 reflection layer (M3)
+// t4 N+1 depth   t5 N depth (stash)      t6 UI plane (none in cmac)                t7-t8 N+1 shadow cascades
+// t9-t10 N shadow cascades               t11 N+1 albedo  t12 N+1 normal (fill)      t13 reflection layer
 // t14-t15 spare                          u0 out (generated[k])   u1 spare
 // (t5 is bound only with STEADY's GLASS, N's own phase-82 copy (steady.hlsl); else N's depth is the stash's third
 // channel. t6-t15 are declared by the fragments that read them.)
 // mode: 0 N+1 motion, 1 N motion (slide 1 gap), 2 N motion + camera override (slide 1 camera)
 // flags bits: 1 SHADOW 2 SHADOW_MASK 4 REFLECT 8 FILL 16 INPUT_CAM 32 depth inverted 64 HUD-less given
-//   (L12) 128 stash given (t2) 256 the stash's depth is log2 of nearness 512 the stash's depth is larger near
+//   128 stash given (t2) 256 the stash's depth is log2 of nearness 512 the stash's depth is larger near
 // (The matrices first, so the 16-byte packing adds no padding: 248 bytes = 62 constants.)
 // Matrices are sent as the rows of M (`[[f32; 4]; 4]`, row r = m[r]); the default column-major packing reads
 // them as M's transpose, so `mul(v, M)` with a row vector v is M·v.
 // cam_override (mode 2): N's clip position (uv as NDC, N's raw depth, 1) to the clip position it has at a = 1.
-// pad (L12): the stash's used share of its texture, x in the low 16 bits and y in the high, unorm16.
+// pad: the stash's used share of its texture, x in the low 16 bits and y in the high, unorm16.
 cbuffer MvConst : register(b0) {
     float4x4 cam_override; float4x4 shadow_n1; float4x4 shadow_n;
     float a; uint mode; uint flags; float ui_tol;

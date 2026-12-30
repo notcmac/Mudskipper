@@ -1,4 +1,4 @@
-//! `slides_allowed` (interfaces §1.12, L17): whether slides may be shown for the pair N → N+1, and the
+//! `slides_allowed`: whether slides may be shown for the pair N → N+1, and the
 //! per-gate counts of event 1016 (`mudvision_gates`). Only consulted under `on()`; with every switch off
 //! nothing here runs and [`count`] returns at once.
 
@@ -55,7 +55,7 @@ pub(crate) const JUMP_DEGREES: f32 = 30.0;
 /// The metre threshold when `CMAC_AMD_MUDVISION_JUMP` is not a positive finite number (its default).
 const JUMP_M_DEFAULT: f32 = 8.0;
 
-/// Slides need a real interval of at least this many refresh periods (PLAN M1 gates).
+/// Slides need a real interval of at least this many refresh periods.
 const MIN_PERIODS: f64 = 2.0;
 
 /// Pure, tested. The first gate that holds, in this order: the system states (`NoPicture`, `Remaking`,
@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> Config {
-        // The skeleton's config is every switch off with the defaults (jump 8 m); the gates do not read the
+        // The default config is every switch off (jump 8 m); the gates do not read the
         // master.
         *super::super::switches::config()
     }

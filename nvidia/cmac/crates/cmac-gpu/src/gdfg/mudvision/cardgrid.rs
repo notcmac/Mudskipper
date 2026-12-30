@@ -1,7 +1,7 @@
 //! The card's grid (`CMAC_AMD_MUDVISION_GRID=card`, the default under the master): N's slides spaced on the
 //! card's timeline, where the screen sees them, not on the processor's.
 //!
-//! Why (research/lookahead/spacing-fix-2026-12-29.md): with interval 0 and tearing a present flips the moment its
+//! Why: with interval 0 and tearing a present flips the moment its
 //! list has run on the present queue. On the GPU-bound title the card runs N's own list ~31 ms after its Present
 //! call (1023 card lag p50 [measured]), more than a real interval (~21 ms) later. Slides presented on the
 //! processor's grid (N's Present call + k·step) are all queued behind N's list, so they ran and flipped 1.0, 2.3
@@ -418,8 +418,8 @@ pub(crate) fn release_unsent(value: u64) {
 }
 
 /// Every gate handed out has gone (none yet: true). The picture ring (`present::ring_on`) sends a present only then,
-/// so at most one of ours waits behind a gate when DXGI takes it (2026-12-29: with 2 or more queued behind a gate
-/// the Present call blocked, with 1 or none it never did).
+/// so at most one of ours waits behind a gate when DXGI takes it (with 2 or more queued behind a gate the
+/// Present call blocks, with 1 or none it never did).
 pub(crate) fn all_let_go() -> bool {
     let held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     held.as_ref().and_then(|l| l.gates.as_ref()).is_none_or(|g| g.signalled >= g.sent)
@@ -463,8 +463,7 @@ fn start() {
             super::present::gate_broken();
         }
         // The watchdog, a thread of its own: no gate stays held past [`WATCHDOG_HOLD`], whatever the card grid's
-        // thread does (2026-12-29 night: a hang with the card stopped; that one was a fence cycle, `dlssfg::MvSplit`,
-        // but a gate must never be able to stop the card either).
+        // thread does (a gate must never be able to stop the card).
         let watched = std::thread::Builder::new().name("mud-vision gate watchdog".into()).spawn(watchdog);
         if let Err(e) = watched {
             tracing::warn!(error = %e, "mud-vision: no gate watchdog thread; the processor's grid is used");
@@ -495,7 +494,7 @@ fn watchdog() {
         if fired {
             let n = WATCHDOG_FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if n < 8 || n.is_power_of_two() {
-                tracing::warn!(fired = n + 1, held_ms = WATCHDOG_HOLD.as_millis() as u64, "mud-vision: a card grid gate was held past the watchdog's deadline; every gate let go");
+                tracing::warn!(fired = n + 1, held_ms = WATCHDOG_HOLD.as_millis() as u64, "Mud-Vision: a wait on the card took too long; it was let go");
             }
             crate::dlssfg::wake_pacer();
         }
@@ -683,7 +682,7 @@ mod tests {
         assert_eq!(line_of(s), Some([300, 50, 5400, 5200]));
     }
 
-    // ---- The timing model: the 2026-12-29 flights' card, 240 Hz VRR with tearing, the present queue in order. ----
+    // ---- The timing model: the card of a measured flight, 240 Hz VRR with tearing, the present queue in order. ----
 
     /// One present on the model's present queue.
     struct Q {
@@ -699,8 +698,8 @@ mod tests {
     }
 
     /// What a model flight measured: display times, latency (title present to N on the screen, ms) and, at each
-    /// Present call, how many presents of ours were already queued behind a gate not yet let go (the 2026-12-29
-    /// flights' Present calls blocked only with 2 or more there: the blocking risk).
+    /// Present call, how many presents of ours were already queued behind a gate not yet let go (in a
+    /// measured flight Present calls blocked only with 2 or more there: the blocking risk).
     struct Flown {
         shown: Vec<f64>,
         latency: Vec<f64>,
@@ -715,7 +714,7 @@ mod tests {
 
     /// Flies `frames` real frames: real interval `interval` ms, the card finishing N `lag` ms after its title
     /// present, `slides` a frame planned as `clock::plan` does, the processor's grid (`card` false: slide k
-    /// presented at N's Present call + k·step − lead, the 2026-12-29 pacer) or the card's. Returns the display
+    /// presented at N's Present call + k·step − lead) or the card's. Returns the display
     /// times (a present flips when its list has run: interval 0 with tearing).
     fn fly(frames: usize, interval: f64, lag: f64, slides: u32, card: bool) -> Vec<f64> {
         fly_all(frames, interval, lag, slides, card).shown
@@ -866,9 +865,9 @@ mod tests {
         }
     }
 
-    /// 2026-12-29 22:07-22:13 flights: card ~29-31 ms behind, 46-49 fps, 240 Hz, 1 and 3 slides. The card grid
+    /// As a measured flight: card ~29-31 ms behind, 46-49 fps, 240 Hz, 1 and 3 slides. The card grid
     /// adds no latency to N (N's own list is never held: its latency is the card's lag, as on the processor's
-    /// grid), and its presents wait behind gates: the blocking risk the flights showed (1009).
+    /// grid), and its presents wait behind gates: the blocking risk (event 1009).
     #[test]
     fn latency_and_presents_behind_gates() {
         for (slides, lag, fps) in [(1u32, 29.0, 49.0), (1, 31.0, 46.0), (3, 29.0, 46.0), (3, 31.0, 49.0)] {
@@ -892,9 +891,9 @@ mod tests {
         }
     }
 
-    // ---- The lock model (2026-12-29 late, the picture ring): the title's present and the pacer's presents share
+    // ---- The lock model (the picture ring): the title's present and the pacer's presents share
     // `dlssfg`'s presenting lock; a pacer Present call blocks while 2 or more presents of ours are already queued
-    // behind gates not yet let go, until the next gate goes (the 22:09 flight: blocked calls returned 0.9-1.1 ms
+    // behind gates not yet let go, until the next gate goes (a measured flight: blocked calls returned 0.9-1.1 ms
     // before a flip, i.e. at a gate's release; 1 or none behind a gate never blocked). ----
 
     /// What a lock-model flight measured.
@@ -925,7 +924,7 @@ mod tests {
         k: u32,
     }
 
-    /// Flies the card grid with the lock: `ring` 0 = the 48990b3a pacer (N's presents sent at once after the
+    /// Flies the card grid with the lock: `ring` 0 = the earlier pacer (N's presents sent at once after the
     /// title's present, the lock held through all of them), else the ring of that depth (each present sent once
     /// every gate before it has gone, the lock held for that present alone; at the title's present a frame whose
     /// pictures the ring needs again loses the slides it has not sent). The title presents every `interval` ms
@@ -934,9 +933,9 @@ mod tests {
         fly_locked_as(frames, interval, lag, slides, ring, false)
     }
 
-    /// [`fly_locked`]; `replace_pending`: the ring as built in 2eeaac2b, where a title present that finds the frame
+    /// [`fly_locked`]; `replace_pending`: the earlier ring, where a title present that finds the frame
     /// before still waiting to send its own picture (and no other frame queued) lets that frame go unseen instead of
-    /// queueing it (`present::Side::at_title_present` before the 2026-12-29 night fix).
+    /// queueing it (as `present::Side::at_title_present` does now).
     fn fly_locked_as(frames: usize, interval: f64, lag: f64, slides: u32, ring: usize, replace_pending: bool) -> Locked {
         let step = interval / f64::from(slides + 1);
         let (kept_cost, slide_cost, send_cost, title_hold, cpu) = (0.3, 1.0, 0.3, 0.5, 0.7 * interval);
@@ -1041,7 +1040,7 @@ mod tests {
                         }
                     }
                 }
-                // (2eeaac2b: the frame before, alone and its own picture not yet sent, is let go unseen.)
+                // (The earlier ring: the frame before, alone and its own picture not yet sent, is let go unseen.)
                 if ring > 0 && replace_pending && todo.front().is_some_and(|s| s.k == 0) {
                     let f = todo.front().map(|s| s.frame);
                     if todo.iter().all(|s| Some(s.frame) == f) {
@@ -1143,7 +1142,7 @@ mod tests {
             assert!((r3.0 - want).abs() < 0.3 && (r3.0 - old.0).abs() < 0.3, "slides {slides}: step p50 {} old {}", r3.0, old.0);
             assert!((r3.1 - old.1).abs() < 0.3, "slides {slides}: step p95 {} old {}", r3.1, old.1);
             // (Latency: the held title was back pressure, it came later against the card; free, it comes as soon as
-            // its own work allows, so N's latency is the card's lag again, as with 1 slide in the flights.)
+            // its own work allows, so N's latency is the card's lag again, as with 1 slide.)
             assert!((r3.6 - lag).abs() < 1.0 && r3.6 >= old.6 - 0.5, "slides {slides}: latency {} old {} lag {lag}", r3.6, old.6);
             // (Depth 2 is too shallow with the card 31 ms behind: the title's present after next comes before N's last
             // slide may go, and N loses it. So no 2-deep ring: below the depth's memory the old pacer.)
@@ -1153,7 +1152,7 @@ mod tests {
     }
 
     /// What reaches the screen of `flips` (ms): independent flip (tearing) shows each at its flip; composed (the
-    /// desktop compositor at `refresh` Hz, a topmost overlay on 2026-12-29 night) shows at most one picture a vblank,
+    /// desktop compositor at `refresh` Hz, as under a topmost overlay) shows at most one picture a vblank,
     /// the last one ready by it, and lets the rest go.
     fn on_screen(flips: &[f64], composed: bool, refresh: f64) -> Vec<f64> {
         if !composed {
@@ -1170,17 +1169,17 @@ mod tests {
         shown
     }
 
-    /// The 2026-12-29 chain 5 flights (exe affb6c13, composed): the ring showed 98 pictures a second against 166 with
-    /// RING=0. Cause: with the card ~31-33 ms behind the title, N+1's own picture waits for N's last gate (anchor +
-    /// 3/4 interval), and the title's present of N+2 comes before that; the 2eeaac2b ring then let N+1 go unseen
-    /// (not counted) and took N+2, whose own picture's list runs a whole card lag later: so every other frame was
-    /// lost, composed or not. Queued behind it instead, every frame is shown and the steps are kept.
+    /// Composed, the earlier ring showed 98 pictures a second against 166 with RING=0. Cause: with the card
+    /// ~31-33 ms behind the title, N+1's own picture waits for N's last gate (anchor + 3/4 interval), and the title's
+    /// present of N+2 comes before that; the earlier ring then let N+1 go unseen (not counted) and took
+    /// N+2, whose own picture's list runs a whole card lag later: so every other frame was lost, composed or not.
+    /// Queued behind it instead, every frame is shown and the steps are kept.
     #[test]
     fn the_ring_shows_every_frame_composed_or_not() {
         for (slides, lag, fps) in [(3u32, 33.0, 46.0), (3, 31.0, 46.0), (1, 33.0, 46.0), (1, 36.0, 46.0)] {
             let interval = 1_000.0 / fps;
             let mut rows = Vec::new();
-            for (name, ring, replace) in [("ring 0", 0usize, false), ("ring 2eeaac2b", 3, true), ("ring fixed", 3, false)] {
+            for (name, ring, replace) in [("ring 0", 0usize, false), ("ring earlier", 3, true), ("ring fixed", 3, false)] {
                 let l = fly_locked_as(200, interval, lag, slides, ring, replace);
                 for composed in [false, true] {
                     let shown = on_screen(&l.flips, composed, 240.0);
@@ -1199,9 +1198,9 @@ mod tests {
                 }
             }
             let get = |n: &str, c: bool| *rows.iter().find(|r| r.0 == n && r.1 == c).expect("flown");
-            // The 2eeaac2b ring loses frames (3 slides: about every other one, as flown).
+            // The earlier ring loses frames (3 slides: about every other one, as measured).
             if slides == 3 {
-                let old = get("ring 2eeaac2b", true);
+                let old = get("ring earlier", true);
                 assert!(old.5 > 50, "slides {slides} lag {lag}: old ring lost {} frames", old.5);
             }
             for composed in [false, true] {

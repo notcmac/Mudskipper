@@ -1,4 +1,4 @@
-//! LOWMEM auto, reduced mode, auto-off, memory counts (interfaces §1.14, L19; `PLAN.md` §6).
+//! LOWMEM auto, reduced mode, auto-off, memory counts.
 //!
 //! Before the first swap chain is made (`switches::before_chain`; else at the first frame) Mud-Vision asks the
 //! card's memory figures (`crate::cardmem::figures`) once and picks a
@@ -29,14 +29,14 @@ pub(crate) struct Room {
     pub card_gb: u32,
 }
 
-/// The free room under the budget below which LOWMEM auto picks Reduced (`PLAN.md` §6).
+/// The free room under the budget below which LOWMEM auto picks Reduced.
 pub(crate) const REDUCED_BELOW_FREE_MB: u32 = 600;
-/// The card size below which LOWMEM auto picks Reduced (`PLAN.md` §6: "a card under 12 GB").
+/// The card size below which LOWMEM auto picks Reduced.
 pub(crate) const REDUCED_BELOW_CARD_GB: u32 = 12;
-/// What full mode makes at most [estimate, `PLAN.md` §6 upper bound at 4K, 8-bit; the L00 change that reuses
-/// GDFG's `generated[k]` makes it smaller, so this errs on the safe side].
+/// What full mode makes at most [estimate, an upper bound at 4K, 8-bit; reusing GDFG's
+/// `generated[k]` makes it smaller, so this errs on the safe side].
 pub(crate) const NEED_FULL_MB: u32 = 330;
-/// What reduced mode makes at most [estimate, `PLAN.md` §6: about 70-100 MB].
+/// What reduced mode makes at most [estimate: about 70-100 MB].
 pub(crate) const NEED_REDUCED_MB: u32 = 100;
 /// The back buffers reduced mode keeps.
 pub(crate) const REDUCED_BUFFERS: u32 = 4;
@@ -166,7 +166,7 @@ pub(crate) fn decide_at_first_frame() {
         None => tracing::info!(?l, ?lowmem, "Mud-Vision memory level (the system gave no card memory figures)"),
     }
     if l == Level::Off {
-        tracing::warn!("Mud-Vision turned off: too little card memory room (OffReason::Memory)");
+        tracing::warn!("Mud-Vision turned off: too little card memory room");
     }
     emit_state(r.as_ref(), l, 0);
     // (Said: the next title frame says 1002 again only at a change or after its window.)
@@ -211,12 +211,12 @@ pub(crate) fn slides_for(level: Option<Level>, cap: u8) -> u8 {
     }
 }
 
-/// Whether the revealed fill (M3) may make its surface copies at `level`. Pure.
+/// Whether the revealed fill may make its surface copies at `level`. Pure.
 pub(crate) fn fill_allowed(level: Option<Level>) -> bool {
     !matches!(level, Some(Level::Reduced | Level::Off))
 }
 
-/// Whether the shadow lane (M3) may make a copy of the maps; Reduced: read in place or off. Pure.
+/// Whether the shadow fix may make a copy of the maps; Reduced: read in place or off. Pure.
 pub(crate) fn shadow_copy_allowed(level: Option<Level>) -> bool {
     fill_allowed(level)
 }
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(level_aux(None), 3);
     }
 
-    /// Review fix: 1002 is said at once at a change (on/off, the reason), not only every 5 s.
+    /// 1002 is said at once at a change (on/off, the reason), not only every 5 s.
     #[test]
     fn a_change_is_said_at_once() {
         let said = AtomicU32::new(0);
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn inert_without_the_master() {
-        // The skeleton's (and a non-AMD card's) config has the master off: nothing is decided or said, and
+        // The default (and a non-AMD card's) config has the master off: nothing is decided or said, and
         // the master stays allowed.
         if switches::config().master {
             return;

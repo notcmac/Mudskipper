@@ -1,5 +1,4 @@
-//! The phase-82 copy of N+1's depth and motion (and surfaces for M3), the motion-target check
-//! (interfaces §1.7, L10).
+//! The phase-82 copy of N+1's depth and motion (and surfaces for the fill), the motion-target check.
 //!
 //! - [`velocity_pass`] (`draw.rs`, phase 81's full-screen velocity pass) learns the title's motion target (the
 //!   pass's render target 0) and the depth view bound with it, if any.
@@ -14,7 +13,7 @@
 //!   with `crate::barriers::bracket` from and back to the layouts the submitted lists left them in.
 //! - [`copied`] (the list's group signal) marks the slot ready; [`next_motion`] hands it to the slides.
 //!
-//! Guards (review 1): the slots are remade only when motion, depth or the surfaces (size, format, samples) read the
+//! Guards: the slots are remade only when motion, depth or the surfaces (size, format, samples) read the
 //! same on two frames in a row ([`plan`]), and nothing is copied into slots made for other descriptions; surfaces
 //! not at the depth's size are not taken ([`surfaces_fit`]); a slot already holding frame `id` is never written
 //! again ([`may_write`]); the slides' `render` is the size the vectors refer to, refused where depth's used part
@@ -211,7 +210,7 @@ struct Learned {
     depth: Option<Arc<HostTexture>>,
     /// The upscaler's depth (`dispatch_details`), used when the velocity pass has none.
     fsr_depth: Option<Arc<HostTexture>>,
-    /// The G-buffer's first two targets (M3 fill).
+    /// The G-buffer's first two targets (fill).
     surfaces: Vec<Arc<HostTexture>>,
     /// The last set of two or more targets with depth (`gbuffer_targets`), adopted at the velocity pass.
     last_mrt: Vec<Arc<HostTexture>>,
@@ -250,7 +249,7 @@ fn ptr(t: &Arc<HostTexture>) -> usize {
 
 /// draw.rs `velocity_camera` site (phase 81's full-screen pass): its render target 0 and depth view's title
 /// resources, and the G-buffer's targets if the caller has them (else the last MRT set seen is adopted with
-/// FILL). L10 interface note: title handles (`This`), so the barriers' host copies are at hand.
+/// FILL). Title handles (`This`), so the barriers' host copies are at hand.
 pub(crate) fn velocity_pass(rt0: This, depth: Option<This>, gbuffer_rts: &[This]) {
     if !super::on() {
         return;
@@ -270,7 +269,7 @@ pub(crate) fn velocity_pass(rt0: This, depth: Option<This>, gbuffer_rts: &[This]
 }
 
 /// draw.rs `set_targets` (only with the master and FILL on): a set of two or more targets with a depth view, the
-/// G-buffer's shape; the newest one before the velocity pass is taken as its surfaces (M3 fill).
+/// G-buffer's shape; the newest one before the velocity pass is taken as its surfaces (fill).
 pub(crate) fn gbuffer_targets(targets: &[This]) {
     if targets.len() < 2 {
         return;
@@ -294,7 +293,7 @@ pub(crate) fn at_dispatch(depth: &ID3D12Resource, motion: &ID3D12Resource, rende
         let seen_depth = l.depth.as_ref().map(ptr);
         l.verdicts.dispatch(seen_motion, seen_depth, motion.as_raw() as usize, depth.as_raw() as usize);
         if l.verdicts.mismatch && l.verdicts.frames == 1 {
-            tracing::warn!(?render, "Mud-Vision: the velocity pass's targets are not the upscaler's (first dispatch)");
+            tracing::warn!(?render, "Mud-Vision: the motion pictures do not match the upscaler's");
         }
         let from = *l.window_from.get_or_insert(now);
         (now.duration_since(from) >= WINDOW).then(|| {
@@ -308,7 +307,7 @@ pub(crate) fn at_dispatch(depth: &ID3D12Resource, motion: &ID3D12Resource, rende
     }
 }
 
-/// Beside [`at_dispatch`] in `dlssfg::dispatched` (L10 interface note: an addition, not in §1.7): the motion scale,
+/// Beside [`at_dispatch`] in `dlssfg::dispatched`: the motion scale,
 /// depth inversion and the upscaler's depth texture (used when the velocity pass binds no depth view).
 pub(crate) fn dispatch_details(d: &crate::dlssfg::Dispatched) {
     if !super::on() {
@@ -380,8 +379,8 @@ fn own_slots(depth: usize) -> usize {
 /// Own slots made beyond [`own_slots`]: a slide's lease is let go only behind its list's signal, and that list runs
 /// up to the card's lag (p95 ~40 ms, 1-3 title frames) after N + depth's present. With [`own_slots`] alone the one slot
 /// old enough for frame id's copy is id - [`own_slots`]'s, so a lease still held there skipped id's copy (1008 aux 2
-/// `size_or_all_held`): id's slide 2 lost GLASS, HALO, GAPS, SURFACE and STAY (the 12-30 flight's quad 594: the leaf
-/// speckles back on one steady quad, 4 copies skipped in that window).
+/// `size_or_all_held`): id's slide 2 lost GLASS, HALO, GAPS, SURFACE and STAY (the leaf
+/// speckles came back for those frames).
 const OWN_SPARE: usize = 2;
 
 /// The own ring's length for `depth` N+1 slots: [`own_slots`] (the frames whose slides may still be recorded, the
@@ -906,7 +905,7 @@ fn own_fields(now: &[u64; 5], said: &[u64; 5]) -> [u64; 4] {
     [d(USED), d(OwnRefused::NotHeld as usize), d(OwnRefused::NotDone as usize), d(OwnRefused::Size as usize) + d(OWN_ALL_HELD)]
 }
 
-/// M3 fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready. `id` is the
+/// Fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready. `id` is the
 /// frame whose G-buffer they are (N+1 for the slides after N), as for [`next_motion`]; the same list copied them, so
 /// [`NextMotion::ready`] covers them.
 pub(crate) fn surfaces(id: FrameId) -> Option<[ID3D12Resource; 2]> {
@@ -972,7 +971,7 @@ fn skip_fields(now: &[u64; SKIPS + 1], said: &[u64; SKIPS + 1]) -> [u64; 4] {
     [d(SKIP_AGAIN), d(SKIP_SIZES), d(SKIPS), d(SKIP_REMADE) + d(SKIP_FAILED) + d(SKIP_WAIT)]
 }
 
-/// Every 1008 window (beside aux 0's counts): aux 1, the copies refused for the review-1 guards, as differences.
+/// Every 1008 window (beside aux 0's counts): aux 1, the copies refused by the guards, as differences.
 fn say_skips() {
     let mut now = [0u64; SKIPS + 1];
     now[..SKIPS].copy_from_slice(&skipped());
@@ -1268,8 +1267,8 @@ mod tests {
         assert_eq!(own_slots(2), 3);
     }
 
-    /// Quad 594 of the 12-30 flight (1008 aux 2: 4 copies skipped with every own slot held, 4 slides without N's own
-    /// depth, in the window holding it): each frame's lease let go only when its slide list has run on the card, a few
+    /// Copies skipped with every own slot held (1008 aux 2), so slides went without N's own depth: each frame's lease is
+    /// let go only when its slide list has run on the card, a few
     /// frames after its last slide is recorded (N + 3's present). With the ring at `own_slots` the one slot old enough
     /// was still leased and the copy skipped; with the spares every frame is copied, and never into a slot a lease
     /// holds or whose frame may still get a slide.

@@ -152,7 +152,7 @@ fn copies_for(reactive: Option<&ID3D12Resource>, transparency: Option<&ID3D12Res
         let mut d = unsafe { t.GetDesc() };
         let Some(format) = copy_format(d.Format) else {
             if !SAID_TYPELESS.swap(true, Relaxed) {
-                tracing::info!(format = d.Format.0, "Mud-Vision: a mask in a typeless form with no reading here; not copied");
+                tracing::info!(format = d.Format.0, "Mud-Vision: a mask in a format it cannot read; not copied");
             }
             return Some(None);
         };

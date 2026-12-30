@@ -1,4 +1,4 @@
-//! `FrameId`, the per-frame record ring ([`MvFrame`]), the frame state machine (interfaces §1.3, L02).
+//! `FrameId`, the per-frame record ring ([`MvFrame`]), the frame state machine.
 //!
 //! Ids: `FrameId(n)` is the title's n-th presented real frame, counted from 1 (`FrameId(0)` never names a
 //! frame). The submit thread submits N+1's lists after N's present, so [`Ring::begin_submit`] names
@@ -7,7 +7,7 @@
 //!
 //! State of a record: absent → submitting (made by `begin_submit`, `presented_at` None) → presented
 //! (`presented_at` set) → overwritten when the ring wraps (id + 4). Every field but `id` is written by the
-//! lane named on it. Nothing here runs unless a Mud-Vision path calls it, so with every switch off the
+//! file named on it. Nothing here runs unless a Mud-Vision path calls it, so with every switch off the
 //! ring is never touched.
 
 /// The title's present count when its frame N was presented (one per real frame). N+1's lists are
@@ -15,7 +15,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FrameId(pub u64);
 
-/// A fence value of a host queue whose `Signal` call has returned (the only kind any lane may `Wait` on).
+/// A fence value of a host queue whose `Signal` call has returned (the only kind anything may `Wait` on).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sent {
     pub queue: usize,
@@ -31,7 +31,7 @@ pub(crate) struct MvFrame {
     pub shown_at: Option<std::time::Instant>,
     /// N's phase-82 copy done (inputs.rs).
     pub mv_ready: Option<Sent>,
-    /// M3, end of phase 26.
+    /// End of phase 26.
     pub shadow_ready: Option<Sent>,
     /// N's velocity-pass camera (fgcamera).
     pub camera: Option<crate::fgcamera::Camera>,

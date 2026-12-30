@@ -1,4 +1,4 @@
-// M3 shadows (L23): move a shadow that moved between N and N+1. The slide pixel shows the surface that sits at q
+// Shadows: move a shadow that moved between N and N+1. The slide pixel shows the surface that sits at q
 // in N+1 (the slide's landing, q + (1 - a) m(q) = x) and at src in N (where its colour was taken). Its world point
 // comes from q's own NDC and N+1's device depth at q (one sample: the point and its depth agree). The lighting
 // there is looked up in N's and N+1's first sun cascade (our copies, t9 and t7), or, with SHADOW_MASK, read from

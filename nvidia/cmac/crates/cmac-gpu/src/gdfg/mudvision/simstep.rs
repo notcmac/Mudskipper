@@ -1,5 +1,5 @@
-//! The title's sim step (interfaces §1.17, L22): how much game time lies between real frame N and N+1, the
-//! denominator of every slide's motion fraction (`a = (target − shown_N) / sim_step`, `spacing.md` §4).
+//! The title's sim step: how much game time lies between real frame N and N+1, the
+//! denominator of every slide's motion fraction (`a = (target − shown_N) / sim_step`).
 //!
 //! Two sources, chosen by `CMAC_AMD_MUDVISION_SIMSTEP` ([`super::switches::SimSource`]):
 //! - **tick** (default): the gap between the last two starts of the title's in-game tick, as Anti-Lag 2's tick

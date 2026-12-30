@@ -1,6 +1,6 @@
-//! The spacing clock: grid, slide count, fraction, early/late, refresh rules (interfaces §1.11, L14).
+//! The spacing clock: grid, slide count, fraction, early/late, refresh rules.
 //!
-//! Everything here but [`wait_until`] is pure: times in, a plan out. The rules (PLAN.md M2, spacing.md):
+//! Everything here but [`wait_until`] is pure: times in, a plan out. The rules:
 //! - The grid is anchored to N's real display time (`shown_n`), never to a free-running clock.
 //! - VRR: the step between pictures is at least one refresh period plus a 0.3 ms margin, so a slide never
 //!   asks the panel for more than its top rate. Count = floor(interval / min step) − 1, capped.
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::gdfg::gapframe::MOST_AHEAD;
 
-/// The most slides per real frame, whatever the menu cap (PLAN.md M2 refresh rules).
+/// The most slides per real frame, whatever the menu cap.
 pub(crate) const MAX_SLIDES: u8 = 4;
 /// Margin above one refresh period between two pictures on a VRR screen.
 const VRR_MARGIN: Duration = Duration::from_micros(300);
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn rt_off_p1_gives_two_slides() {
-        // RT-off p1 frame, 15.5 ms (spacing.md §3): three would step at 3.9 ms, below the 244 Hz cap.
+        // A 15.5 ms frame: three would step at 3.9 ms, below the 244 Hz cap.
         let t = times(15.5);
         let p = plan(&t, &vrr(244.0), 4);
         assert_eq!(p.len(), 2);
@@ -500,7 +500,7 @@ mod tests {
         assert!(late(&p, &d, p.shown_n + ms(19.5), 3).is_none());
     }
 
-    /// Review 21: no late slide while N+1 is merely due (the plan ran out before its expected display).
+    /// No late slide while N+1 is merely due (the plan ran out before its expected display).
     #[test]
     fn late_only_once_next_is_overdue() {
         let t = times(19.0);
@@ -537,7 +537,7 @@ mod tests {
         assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 23.75));
     }
 
-    /// Review 22: N+1's own picture one minimum step after the last slide on VRR/tearing; at once with VSync.
+    /// N+1's own picture one minimum step after the last slide on VRR/tearing; at once with VSync.
     #[test]
     fn kept_waits_one_step_after_the_last_slide() {
         let t0 = Instant::now();

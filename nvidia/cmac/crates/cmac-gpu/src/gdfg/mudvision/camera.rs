@@ -1,11 +1,11 @@
-//! The camera-ahead pair (M0) and N+1's camera for slide 1 (M2) (interfaces §1.6, L06).
+//! The camera-ahead pair and N+1's camera for slide 1.
 //!
 //! Cameras come from `crate::fgcamera`'s velocity-pass read ([`read_at`], its hook). A read belongs to the
 //! frame after the last one presented: reads after N's present (the dlssfg hook, [`at_present`]) are N+1's.
 //! Per frame this keeps its first read time (when its camera first reached the CPU) and its last camera.
 //!
-//! The camera-ahead measure (M0, `CMAC_AMD_MUDVISION_CAMLEAD`): lead = card_end(N) − read(N+1), where
-//! card_end(N) is N's `End` stamp (fed by the stamps lane through [`card_end`], in the ticks of the host queue
+//! The camera-ahead measure (`CMAC_AMD_MUDVISION_CAMLEAD`): lead = card_end(N) − read(N+1), where
+//! card_end(N) is N's `End` stamp (fed by `stamps.rs` through [`card_end`], in the ticks of the host queue
 //! it was written on) moved onto the processor's clock with that queue's clock calibration. A positive lead
 //! means N+1's camera was on the CPU before the card had finished N: a slide of N can use N+1's camera.
 //! Every 5 s: event 1005 (lead_p5_us + 2^31, lead_p50_us + 2^31, negative_frames, frames).
@@ -268,7 +268,7 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether anything here runs: the master, or the M0 camera-ahead measure.
+/// Whether anything here runs: the master, or the camera-ahead measure.
 fn active() -> bool {
     super::on() || super::config().camlead
 }
@@ -277,7 +277,7 @@ fn active() -> bool {
 pub(crate) fn read_at(qpc: i64, camera: &Camera) {
     if active() {
         let frame = state().read(qpc, camera);
-        // (M4: the frame the read belongs to is tied to the title's take at or before its first read.)
+        // (The frame the read belongs to is tied to the title's take at or before its first read.)
         if let Some(frame) = frame {
             super::inputcam::camera_read(FrameId(frame), qpc);
         }
@@ -285,7 +285,7 @@ pub(crate) fn read_at(qpc: i64, camera: &Camera) {
 }
 
 /// N's `End` stamp, in the ticks of host queue `queue` (`crate::queues::GRAPHICS` for the title's lists): fed
-/// by the stamps lane (L03) when it resolves N's marks. Nothing when off.
+/// by `stamps.rs` when it resolves N's marks. Nothing when off.
 pub(crate) fn card_end(n: FrameId, queue: usize, ticks: u64) {
     if active() && queue < 2 {
         state().end(n.0, queue, ticks);
@@ -334,7 +334,7 @@ pub(crate) fn at_present(host: &crate::host::Host, n: FrameId) {
     }
 }
 
-/// M2 slide 1 in camera mode: N+1's camera if it was first read after N's last read, and fits N (the same
+/// Slide 1 in camera mode: N+1's camera if it was first read after N's last read, and fits N (the same
 /// render size and projection; both offsets only a jitter). Returned as read (its own jitter).
 pub(crate) fn next_camera(n: FrameId) -> Option<Camera> {
     if !super::on() {
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_read_names_the_frame_it_belongs_to() {
-        // (M4 ties that frame to the take that fed it.)
+        // (The input camera ties that frame to the take that fed it.)
         let mut st = State::new();
         assert_eq!(st.read(1, &cam([0.0; 3])), None, "before any present");
         st.presented(9);
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn everything_inert_when_off() {
-        // The skeleton's switches are all off (and so on any non-AMD card): nothing is kept or given.
+        // The switches are all off by default (and so on any non-AMD card): nothing is kept or given.
         if super::super::on() || super::super::config().camlead {
             return;
         }

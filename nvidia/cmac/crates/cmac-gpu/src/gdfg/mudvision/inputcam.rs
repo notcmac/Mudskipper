@@ -1,4 +1,4 @@
-//! M4 input camera (interfaces §1.17, L26): slides turn with the newest mouse input, so a turn starts on a slide
+//! Input camera: slides turn with the newest mouse input, so a turn starts on a slide
 //! and not on the next real frame. Objects still move by N+1's motion; only the view turns.
 //!
 //! Behind `CMAC_AMD_MUDVISION_INPUT_CAM` (off by default) and the master ([`super::on`]); off, every tap returns
@@ -57,7 +57,7 @@ static COUNTS: [AtomicI64; 2] = [AtomicI64::new(0), AtomicI64::new(0)];
 
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| Mutex::new(Book::default()));
 
-/// M4 is asked for and Mud-Vision runs (AMD only: `on()` is false on any other card).
+/// The input camera is asked for and Mud-Vision runs (AMD only: `on()` is false on any other card).
 #[inline]
 fn wanted() -> bool {
     super::on() && super::config().input_cam
@@ -85,7 +85,7 @@ pub fn record_mouse_counts(dx: i32, dy: i32) {
     COUNTS[1].fetch_add(i64::from(dy), Ordering::Relaxed);
 }
 
-/// Tap at mousehook.rs:314: the title took the counts for its camera; `scale` is radians per count (x, y), signed
+/// Tap in mousehook.rs: the title took the counts for its camera; `scale` is radians per count (x, y), signed
 /// so that counts × scale = (yaw right, pitch up). Inert when off.
 pub fn mark_consumed(scale: [f32; 2]) {
     if !wanted() {
@@ -104,7 +104,6 @@ pub fn mark_consumed(scale: [f32; 2]) {
 
 /// Tap beside framewarp's `discard_mouse` (mousehook.rs: a stale take, the mouse let go, the weapon wheel): the
 /// counts since the last take never reach the title's camera, so no slide turns by them. Inert when off.
-/// (Addition to §1.17, see "L26 interface note".)
 pub fn discard_mouse() {
     if !wanted() {
         return;
@@ -114,7 +113,7 @@ pub fn discard_mouse() {
 
 /// Frame `frame`'s camera reached the CPU (`camera::read_at`, with the frame the read belongs to and its clock,
 /// QPC): the frame is tied to the newest take at or before its first read (later reads keep that tie).
-/// (Addition to §1.17, see "L26 interface note"; wave 2: per frame, no longer the newest read of any frame.)
+/// (Per frame, not the newest read of any frame.)
 pub(crate) fn camera_read(frame: FrameId, qpc: i64) {
     if wanted() {
         book().bind(frame.0, qpc);
@@ -167,7 +166,7 @@ pub(crate) fn uv_offset(rot: [f32; 2], proj_scale: [f32; 2]) -> [f32; 2] {
 }
 
 /// The slide pass applied `uv` (the shader's `input_rot`) to a picture `out_size` pixels wide/high: the latest
-/// such turn on screen is the snap-back sample taken at the title's next take (event 1015). (Addition to §1.17.)
+/// such turn on screen is the snap-back sample taken at the title's next take (event 1015).
 pub(crate) fn note_applied(uv: [f32; 2], out_size: [f32; 2]) {
     if wanted() {
         book().stats.last_px = px_of(uv, out_size);
@@ -400,7 +399,7 @@ mod tests {
 
     #[test]
     fn taps_are_inert_when_off() {
-        // The skeleton/default config: Mud-Vision off on every card.
+        // The default config: Mud-Vision off on every card.
         assert!(!wanted());
         record_mouse_counts(100, 50);
         assert_eq!(counts_now(), [0, 0]);

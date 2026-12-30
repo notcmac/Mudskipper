@@ -1,4 +1,4 @@
-//! Capture of slide inputs for the offline shader test (interfaces §1.18, L27).
+//! Capture of slide inputs for the offline shader test.
 //!
 //! `CMAC_AMD_MUDVISION_CAPTURE=N` (with the master on) writes the slide inputs of the next N real frames to the
 //! run's capture folder, through a read-back copy of each input recorded on the slide's own list (the same
@@ -7,7 +7,7 @@
 //! slide's root constants. Off (the default, any non-AMD card, the master off): [`wanted`] is false and
 //! nothing is made or recorded.
 //!
-//! Caller order (the present side, L16), for a slide of frame `n`:
+//! Caller order (the present side), for a slide of frame `n`:
 //! 1. `if capture::wanted() { capture::record(device, list, n, &sources, &slide) }` on the slide's list, after
 //!    the slide pass (the inputs are read, never written; each is put back to the state it was given in);
 //! 2. after the list's `Signal` has returned: `capture::sent(fence, value)`;
@@ -28,9 +28,9 @@
 //! (`frames_written`, `bytes`) after each frame written. The read-back buffers live in system memory (the
 //! READBACK heap), so they are not counted as card memory.
 //!
-//! The offline harness (not shipped) reads a frame folder, binds the pictures as `common.hlsl`'s t0-t5, the
-//! constants as b0, runs `slide::SOURCE` through `dxc` on WARP or the card, and compares slide k against the
-//! real N+1's picture of the next frame folder.
+//! An offline test can read a frame folder: bind the pictures as `common.hlsl`'s t0-t5 and the constants as b0,
+//! run `slide::SOURCE` through `dxc` on WARP or the card, and compare slide k against the real N+1's picture of
+//! the next frame folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn off_by_default() {
-        // The skeleton's (and every non-AMD card's) config has CAPTURE 0: nothing is wanted or recorded.
+        // The default (and every non-AMD card's) config has CAPTURE 0: nothing is wanted or recorded.
         assert!(!wanted());
         poll();
         reset();
