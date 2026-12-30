@@ -74,6 +74,9 @@ groupshared uint _91[640];
 #endif
 
 #include "trace_shadow_rays.hlsli"
+// Departure from the console code (by DexterZoo, JaxeMaster/Jaxe#364): the atlas the lighting reads gets lit_byte of
+// the packed byte, and the history is read back through packed_byte.
+#include "shadow_atlas_byte.hlsli"
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -4522,6 +4525,7 @@ void comp_main()
                         uint _16053 = _16051 ? (1u + _16047) : _16047;
                         uint _16057 = (_16024 <= (_16051 ? (_16050 - _16024) : _16050)) ? (1u + _16053) : _16053;
                         uint _16079 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_15837 ^ 4u) + 4u) * (_16025 - (_16057 * _16024))) + (7u & _15921), (_16057 << 3u) + _15962), 0u)).x);
+                        _16079 = packed_byte(_16079);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _16084 = float((_16079 >> 2u) & 255u);
 #else // the console's layout
@@ -4838,6 +4842,7 @@ void comp_main()
                         uint _16810 = _16808 ? (1u + _16804) : _16804;
                         uint _16814 = (_16781 <= (_16808 ? (_16807 - _16781) : _16807)) ? (1u + _16810) : _16810;
                         uint _16836 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_16601 ^ 4u) + 4u) * (_16782 - (_16814 * _16781))) + (7u & _16685), (_16814 << 3u) + _16724), 0u)).x);
+                        _16836 = packed_byte(_16836);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _16841 = float((_16836 >> 2u) & 255u);
 #else // the console's layout
@@ -5129,6 +5134,7 @@ void comp_main()
                         uint _17546 = _17544 ? (1u + _17540) : _17540;
                         uint _17550 = (_17517 <= (_17544 ? (_17543 - _17517) : _17543)) ? (1u + _17546) : _17546;
                         uint _17572 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_17337 ^ 4u) + 4u) * (_17518 - (_17550 * _17517))) + (7u & _17420), (_17550 << 3u) + _17459), 0u)).x);
+                        _17572 = packed_byte(_17572);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _17577 = float((_17572 >> 2u) & 255u);
 #else // the console's layout
@@ -5419,6 +5425,7 @@ void comp_main()
                         uint _18278 = _18276 ? (1u + _18272) : _18272;
                         uint _18282 = (_18249 <= (_18276 ? (_18275 - _18249) : _18275)) ? (1u + _18278) : _18278;
                         uint _18304 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_18065 ^ 4u) + 4u) * (_18250 - (_18282 * _18249))) + (7u & _18153), (_18282 << 3u) + _18191), 0u)).x);
+                        _18304 = packed_byte(_18304);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _18309 = float((_18304 >> 2u) & 255u);
 #else // the console's layout
@@ -5638,15 +5645,23 @@ void comp_main()
         LDS_91(_19213) = 0u;
         uint _19216 = (_19183 + 8u) >> 2u;
         LDS_91(_19216) = 0u;
+        // The console's one wave runs in step. On a PC the lanes of the group wait for each other here and at the four
+        // places below, between a write of a tile's figures and another lane's read or write of them: without it a lane
+        // reads figures that are not whole, and 8 x 8 blocks show. (All 32 lanes come here: `_142` is one value for the
+        // pass.) From OreoFR (Mandy), ka1qux and Coroq, taken through Suspect (GPL-3.0-or-later).
+        GroupMemoryBarrierWithGroupSync();
         uint _19218;
         InterlockedMin(LDS_91(_19208), (_19178 < _19167) ? _19178 : _19167, _19218);
         uint _19222 = (_19174 + 2072u) >> 2u;
         uint _19224;
         InterlockedMax(LDS_91(_19222), (_19182 > _19167) ? _19182 : _19167, _19224);
+        GroupMemoryBarrierWithGroupSync();
         uint _19228 = LDS_91(_19208);
         uint _19229 = LDS_91(_19211);
+        GroupMemoryBarrierWithGroupSync();
         LDS_91(_19208) = 4294967295u;
         LDS_91(_19211) = 0u;
+        GroupMemoryBarrierWithGroupSync();
         uint _19232;
         InterlockedAdd(LDS_91(_19213), uint((_19187 == 0.0f) ? 0.0f : _19188), _19232);
         uint _19237;
@@ -5655,6 +5670,7 @@ void comp_main()
         InterlockedMin(LDS_91(_19208), (_19203 < _19164) ? _19203 : _19164, _19238);
         uint _19239;
         InterlockedMax(LDS_91(_19222), (_19207 > _19164) ? _19207 : _19164, _19239);
+        GroupMemoryBarrierWithGroupSync();
         uint _19240 = LDS_91(_19213);
         uint _19242 = LDS_91(_19208);
         uint _19243 = LDS_91(_19211);
@@ -5828,8 +5844,9 @@ void comp_main()
         uint _19588 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
         precise float _19589 = 0.5f + float(_19165);
         uint _19591 = uint(_19589);
-        bool _19595 = 255u < LDS_91(_19578);
-        uint _19596 = 4294967040u + LDS_91(_19578);
+        uint tile_entry = shadow_rays_tile_entry(LDS_91(_19578), _261 << 3u);
+        bool _19595 = 255u < tile_entry;
+        uint _19596 = 4294967040u + tile_entry;
         bool _19598 = _984 > _19596;
         bool _19602 = _19595 ? (!_19598) : true;
         if (!_19602)
@@ -5852,7 +5869,7 @@ void comp_main()
             float _19658 = asfloat((((3u < _19591) ? 3u : _19591) << 6u) | uint(mad(63.0f, sqrt((_19571 == 0.0f) ? 0.0f : _19581), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19576 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19657, _19654)] = _19658.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19657, _19654)] = _19658.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19657, _19654)] = asfloat(lit_byte(asuint(_19658))).xxxx;
         }
         float _19679 = float(_19172);
         precise float _19681 = 0.0039215688593685626983642578125f * _19679;
@@ -5878,7 +5895,7 @@ void comp_main()
             float _19749 = asfloat((((3u < _19686) ? 3u : _19686) << 6u) | uint(mad(63.0f, sqrt((_19679 == 0.0f) ? 0.0f : _19681), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19576 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19748, _19744)] = _19749.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19748, _19744)] = _19749.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19748, _19744)] = asfloat(lit_byte(asuint(_19749))).xxxx;
         }
         float _19770 = float(_19171);
         precise float _19772 = 0.0039215688593685626983642578125f * _19770;
@@ -5904,7 +5921,7 @@ void comp_main()
             float _19840 = asfloat((((3u < _19777) ? 3u : _19777) << 6u) | uint(mad(63.0f, sqrt((_19770 == 0.0f) ? 0.0f : _19772), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19576 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19839, _19836)] = _19840.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19839, _19836)] = _19840.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19839, _19836)] = asfloat(lit_byte(asuint(_19840))).xxxx;
         }
         float _19861 = float(_19167);
         precise float _19863 = 0.0039215688593685626983642578125f * _19861;
@@ -5930,7 +5947,7 @@ void comp_main()
             float _19932 = asfloat((((3u < _19868) ? 3u : _19868) << 6u) | uint(mad(63.0f, sqrt((_19861 == 0.0f) ? 0.0f : _19863), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19576 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19931, _19927)] = _19932.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19931, _19927)] = _19932.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_19588 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_19931, _19927)] = asfloat(lit_byte(asuint(_19932))).xxxx;
         }
     }
 }

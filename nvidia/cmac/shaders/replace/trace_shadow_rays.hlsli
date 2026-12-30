@@ -28,6 +28,18 @@
 
 #include "view_heap_layout.hlsli"
 
+// The place in the atlas of a tile, for every lane of its group of 32 lanes in one wave. One lane chooses it and
+// writes it to group memory (`leader`, the tile's first lane); the others read it with no wait between, and could
+// read what was there before (8 x 8 blocks, dark or lit). So the value is the one the leader reads, which sees its
+// own write. From vodka (#1601, after hodenbaer #2460; GPL-3.0-or-later).
+uint shadow_rays_tile_entry(uint entry, uint leader)
+{
+    // A lane that left early must not be read. Under 256 a tile has no place in the atlas and nothing is stored.
+    bool live = (WaveActiveBallot(true).x & (1u << leader)) != 0u;
+    uint value = WaveReadLaneAt(entry, live ? leader : WaveGetLaneIndex());
+    return live ? value : 0u;
+}
+
 struct BindlessCBV_1_1_1
 {
     float4 _m0[4096];

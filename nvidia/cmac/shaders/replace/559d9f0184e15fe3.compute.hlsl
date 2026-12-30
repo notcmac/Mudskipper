@@ -5,12 +5,16 @@
 // bindings restored as the translation makes them (README "Bindings": heap views through
 // ResourceDescriptorHeap typed as the translation's handles, at the slots the translation reads
 // from the table lists, t252 space1; user data b0 space0 12 dwords, [WaveSize(32)]
-// [numthreads(32, 1, 1)]) and two changes, both marked where they are:
+// [numthreads(32, 1, 1)]) and three changes, all marked where they are:
 // - the walk of the console's ray-tracing structure (console 0x14A8-0x20B8) and the root load
 //   before it (header +48, 0x143C) are a host ray query of structure view 0, t248 space1
 //   (559d9f0184e15fe3.compute.views); the title memory by address (t254, u253) that only they
 //   read is not bound;
-// - group-shared bytes 2036-2051, which only the walk wrote, are set at the start.
+// - group-shared bytes 2036-2051, which only the walk wrote, are set at the start;
+// - two waits of the group (GroupMemoryBarrierWithGroupSync) before a lane reads group memory other lanes
+//   wrote: the console's one wave runs in step and needs none, on a PC the lanes can read the old value
+//   (8 x 8 blocks and dots in the shadows). From OreoFR (Mandy), ka1qux and Coroq, taken through Suspect
+//   (GPL-3.0-or-later).
 // The rest is the translation as it came: every name is a number of the decompile.
 // 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
 // view_heap_layout.hlsli constants kept):
@@ -2090,7 +2094,8 @@ void comp_main()
             heap_rwtex2d(min(asuint(asfloat(_47.Load<uint>((min((((_96 + 384u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_5364, _5365)] = asfloat(_5613).xxxx;
         }
     }
-    uint _5692 = _67[0u];
+    GroupMemoryBarrierWithGroupSync(); // (the tile's entry from lane 0, and every lane's half of the traced depths)
+    uint _5692 = _67[0u]; // one value for the group from here on: all its lanes take the branch, or none
     if (!(256u > _5692))
     {
         uint4 _5703 = asuint(table_cbv(asuint(asfloat(_47.Load<uint>((_5120 >> 2u) * 4 + 0))), 5u));
@@ -2161,6 +2166,7 @@ void comp_main()
         InterlockedAnd(_67[_5846], ~(65535u << _5849), _5853);
         uint _5854;
         InterlockedOr(_67[_5846], 0u << _5849, _5854);
+        GroupMemoryBarrierWithGroupSync(); // (the halves cleared by the other lanes, read below as neighbours)
         uint _5856 = _5841 + 2050u;
         uint _5867 = ((((7u < _5802) ? 7u : _5802) | _5820) << 1u) + 2052u;
         uint _5875 = _5841 + 2036u;
