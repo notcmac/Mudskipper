@@ -2711,15 +2711,14 @@ pub(super) fn toast(window: HWND, text: &str) {
     ask::toast(window, Tone::Accent, text);
 }
 
-/// What was answered to a question of the player's ([`doctor`]'s findings
-/// before play) that they chose to keep as set, so that it is not asked
-/// again for the same findings.
+/// The keys of [`doctor`]'s findings before play that the player chose to keep
+/// as set, so that they are not asked about those again.
 const DECLINED: &str = "checks-declined.txt";
 
 /// The choices `c` checked before play ([`doctor::before_play`]): where
 /// some will not run on this card, the player is told what and why, and
-/// picks the fixes (Yes), the choices as set (No: not asked again for the
-/// same ones) or going back (Cancel: `None`).
+/// picks the fixes (Yes), the choices as set (No: not asked about these
+/// again) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let card = crate::launcher::pc::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     // (`fixed` no longer changed here since the RAM tier's check went, 2026-12-08.)
@@ -2733,22 +2732,22 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     // 2026-12-08: the tier system, taken out.)
     // The free space, always; the page file and the memory (S3.6, 2026-12-06), where asked for.
     found.extend(if doctor::system_checks(&c) { doctor::system_now() } else { doctor::disk_now() });
-    if found.is_empty() {
-        return Some(c);
-    }
-    // A drive that is as good as full: Play waits until it is fixed, whatever
-    // was answered before (Round 5 R5-1.3, 2026-12-07).
-    if doctor::blocking(&found) {
-        ask::tell(window, cannot_box(&found));
+    // A drive that is as good as full with the shaders still to be made: Play
+    // waits until it is fixed, whatever was answered before (Round 5 R5-1.3,
+    // 2026-12-07).
+    let prepared = || home().is_ok_and(|home| super::cmac::find(&here()).is_ok_and(|engine| super::cmac::prepared(&engine, &c, &home)));
+    if let Some(full) = doctor::blocking(&found, prepared) {
+        ask::tell(window, cannot_box(std::slice::from_ref(full)));
         return None;
     }
-    let keys = doctor::keys(&found);
     let declined = home().ok().and_then(|h| std::fs::read_to_string(h.join(DECLINED)).ok()).unwrap_or_default();
-    if declined.trim() == keys {
+    let found = doctor::unanswered(found, &declined);
+    if found.is_empty() {
         return Some(c);
     }
     // Findings the launcher can fix (a choice), or only tell (a card the game
     // cannot run on, missing game files).
+    let fixed = doctor::only_fixed(&c, &fixed, &found);
     let fixable = fixed != c;
     let answer = ask::ask(window, if fixable { fix_first_box(&found) } else { warn_first_box(&found) });
     match answer {
@@ -2761,7 +2760,7 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
         IDNO | IDOK => {
             if let Result::Ok(h) = home() {
                 let _ = std::fs::create_dir_all(&h);
-                let _ = std::fs::write(h.join(DECLINED), &keys);
+                let _ = std::fs::write(h.join(DECLINED), format!("{},{}", declined.trim(), doctor::keys(&found)).trim_start_matches(','));
             }
             Some(c)
         }

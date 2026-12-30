@@ -209,7 +209,7 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
         let need = if page_file_here { CACHES_NEED + 8 * GB } else { CACHES_NEED };
         if bytes < need {
             found.push(Finding {
-                // Under [`BLOCKING_FREE`] Play waits; above it only told.
+                // Under [`BLOCKING_FREE`] Play waits ([`blocking`]); above it only told.
                 key: if bytes < BLOCKING_FREE { "disk_full" } else { "disk" },
                 issue: tf(
                     if page_file_here { "launcher.doctor.disk.issue_page" } else { "launcher.doctor.disk.issue" },
@@ -234,11 +234,12 @@ const CACHES_NEED: u64 = 16 << 30;
 /// from a game that has room.
 const BLOCKING_FREE: u64 = 5 << 30;
 
-/// Whether one of `found` stops Play until it is fixed: a drive with less
-/// than [`BLOCKING_FREE`] (Round 5 R5-1.3, 2026-12-07). The rest are
-/// questions the player may answer "play as set".
-pub(super) fn blocking(found: &[Finding]) -> bool {
-    found.iter().any(|f| f.key == "disk_full")
+/// The one of `found` that stops Play until it is fixed: a drive with less
+/// than [`BLOCKING_FREE`] (Round 5 R5-1.3, 2026-12-07) while the game is still
+/// to be `prepared` (asked only then: `cmac::prepared` reads the cache). The
+/// rest are questions the player may answer "play as set".
+pub(super) fn blocking(found: &[Finding], prepared: impl FnOnce() -> bool) -> Option<&Finding> {
+    found.iter().find(|f| f.key == "disk_full").filter(|_| !prepared())
 }
 
 // (`ram_output`, 4K on 16 GB of memory told before play with the RAM tier
@@ -385,6 +386,30 @@ fn sharing_aim(c: &Choices) -> bool {
 /// The keys of `found`, in a line: what the player has been asked about.
 pub(super) fn keys(found: &[Finding]) -> String {
     found.iter().map(|f| f.key).collect::<Vec<_>>().join(",")
+}
+
+/// Those of `found` the player has not kept as set before: `declined` holds
+/// the [`keys`] of all they have, each good for one finding (two wrong Extra
+/// settings are two).
+pub(super) fn unanswered(found: Vec<Finding>, declined: &str) -> Vec<Finding> {
+    let mut answered: Vec<&str> = declined.split(',').map(str::trim).collect();
+    found.into_iter().filter(|f| answered.iter().position(|key| *key == f.key).map(|at| answered.swap_remove(at)).is_none()).collect()
+}
+
+/// `c` with the fixes of `found` alone, where `fixed` ([`before_play`]) has
+/// those of everything: what the player kept as set stays so.
+pub(super) fn only_fixed(c: &Choices, fixed: &Choices, found: &[Finding]) -> Choices {
+    let mut only = c.clone();
+    for f in found {
+        match f.key {
+            "output" => only.output = fixed.output,
+            "graphics" => super::more_better::choose(&mut only, LOW),
+            "ray_tracing" => (only.ray_tracing, only.rt_level) = (fixed.ray_tracing, fixed.rt_level),
+            "extra" => only.extra.clone_from(&fixed.extra),
+            _ => {}
+        }
+    }
+    only
 }
 
 /// The game's own stops (`int3`, exception `0x80000003`) by their place in
@@ -634,19 +659,44 @@ mod tests {
         // Unreadable: nothing said of it.
         assert!(system(16 * GB, None, &[]).is_empty());
         // The disk: 16 GB for the caches, 24 where Windows grows its page file.
-        // Under 5 GB free Play waits.
+        // Under 5 GB free Play waits while the shaders are still to be made.
         let low = system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 5 * GB)]);
         assert_eq!(keys(low.clone()), ["disk"]);
-        assert!(!blocking(&low), "5 GB free: told, not waited on");
+        assert_eq!(blocking(&low, || unreachable!("not asked")), None, "5 GB free: told, not waited on");
         assert!(low[0].fix.contains("16 GB on drive C:"), "{}", low[0].fix);
         let full = system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 5 * GB - 1)]);
         assert_eq!(keys(full.clone()), ["disk_full"]);
-        assert!(blocking(&full));
+        assert_eq!(blocking(&full, || false), Some(&full[0]));
+        assert_eq!(blocking(&full, || true), None, "all made: a question, which is asked once");
+        assert!(unanswered(full, "disk_full").is_empty());
         assert!(system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 20 * GB)]).is_empty());
         let grows = system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 20 * GB)]);
         assert_eq!(keys(grows.clone()), ["disk"]);
         assert!(grows[0].fix.contains("24 GB on drive C:"), "{}", grows[0].fix);
-        assert!(blocking(&system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 4 * GB)])));
+        assert!(blocking(&system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 4 * GB)]), || false).is_some());
+    }
+
+    /// A check that is new to the player asks about itself alone: what they kept as set is not
+    /// told again, and not changed by the new one's fix.
+    #[test]
+    fn what_was_kept_as_set_is_not_asked_or_fixed_again() {
+        let c = Choices { output: 3, graphics: HIGH, ray_tracing: false, extra: "nonsense".into(), ..Choices::default() };
+        let (found, fixed) = before_play(&c, RTX_4060);
+        assert_eq!(keys(&found), "output,graphics,extra");
+        assert_eq!(unanswered(found.clone(), ""), found, "nothing answered yet");
+        assert_eq!(only_fixed(&c, &fixed, &found), fixed);
+        // The whole list an earlier launcher kept, in any order; one more, one less.
+        assert!(unanswered(found.clone(), "sharing,graphics,output,extra\r\n").is_empty());
+        let new = unanswered(found, "output,graphics");
+        assert_eq!(keys(&new), "extra");
+        assert_eq!(only_fixed(&c, &fixed, &new), Choices { extra: String::new(), ..c.clone() });
+        // Something only told is no fix, whatever else could be fixed.
+        let full = system(32 << 30, None, &[('C', 1 << 30)]);
+        assert_eq!(only_fixed(&c, &fixed, &full), c);
+        // A second wrong Extra setting is another finding.
+        let two = before_play(&Choices { output: 1, ray_tracing: false, extra: "nonsense; FOO=1".into(), ..Choices::default() }, RTX_4060).0;
+        assert_eq!(keys(&unanswered(two.clone(), "extra")), "extra");
+        assert!(unanswered(two, "extra,extra").is_empty());
     }
 
     /// Play's own look is the free space alone, and files that could not be unpacked name the

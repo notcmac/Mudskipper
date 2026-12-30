@@ -38,7 +38,7 @@ pub(in crate::launcher) fn preparing_early() -> bool {
         && READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| !h.is_finished())
 }
 
-fn enabled(c: &Choices) -> bool {
+pub(super) fn enabled(c: &Choices) -> bool {
     super::prepares_offline(c.maker)
         && !c
             .settings(false)
