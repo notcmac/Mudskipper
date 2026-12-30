@@ -841,6 +841,8 @@ fn key_held(keys: &[KeyState], vk: u8) -> bool {
 struct LiveStore {
     path: PathBuf,
     loaded_from_disk: bool,
+    /// Where it is saved if not in `path` ([`save_places`]).
+    other: Option<SavePlace>,
     raw_text: String,
     entries: HashMap<String, String>,
     bindings: Arc<Bindings>,
@@ -860,7 +862,7 @@ struct LiveStore {
 /// by `CMAC_DATA_DIR` or in the user's folder), each place once (the folder
 /// of `cmac.exe` is often the working folder).
 /// The first of `candidates` that can be read, with its text (an empty
-/// file counts: it is the user's, and says (words left out)); and the
+/// file counts: it is the user's, and says "no custom keys"); and the
 /// places tried, in order, up to and with it.
 fn first_controls(candidates: &[PathBuf]) -> (Option<(PathBuf, String)>, Vec<String>) {
     let mut tried = Vec::new();
@@ -907,6 +909,49 @@ fn default_controls_save_path() -> PathBuf {
             return bin.join("controls.ini");
         }
     PathBuf::from("controls.ini")
+}
+
+/// `MUD_CONTROLS_DIR` (2026-12-30): the folder in which a launcher keeps `controls.ini`, where
+/// this program's own folder goes with the next update.
+fn lasting_controls_dir() -> Option<PathBuf> {
+    cmac_core::config::env_path("MUD_CONTROLS_DIR")
+}
+
+/// A place `controls.ini` is saved in, and whether the file there is the one that was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SavePlace {
+    path: PathBuf,
+    read: bool,
+}
+
+/// Where `controls.ini` is saved: the file read, else `default`. With a `lasting` place it is
+/// that one instead of a file in `own`, this program's folder, or of none; the first save there
+/// carries over all that was read. Then second the place it would have been, for when the
+/// lasting one can not be written.
+fn save_places(found: Option<PathBuf>, own: Option<&Path>, lasting: Option<PathBuf>, default: PathBuf) -> (SavePlace, Option<SavePlace>) {
+    let place = match found {
+        Some(path) => SavePlace { path, read: true },
+        None => SavePlace { path: default, read: false },
+    };
+    let passes = !place.read || own.is_some_and(|own| place.path.parent().is_some_and(|dir| place_key(dir) == place_key(own)));
+    match lasting {
+        Some(path) if passes && place_key(&path) != place_key(&place.path) => (SavePlace { path, read: false }, Some(place)),
+        _ => (place, None),
+    }
+}
+
+/// Saves `text` in `place`, or where that can not be written in `other`. Returns the place it is
+/// in. (A file that has come up in `place` meanwhile is somebody's: an error, as ever.)
+fn save_in(place: &SavePlace, other: Option<&SavePlace>, text: &str) -> std::io::Result<PathBuf> {
+    match (save_atomic(&place.path, text, place.read), other) {
+        (Ok(()), _) => Ok(place.path.clone()),
+        (Err(e), Some(other)) if !place.path.exists() => {
+            tracing::warn!(error = %e, file = %place.path.display(), instead = %other.path.display(), "controls.ini: not written in the folder that stays");
+            save_atomic(&other.path, text, other.read)?;
+            Ok(other.path.clone())
+        }
+        (Err(e), _) => Err(e),
+    }
 }
 
 /// The walk keys: `walk` in controls.ini, else `CMAC_WALK_KEY`, else none.
@@ -1185,6 +1230,8 @@ fn store() -> &'static Mutex<LiveStore> {
         if let Some(explicit) = cmac_core::config::env_path("CMAC_CONTROLS_INI") {
             candidates.push(explicit);
         }
+        let lasting = lasting_controls_dir().map(|dir| dir.join("controls.ini"));
+        candidates.extend(lasting.clone());
         if let Ok(exe) = std::env::current_exe() {
             if let Some(root) = exe.parent().and_then(|p| p.parent()) {
                 candidates.push(root.join("controls.ini"));
@@ -1208,7 +1255,16 @@ fn store() -> &'static Mutex<LiveStore> {
         }
         // `CMAC_BINDINGS_INI` (off by default): the other format's file under it.
         let bindings = bindings_ini::find(&settings);
-        let live = live_from(found, bindings.as_ref(), READ_START);
+        let read = found.as_ref().map(|(path, _)| path.clone());
+        let mut live = live_from(found, bindings.as_ref(), READ_START);
+        // (A file named by `CMAC_CONTROLS_INI` is the lasting one.)
+        let lasting = lasting.map(|dir| cmac_core::config::env_path("CMAC_CONTROLS_INI").unwrap_or(dir));
+        let exe = std::env::current_exe().ok();
+        let (place, other) = save_places(read, exe.as_deref().and_then(Path::parent), lasting, default_controls_save_path());
+        if let Some(other) = &other {
+            tracing::info!(read = other.read.then(|| other.path.display().to_string()), saved = %place.path.display(), "controls.ini: saved in the folder that stays (MUD_CONTROLS_DIR)");
+        }
+        (live.path, live.loaded_from_disk, live.other) = (place.path, place.read, other);
         sync_atomics(&live);
         // `CMAC_CONTROLS_WATCH` (off by default): read again on a change.
         watch::start(&live.path, bindings.as_ref().map(|(p, _)| p.as_path()));
@@ -1391,6 +1447,7 @@ fn live_from(found: Option<(PathBuf, String)>, bindings: Option<&(PathBuf, Strin
         let live = LiveStore {
             loaded_from_disk: loaded_path.is_some(),
             path: loaded_path.unwrap_or_else(default_controls_save_path),
+            other: None,
             raw_text,
             entries: custom,
             bindings,
@@ -1476,14 +1533,20 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
     // Serialize writers through the rename, without making input polling wait for disk I/O.
     static SAVED: Mutex<bool> = Mutex::new(false);
     let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
-    let (path, text, loaded) = {
+    let (place, other, text) = {
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard);
         guard.bindings = Arc::new(build_bindings(&guard.entries));
         sync_atomics(&guard);
-        (guard.path.clone(), guard.raw_text.clone(), guard.loaded_from_disk)
+        let place = SavePlace { path: guard.path.clone(), read: guard.loaded_from_disk || *saved };
+        (place, guard.other.clone(), guard.raw_text.clone())
     };
-    save_atomic(&path, &text, loaded || *saved).map_err(|e| e.to_string())?;
+    let path = save_in(&place, other.as_ref(), &text).map_err(|e| e.to_string())?;
+    if other.is_some() {
+        // (From now on that is the one.)
+        let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        (guard.path, guard.other) = (path.clone(), None);
+    }
     watch::note_own_write(&path);
     *saved = true;
     Ok(path)
@@ -5570,6 +5633,102 @@ mod tests {
             let name = vk_name(vk);
             assert_eq!(parse_vk(&name), Some(vk), "round-trip failed for {vk:#x} ({name})");
         }
+    }
+
+    /// The folder that stays: named by a launcher, whose engines each have a folder of their own.
+    /// The store is one for the process, so each case runs in one of its own.
+    #[test]
+    fn controls_are_saved_where_an_update_leaves_them() {
+        const CASE: &str = "MUD_TEST_CONTROLS_CASE";
+        if std::env::var_os(CASE).is_some() {
+            let _ = store();
+            println!("SAVED {:?}", mutate_and_save(|s| s.raw_text = upsert_ini_key(&s.raw_text, "hotkey_specs", &[], "K")).ok());
+            println!("AGAIN {:?}", mutate_and_save(|s| s.raw_text = upsert_ini_key(&s.raw_text, "hotkey_mark", &[], "L")).ok());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cmac-controls-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (stays, engine) = (dir.join("cmac-engine"), dir.join("cmac-engine").join("0123456789abcdef"));
+        std::fs::create_dir_all(&engine).unwrap();
+        // This test's program stands in for the engine's, in its folder.
+        let exe = engine.join("cmac.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let (new, old) = (stays.join("controls.ini"), engine.join("controls.ini"));
+        let thread = std::thread::current();
+        let name = thread.name().unwrap().to_owned();
+        let run = |named: Option<&Path>| {
+            let _ = std::fs::create_dir_all(dir.join("work"));
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["--exact", &name, "--nocapture"]).current_dir(dir.join("work")).env(CASE, "1");
+            cmd.env("CMAC_DATA_DIR", dir.join("data")).env_remove("CMAC_CONTROLS_INI").env_remove("MUD_CONTROLS_DIR");
+            cmd.envs(named.map(|dir| ("MUD_CONTROLS_DIR", dir)));
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            stdout
+        };
+        let has = |path: &Path, lines: &[&str]| {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(lines.iter().all(|line| text.lines().any(|l| l == *line)), "{}: {text}", path.display());
+        };
+        let fresh = || {
+            let _ = std::fs::remove_file(&new);
+            let _ = std::fs::remove_file(&old);
+        };
+
+        // No file.
+        run(Some(&stays));
+        has(&new, &["hotkey_specs = K", "hotkey_mark = L"]);
+        assert!(!old.exists());
+        // Only the old one: all it holds goes along, and it stays as it was.
+        fresh();
+        std::fs::write(&old, "; mine\njump = B\n").unwrap();
+        run(Some(&stays));
+        has(&new, &["; mine", "jump = B", "hotkey_specs = K", "hotkey_mark = L"]);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "; mine\njump = B\n");
+        // Both: the one that stays is read.
+        std::fs::write(&new, "jump = E\n").unwrap();
+        run(Some(&stays));
+        has(&new, &["jump = E", "hotkey_specs = K"]);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "; mine\njump = B\n");
+        // A folder nothing can be written in (here a file stands in its place): saved as before.
+        fresh();
+        std::fs::write(&old, "jump = B\n").unwrap();
+        let shut = dir.join("shut");
+        std::fs::write(&shut, "").unwrap();
+        run(Some(&shut));
+        has(&old, &["jump = B", "hotkey_specs = K", "hotkey_mark = L"]);
+        assert!(!new.exists());
+        // Without a launcher: beside the program, as ever.
+        fresh();
+        run(None);
+        has(&old, &["hotkey_specs = K"]);
+        assert!(!new.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only a file in this program's own folder moves, and one that has come up meanwhile is
+    /// nobody's to write over.
+    #[test]
+    fn a_file_elsewhere_stays_the_one_that_is_saved() {
+        let at = |path: &str, read| SavePlace { path: path.into(), read };
+        let own = Some(Path::new("C:/e/1"));
+        let lasting = || Some(PathBuf::from("C:/e/controls.ini"));
+        let of = |found: Option<&str>, lasting| save_places(found.map(Into::into), own, lasting, "C:/e/1/controls.ini".into());
+        assert_eq!(of(None, None), (at("C:/e/1/controls.ini", false), None));
+        assert_eq!(of(Some("C:/e/1/controls.ini"), None), (at("C:/e/1/controls.ini", true), None));
+        assert_eq!(of(Some("c:\\E\\1\\controls.ini"), lasting()), (at("C:/e/controls.ini", false), Some(at("c:\\E\\1\\controls.ini", true))));
+        for elsewhere in ["C:/e/controls.ini", "C:/data/controls.ini"] {
+            assert_eq!(of(Some(elsewhere), lasting()), (at(elsewhere, true), None));
+        }
+
+        let dir = std::env::temp_dir().join(format!("cmac-controls-meanwhile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let place = |name: &str| SavePlace { path: dir.join(name), read: false };
+        std::fs::write(dir.join("new"), "theirs").unwrap();
+        assert!(save_in(&place("new"), Some(&place("old")), "mine").is_err());
+        assert!(!dir.join("old").exists() && std::fs::read(dir.join("new")).unwrap() == b"theirs");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

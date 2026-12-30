@@ -390,7 +390,7 @@ impl State {
             return Ok(String::new());
         }
         let place = self.place.as_ref().ok_or_else(|| not_saved("-"))?;
-        let known = place.change(edits, self.playing).map_err(not_saved)?;
+        let known = place.change(edits).map_err(not_saved)?;
         self.unknown |= self.playing && !known;
         Ok(if self.playing && (self.unknown || !self.watched) { t("launcher.info.keys.next").to_owned() } else { String::new() })
     }
@@ -737,7 +737,10 @@ mod tests {
         playing(false);
         key(0x24);
         assert!(line().0.ends_with(t("launcher.info.keys.next")));
+        // (An engine of a folder of its own, told nothing of a file that is not there.)
         std::fs::remove_file(dir.path().join("cmac/controls.ini")).unwrap();
+        at(Some(Place { home: dir.path().to_owned(), engine: Some(dir.path().join("tree/release")), ..Place::default() }));
+        now(0);
         for vk in [0x23, 0x24] {
             playing(true);
             key(vk);

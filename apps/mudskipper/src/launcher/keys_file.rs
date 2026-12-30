@@ -72,22 +72,47 @@ impl Place {
     }
 
     /// Makes `edits` in the file the engine reads, or in a new one in the first place it looks
-    /// in. `playing`: the game runs and has the file it found at its start. Returns whether that
-    /// is the file written.
-    pub(super) fn change(&self, edits: &Edits, playing: bool) -> std::io::Result<bool> {
-        let found = self.found();
+    /// in. Returns whether a game that runs looks at that file.
+    pub(super) fn change(&self, edits: &Edits) -> std::io::Result<bool> {
         let first = || self.named.as_ref().map_or_else(|| self.root().join(CONTROLS), |named| self.own().join(named));
-        let (from, bytes) = found.map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
-        // (Beside an engine this launcher unpacked, where the menu in the game writes it: that
-        // folder goes with the next update, so the file moves out of it.)
-        let passing = |path: &Path| path.parent() == self.engine.as_deref() && self.root() == self.engines();
-        let to = match &from {
-            Some(path) if playing || !passing(path) => path.clone(),
-            _ => first(),
+        let (from, bytes) = self.found().map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
+        // (Beside an engine this launcher unpacked, where the menu in the game wrote it until
+        // 2026-12-30: that folder goes with the next update, so the file moves out of it. The
+        // engine is told the same place, [`lasting`], and looks there while it runs.)
+        let unpacked = self.root() == self.engines();
+        let passing = |path: &Path| path.parent() == self.engine.as_deref() && unpacked;
+        let (to, looked_at) = match from {
+            Some(path) if !passing(&path) => (path, true),
+            _ => (first(), unpacked || self.named.is_some()),
         };
         put(&to, &bind::edit_file(&bytes, edits))?;
-        Ok(from.as_deref() == Some(&to))
+        Ok(looked_at)
     }
+}
+
+/// The folder the engine `exe` is to keep its `controls.ini` in, for `MUD_CONTROLS_DIR`: where
+/// this launcher unpacked it, the one over it, which stays. None for an engine of any other
+/// place, which keeps it as it always did.
+pub(super) fn lasting(home: &Path, exe: &Path) -> Option<PathBuf> {
+    let engines = Place { home: home.to_owned(), ..Place::default() }.engines();
+    (exe.parent()?.parent()? == engines).then_some(engines)
+}
+
+/// Before the engines' folders in `root` are cleared for another: the `controls.ini` the menu in
+/// the game wrote into one of them until 2026-12-30 goes to where it stays, unless there is one.
+/// Of several the last written, and one in the game's folder there before those, as the engine
+/// has it. Returns the folder whose file could not be taken along.
+pub(super) fn keep_controls(root: &Path) -> Option<PathBuf> {
+    let to = root.join(CONTROLS);
+    if to.exists() {
+        return None;
+    }
+    let folders = std::fs::read_dir(root).ok()?.flatten().map(|e| e.path());
+    let written = |dir: &PathBuf| std::fs::metadata(dir.join(CONTROLS)).ok().filter(|m| m.is_file())?.modified().ok();
+    let titles = Some(root.join("data").join(TITLE)).filter(|dir| written(dir).is_some());
+    let dir = titles.or_else(|| folders.filter_map(|dir| Some((written(&dir)?, dir))).max().map(|(_, dir)| dir))?;
+    let kept = patiently(|| std::fs::read(dir.join(CONTROLS))).and_then(|bytes| put(&to, &bytes));
+    kept.is_err().then_some(dir)
 }
 
 /// The text of a `controls.ini` as the engine reads it.
@@ -235,12 +260,12 @@ mod tests {
         let found = resolve(&place.entries());
         assert_eq!(found.keys, Found::default().keys);
         let change = found.rebind(Hotkey::Specs, 0, b'K').unwrap();
-        assert!(place.change(&change.edits, false).unwrap(), "the file the engine has");
+        assert!(place.change(&change.edits).unwrap(), "the file the engine has");
         assert_eq!(std::fs::read_to_string(&own).unwrap(), text.replace("Hotkey_Specs = F5 ;", "hotkey_specs = K ;"));
         assert_eq!(resolve(&place.entries()).shown(Hotkey::Specs), [b'K']);
         // A new line stands at the end, with the file's own line ends.
         let change = resolve_pads(&place.entries()).rebind(PadAction::Menu, 0, pad::LB | pad::X).unwrap();
-        place.change(&change.edits, true).unwrap();
+        place.change(&change.edits).unwrap();
         let now = std::fs::read_to_string(&own).unwrap();
         assert!(now.ends_with("jump = B\r\npad_menu = LB+X, LB+RB+View\r\n"), "{now:?}");
         assert!(!dir.path().join("cmac-engine").exists() && !own.with_extension("ini.new").exists());
@@ -270,28 +295,75 @@ mod tests {
         }
     }
 
+    /// The engine is told the folder over its own, where this launcher unpacked it and only there.
+    #[test]
+    fn an_unpacked_engine_is_told_the_folder_that_stays() {
+        let home = Path::new("C:/Users/p/mudskipper");
+        let engines = home.join("cmac-engine");
+        assert_eq!(lasting(home, &engines.join("0123456789abcdef").join("cmac.exe")), Some(engines.clone()));
+        for other in [engines.join("cmac.exe"), "D:/cmac/release/cmac.exe".into(), home.join("cmac/cmac.exe"), "cmac.exe".into()] {
+            assert_eq!(lasting(home, &other), None, "{}", other.display());
+        }
+    }
+
+    /// An update clears the engines' folders: the last keys set in the game are taken along.
+    #[test]
+    fn the_keys_of_an_engine_that_goes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cmac-engine");
+        let stays = root.join(CONTROLS);
+        assert_eq!(keep_controls(&root), None, "no folder yet");
+        std::fs::create_dir_all(root.join("0")).unwrap();
+        assert_eq!(keep_controls(&root), None);
+        assert!(!stays.exists(), "none was set");
+        write(&root.join("1").join(CONTROLS), b"jump = A\n");
+        write(&root.join("2").join(CONTROLS), b"jump = B\n");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(root.join("2").join(CONTROLS)).unwrap().set_modified(old).unwrap();
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = A\n");
+        std::fs::remove_file(&stays).unwrap();
+        let titles = root.join("data").join(TITLE);
+        write(&titles.join(CONTROLS), b"jump = C\n");
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = C\n");
+        std::fs::remove_dir_all(root.join("data")).unwrap();
+        // One that stays already is the player's.
+        write(&stays, b"jump = E\n");
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = E\n");
+        // It can not be written: the folder that holds the keys is named.
+        std::fs::remove_file(&stays).unwrap();
+        std::fs::create_dir_all(root.join("controls.ini.new")).unwrap();
+        assert_eq!(keep_controls(&root), Some(root.join("1")));
+    }
+
     /// None yet: made in the first place the engine looks in. One beside the unpacked engine
-    /// moves there with all it holds, but not under a game that reads it.
+    /// moves there with all it holds, also under a game, which looks there.
     #[test]
     fn a_new_file_stands_where_an_update_leaves_it() {
         let dir = tempfile::tempdir().unwrap();
         let place = place(dir.path());
         let stays = dir.path().join("cmac-engine").join(CONTROLS);
         let edits: Edits = vec![("hotkey_specs", Some("K".to_owned()))];
-        assert!(!place.change(&edits, true).unwrap(), "a running game does not know it");
+        assert!(place.change(&edits).unwrap(), "a running game looks for it");
         assert_eq!(std::fs::read_to_string(&stays).unwrap(), "hotkey_specs = K\r\n");
         std::fs::remove_file(&stays).unwrap();
         let beside = place.engine.as_ref().unwrap().join(CONTROLS);
         write(&beside, b"jump = B\n");
-        assert!(place.change(&edits, true).unwrap());
-        assert!(!stays.exists());
-        assert_eq!(std::fs::read(&beside).unwrap(), b"jump = B\nhotkey_specs = K\n");
-        place.change(&vec![("hotkey_specs", None)], false).unwrap();
+        assert!(place.change(&edits).unwrap());
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = B\nhotkey_specs = K\n");
+        assert_eq!(std::fs::read(&beside).unwrap(), b"jump = B\n");
+        place.change(&vec![("hotkey_specs", None)]).unwrap();
         assert_eq!(std::fs::read(&stays).unwrap(), b"jump = B\n");
-        // An engine of another folder keeps its file.
+        // An engine of another folder keeps its file, and does not look for a new one.
         let other = Place { engine: Some(dir.path().join("tree/release")), ..place.clone() };
-        write(&dir.path().join("tree/release").join(CONTROLS), b"");
-        assert!(other.change(&edits, false).unwrap());
+        assert!(!other.change(&edits).unwrap());
+        std::fs::remove_file(dir.path().join("tree").join(CONTROLS)).unwrap();
+        let its = dir.path().join("tree/release").join(CONTROLS);
+        write(&its, b"");
+        assert!(other.change(&edits).unwrap());
+        assert_eq!(std::fs::read(&its).unwrap(), b"hotkey_specs = K\r\n");
     }
 
     #[test]
@@ -306,7 +378,7 @@ mod tests {
             std::fs::set_permissions(&path, may).unwrap();
         };
         lock(true);
-        assert!(place.change(&vec![("hotkey_specs", None)], false).is_err());
+        assert!(place.change(&vec![("hotkey_specs", None)]).is_err());
         lock(false);
         assert_eq!(std::fs::read(&path).unwrap(), b"jump = B\n");
     }
