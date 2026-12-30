@@ -199,6 +199,8 @@ mod cardawake;
 mod cardprio;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
+// `CMAC_TARGET_CENSUS` (2026-12-30): the largest targets, and what is ever done with them (measurement only).
+mod targetcensus;
 // The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
 mod cutdiag;
 // Cut plan PO-K3 (2026-12-25): `CMAC_AMD_BAKE_PROBE`, the bytes the ACES LUT bake reads, counted (AMD cards).

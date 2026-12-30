@@ -524,13 +524,15 @@ const RUNTIME_ONLY_START22: [&str; 2] = ["CMAC_KEPT_BACK_WAIT_S", "CMAC_DRIVER_C
 /// above merge as they are. With them `CMAC_SHARPEN_DIRECT`: which texture DLSS writes ahead of
 /// the layer's own sharpening pass, a pipeline of the layer's and none of the title's. And the
 /// texture census: which host copies there are, looked at once a minute. And the session watch's
-/// lines, without which there is no census.
-const RUNTIME_ONLY_CARD_PASS: [&str; 5] = [
+/// lines, without which there is no census. And the target census (2026-12-30): what is ever done
+/// with the largest targets, lines once a minute too.
+const RUNTIME_ONLY_CARD_PASS: [&str; 6] = [
     "CMAC_CARD_PASS_TIMES",
     "CMAC_CARD_PASS_TIMES_FILE",
     "CMAC_SHARPEN_DIRECT",
     "CMAC_TEXTURE_CENSUS",
     "CMAC_SESSION_WATCH",
+    "CMAC_TARGET_CENSUS",
 ];
 const RUNTIME_ONLY_INPUT090: [&str; 5] = [
     "CMAC_MOUSE_RECLAIM",
