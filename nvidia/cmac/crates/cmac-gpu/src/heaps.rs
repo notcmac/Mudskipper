@@ -311,13 +311,18 @@ impl Free {
     }
 }
 
-/// Give memory pressure time to ease before another 128 MiB allocation.
+/// Give memory pressure time to ease before another 128 MiB allocation: this
+/// long after the first refusal, twice as long after each one more, up to
+/// [`HEAP_RETRY_MOST`].
 const HEAP_RETRY_DELAY: Duration = Duration::from_secs(1);
+const HEAP_RETRY_MOST: Duration = Duration::from_secs(8);
 
 enum HeapCreation {
     Ready(u64),
-    Cooling(u64, Instant),
-    Retrying(u64),
+    /// Until when, and how long that pause is.
+    Cooling(u64, Instant, Duration),
+    /// After a pause this long.
+    Retrying(u64, Duration),
     Refused,
 }
 
@@ -332,8 +337,8 @@ impl HeapCreation {
     fn begin(&mut self, now: impl FnOnce() -> Instant) -> Option<u64> {
         match *self {
             Self::Ready(epoch) => Some(epoch),
-            Self::Cooling(epoch, until) if now() >= until => {
-                *self = Self::Retrying(epoch);
+            Self::Cooling(epoch, until, pause) if now() >= until => {
+                *self = Self::Retrying(epoch, pause);
                 Some(epoch)
             }
             _ => None,
@@ -349,23 +354,25 @@ impl HeapCreation {
         if matches!(self, Self::Refused) {
             return None;
         }
-        if error != Some(HRESULT(crate::object::E_OUTOFMEMORY)) {
+        // (Any of the system's codes for want of memory: with two of them the
+        // kind made no heap again until the next start.)
+        if !error.is_some_and(crate::cardmem::commit::no_memory) {
             *self = Self::Refused;
             return Some(CreationNotice::Refused);
         }
-        let notice = match *self {
-            Self::Ready(epoch) if epoch == attempt => Some(CreationNotice::OutOfMemory),
-            Self::Retrying(epoch) if epoch == attempt => None,
+        let (notice, pause) = match *self {
+            Self::Ready(epoch) if epoch == attempt => (Some(CreationNotice::OutOfMemory), HEAP_RETRY_DELAY),
+            Self::Retrying(epoch, pause) if epoch == attempt => (None, (pause * 2).min(HEAP_RETRY_MOST)),
             _ => return None,
         };
         // A new epoch leaves outstanding allocations unable to move the
         // deadline or reopen creation, whichever order they finish in.
-        *self = Self::Cooling(attempt.wrapping_add(1), now() + HEAP_RETRY_DELAY);
+        *self = Self::Cooling(attempt.wrapping_add(1), now() + pause, pause);
         notice
     }
 
     fn succeeded(&mut self, attempt: u64) -> bool {
-        if matches!(*self, Self::Retrying(epoch) if epoch == attempt) {
+        if matches!(*self, Self::Retrying(epoch, _) if epoch == attempt) {
             *self = Self::Ready(attempt);
             true
         } else {
@@ -1459,7 +1466,7 @@ mod tests {
 
         let failed_at = due + HEAP_RETRY_DELAY;
         assert_eq!(creation.failed(retry, OOM, || failed_at), None);
-        let next_due = failed_at + HEAP_RETRY_DELAY;
+        let next_due = failed_at + 2 * HEAP_RETRY_DELAY;
         assert_eq!(creation.begin(|| next_due - Duration::from_millis(1)), None);
         let retry = creation.begin(|| next_due).unwrap();
         assert_eq!(creation.begin(unexpected_clock), None);
@@ -1473,6 +1480,38 @@ mod tests {
             creation.failed(attempt, OOM, || next_due),
             Some(CreationNotice::OutOfMemory)
         );
+    }
+
+    /// 2026-12-30: two of the system's three codes for want of memory ended a
+    /// kind's heaps until the next start, and a refusal that went on was asked
+    /// for again every second.
+    #[test]
+    fn every_code_for_memory_pauses_ever_longer_and_ends_nothing() {
+        for code in [0x8007_000E_u32, 0x8007_0008, 0x8007_05AF] {
+            let error = Some(HRESULT(code as i32));
+            let mut now = Instant::now();
+            let mut creation = HeapCreation::Ready(0);
+            let mut attempt = creation.begin(unexpected_clock).unwrap();
+            let mut pauses = Vec::new();
+            for refusal in 0..8 {
+                let said = creation.failed(attempt, error, || now);
+                assert_eq!(said, (refusal == 0).then_some(CreationNotice::OutOfMemory), "said once");
+                let from = now;
+                attempt = loop {
+                    now += Duration::from_millis(500);
+                    if let Some(attempt) = creation.begin(|| now) {
+                        break attempt;
+                    }
+                };
+                pauses.push((now - from).as_secs());
+            }
+            assert_eq!(pauses, [1, 2, 4, 8, 8, 8, 8, 8], "code {code:#x}");
+            // Room again: heaps as ever, and the next refusal begins with the first pause.
+            assert!(creation.succeeded(attempt));
+            let attempt = creation.begin(unexpected_clock).unwrap();
+            assert_eq!(creation.failed(attempt, error, || now), Some(CreationNotice::OutOfMemory));
+            assert!(creation.begin(|| now + HEAP_RETRY_DELAY).is_some());
+        }
     }
 
     #[test]
@@ -1527,7 +1566,7 @@ mod tests {
             assert_eq!(pool.request(STEP, unexpected_clock), Some(HeapRequest::Existing(17, 0, STEP)));
         };
         reuse(&mut pool);
-        let next_due = first_due + HEAP_RETRY_DELAY;
+        let next_due = first_due + 2 * HEAP_RETRY_DELAY;
         assert_eq!(pool.request(STEP, || next_due - Duration::from_millis(1)), None);
         let active = growth(&mut pool, next_due);
         assert!(!pool.creation.succeeded(old_success));
@@ -2111,7 +2150,7 @@ mod tests {
         assert!(!pool(vec![heap(HEAP), heap(HEAP / 2)]).wants_next(piece));
         // Not while heap making is paused or refused.
         let mut paused = pool(vec![heap(HEAP)]);
-        paused.creation = HeapCreation::Cooling(1, Instant::now() + HEAP_RETRY_DELAY);
+        paused.creation = HeapCreation::Cooling(1, Instant::now() + HEAP_RETRY_DELAY, HEAP_RETRY_DELAY);
         assert!(!paused.wants_next(piece));
         paused.creation = HeapCreation::Refused;
         assert!(!paused.wants_next(piece));
