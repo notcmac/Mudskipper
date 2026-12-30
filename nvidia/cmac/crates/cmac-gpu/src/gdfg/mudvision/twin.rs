@@ -47,6 +47,7 @@ pub(crate) mod flag {
     pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
     pub const STEADY_SHARP: u32 = crate::gdfg::mudvision::steady::flag::SHARP;
     pub const STEADY_MASKS: u32 = crate::gdfg::mudvision::steady::flag::MASKS;
+    pub const STEADY_REVEAL: u32 = crate::gdfg::mudvision::steady::flag::REVEAL;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
@@ -296,6 +297,19 @@ pub(crate) struct Point {
     pub hud: f32,
 }
 
+/// `mv_find_next`'s answer with its out arguments.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Next {
+    /// Landed and seen in N (the shader's return value).
+    pub seen: bool,
+    pub src: [f32; 2],
+    pub n1: f32,
+    /// A start landed (after DIL), seen in N or not.
+    pub landed: bool,
+    /// Landed, covered in N, and no N point at its depth within 32 pixels (src the background carried on).
+    pub kept_far: bool,
+}
+
 impl Inputs<'_> {
     fn zero() -> Img {
         Img::fill(1, 1, [0.0; 4])
@@ -510,6 +524,12 @@ impl Inputs<'_> {
 
     /// `mv_find_next` (mode 0): (landed and seen in N, the source uv in N, N+1's nearness).
     pub fn find_next(&self, x: [f32; 2]) -> (bool, [f32; 2], f32) {
+        let n = self.find_next_full(x);
+        (n.seen, n.src, n.n1)
+    }
+
+    /// `mv_find_next` with its out arguments `landed` and `kept_far`.
+    pub fn find_next_full(&self, x: [f32; 2]) -> Next {
         let s = 1.0 - self.c.a;
         let off = self.offsets();
         let mut cand = [[0.0f32; 2]; 7];
@@ -554,7 +574,7 @@ impl Inputs<'_> {
         if found {
             let src = [bq[0] + bm[0], bq[1] + bm[1]];
             if !self.c.has(flag::STASH) {
-                return (true, src, n1);
+                return Next { seen: true, src, n1, landed: true, kept_far: false };
             }
             // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
@@ -568,7 +588,7 @@ impl Inputs<'_> {
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
             if !covered {
-                return (true, src, n1);
+                return Next { seen: true, src, n1, landed: true, kept_far: false };
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
             let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];
@@ -577,14 +597,15 @@ impl Inputs<'_> {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
                     if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) {
-                        return (false, t, n1);
+                        return Next { seen: false, src: t, n1, landed: true, kept_far: false };
                     }
                 }
                 r *= 2;
             }
         }
+        // (Landed and covered with no N point at its depth around: kept_far; or nothing landed.)
         let a = self.c.a;
-        (false, sat2([x[0] + a * bg[0], x[1] + a * bg[1]]), n1)
+        Next { seen: false, src: sat2([x[0] + a * bg[0], x[1] + a * bg[1]]), n1, landed: found, kept_far: found }
     }
 
     /// `mv_find_own` (modes 1 and 2): (landed, the source uv in N).
@@ -637,11 +658,12 @@ impl Inputs<'_> {
         // (`mv_input_rotate`: the input camera's uv offset.)
         let r = self.c.input_rot;
         let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
-        let (found, own_src, n1) = if self.c.mode == 0 {
-            self.find_next(xs)
+        let (found, own_src, n1, landed, kept_far) = if self.c.mode == 0 {
+            let n = self.find_next_full(xs);
+            (n.seen, n.src, n.n1, n.landed, n.kept_far)
         } else {
             let (f, s) = self.find_own(xs);
-            (f, s, 0.0)
+            (f, s, 0.0, f, false)
         };
         let src = match self.follow {
             Some(f) if self.c.has(flag::FOLLOW) => f(own_src),
@@ -656,7 +678,9 @@ impl Inputs<'_> {
         if self.c.has(flag::STASH) {
             let w = self.stash_at(x)[3];
             let own = rgb(self.n.load(p));
-            if !found && class_of(w) & self.c.stencil_mask != 0 {
+            // (STEADY's REVEAL: only where nothing landed, or a revealed landing found no N point around.)
+            let none = if self.c.has(flag::STEADY_REVEAL) { !landed || kept_far } else { !found };
+            if none && class_of(w) & self.c.stencil_mask != 0 {
                 c = own;
             }
             if !self.c.has(flag::STEADY_REACT) {
@@ -911,6 +935,59 @@ mod tests {
         assert!(close(pt.rgb, [0.1, 0.2, 0.3]), "{:?}", pt.rgb);
         // Far away: the floor, unmoved.
         assert!(close(i.point([28, 16]).rgb, [0.1, 0.2, 0.3]));
+    }
+
+    /// The square classed (a car, class 1: stash w 8) in N's stash, mode 0 with every STEADY part (`flags`).
+    fn classed_square(flags: u32) -> (Square, Consts) {
+        let mut s = square();
+        s.stash = Img::new(S, S, |x, y| {
+            let mut v = s.stash.at(x, y);
+            if v[2] == 0.9 {
+                v[3] = 8.0;
+            }
+            v
+        });
+        (s, Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | flags))
+    }
+
+    #[test]
+    fn a_revealed_point_beside_a_classed_mover_shows_the_floor() {
+        // (The doubled crossarm, the copy of a car's rear: the floor the classed square uncovered landed and was
+        // revealed; it is the floor, not N's square left where it was.)
+        let (s, c) = classed_square(crate::gdfg::mudvision::steady::flag::ALL);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        let pt = i.point([9, 16]);
+        assert!(!pt.found);
+        assert!(close(pt.rgb, [0.1, 0.2, 0.3]), "{:?}", pt.rgb);
+        for x in 11..17 {
+            assert!(close(i.point([x, 16]).rgb, [1.0, 1.0, 1.0]), "x {x}");
+        }
+        assert!(close(i.point([28, 16]).rgb, [0.1, 0.2, 0.3]));
+    }
+
+    #[test]
+    fn without_reveal_a_revealed_classed_point_keeps_n_as_before() {
+        let (s, c) = classed_square(crate::gdfg::mudvision::steady::flag::ALL & !flag::STEADY_REVEAL);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        assert!(close(i.point([9, 16]).rgb, [1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn a_classed_point_where_nothing_lands_keeps_n_in_mode_0() {
+        // (The scene moves 16 px left: at the left columns every start lands left of the picture; a classed point
+        // there keeps N's own pixel with REVEAL and without, never the background carried on.)
+        let n = ramp();
+        let mo = uniform_next([-16.0, 0.0]);
+        let depth = Img::fill(S, S, [0.5, 0.0, 0.0, 0.0]);
+        let st = Img::fill(S, S, [0.0, 0.0, 0.5, 8.0]);
+        let all = crate::gdfg::mudvision::steady::flag::ALL;
+        for steady in [all, all & !flag::STEADY_REVEAL, 0] {
+            let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | steady);
+            let i = Inputs { n: &n, fin: &n, stash: Some(&st), next_motion: Some(&mo), next_depth: Some(&depth), c, ..Default::default() };
+            let next = i.find_next_full([2.5 / S as f32, 4.5 / S as f32]);
+            assert!(!next.landed && !next.seen, "{steady:#x}");
+            assert!(close(i.point([2, 4]).rgb, rgb(n.at(2, 4))), "{steady:#x}");
+        }
     }
 
     #[test]

@@ -35,12 +35,19 @@
 //   (masks.rs, copied at the upscaler's dispatch). A covered landing whose N point the masks call reactive or
 //   transparent (level 2 of 7 or more: water, glass, smoke, drawn over what is behind them) revealed nothing: N there
 //   is taken, not N 4 to 32 pixels away.
+// - REVEAL (bit 26): a classed point keeps N's own point only where nothing landed (slide.hlsl). mv_find_next's
+//   answer is "landed and seen", so a landing N had covered (the background a classed near thing just uncovered:
+//   its trailing band) also kept N's unmoved pixel, the thing drawn twice (a doubled crossarm, a copy of a car's
+//   rear, stair steps at the render texel). With this bit a landed, revealed point takes the reveal search's N
+//   point, as an unclassed one does; one whose search found nothing within 32 pixels (a big window, a big truck)
+//   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1).
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
 #define MV_FLAG_STEADY_STILL (1u << 23)
 #define MV_FLAG_STEADY_SHARP (1u << 24)
 #define MV_FLAG_STEADY_MASKS (1u << 25)
+#define MV_FLAG_STEADY_REVEAL (1u << 26)
 // (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
 #define MV_STEADY_MASK_LEVEL (2.0 / 7.0)
 #define MV_STEADY_SHARP 1.0

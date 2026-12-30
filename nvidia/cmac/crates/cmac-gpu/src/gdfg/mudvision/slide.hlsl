@@ -72,8 +72,9 @@ float2 mv_own_motion(float2 uv) {
 
 // Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness, land the N+1 point it
 // landed on. False: src the revealed point's source (around, or the background carried on); land x when nothing
-// landed.
-bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
+// landed. landed: a start landed (after DIL), seen in N or not; kept_far: it landed, N had covered it and the search
+// found no N point at its depth within 32 pixels (src the background carried on).
+bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out bool landed, out bool kept_far) {
     float s = 1.0 - a;
     float2 px = 1.0 / out_size;
     float2 off[4] = { float2(-8.0 * px.x, 0.0), float2(8.0 * px.x, 0.0), float2(0.0, -8.0 * px.y), float2(0.0, 8.0 * px.y) };
@@ -112,6 +113,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
     }
     // (STEADY's DIL: onto a thin surface of N+1 around the landing, steady.hlsl.)
     if (mv_has(MV_FLAG_STEADY_DIL)) mv_steady_land(x, s, found, bq, bm, bn);
+    landed = found;
+    kept_far = false;
     n1 = found ? bn : far;
     land = found ? bq : x;
     // (The background's surface: in N+1 at x - s bg, in N at x + a bg.)
@@ -141,6 +144,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
                     }
                 }
             }
+            kept_far = !near_found;
         }
     }
     return seen;
@@ -204,8 +208,13 @@ void slide(uint3 id : SV_DispatchThreadID) {
     float2 land = xs;
     // (Not `?:`: HLSL evaluates both sides, and both write src.)
     bool found;
-    if (mode == 0u) found = mv_find_next(xs, src, n1, land);
-    else found = mv_find_own(xs, src);
+    bool landed = false;
+    bool kept_far = false;
+    if (mode == 0u) found = mv_find_next(xs, src, n1, land, landed, kept_far);
+    else {
+        found = mv_find_own(xs, src);
+        landed = found;
+    }
     float2 own_src = src;
     src = mv_follow_src(src);
     // (Where the shadow was carried with its caster its colour is already the moved shadow's: no shadow-map
@@ -222,7 +231,10 @@ void slide(uint3 id : SV_DispatchThreadID) {
     if (mv_has(MV_FLAG_STASH)) {
         float w = mv_stash_at(x).w;
         float3 own = max(MvN.Load(int3(p, 0)).rgb, 0.0);
-        if (!found && (mv_class_of(w) & stencil_mask) != 0u) c = own;
+        // (STEADY's REVEAL: only where nothing landed, or the landing was revealed with no N point at its depth
+        // around; without it, wherever mode 0 did not land and see, a landed revealed point too.)
+        bool none = mv_has(MV_FLAG_STEADY_REVEAL) ? (!landed || kept_far) : !found;
+        if (none && (mv_class_of(w) & stencil_mask) != 0u) c = own;
         // (Level 1 of 7 is also what the stash holds with no masks given: only 2 and up pull.)
         // (Not with STEADY's REACT: the gap slides never pull, steady.hlsl.)
         if (!mv_has(MV_FLAG_STEADY_REACT)) c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));

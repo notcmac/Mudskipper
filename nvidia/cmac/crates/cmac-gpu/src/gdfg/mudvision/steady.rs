@@ -6,9 +6,11 @@
 //! Values: `all` (the default under the master), `off` (mode 0 as before, byte for byte), or one part alone for
 //! A/B flights: `dilate` (a thin surface of N+1's 3 x 3 landed on: wires whole), `react` (no reactive pull in
 //! mode 0, as the gap slides), `still` (a covered landing whose nearer surface moved with the landed one revealed
-//! nothing: water, wires on a still view), `sharp` (the resample's softening given back, on the gap slides too;
-//! only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap frame, which has no sharpening, so the
-//! mode-0 slides are not sharpened either and every slide is as soft as before: [`with_edges`]).
+//! nothing: water, wires on a still view), `reveal` (a classed point keeps N's own only where nothing landed, not
+//! where its landing was revealed: no copy of a near thing's trailing band), `sharp` (the resample's softening
+//! given back, on the gap slides too; only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap
+//! frame, which has no sharpening, so the mode-0 slides are not sharpened either and every slide is as soft as
+//! before: [`with_edges`]).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -26,8 +28,10 @@ pub(crate) mod flag {
     /// The game's masks copied for the stash (`masks.rs`) and used: asked for by name only (its copies are
     /// not yet seen on the card in a flight).
     pub const MASKS: u32 = 1 << 25;
+    /// A classed point keeps N's own only where nothing landed (or its revealed landing found no N point around).
+    pub const REVEAL: u32 = 1 << 26;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP;
+    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -37,8 +41,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 15] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks"];
-    const BITS: [u32; 15] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS];
+    const WORDS: [&str; 16] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal"];
+    const BITS: [u32; 16] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -97,6 +101,8 @@ mod tests {
         assert_eq!(parse(Some("still"), true), flag::STILL);
         assert_eq!(parse(Some("sharp"), true), flag::SHARP);
         assert_eq!(parse(Some("masks"), true), flag::MASKS);
+        assert_eq!(parse(Some("reveal"), true), flag::REVEAL);
+        assert_ne!(flag::ALL & flag::REVEAL, 0, "reveal on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -123,6 +129,7 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_STILL (1u << 23)"));
         assert!(src.contains("#define MV_FLAG_STEADY_SHARP (1u << 24)"));
         assert!(src.contains("#define MV_FLAG_STEADY_MASKS (1u << 25)"));
+        assert!(src.contains("#define MV_FLAG_STEADY_REVEAL (1u << 26)"));
         // (No other flag of the slide shader is that high.)
         let common = include_str!("common.hlsl");
         assert!(!common.contains("<< 20") && !common.contains("1048576"));
@@ -650,5 +657,36 @@ mod tests {
         let s = layered(&layers);
         let all = s.slide(0.5, BASE | flag::ALL | flag::MASKS);
         assert_eq!((20..24).filter(|&x| all.at(x, 12)[0] > 0.8).count(), 0);
+    }
+
+    // ---- REVEAL (fix plan slide 2, 2026-12-30, C1).
+
+    /// A car (class 1) driving off left 4 texels a frame over its own road, well nearer than the road (3x: its roof
+    /// edge). Behind it at a the road shows again; N had the car there. (The 5 % case, a car's rear just nearer than
+    /// its road, is the covered test's own and deferred.)
+    #[test]
+    fn a_car_leaves_no_copy_of_its_rear_behind_it() {
+        let car_near = 0.3f32;
+        let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: car_near, vel: -4.0, span: Some((16.0, 24.0)), tex: car }];
+        let mut s = layered(&layers);
+        s.stash = Img::new(RW, RH, |x, y| {
+            let mut v = s.stash.at(x, y);
+            if v[2] == car_near {
+                v[3] = 8.0;
+            }
+            v
+        });
+        for a in [0.5f32, 0.75] {
+            // (The revealed band [24 - 8a, 24).)
+            let from = (24.0 - 8.0 * a).ceil() as u32;
+            let ghost = |img: &Img| (from..24).filter(|&x| img.at(x, 12)[0] > 0.8).count();
+            let all = s.slide(a, BASE | flag::ALL);
+            let (before, after) = (ghost(&s.slide(a, BASE | (flag::ALL & !flag::REVEAL))), ghost(&all));
+            eprintln!("classed car a {a}: car pixels behind the car before {before}, after {after} of {}", 24 - from);
+            assert_eq!(after, 0, "a {a}");
+            assert_eq!(before, (24 - from) as usize, "a {a}: without REVEAL the copy, as before");
+            // (The car itself still where it is.)
+            assert!(((16.0 - 8.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "a {a}");
+        }
     }
 }
