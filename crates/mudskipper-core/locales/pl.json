@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "Szczegóły i streaming",
     "launcher.rows.dlss_preset.help": "Którym modelem DLSS odbudowuje obraz. W razie wątpliwości zostaw Auto.",
     "launcher.rows.draw_scale.help": "Jak daleko obiekty i trawa zachowują szczegóły. Poniżej 100% gra ukrywa też więcej małych obiektów.",
-    "launcher.rows.first_person.help": "Widok z oczu postaci, pieszo i w pojazdach. F7 zmienia widok podczas gry. Tylko z wersją gry 1.0.2.1.",
+    "launcher.rows.first_person.help": "Widok z oczu postaci, pieszo i w pojazdach. Tylko z wersją gry 1.0.2.1.",
     "launcher.rows.kept_textures.help": "Pamięć wideo na już wczytane poziomy tekstur.",
     "launcher.rows.kept_textures.label": "Zachowane poziomy tekstur",
     "launcher.rows.progress.help": "Ukrywa na ekranie pasek wczytywania shaderów.",

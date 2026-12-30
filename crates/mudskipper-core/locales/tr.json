@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "Ayrıntı ve akış",
     "launcher.rows.dlss_preset.help": "DLSS'in görüntüyü hangi modelle kurduğu. Emin değilsen Otomatik'te bırak.",
     "launcher.rows.draw_scale.help": "Nesnelerin ve çimenin ayrıntısını ne kadar uzağa kadar koruduğu. %100'ün altında oyun daha çok küçük nesneyi de gizler.",
-    "launcher.rows.first_person.help": "Yaya ve araçta karakterinin gözünden görünüm. Oynarken F7 görünümü değiştirir. Yalnızca oyunun 1.0.2.1 sürümüyle.",
+    "launcher.rows.first_person.help": "Yaya ve araçta karakterinin gözünden görünüm. Yalnızca oyunun 1.0.2.1 sürümüyle.",
     "launcher.rows.kept_textures.help": "Yüklenmiş doku seviyeleri için tutulan video belleği.",
     "launcher.rows.kept_textures.label": "Tutulan doku seviyeleri",
     "launcher.rows.progress.help": "Ekrandaki gölgelendirici yükleme çubuğunu gizler.",

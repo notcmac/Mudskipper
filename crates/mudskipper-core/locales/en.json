@@ -1104,7 +1104,7 @@
     "launcher.rows.detail": "Detail and streaming",
     "launcher.rows.dlss_preset.help": "Which model DLSS rebuilds the picture with. Leave it on Auto if unsure.",
     "launcher.rows.draw_scale.help": "How far objects and grass keep their detail. Below 100% the game also hides more small objects.",
-    "launcher.rows.first_person.help": "Your character's view on foot and in vehicles. F7 switches views while you play. Game build 1.0.2.1 only.",
+    "launcher.rows.first_person.help": "Your character's view on foot and in vehicles. Game build 1.0.2.1 only.",
     "launcher.rows.kept_textures.help": "Video memory kept for texture levels already loaded.",
     "launcher.rows.kept_textures.label": "Kept texture levels",
     "launcher.rows.progress.help": "Hides the on-screen shader loading bar.",

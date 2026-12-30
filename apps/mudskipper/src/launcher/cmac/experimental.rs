@@ -185,7 +185,7 @@ pub(crate) const PLAYER: &[Field] = &[
     x("gamma", "Gamma", "Higher values look darker. The game's own is 15.", Sub::World, &["0", "3", "6", "9", "12", "15", "18", "21", "24", "27", "30"]),
     x("perf_alerts", "Performance alerts", "Auto warns when video memory, memory or shader building lowers the frame rate. Always shows what holds it back.", Sub::World, &["auto", "always", "off"]),
     x("rain_fix", "Rain fix", "Brings back missing rain in free roam. Missions and cutscenes keep their own rain.", Sub::World, SWITCH),
-    x("first_person", "First-person view", "Your character's view on foot and in vehicles. F7 switches views while you play. Game build 1.0.2.1 only.", Sub::World, SWITCH),
+    x("first_person", "First-person view", "Your character's view on foot and in vehicles. Game build 1.0.2.1 only.", Sub::World, SWITCH),
     x("fov_first_on_foot", "First-person field of view, on foot", "How wide the first-person view is on foot, in degrees at 16:9.", Sub::World, FIRST_FOV),
     x("fov_first_vehicle", "First-person field of view, in vehicles", "How wide the first-person view is in a vehicle, in degrees at 16:9.", Sub::World, FIRST_FOV),
     x("left_stick_sensitivity", "Left stick sensitivity", "Below 100% also lowers movement speed and steering at full tilt.", Sub::World, STICK),

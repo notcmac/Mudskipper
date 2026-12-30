@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "细节与流式加载",
     "launcher.rows.dlss_preset.help": "DLSS 用哪个模型重建画面。不确定就保持自动。",
     "launcher.rows.draw_scale.help": "物体和草地在多远处仍保留细节。低于 100% 时，游戏还会隐藏更多小物体。",
-    "launcher.rows.first_person.help": "步行和驾驶时使用角色的第一人称视角。游戏中按 F7 切换视角。仅适用于游戏版本 1.0.2.1。",
+    "launcher.rows.first_person.help": "步行和驾驶时使用角色的第一人称视角。仅适用于游戏版本 1.0.2.1。",
     "launcher.rows.kept_textures.help": "为已加载的纹理等级保留的显存。",
     "launcher.rows.kept_textures.label": "保留的纹理等级",
     "launcher.rows.progress.help": "隐藏屏幕上的着色器加载进度条。",

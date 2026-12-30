@@ -4073,6 +4073,18 @@ pub(super) fn cache_health(cmac: &Cmac, c: &Choices, home: &Path) -> super::Cach
     })
 }
 
+/// Whether what Play prepares for `c` is made already, but for the few a play
+/// adds or a changed setting asks for (`doctor::blocking`): the game has run
+/// here, this CMAC and driver have finished a shader pass for some profile,
+/// and the pipelines are marked as made or their blobs cover the list.
+pub(super) fn prepared(cmac: &Cmac, c: &Choices, home: &Path) -> bool {
+    let own = cmac.own(home);
+    let pipelines = pipelines_dir(c, &own);
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
+    let new_shaders = preparation::enabled(c) && preparation::shader_stage(cmac, c, &own, false) == Some(true);
+    listed > 0 && !new_shaders && (covered_by_blobs(listed, blob_count(&pipelines)) || to_compile(cmac, c, home) == 0)
+}
+
 /// Cmac's pipelines made ahead without the game: the launcher's Warm Used
 /// and Warm All on NVIDIA (2026-12-08: the buttons did nothing there,
 /// cmac's run passed them over). The same preload passes Play runs
@@ -5301,6 +5313,43 @@ mod tests {
         std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         let CacheHealth::Warm(all) = cache_health(&cmac, &c, home.path()) else { panic!("all made") };
         assert_eq!((all.used_total, all.used_missing), (100, 0));
+    }
+
+    /// What a nearly full drive stops Play for: a first start and a new CMAC or driver are still to
+    /// be prepared; a changed setting, or the few pipelines a play adds, are not.
+    #[test]
+    fn a_game_is_prepared_once_its_shaders_and_pipelines_are_made() {
+        let home = tempfile::tempdir().unwrap();
+        let cmac = Cmac { exe: home.path().join("cmac.exe"), shaders: home.path().join("shaders") };
+        std::fs::write(&cmac.exe, b"one").unwrap();
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let of = |c: &Choices| prepared(&cmac, c, home.path());
+        assert!(!of(&c), "a first start");
+        let own = home.path().join("cmac");
+        let (shaders, pipelines) = (own.join("cache").join("shaders"), own.join("cache").join("pipelines"));
+        std::fs::create_dir_all(&shaders).unwrap();
+        std::fs::create_dir_all(pipelines.join("blobs")).unwrap();
+        std::fs::write(shaders.join(format!("{}-", preparation::stamp(&c, false))), Mark::now(&cmac, c.maker, 0, 0).text()).unwrap();
+        assert!(!of(&c), "its shaders alone: the game has not run here yet");
+        let listed = LISTED_EACH * 1000;
+        std::fs::write(pipelines.join("created-pipelines.bin"), vec![0u8; listed as usize]).unwrap();
+        for n in 0..10 {
+            std::fs::write(pipelines.join("blobs").join(n.to_string()), b"x").unwrap();
+        }
+        assert!(!of(&c), "990 pipelines to make");
+        let mark = pipelines.join(format!("{}-", preparation::stamp(&c, true)));
+        std::fs::write(&mark, Mark::now(&cmac, c.maker, listed, 10).text()).unwrap();
+        assert!(of(&c), "made");
+        let other = Choices { extra: "CMAC_CROWD_DENSITY=0.5".into(), ..c.clone() };
+        assert!(!of(&other), "another profile's pipelines, 990 of them without a blob");
+        for n in 10..600 {
+            std::fs::write(pipelines.join("blobs").join(n.to_string()), b"x").unwrap();
+        }
+        assert!(of(&other), "a changed setting, the blobs there");
+        std::fs::write(&cmac.exe, b"another").unwrap();
+        assert!(!of(&c) && !of(&other), "a new CMAC translates anew");
+        let off = Choices { extra: "MUD_CMAC_PRELOAD=0".into(), ..c.clone() };
+        assert!(of(&off), "nothing is prepared ahead there");
     }
 
     /// The launcher's frame cap follows one the game's F1 menu changed since

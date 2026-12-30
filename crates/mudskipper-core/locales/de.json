@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "Details und Streaming",
     "launcher.rows.dlss_preset.help": "Mit welchem Modell DLSS das Bild aufbaut. Im Zweifel auf Auto lassen.",
     "launcher.rows.draw_scale.help": "Wie weit Objekte und Gras ihre Details behalten. Unter 100% blendet das Spiel auch mehr kleine Objekte aus.",
-    "launcher.rows.first_person.help": "Die Sicht deiner Figur, zu Fuß und im Fahrzeug. F7 wechselt die Ansicht beim Spielen. Nur mit Spielversion 1.0.2.1.",
+    "launcher.rows.first_person.help": "Die Sicht deiner Figur, zu Fuß und im Fahrzeug. Nur mit Spielversion 1.0.2.1.",
     "launcher.rows.kept_textures.help": "Grafikspeicher für schon geladene Texturstufen.",
     "launcher.rows.kept_textures.label": "Behaltene Texturstufen",
     "launcher.rows.progress.help": "Blendet den Ladebalken der Shader im Spiel aus.",

@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "細節與串流",
     "launcher.rows.dlss_preset.help": "DLSS 用哪個模型重建畫面。不確定就保持自動。",
     "launcher.rows.draw_scale.help": "物件和草地在多遠處仍保留細節。低於 100% 時，遊戲還會隱藏更多小物件。",
-    "launcher.rows.first_person.help": "步行和駕駛時使用角色的第一人稱視角。遊戲中按 F7 切換視角。僅適用於遊戲版本 1.0.2.1。",
+    "launcher.rows.first_person.help": "步行和駕駛時使用角色的第一人稱視角。僅適用於遊戲版本 1.0.2.1。",
     "launcher.rows.kept_textures.help": "為已載入的紋理等級保留的顯示記憶體。",
     "launcher.rows.kept_textures.label": "保留的紋理等級",
     "launcher.rows.progress.help": "隱藏螢幕上的著色器載入進度列。",
