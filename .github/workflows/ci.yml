@@ -2,13 +2,14 @@ name: CI
 
 # Started by hand only (Actions -> CI -> Run workflow), since 2026-12-07. The
 # same checks (clippy, tests, release build) run on the developer's PC before
-# every push (.github/CONTRIBUTING.md); a hand run on main checks everything again and
-# publishes a named release.
+# every push (.github/CONTRIBUTING.md); a hand run checks everything again.
+# It cannot make a full release: the runner has neither the engine nor NVIDIA's files,
+# so its last job refuses the exe. Releases are built and published from a PC with both.
 on:
   workflow_dispatch:
     inputs:
       release_name:
-        description: Release title shown on the GitHub Releases page
+        description: Release title (this run checks only; it has no engine and no NVIDIA files, full releases are made locally)
         required: true
         type: string
       release_version:
