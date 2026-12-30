@@ -60,6 +60,8 @@ pub enum Role {
     ComputeTrace,
     ComputeForm,
     Sibling,
+    /// Followed for `skip`'s sake alone: it may read what the title's opaque resolve writes.
+    Reader,
 }
 
 /// The stock-only list after `+hash` and `-hash` amendments separated by commas; a bare hash adds.
@@ -965,6 +967,33 @@ impl Beer {
     fn work(&mut self, frame: BootFrame) -> Option<&mut BeerWork> {
         self.frames.iter_mut().find(|work| work.frame == frame)
     }
+
+    /// Whether the newest `frames` frames whose answers are in were raw to the end, one after the other, and
+    /// nothing since says otherwise. The answers come a few frames late: where more than [`LATE`] wait, frames
+    /// go by that no evaluation takes (a menu, a loading screen).
+    fn settled(&self, frames: usize) -> bool {
+        const LATE: usize = 8;
+        if self.reset_pending {
+            return false;
+        }
+        let (mut raw, mut waiting) = (0, 0);
+        for work in self.frames.iter().rev() {
+            if work.failure.is_some() || work.frame.generation != self.generation {
+                return false;
+            }
+            if work.raw() {
+                raw += 1;
+                if raw == frames {
+                    return true;
+                }
+            } else if raw == 0 && (work.stamp.is_none() || work.pending_reports != 0) && waiting < LATE {
+                waiting += 1;
+            } else {
+                return false;
+            }
+        }
+        false
+    }
 }
 
 static BEER: Mutex<Beer> = Mutex::new(Beer::new());
@@ -996,6 +1025,11 @@ pub(crate) fn reset_boot_generation() {
         beer.reset_pending = true;
         super::guides::surfaces::clear();
     }
+}
+
+/// Whether the last `frames` frames came back raw to the end ([`Beer::settled`]).
+pub(crate) fn boot_settled(frames: usize) -> bool {
+    boot_mode() && beer().settled(frames)
 }
 
 pub(crate) fn boot_eval_reset() -> bool {
@@ -2588,13 +2622,13 @@ pub fn role_of(program: u64) -> Option<Role> {
     if !armed() {
         return None;
     }
-    role_in(program, stock_only())
+    role_in(program, stock_only()).or_else(|| super::skip::follows(program).then_some(Role::Reader))
 }
 
 /// Whether the raw chain follows the dispatches of `program`, armed yet or not (CMAC: asked when a pipeline is made,
 /// which can be before `arm`).
 pub(crate) fn follows(program: u64) -> bool {
-    role_in(program, stock_only()).is_some()
+    role_in(program, stock_only()).is_some() || super::skip::follows(program)
 }
 
 /// The count of tokens issued up to this one: a frame number that never wraps, for a token still in the ring.
@@ -2994,6 +3028,53 @@ mod tests {
         }
         work.log_stamp_verdict();
         assert_eq!(work.stamp_logged, Some((true, true, 1, 2)));
+    }
+
+    /// Three raw answers in a row settle it, however late they are within reason; a frame that failed, was
+    /// not Ray Reconstruction's or that none evaluated, and a history about to begin again, unsettle it.
+    #[test]
+    fn rr_raw_beer_is_settled_by_the_last_raw_frames_alone() {
+        fn answered(beer: &mut Beer, sequence: u64, reconstructed: bool) {
+            let frame = beer.frame(sequence, Knobs::BOOT);
+            let work = beer.work(frame).unwrap();
+            (work.hit, work.reconstructed, work.stamp) = (true, reconstructed, Some(true));
+            work.completed.energy = 1;
+            work.completed.siblings = program_bit(OPAQUE) | program_bit(MATERIAL);
+        }
+        let mut beer = Beer::new();
+        for sequence in 1..=3 {
+            assert!(!beer.settled(3));
+            answered(&mut beer, sequence, true);
+        }
+        assert!(!beer.settled(3), "the history begins again with the next evaluation");
+        beer.reset_pending = false;
+        assert!(beer.settled(3) && !beer.settled(4));
+        for sequence in 4..=11 {
+            beer.frame(sequence, Knobs::BOOT);
+            assert!(beer.settled(3), "{sequence}: eight answers may be on their way");
+        }
+        beer.frame(12, Knobs::BOOT);
+        assert!(!beer.settled(3), "a menu: no evaluation takes the frames");
+
+        answered(&mut beer, 13, true);
+        answered(&mut beer, 14, true);
+        assert!(!beer.settled(3) && beer.settled(2));
+        answered(&mut beer, 15, false);
+        assert!(!beer.settled(1), "Super Resolution's frame");
+        for sequence in 16..=18 {
+            answered(&mut beer, sequence, true);
+        }
+        assert!(beer.settled(3));
+        let open = beer.frame(19, Knobs::BOOT);
+        beer.work(open).unwrap().failure = Some(Taint::Stamp);
+        assert!(!beer.settled(3), "a failure is known before the answer");
+        beer.generation += 1;
+        for sequence in 20..=22 {
+            assert!(!beer.settled(3), "frames of the old size do not count");
+            answered(&mut beer, sequence, true);
+        }
+        assert!(beer.settled(3));
+        assert!(!boot_settled(3), "an unarmed boot is never settled");
     }
 
     #[test]
