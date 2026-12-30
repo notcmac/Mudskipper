@@ -30,10 +30,10 @@ date.
 | `tools/xtask` | asset-policy check, git hooks, the documented-switches test, engine names |
 
 `mudskipper.exe` carries cmac, NVIDIA's DLSS files, AMD's FidelityFX files,
-Intel's XeSS files and the VISE kit as compressed packs (`apps/mudskipper/build.rs`), and unpacks
+Intel's XeSS files, the VISE kit and Microsoft's C++ runtime (for a Windows without it) as compressed packs (`apps/mudskipper/build.rs`), and unpacks
 them under `%LOCALAPPDATA%\mudskipper` the first time it needs them
 (`apps/mudskipper/src/launcher/cmac/pack.rs`). `mudskipper packs --require
-cmac,fsr` is the release check that both packs every card needs are inside.
+cmac,fsr,vcrt` is the release check that the packs every PC needs are inside.
 
 The launcher reads the PC itself (`apps/mudskipper/src/launcher/pc.rs`,
 ported from Mudskipper's AMD engine: the card through DXGI in the order cmac
