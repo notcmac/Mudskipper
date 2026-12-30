@@ -813,9 +813,9 @@ const RUNTIME_ONLY_PRESENT22: [&str; 13] = [
 ];
 /// Our own low latency wait before a game tick (`crate::reflex` `own`; 2026-12-24): when a frame is begun.
 const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
-/// What feeds the card: counts of its time without work, and the class Windows schedules our work on it
-/// by (2026-12-30).
-const RUNTIME_ONLY_FEED_CARD: [&str; 2] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY"];
+/// What feeds the card: counts of its time without work, the class Windows schedules our work on it
+/// by, and which of its queues the title's compute lists run on (2026-12-30).
+const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY", "CMAC_ASYNC_COMPUTE"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).

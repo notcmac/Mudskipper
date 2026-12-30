@@ -359,8 +359,8 @@ where
     if let Err(why) = crate::rtq::cut_fits(cut) {
         return Err((f, why));
     }
-    let Some(side) = fresh_list() else { return Err((f, Keep::NoList)) };
-    let Some(next) = fresh_list() else {
+    let Some(side) = fresh_list(list.kind) else { return Err((f, Keep::NoList)) };
+    let Some(next) = fresh_list(list.kind) else {
         side.close();
         recycle(vec![Detached { host: side, _uploads: Vec::new(), _state: None }], &[]);
         return Err((f, Keep::NoList));
@@ -426,8 +426,9 @@ unsafe impl Send for Idle {}
 /// thrown away after its run: a hundred a frame in gameplay, each two
 /// command allocators and two lists, and for four in ten a budget and an
 /// argument buffer (one run: "104 host lists made 21.2 ms" a frame, and the
-/// graphics kernel's time to free them).
-static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+/// graphics kernel's time to free them). The direct ones, and the compute ones
+/// (`crate::queues::compute_kind`; none without `CMAC_ASYNC_COMPUTE=1`).
+static IDLE: [std::sync::Mutex<(Vec<Idle>, u64)>; 2] = [const { std::sync::Mutex::new((Vec::new(), 0)) }; 2];
 
 /// The most host lists kept idle, and the most upload memory they may keep
 /// between them (a list keeps no scratch chunks over a reset). The count is
@@ -506,10 +507,12 @@ static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mute
 /// Lets go of every host list and draw state kept idle (the commit valve,
 /// `crate::commit`): each is made again at its next need.
 pub(crate) fn let_go_idle_lists() {
-    let lists = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
-    let excess: u64 = lists.0.iter().map(|idle| idle.2).sum();
-    IDLE_INDIRECT_BYTES.fetch_sub(excess, std::sync::atomic::Ordering::Relaxed);
-    crate::releases::release_each(lists.0, |idle| idle.1);
+    for idle in &IDLE {
+        let lists = std::mem::take(&mut *idle.lock().unwrap_or_else(|e| e.into_inner()));
+        let excess: u64 = lists.0.iter().map(|idle| idle.2).sum();
+        IDLE_INDIRECT_BYTES.fetch_sub(excess, std::sync::atomic::Ordering::Relaxed);
+        crate::releases::release_each(lists.0, |idle| idle.1);
+    }
     let states = std::mem::take(&mut *SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()));
     drop(states);
     crate::draw::let_go_kept_binds();
@@ -528,9 +531,10 @@ fn spare_state() -> crate::draw::State {
     SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default()
 }
 
-/// A host list that has run and was given back ([`IDLE`]), if one is kept.
-fn idle_list() -> Option<crate::host::HostList> {
-    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+/// A host list that has run and was given back ([`IDLE`]), if one is kept:
+/// a compute list for `compute`, else a direct one.
+fn idle_list(compute: bool) -> Option<crate::host::HostList> {
+    let mut idle = IDLE[usize::from(compute)].lock().unwrap_or_else(|e| e.into_inner());
     let Idle(list, bytes, excess) = idle.0.pop()?;
     idle.1 -= bytes;
     IDLE_INDIRECT_BYTES.fetch_sub(excess, std::sync::atomic::Ordering::Relaxed);
@@ -538,29 +542,32 @@ fn idle_list() -> Option<crate::host::HostList> {
 }
 
 /// A host list open for recording on one of this thread's allocators (for
-/// the part after a cut): one that has run, or a new one.
-fn fresh_list() -> Option<crate::host::HostList> {
-    match idle_list() {
+/// the part after a cut) of a title list of kind `kind`: one that has run, or
+/// a new one.
+fn fresh_list(kind: u32) -> Option<crate::host::HostList> {
+    let compute = crate::queues::compute_kind(kind);
+    match idle_list(compute) {
         Some(list) => {
             list.open();
             Some(list)
         }
         None => crate::host::host().and_then(|h| {
-            let mut list = h.new_list().ok()?;
+            let mut list = h.new_list_of(true, compute).ok()?;
             list.mark_title();
             Some(list)
         }),
     }
 }
 
-/// A closed host list on no allocator, for a title list whose host side a
-/// submission takes: the title's next call on its list is a reset, which
-/// opens it on the thread that records ([`reset`]). One that has run, or a
-/// new one.
-fn spare_list() -> Option<crate::host::HostList> {
-    idle_list().or_else(|| {
+/// A closed host list on no allocator, for a title list of kind `kind` whose
+/// host side a submission takes: the title's next call on its list is a
+/// reset, which opens it on the thread that records ([`reset`]). One that has
+/// run, or a new one.
+fn spare_list(kind: u32) -> Option<crate::host::HostList> {
+    let compute = crate::queues::compute_kind(kind);
+    idle_list(compute).or_else(|| {
         crate::host::host().and_then(|h| {
-            let mut list = h.new_closed_list().ok()?;
+            let mut list = h.new_list_of(false, compute).ok()?;
             list.mark_title();
             Some(list)
         })
@@ -573,10 +580,12 @@ fn spare_list() -> Option<crate::host::HostList> {
 /// (their allocators with them) and kept for [`fresh_list`] and
 /// [`spare_list`].
 pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
+    // (The lists of a submission are all of its queue's type.)
+    let idle_lists = &IDLE[usize::from(lists.first().is_some_and(|l| l.host.compute()))];
     if crate::perf_flags::opt_list_reuse() {
         let mut states = Vec::with_capacity(lists.len());
         let mut to_idle = Vec::with_capacity(lists.len());
-        let idle_len = IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len();
+        let idle_len = idle_lists.lock().unwrap_or_else(|e| e.into_inner()).0.len();
         let mut projected = idle_len;
         for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
             if let Some(mut state) = _state {
@@ -612,7 +621,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         }
         if !to_idle.is_empty() {
             let mut over = Vec::new();
-            let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut idle = idle_lists.lock().unwrap_or_else(|e| e.into_inner());
             for (host, bytes, excess) in to_idle {
                 if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
                     idle.0.push(Idle(host, bytes, excess));
@@ -644,7 +653,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
             not_kept(host);
             continue;
         }
-        if IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
+        if idle_lists.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::HostListsOver, 1);
             not_kept(host);
@@ -655,7 +664,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         host.release();
         let bytes = host.scratch_kept();
         let excess = shed_idle_indirect(&host);
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = idle_lists.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
             idle.0.push(Idle(host, bytes, excess));
             idle.1 += bytes;
@@ -703,7 +712,7 @@ fn not_kept(host: crate::host::HostList) {
 /// list too ([`end_at_write`]), so that a waiter goes behind what was
 /// recorded before the write and nothing after it.
 fn cut(this: This, wait: ValueWait) {
-    cut_with(this, wait, crate::pix::forward_enabled(), fresh_list);
+    cut_with(this, wait, crate::pix::forward_enabled(), || fresh_list(list_type(this)));
 }
 
 fn cut_with(
@@ -813,7 +822,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
         what,
         bytes,
         crate::pix::forward_enabled(),
-        fresh_list,
+        || fresh_list(list_type(this)),
     );
 }
 
@@ -939,7 +948,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(list_type(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -1036,7 +1045,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.extend_from_slice(places);
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(list_type(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -1181,7 +1190,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
         newer: [0; 256],
         uploads: Default::default(),
         host: match made {
-            Made::Title => crate::host::host().and_then(|h| match h.new_list() {
+            Made::Title => crate::host::host().and_then(|h| match h.new_list_of(true, crate::queues::compute_kind(kind)) {
                 Ok(mut list) => {
                     list.mark_title();
                     list.note_queue(kind);
@@ -1193,7 +1202,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
                 }
             }),
             Made::Front => None,
-            Made::Back => spare_list(),
+            Made::Back => spare_list(kind),
         },
         state: {
             let mut state = crate::draw::State::default();

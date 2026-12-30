@@ -37,7 +37,7 @@
 use std::sync::OnceLock;
 
 /// A card under this much memory is a small one (10 GB or less).
-const SMALL_CARD: u64 = 10_752 << 20;
+pub(crate) const SMALL_CARD: u64 = 10_752 << 20;
 // (`EIGHT_GB_CARD` and `EIGHT_GB_BUDGET`, the 5 GB counted on of an 8 GB
 // card, taken out 2026-12-08: see the module's comment.)
 /// Pipeline workers on a small card.
@@ -56,7 +56,7 @@ fn asked() -> bool {
 
 /// The memory of the card the device is made on (`crate::adapter::preferred`),
 /// read once; `None`: not known.
-fn card() -> Option<u64> {
+pub(crate) fn card() -> Option<u64> {
     static CARD: OnceLock<Option<u64>> = OnceLock::new();
     *CARD.get_or_init(|| {
         let (adapter, _) = crate::adapter::preferred()?;

@@ -771,8 +771,9 @@ static WORK: Condvar = Condvar::new();
 static IDLE: AtomicU64 = AtomicU64::new(0);
 
 
-/// Lists of ours no recording uses.
-static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Lists of ours no recording uses: those whose host lists are direct, and
+/// those with compute ones (`crate::queues::compute_kind`).
+static BACKS: [Mutex<Vec<usize>>; 2] = [const { Mutex::new(Vec::new()) }; 2];
 
 use crate::rrraw::guides::surfaces::{self, FrameKey};
 
@@ -1243,7 +1244,7 @@ impl Drop for Recording {
             }
             const BACKS_MOST: usize = 256;
             let keep = {
-                let mut backs = held(&BACKS);
+                let mut backs = held(&BACKS[usize::from(crate::queues::compute_kind(self.kind))]);
                 (backs.len() < BACKS_MOST).then(|| backs.push(inner.back)).is_some()
             };
             if !keep {
@@ -1260,7 +1261,7 @@ impl Drop for Recording {
 
 /// A list of ours, closed (opened by its stream's first call, a reset).
 fn back_list(kind: u32) -> This {
-    if let Some(back) = held(&BACKS).pop() {
+    if let Some(back) = held(&BACKS[usize::from(crate::queues::compute_kind(kind))]).pop() {
         // SAFETY: a list of ours nobody uses.
         unsafe { (*(back as *mut List)).kind = kind };
         return back as This;
