@@ -1879,7 +1879,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             if opt.def.page == Page::Untested {
                 notes.push(format!("\t{}", t("menu.page_about.untested")));
             }
-            (menu::setting_label(opt.def).to_owned(), menu::short(opt.def.key, menu::setting_about(opt.def)), options, notes)
+            (menu::setting_label(opt.def).to_owned(), menu::short(opt.def.key, &menu::setting_about(opt.def)), options, notes)
         }
     }
 }

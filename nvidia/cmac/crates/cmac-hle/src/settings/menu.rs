@@ -1565,7 +1565,7 @@ pub(super) fn short(key: &str, about: &str) -> String {
     }
     let own = format!("look.short.{}", key.trim_start_matches('+'));
     let said = cmac_core::i18n::lookup(&own).or_else(|| launchers_words(key).and_then(cmac_core::i18n::lookup));
-    said.map_or_else(|| brief(about), str::to_owned)
+    said.map_or_else(|| brief(about), |said| with_its_keys(key, said))
 }
 
 /// The first two sentences of `text`, and any later one that names whose work it is.
@@ -1628,9 +1628,20 @@ pub(super) fn start_label(key: &str) -> &'static str {
     cmac_core::i18n::lookup(launchers_name(&format!("+{key}")).unwrap_or(&own)).unwrap_or_default()
 }
 
-pub(super) fn setting_about(def: &cmac_game::settings::Setting) -> &str {
+pub(super) fn setting_about(def: &cmac_game::settings::Setting) -> String {
     let key = format!("setting.{}.about", def.key);
-    cmac_core::i18n::lookup(&key).unwrap_or(def.about)
+    with_its_keys(def.key, cmac_core::i18n::lookup(&key).unwrap_or(def.about))
+}
+
+/// The keys that open and close the menu: "F1 / F10" unless `controls.ini` has others.
+fn menu_keys() -> String {
+    use crate::modules::gameinput::mouse::hotkeys;
+    hotkeys::names(hotkeys::Hotkey::Menu).join(" / ")
+}
+
+/// `about` with the keys it names as they are set now (first person's alone names any).
+fn with_its_keys(key: &str, about: &str) -> String {
+    if key == "first_person" { crate::modules::gameinput::mouse::hotkeys::first_person_text(about) } else { about.to_owned() }
 }
 
 /// The tabs' names, as message keys. The Controls tab shares its name with
@@ -1856,7 +1867,7 @@ fn show_controls(s: &State) {
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        &format!("Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  {} hide", menu_keys())
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     show_rows(rows, s);
@@ -2014,7 +2025,7 @@ fn show_classic(s: &State) {
     let special_row = list.get(at).copied().filter(|&o| special(o));
     let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
     let mut about = match (selected, special_row) {
-        (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        (Some(o), _) => wrap(&setting_about(o.def), (COLUMNS - 2) as usize),
 
         (None, Some(EXPORT_ROW)) => wrap(&cmac_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
         (None, Some(RECOMMEND_ROW)) => wrap(cmac_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
@@ -2071,7 +2082,7 @@ fn show_classic(s: &State) {
     let hints = if s.menu.edit.is_some() {
         cmac_core::i18n::text("menu.hints.edit")
     } else {
-        cmac_core::i18n::text("menu.hints.browse")
+        &cmac_core::i18n::format("menu.hints.browse", &[&menu_keys()])
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     show_rows(rows, s);
