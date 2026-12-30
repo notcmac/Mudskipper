@@ -7,6 +7,9 @@ use std::cell::{Cell, UnsafeCell};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
+/// `CMAC_ASYNC_COMPUTE` with eight recording threads (2026-12-30).
+pub(super) mod overlap;
+
 // 2026-12-15. Local settings for the verified split path. Keep two FIFO
 // workers free, including when a machine has fewer recording workers.
 //
@@ -81,6 +84,7 @@ pub(super) fn run(original: extern "system" fn(usize, usize, usize, usize) -> u6
     SPLIT_4WAY_ACTIVE_THIS_FRAME.store(split_4way, Ordering::Release);
     P11_SPLIT_ACTIVE_THIS_FRAME.store(p11_split, Ordering::Release);
     let before = LATE_PRODUCER_BIASES.get();
+    overlap::frame();
     let result = original(list, b, c, d);
     // Wake any worker whose start was still deferred before the frame's
     // flags go. Split roles do not depend on these flags (a part is known by
@@ -1416,7 +1420,11 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                             if is_ready {
                                 let fn_ptr = ((phase + 0x08) as *const usize).read();
                                 let pid = ((phase + 0x1C) as *const u32).read();
-                                if phase == P11_B_PHASE.addr() && !P11_READY_FAST.load(Ordering::Acquire) {
+                                // (`overlap`: only three threads may run it, so
+                                // it is not hoisted for the first to come.)
+                                if (phase == P11_B_PHASE.addr() && !P11_READY_FAST.load(Ordering::Acquire))
+                                    || overlap::second(fn_ptr.wrapping_sub(base))
+                                {
                                     0
                                 } else {
                                     let ema = if use_ema {
@@ -1603,6 +1611,11 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
 
     // SAFETY: we exclusively hold `queue_mutex` right before `0x43c42b1` pops `ring[(read_idx + 1) % 128]`.
     unsafe {
+        // (`CMAC_ASYNC_COMPUTE`; 2026-12-30.) From here on the head is a task this
+        // thread may run.
+        if overlap::take_turn(base, mutex) {
+            return res;
+        }
         let count = ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize;
         if count == 0 {
             return res;
@@ -1687,6 +1700,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
                 break;
             }
             let phase = (ptr as *const usize).read();
+            if overlap::second_phase(phase, base) {
+                continue; // (`overlap::take_turn` alone chooses these.)
+            }
             let (_, hoistable, w) = lpt_eval_phase(phase, base, use_ema, cache.is_some(), allow_dep);
             bound = bound.max(w);
             if hoistable {
@@ -4285,6 +4301,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     let base = LPT_BASE.load(Ordering::Relaxed);
     let mut kind = ExecKind::default();
     let mut ema_slot: Option<usize> = None;
+    let mut second = false;
     if task != 0 && base != 0 {
         // SAFETY: `task` is a live record in `[0x9c3be60..]`; `[task]` is the phase object.
         unsafe {
@@ -4293,6 +4310,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
                 let fn_ptr = ((phase + 0x08) as *const usize).read();
                 let pid = ((phase + 0x1C) as *const u32).read();
                 kind = classify_exec_phase(phase, fn_ptr.wrapping_sub(base), pid);
+                second = overlap::second(fn_ptr.wrapping_sub(base));
                 ema_slot = Some(match (kind.light, kind.p11) {
                     (1, _) => EMA_LIGHT_A,
                     (_, 1) => EMA_P11_A,
@@ -4365,7 +4383,14 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         let _task = SKIP_YIELD_ARMED.load(Ordering::Relaxed).then(cmac_hle::modules::waits::RecordingTask::enter);
         // 2026-12-22: the title's threads record now.
         let _recording = cmac_gpu::list::enter_recording_task();
-        exec(task, gctx, async_ctx)
+        // SAFETY: the worker's own contexts and the record of its task, live until the
+        // title sets the task's done event after this function (2026-12-30).
+        unsafe {
+            let ran_with = overlap::begin(gctx, async_ctx, second);
+            let res = exec(task, gctx, ran_with);
+            overlap::end(base, task, gctx, async_ctx, ran_with);
+            res
+        }
     };
 
     let dt = if t0 != 0 { light_prof_now_us().saturating_sub(t0) } else { 0 };

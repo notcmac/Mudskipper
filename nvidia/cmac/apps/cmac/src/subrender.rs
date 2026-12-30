@@ -38,7 +38,8 @@
 //! Async compute is turned off by the title's own switch: each recording
 //! thread would have a second context for it, and the title has twelve
 //! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
+//! two each are eleven). `CMAC_ASYNC_COMPUTE=1` gives three of eight threads
+//! theirs and turns it on again (`schedule::overlap`, 2026-12-30).
 //!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
@@ -199,9 +200,13 @@ fn track_cell_slow(entry: usize) -> &'static [std::sync::atomic::AtomicU64; 6] {
 }
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
-/// (5 to 7).
+/// (5 to 7; 8 to 10 are the second contexts' with `CMAC_ASYNC_COMPUTE`, whose
+/// cells stand under the record's address + 1: a record's is even).
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
-    let at = ((slot - BUILT) * 2 + kind).min(5);
+    let (entry, at) = match slot {
+        8..=10 => (entry + 1, (slot - 8) * 2 + kind),
+        _ => (entry, ((slot - BUILT) * 2 + kind).min(5)),
+    };
     let idx = hash_usize(entry) & (TRACK_TLS_SIZE - 1);
     let cells = TRACK_TLS.with(|tls| {
         // SAFETY: thread-local, non-reentrant access within this function only.
@@ -221,6 +226,13 @@ extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::
 
 /// After the title cleared a record it just allocated (`entry`).
 fn track_made(entry: usize, _: usize) {
+    track_clear(entry);
+    if schedule::overlap::on() {
+        track_clear(entry + 1);
+    }
+}
+
+fn track_clear(entry: usize) {
     let shard = &TRACK[hash_usize(entry) & (SHARDS - 1)];
     if let Some(cells) = shard
         .read()
@@ -799,7 +811,14 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
     };
     // Eight at most: a recording thread's context takes a bit of a byte.
     let small = cmac_hle::smallcpu::cores_if_small().is_some();
-    let Some(threads) = asked((BUILT + s.added.len().min(cmac_loader::MAX_ADDED)).min(8), small) else { return };
+    let Some(threads) = asked((BUILT + s.added.len().min(cmac_loader::MAX_ADDED)).min(8), small) else {
+        // Each of the title's own five has its second context already.
+        if cmac_gpu::asynccompute::wanted().is_some() {
+            tracing::info!("recording threads: the title's {BUILT}, with its own async compute and all of its passes (CMAC_ASYNC_COMPUTE)");
+            cmac_gpu::asynccompute::title_ready();
+        }
+        return;
+    };
     let added = &s.added[..threads - BUILT];
     let Some(tls) = cmac_loader::title_tls_index() else {
         tracing::warn!("recording threads: the title's TLS index is not known; the title keeps its {BUILT}");
@@ -839,8 +858,12 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
             if schedule::wanted() {
                 schedule::install_lpt_scheduler(blake3_hex, s, base, threads);
             }
+            let compute = match schedule::overlap::install(blake3_hex, s, base, threads) {
+                Some(passes) => format!("async compute on, passes {passes:#x}, on the first three"),
+                None => "async compute off".to_owned(),
+            };
             tracing::info!(
-                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off"
+                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; {compute}"
             );
         }
         Err(e) => tracing::warn!("recording threads: {e}; the title keeps its {BUILT}"),
@@ -996,6 +1019,25 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(other, p1 as usize);
+    }
+
+    /// `CMAC_ASYNC_COMPUTE` (2026-12-30): the second contexts' slots, 8 to 10, have
+    /// cells of their own.
+    #[test]
+    fn no_two_queue_slots_share_a_cell() {
+        let entry = 0x1000_7080usize;
+        let cells: std::collections::HashSet<_> =
+            (BUILT..=10).flat_map(|slot| (0..2).map(move |kind| track_cell(entry, slot, kind) as usize)).collect();
+        assert_eq!(cells.len(), 12);
+        let second = track_cell(entry, 9, 1);
+        // SAFETY: `track_cell` returns a valid `&'static AtomicU64`.
+        unsafe { (*second).store(1, Ordering::Relaxed) };
+        track_clear(entry);
+        assert_eq!(unsafe { (*second).load(Ordering::Relaxed) }, 1);
+        track_clear(entry + 1);
+        assert_eq!(unsafe { (*second).load(Ordering::Relaxed) }, 0);
+        // A context without a slot (-1) has the cell it had.
+        assert_eq!(track_cell(entry, u32::MAX as usize, 0), track_cell(entry, 7, 1));
     }
 
     #[test]
