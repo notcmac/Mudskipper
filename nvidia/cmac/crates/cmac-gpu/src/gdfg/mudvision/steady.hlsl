@@ -8,7 +8,12 @@
 //   texels beside it farther, across or down) and its own motion lands x again (as the starts land), that surface is
 //   taken: a wire missed by N+1's raw texels is landed on again, and then N's stash agrees with it. Thick edges and
 //   points that found no surface are left as they were (review: dilating every edge dragged a band of background
-//   with poles under parallax, and tore the road ahead of fast movers).
+//   with poles under parallax, and tore the road ahead of fast movers). The re-landing must lie ON the wire: in its
+//   texel, or in a one-texel gap of it (the texel past the gap, the other way, as near): a wire's jitter dash. The
+//   background beside a wire lands on a texel beside it, with the background past it, and keeps its own landing
+//   (review 2 2026-12-30: it was carried at the wire's motion, a halo of up to 2 pixels under parallax that snapped
+//   back on the real frames). A texel past the grid's side is farther (a wire on the first or last row or column is
+//   thin) and no gap's other side.
 // (Bit 21 is not used: landings judged within a render texel, tried in the twin, took a mover's inside for the
 // pixel just past its leading edge at a = 0.75; research note.)
 // - REACT (bit 22): no pull of reactive points toward N's unmoved point in mode 0. The gap slides never pull, so
@@ -24,7 +29,8 @@
 //   evidence-water-pics), a crisp-soft-soft-soft beat at the real-frame rate. The resample's softening is given back:
 //   what the Catmull-Rom sample has over the bilinear one at the same point, once more, held within the 2 x 2 texels
 //   around it (no ringing). At a texel's centre both are the texel, so an unmoved picture is unchanged. The gap
-//   slides do the same (gapframe.rs EDGE_EDITS, ext.w bit 4).
+//   slides do the same (gapframe.rs EDGE_EDITS, ext.w bit 4), and only there: with CMAC_AMD_MUDVISION_EDGES=off
+//   (the plain gap frame) this bit is not set either (steady.rs `with_edges`).
 // - MASKS (bit 25; asked for by name, not on by default): the game's reactive and transparency masks reach N's stash
 //   (masks.rs, copied at the upscaler's dispatch). A covered landing whose N point the masks call reactive or
 //   transparent (level 2 of 7 or more: water, glass, smoke, drawn over what is behind them) revealed nothing: N there
@@ -68,18 +74,37 @@ float mv_steady_dil(float2 uv, out float2 m, out int2 t) {
     return bn;
 }
 
-// A thin surface at texel t (nearness n): both texels beside it, left and right or above and below, farther by 2 %.
-// A wire is; a pole's, a fence's or a car's edge is not (one side of it is the same surface).
+// N+1's nearness at render texel t as a side of a surface: past the grid, farther than anything (-1).
+float mv_steady_side(int2 t) {
+    int2 size = int2(max(render_size, 1.0));
+    if (any(t < int2(0, 0)) || any(t >= size)) return -1.0;
+    return mv_steady_near_at(t);
+}
+
+// A thin surface at texel t (nearness n): both texels beside it, left and right or above and below, farther by 2 %
+// (past the grid's side counts as farther). A wire is; a pole's, a fence's or a car's edge is not (one side of it is
+// the same surface).
 bool mv_steady_thin(int2 t, float n) {
     float f = n / MV_STEADY_NEARER;
-    bool across = mv_steady_near_at(t - int2(1, 0)) < f && mv_steady_near_at(t + int2(1, 0)) < f;
-    bool down = mv_steady_near_at(t - int2(0, 1)) < f && mv_steady_near_at(t + int2(0, 1)) < f;
+    bool across = mv_steady_side(t - int2(1, 0)) < f && mv_steady_side(t + int2(1, 0)) < f;
+    bool down = mv_steady_side(t - int2(0, 1)) < f && mv_steady_side(t + int2(0, 1)) < f;
     return across || down;
 }
 
+// The point q (N+1's uv) lies on the surface at texel t (nearness n, of q's 3 x 3): in t, or in a one-texel gap of
+// it (the texel on q's other side, away from t, as near within 2 %: a wire's jitter dash). Beside it: no.
+bool mv_steady_on(float2 q, int2 t, float n) {
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    int2 c = clamp(int2(floor(saturate(q) * render_size)), int2(0, 0), last);
+    int2 d = t - c;
+    if (all(d == int2(0, 0))) return true;
+    return mv_steady_side(c - d) * MV_STEADY_NEARER >= n;
+}
+
 // DIL: the landing (q, m, nearness n; found or not) moved onto a THIN surface of N+1 within its 3 x 3 (nearer by 2 %)
-// where that one lands x too. Any other edge keeps its landing, and a point that found none keeps the background path
-// (review 2026-12-30: a background band dragged along thick edges, tears ahead of fast movers).
+// where that one lands x too, and on it (`mv_steady_on`). Any other edge keeps its landing, and a point that found
+// none keeps the background path (review 2026-12-30: a background band dragged along thick edges, tears ahead of fast
+// movers; review 2: the background beside a wire carried at the wire's motion).
 void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout float2 m, inout float n) {
     float2 dm;
     int2 dt;
@@ -91,7 +116,8 @@ void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout f
         float dn2 = mv_steady_dil(q2, dm2, dt2);
         float e = length((q2 + s * dm2 - x) * out_size);
         bool inside = all(q2 >= 0.0) && all(q2 <= 1.0);
-        if (inside && e < 1.0 + 0.05 * length(s * dm2 * out_size) && (!found || dn2 > n * MV_STEADY_NEARER + 1e-6)) {
+        bool landed = inside && e < 1.0 + 0.05 * length(s * dm2 * out_size);
+        if (landed && (!found || dn2 > n * MV_STEADY_NEARER + 1e-6) && mv_steady_on(q2, dt2, dn2)) {
             found = true;
             q = q2;
             m = dm2;

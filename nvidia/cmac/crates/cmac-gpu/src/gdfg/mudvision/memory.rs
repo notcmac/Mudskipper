@@ -184,6 +184,11 @@ pub(crate) fn made(bytes: u64) {
     BYTES_MADE.fetch_add(bytes, Relaxed);
 }
 
+/// A texture counted by [`made`] let go (`masks`' idle sets): its bytes off the count.
+pub(crate) fn freed(bytes: u64) {
+    let _ = BYTES_MADE.fetch_update(Relaxed, Relaxed, |b| Some(b.saturating_sub(bytes)));
+}
+
 /// The bytes counted by [`made`].
 pub(crate) fn bytes_made() -> u64 {
     BYTES_MADE.load(Relaxed)
