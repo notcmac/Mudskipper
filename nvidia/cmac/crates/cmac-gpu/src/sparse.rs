@@ -214,8 +214,8 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 static TIER: AtomicI32 = AtomicI32::new(-1);
 
 /// Per [`Class`]: reserved buffers alive, their bytes, bytes of chunks with memory, chunks
-/// mapped; buffers made whole in place of reserved ones and spans refused for want of heap
-/// memory, since the start; chunks mapped and unmapped since the last report.
+/// mapped; and since the start: buffers made whole in place of reserved ones, spans refused for
+/// want of heap memory, chunks mapped and unmapped.
 static BUFFERS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static RESERVED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static HELD: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
@@ -224,6 +224,9 @@ static WHOLE: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static REFUSED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+/// What [`MAPS`] and [`UNMAPS`] were at the last report ([`counts`]).
+#[cfg(feature = "diagnostics")]
+static REPORTED: [[AtomicU64; CLASSES]; 2] = [const { [const { AtomicU64::new(0) }; CLASSES] }; 2];
 
 /// Whether `CMAC_WINE_NO_SPARSE`'s value `value` asks for no reserved
 /// buffers: any value other than `0` (the only off word this variable
@@ -366,43 +369,101 @@ fn geometry_whole_asked(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     }
 }
 
-/// Whether streamed geometry's buffers are committed whole on a card of `dedicated_vram`
-/// bytes: `CMAC_GEOMETRY_WHOLE` (read once), else by the memory.
-fn geometry_whole(dedicated_vram: u64) -> bool {
+/// [`geometry_whole_asked`] of the environment, read once.
+fn geometry_whole_set() -> Option<bool> {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    ASKED
-        .get_or_init(|| geometry_whole_asked(std::env::var_os("CMAC_GEOMETRY_WHOLE").as_deref()))
-        .unwrap_or_else(|| geometry_whole_fits(dedicated_vram))
+    *ASKED.get_or_init(|| geometry_whole_asked(std::env::var_os("CMAC_GEOMETRY_WHOLE").as_deref()))
+}
+
+/// Whether streamed geometry's buffers are committed whole on a card of `dedicated_vram`
+/// bytes: `CMAC_GEOMETRY_WHOLE`, else by the memory.
+fn geometry_whole(dedicated_vram: u64) -> bool {
+    geometry_whole_set().unwrap_or_else(|| geometry_whole_fits(dedicated_vram))
+}
+
+/// With the mix ([`geometry_mix`]), the large buffers of streamed geometry that are committed
+/// whole before one is mapped by chunk: 1 GiB of them.
+const GEOMETRY_MIX_WHOLE: u64 = (1 << 30) / crate::pieces::LARGE;
+
+/// `CMAC_GEOMETRY_MIX` (off unless asked for): the first [`GEOMETRY_MIX_WHOLE`] large buffers of
+/// streamed geometry are committed whole and the later ones mapped by chunk, and pieces go to
+/// the whole ones first (`crate::pieces`). A large buffer is never let go, so a long session
+/// keeps every one its busiest moment asked for; the later ones then give back what no piece
+/// lies in: a chunk once it is idle ([`IDLE_US`]), and its heap, once every chunk of it is back,
+/// at a pace (`crate::heaps::pace_geometry`).
+///
+/// Only where [`geometry_mix_for`] says: elsewhere the switch changes nothing, and that is said.
+pub(crate) fn geometry_mix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    // Not kept before there is a host: no large buffer is made then.
+    let Some(host) = crate::host::host_if_initialized() else { return false };
+    *ON.get_or_init(|| {
+        if !cmac_core::switch::on("CMAC_GEOMETRY_MIX") {
+            return false;
+        }
+        let (vram, amd, whole_set) = (host.adapter_memory(), host.is_amd(), geometry_whole_set());
+        let on = geometry_mix_for(whole_set, vram, amd, || tier(&host.device));
+        tracing::info!(
+            on,
+            whole_buffers = GEOMETRY_MIX_WHOLE,
+            vram_mb = vram >> 20,
+            amd,
+            whole_set = ?whole_set,
+            "streamed geometry: the first large buffers committed whole, the later ones mapped by chunk \
+             (CMAC_GEOMETRY_MIX; only on a card with >= 14 GiB that is not AMD's, with tiled resources from tier 2 \
+             and CMAC_GEOMETRY_WHOLE unset)"
+        );
+        on
+    })
+}
+
+/// Whether the mix may be on: on a card whose buffers would all be committed whole by its
+/// memory alone (`whole_set`: what `CMAC_GEOMETRY_WHOLE` says, which wins), that is not AMD's
+/// (its memory system stays as it is), and that can map a buffer by chunk (`tier`, asked last:
+/// with `CMAC_RT_WHOLE` or under Wine every buffer is whole).
+fn geometry_mix_for(whole_set: Option<bool>, dedicated_vram: u64, amd: bool, tier: impl FnOnce() -> i32) -> bool {
+    whole_set.is_none() && geometry_whole_fits(dedicated_vram) && !amd && tier() >= Class::Geometry.tier()
+}
+
+/// Whether the next large buffer of streamed geometry is committed whole in VRAM instead of
+/// tile-mapped, with `whole` of them so already (the caller's count: this is asked under its
+/// lock too).
+///
+/// On a card with >= 14 GiB dedicated VRAM: each `UpdateTileMappings` on the graphics queue
+/// stalls the copy queue (`Host::copies_behind_tiles`), causing streaming hitches; `pieces`
+/// commits a DEFAULT VRAM buffer whole then (zero system RAM commit).
+pub(crate) fn geometry_next_whole(host: &crate::host::Host, whole: u64) -> bool {
+    let vram = host.adapter_memory();
+    let all = geometry_whole(vram);
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            vram_mb = vram >> 20,
+            whole = all,
+            "streamed geometry: buffers committed whole in VRAM where whole, else tile-mapped \
+             (by dedicated VRAM >= 14 GiB unless CMAC_GEOMETRY_WHOLE says)"
+        );
+    });
+    geometry_next_whole_for(all, geometry_mix(), whole)
+}
+
+/// [`geometry_next_whole`] with what the card and the switches say given: `all` of them whole,
+/// or with the `mix` the first [`GEOMETRY_MIX_WHOLE`].
+pub(crate) fn geometry_next_whole_for(all: bool, mix: bool, whole: u64) -> bool {
+    if mix { whole < GEOMETRY_MIX_WHOLE } else { all }
 }
 
 impl Sparse {
     /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
     /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
-    /// ([`Class::tier`]), for streamed geometry on GPUs with at least 14 GiB dedicated VRAM, or
-    /// where it cannot be made (said once): the caller makes the buffer whole.
+    /// ([`Class::tier`]), or where it cannot be made (said once): the caller makes the buffer
+    /// whole. (Whether one of streamed geometry is to be whole anyway its caller asks first,
+    /// [`geometry_next_whole`].)
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        // Streamed geometry on a card with >= 14 GiB dedicated VRAM: commit
-        // whole in VRAM instead of tile-mapping. Each `UpdateTileMappings` on
-        // the graphics queue stalls the copy queue (`Host::copies_behind_tiles`),
-        // causing streaming hitches; `pieces` commits a DEFAULT VRAM buffer
-        // whole when `None` is returned (zero system RAM commit).
-        if class == Class::Geometry {
-            let vram = host.adapter_memory();
-            let whole = geometry_whole(vram);
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| {
-                tracing::info!(
-                    vram_mb = vram >> 20,
-                    whole,
-                    "streamed geometry: buffers committed whole in VRAM where whole, else tile-mapped \
-                     (by dedicated VRAM >= 14 GiB unless CMAC_GEOMETRY_WHOLE says)"
-                );
-            });
-            if whole {
-                return None;
-            }
-        }
         if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
             return None;
         }
@@ -762,6 +823,12 @@ pub(crate) fn held(class: Class) -> (u64, u64) {
     (HELD[class as usize].load(Ordering::Relaxed), MAPPED[class as usize].load(Ordering::Relaxed))
 }
 
+/// Of `class`'s reserved buffers since the start: chunks mapped, chunks unmapped, and spans
+/// refused for want of heap memory. For the same line as [`held`].
+pub(crate) fn since_start(class: Class) -> [u64; 3] {
+    [&MAPS, &UNMAPS, &REFUSED].map(|n| n[class as usize].load(Ordering::Relaxed))
+}
+
 /// A class's counts for the ray-tracing report.
 #[cfg(feature = "diagnostics")]
 pub(crate) struct Counts {
@@ -787,6 +854,10 @@ pub(crate) struct Counts {
 pub(crate) fn counts(class: Class) -> Counts {
     let i = class as usize;
     let get = |a: &[AtomicU64; CLASSES]| a[i].load(Ordering::Relaxed);
+    let since = |a: &[AtomicU64; CLASSES], reported: &[AtomicU64; CLASSES]| {
+        let now = get(a);
+        now.saturating_sub(reported[i].swap(now, Ordering::Relaxed))
+    };
     Counts {
         tier: TIER.load(Ordering::Relaxed).max(0),
         buffers: get(&BUFFERS),
@@ -795,8 +866,8 @@ pub(crate) fn counts(class: Class) -> Counts {
         mapped: get(&MAPPED),
         whole: get(&WHOLE),
         refused: get(&REFUSED),
-        maps: MAPS[i].swap(0, Ordering::Relaxed),
-        unmaps: UNMAPS[i].swap(0, Ordering::Relaxed),
+        maps: since(&MAPS, &REPORTED[0]),
+        unmaps: since(&UNMAPS, &REPORTED[1]),
     }
 }
 
@@ -804,6 +875,36 @@ pub(crate) fn counts(class: Class) -> Counts {
 mod span_tests {
     // (2026-12-11, round 3 upstream sync: upstream #5848's wine_no_sparse test joins ours.)
     use super::{geometry_whole_asked, geometry_whole_fits, idle_timeout_for, round_up_to_chunk, span_chunks, tiles_after_copies_for, wine_no_sparse};
+    use super::{GEOMETRY_MIX_WHOLE, geometry_mix_for, geometry_next_whole_for};
+
+    /// `CMAC_GEOMETRY_MIX`: only on a card that commits every buffer whole by its memory and can
+    /// map one by chunk; an AMD card, a smaller one and one told by `CMAC_GEOMETRY_WHOLE` stay as
+    /// they are, and are not asked for their tier.
+    #[test]
+    fn the_mix_is_only_for_cards_whole_by_their_memory_that_can_map_chunks() {
+        let card = 16_064 << 20;
+        assert!(geometry_mix_for(None, card, false, || 2));
+        assert!(geometry_mix_for(None, card, false, || 3));
+        // Tier 1, and 0 (none, `CMAC_RT_WHOLE`, Wine).
+        assert!(!geometry_mix_for(None, card, false, || 1));
+        assert!(!geometry_mix_for(None, card, false, || 0));
+        for (whole_set, vram, amd) in
+            [(Some(true), card, false), (Some(false), card, false), (None, 12 << 30, false), (None, 0, false), (None, card, true)]
+        {
+            assert!(!geometry_mix_for(whole_set, vram, amd, || unreachable!()), "{whole_set:?} {vram} {amd}");
+        }
+    }
+
+    /// Without the mix the card's answer for every buffer; with it the first GiB whole.
+    #[test]
+    fn the_mix_commits_the_first_buffers_whole_and_no_other() {
+        assert_eq!(GEOMETRY_MIX_WHOLE * crate::pieces::LARGE, 1 << 30);
+        for whole in 0..12 {
+            assert!(geometry_next_whole_for(true, false, whole));
+            assert!(!geometry_next_whole_for(false, false, whole));
+            assert_eq!(geometry_next_whole_for(true, true, whole), whole < 4, "{whole}");
+        }
+    }
 
     #[test]
     fn sparse_idle_timeout_shortens_under_over_budget_pressure() {

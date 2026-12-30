@@ -847,7 +847,7 @@ const RUNTIME_ONLY_VODKA090_MEM: &[&str] = &[
     "CMAC_LOW4G_CUSHION_192",
 ];
 /// No shader and no pipeline's description. Kept apart so the lists above merge as they are.
-const RUNTIME_ONLY_COPIES090: [&str; 8] = [
+const RUNTIME_ONLY_COPIES090: [&str; 9] = [
     "CMAC_UNLOCK_COPY_OFFLOCK",
     "CMAC_PIECES_READ_IN_PLACE",
     "CMAC_READ_SLOTS",
@@ -855,6 +855,7 @@ const RUNTIME_ONLY_COPIES090: [&str; 8] = [
     "CMAC_GEOMETRY_HEAPS",
     "CMAC_GEOMETRY_CHUNK_MB",
     "CMAC_GEOMETRY_FULLEST_FIRST",
+    "CMAC_GEOMETRY_MIX",
     "CMAC_OWNED_MEMO",
 ];
 /// Nor do these: where the host copies of title buffers and two small card buffers get their

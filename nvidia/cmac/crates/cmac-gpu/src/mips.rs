@@ -2264,7 +2264,7 @@ impl Store {
         };
         // Not less frame generation's burst room: charged here too it drains textures that can be used
         // again before the ordinary margin is reached.
-        let target = if follow { f.base_target() } else { f.target() };
+        let target = f.kept_target();
         // The speed plan's p17-a4: on an AMD card of 20 GB or more, with CMAC_AMD_KEPT_MIPS_DEFAULT,
         // a larger ceiling where CMAC_KEPT_MIPS_MB is not set (off: `None`, the ceiling as before).
         // np-keptlive: with CMAC_AMD_KEPT_MIPS_LIVE (AMD only) that ceiling gives way to the old one
@@ -2300,7 +2300,7 @@ impl Store {
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let asked = f.used.saturating_add(f.reserve()).saturating_sub(target);
+        let asked = f.past_kept();
         if asked == 0 {
             return;
         }

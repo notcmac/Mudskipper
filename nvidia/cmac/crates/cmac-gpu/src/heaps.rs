@@ -40,7 +40,9 @@
 //! while the card's use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one heap. While there is
 //! room for them, two more of a kind stay (`CMAC_KEEP_EMPTY_HEAPS`, [`EMPTIES_WITH_ROOM`]): the
-//! driver can take 200 ms to destroy one, and the frame waits for it. On a card
+//! driver can take 200 ms to destroy one, and the frame waits for it. The heaps of the
+//! streamed geometry's chunks all stay as they empty with `CMAC_GEOMETRY_MIX`, and go back
+//! at a pace ([`pace_geometry`]). On a card
 //! whose budget is under 10 GiB, while the card's use is at the target, that spare is
 //! released too once it has been empty for five seconds. A heap's number stays its own
 //! while it lives (pieces name it); a released one's number is taken by the next heap
@@ -639,9 +641,17 @@ static LINGER: [AtomicBool; KINDS] = [const { AtomicBool::new(false) }; KINDS];
 
 /// How many empty heaps of a kind stay now.
 fn empties_kept(kind: usize) -> usize {
-    if ROOM_TO_KEEP[kind].load(Ordering::Relaxed) {
+    empties_kept_for(kind, ROOM_TO_KEEP[kind].load(Ordering::Relaxed), LINGER[kind].load(Ordering::Relaxed))
+}
+
+/// [`empties_kept`] with what the worker said of the kind given. Every one of the streamed
+/// geometry's, once the worker looks after them: they go at its pace ([`pace_geometry`]).
+fn empties_kept_for(kind: usize, room: bool, linger: bool) -> usize {
+    if room {
         EMPTIES_WITH_ROOM
-    } else if LINGER[kind].load(Ordering::Relaxed) {
+    } else if linger && kind == Kind::CardGeometryTiles as usize {
+        usize::MAX
+    } else if linger {
         EMPTIES_LINGERING
     } else {
         1
@@ -728,6 +738,99 @@ fn extra_empty<T>(heaps: &[Option<Heap<T>>], now: u64) -> Option<usize> {
     empty().filter(|(h, _)| spare_idle(h.empty_since, now)).map(|(h, i)| (h.size, i)).max().map(|(_, i)| i)
 }
 
+/// The pace of [`pace_geometry`]: so many bytes (a heap of eight 4 MiB chunks) each
+/// [`IDLE_RELEASE_GAP_MS`], and each [`GEOMETRY_GAP_SHORT_MS`] where the card is short of room
+/// ([`Wanted::Soon`]). By bytes, as a heap made near the target is a single chunk
+/// ([`geometry_heap_size`]): one of those a gap would hold memory back where it is wanted.
+const GEOMETRY_PACE: u64 = 32 << 20;
+const GEOMETRY_GAP_SHORT_MS: u64 = 2_000;
+
+/// The bytes of the last heap that went at that pace (its moment: [`IDLE_RELEASED_AT`]).
+static GEOMETRY_WENT: AtomicU64 = AtomicU64::new(0);
+
+/// How much the card wants the empty heaps of [`pace_geometry`] back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// It has room.
+    No,
+    /// The kept mip textures give way too (`crate::cardmem::Figures::past_kept`).
+    Soon,
+    /// Over the budget, where the trimmer lets every idle heap of the other kinds go
+    /// (`crate::cardmem::trim::over`).
+    Now,
+}
+
+/// [`Wanted`] with the card's last figures (none: as with room) and what the trimmer says.
+fn wanted(card: Option<crate::cardmem::Figures>, over: bool) -> Wanted {
+    if over {
+        Wanted::Now
+    } else if crate::cardmem::pressure_figures(card).is_some_and(|f| f.past_kept() > 0) {
+        Wanted::Soon
+    } else {
+        Wanted::No
+    }
+}
+
+/// The streamed geometry's empty heaps while its first buffers are whole and the later ones
+/// mapped by chunk (`crate::sparse::geometry_mix`), at each look of `crate::nextheap`'s worker:
+/// the largest that nothing took for five seconds is released once its turn has come, but for
+/// the kind's spare; over the budget one at each look, the spare too. Whether one was. `card`:
+/// the card's figures as last looked at.
+///
+/// A busy part of the title leaves a dozen of them empty at once. They went as they emptied, one
+/// driver call after the other, and were made again for the next busy part, on the thread that
+/// asks. From the first look here on none goes in [`put_back`] ([`empties_kept`]); an allocation
+/// the system refuses takes them all ([`release_empty_geometry_heaps`]).
+///
+/// Without the mix (every AMD card, every one under 14 GiB) or with `CMAC_KEEP_EMPTY_HEAPS=0`
+/// nothing is done here, and without the worker it is never asked: they go as before then.
+pub(crate) fn pace_geometry(card: Option<crate::cardmem::Figures>) -> bool {
+    const KIND: Kind = Kind::CardGeometryTiles;
+    if !crate::sparse::geometry_mix() || !keep_empties_on() {
+        return false;
+    }
+    if !LINGER[KIND as usize].swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            mb = GEOMETRY_PACE >> 20,
+            every_ms = IDLE_RELEASE_GAP_MS,
+            short_of_room_ms = GEOMETRY_GAP_SHORT_MS,
+            "streamed geometry: the empty heaps of its chunks go back to the card at a pace, not as they empty \
+             (CMAC_GEOMETRY_MIX)"
+        );
+    }
+    let wanted = wanted(card, crate::cardmem::trim::over());
+    let now = crate::host::now_ms();
+    let went = (IDLE_RELEASED_AT[KIND as usize].load(Ordering::Relaxed), GEOMETRY_WENT.load(Ordering::Relaxed));
+    let released = {
+        let mut pools = pools();
+        let heaps = &mut pools[KIND as usize].heaps;
+        paced_out(heaps, went, now, wanted).and_then(|i| heaps[i].take())
+    };
+    if let Some(h) = &released {
+        GEOMETRY_WENT.store(h.size, Ordering::Relaxed);
+    }
+    release_idle(KIND, released, now)
+}
+
+/// The heap [`pace_geometry`] releases at `now`, the last having gone at `went.0` (0: none yet)
+/// with `went.1` bytes. Never one with a piece taken ([`Heap::empty`]): a piece is back only once
+/// no submission may use it ([`Tiles`]).
+fn paced_out<T>(heaps: &[Option<Heap<T>>], went: (u64, u64), now: u64, wanted: Wanted) -> Option<usize> {
+    let (at, bytes) = went;
+    let gap = match wanted {
+        Wanted::No => IDLE_RELEASE_GAP_MS,
+        Wanted::Soon => GEOMETRY_GAP_SHORT_MS,
+        // As the other kinds' idle ones ([`release_idle_empty_card_heaps`]).
+        Wanted::Now => {
+            return heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)));
+        }
+    };
+    if at != 0 && now.saturating_sub(at) < gap * bytes / GEOMETRY_PACE {
+        return None;
+    }
+    extra_empty(heaps, now)
+}
+
 /// A heap taken out of its pool, released: dropped outside the lock (the host's release
 /// of the heap), and counted. By the release thread, with no creation under way
 /// (`crate::releases`): 128 MiB let go here were let go on the thread that landed the
@@ -788,7 +891,10 @@ pub(crate) fn trim_idle_card_spare() {
 
 /// Every card heap that has stayed empty for five seconds released: the bytes. For the trimmer
 /// over the budget (`crate::cardmem::trim`), where [`crate::nextheap`]'s worker looks after the
-/// empty ones: one in use from frame to frame stays, as it would be made again at once.
+/// empty ones: one in use from frame to frame stays, as it would be made again at once. (With
+/// `CMAC_GEOMETRY_MIX` that worker takes the streamed geometry's idle ones then, one a look,
+/// [`pace_geometry`]: there can be a dozen, and those the release thread has no room for would be
+/// destroyed here, on a thread below normal priority.)
 pub(crate) fn release_idle_empty_card_heaps() -> u64 {
     let now = crate::host::now_ms();
     let mut out = Vec::new();
@@ -831,6 +937,35 @@ pub(crate) fn release_empty_card_heaps(keep: usize) -> u64 {
         release(kind, Some(h));
     }
     bytes
+}
+
+/// Every empty heap of the streamed geometry's chunks, held for [`pace_geometry`], released for
+/// an allocation the system refused (`crate::cardmem::commit`, the one caller): the bytes. On
+/// this thread, as the release thread may come to them only after the refused call is made
+/// again. 0 without the mix.
+pub(crate) fn release_empty_geometry_heaps() -> u64 {
+    const KIND: Kind = Kind::CardGeometryTiles;
+    if !crate::sparse::geometry_mix() {
+        return 0;
+    }
+    let out = empties_out(&mut pools()[KIND as usize].heaps);
+    let mut bytes = 0;
+    for h in out {
+        let size = h.size;
+        bytes += size;
+        crate::hostmem::heap_of_pieces_gone(KIND.place(), size);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        let timed = crate::releases::Release::begin();
+        drop(h);
+        timed.end(heap_name(KIND), size);
+    }
+    bytes
+}
+
+/// The empty heaps taken out of `heaps`.
+fn empties_out<T>(heaps: &mut [Option<Heap<T>>]) -> Vec<Heap<T>> {
+    let empty = heaps.iter_mut().filter(|h| h.as_ref().is_some_and(Heap::empty));
+    empty.filter_map(Option::take).collect()
 }
 
 /// The piece a placed buffer lies in, given back when the host destroys the
@@ -1588,6 +1723,146 @@ mod tests {
         // The frame's kinds only.
         let kept: Vec<usize> = (0..KINDS).filter(|&i| keeps_empties(Kind::of_index(i))).collect();
         assert_eq!(kept, [0, 1, 2, 3, 6]);
+    }
+
+    /// A heap of the streamed geometry's chunks with its first `taken` bytes in use.
+    fn chunk_heap(size: u64, taken: u64, empty_since: Option<u64>) -> Option<Heap<u8>> {
+        Some(Heap { heap: 0u8, size, free: Free::first_taken(size, taken), empty_since })
+    }
+
+    /// `CMAC_GEOMETRY_MIX`: a busy part leaves thirteen heaps empty at once. None goes as it
+    /// empties; they go one by one, evenly apart, a small one sooner after the last, and the
+    /// spare stays.
+    #[test]
+    fn with_the_mix_the_geometrys_empty_heaps_go_back_at_an_even_pace() {
+        use crate::pieces::CHUNK_NORMAL;
+        let large = geometry_heap_size(CHUNK_NORMAL, false, false);
+        let small = geometry_heap_size(CHUNK_NORMAL, false, true);
+        assert_eq!((large, small), (GEOMETRY_PACE, GEOMETRY_PACE / 8));
+        let kept = empties_kept_for(Kind::CardGeometryTiles as usize, false, true);
+        for (size, wanted, gap) in
+            [(large, Wanted::No, 30_000), (large, Wanted::Soon, 2_000), (small, Wanted::No, 3_750), (small, Wanted::Soon, 250)]
+        {
+            let emptied = 1_000u64;
+            let mut heaps: Vec<_> = (0..13).map(|_| chunk_heap(size, 0, Some(emptied))).collect();
+            assert!((0..13).all(|i| spare_to_release(&heaps, i, kept).is_none()), "none goes as it empties");
+            let (mut went, mut moments) = ((0, 0), Vec::new());
+            // The worker's looks.
+            for now in (emptied..emptied + 500_000).step_by(50) {
+                if let Some(i) = paced_out(&heaps, went, now, wanted) {
+                    went = (now, heaps[i].take().unwrap().size);
+                    moments.push(now);
+                }
+            }
+            let due: Vec<u64> = (0..12).map(|n| emptied + SPARE_IDLE_MS + n * gap).collect();
+            assert_eq!(moments, due, "{size} {wanted:?}");
+            assert_eq!(heaps.iter().flatten().count(), 1, "the spare stays");
+        }
+    }
+
+    /// A heap with a chunk in it goes neither at the pace nor for a refused allocation, nor does
+    /// one an ask took again go before it has stood empty for five seconds anew.
+    #[test]
+    fn a_geometry_heap_in_use_never_goes() {
+        let (size, chunk) = (GEOMETRY_PACE, crate::pieces::CHUNK_NORMAL);
+        // (A time left on the first: its pieces alone say that it is in use.)
+        let mut heaps = [
+            chunk_heap(size, chunk, Some(1)),
+            None,
+            chunk_heap(size, 0, Some(1)),
+            chunk_heap(size, 0, Some(50_000)),
+            chunk_heap(size, size, None),
+        ];
+        for wanted in [Wanted::No, Wanted::Soon, Wanted::Now] {
+            assert_eq!(paced_out(&heaps, (0, 0), 54_000, wanted), Some(2), "the fourth emptied four seconds ago");
+        }
+        assert_eq!(empties_out(&mut heaps).len(), 2);
+        let left: Vec<usize> = heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|_| i)).collect();
+        assert_eq!(left, [0, 4]);
+
+        // Two empty for long: one is taken again, and given back at 70 s.
+        let mut pool = Pool {
+            heaps: vec![chunk_heap(size, 0, Some(1)), chunk_heap(size, 0, Some(1))],
+            creation: HeapCreation::Ready(0),
+        };
+        assert_eq!(paced_out(&pool.heaps, (0, 0), 60_000, Wanted::Soon), Some(1));
+        assert_eq!(pool.request(chunk, unexpected_clock), Some(HeapRequest::Existing(0, 0, 0)));
+        assert_eq!(paced_out(&pool.heaps, (0, 0), 60_000, Wanted::Soon), None, "the other is the spare now");
+        let h = pool.heaps[0].as_mut().unwrap();
+        h.free.give_back(0, chunk);
+        h.empty_since = Some(70_000);
+        pool.heaps[1].as_mut().unwrap().empty_since = Some(74_000);
+        for wanted in [Wanted::Soon, Wanted::Now] {
+            assert_eq!(paced_out(&pool.heaps, (0, 0), 70_000 + SPARE_IDLE_MS - 1, wanted), None);
+            assert_eq!(paced_out(&pool.heaps, (0, 0), 70_000 + SPARE_IDLE_MS, wanted), Some(0));
+        }
+    }
+
+    /// The short gap begins where the kept mip textures give way, the reserve under the target;
+    /// over the budget the trimmer's word counts. No figures, or a budget of zero: the slow pace.
+    #[test]
+    fn the_geometrys_empty_heaps_are_wanted_from_where_kept_textures_give_way() {
+        let card = |used| Some(crate::cardmem::Figures { budget: 14_600 << 20, system: 14_600 << 20, used });
+        let f = card(0).unwrap();
+        let line = f.kept_target() - f.reserve();
+        assert!(line + (900 << 20) < f.kept_target(), "well before the target");
+        assert_eq!(wanted(card(line), false), Wanted::No);
+        assert_eq!(wanted(card(line + 1), false), Wanted::Soon);
+        assert_eq!(wanted(card(line + 1), true), Wanted::Now);
+        assert_eq!(wanted(None, false), Wanted::No);
+        assert_eq!(wanted(Some(crate::cardmem::Figures { budget: 0, system: 0, used: 1 << 30 }), false), Wanted::No);
+    }
+
+    /// The short way out: where the card is short of room the short gap counts from the next look
+    /// on, over the budget none does, and an allocation the system refused takes every empty heap
+    /// at once; the spare goes in the last two.
+    #[test]
+    fn near_the_budget_the_geometrys_empty_heaps_go_sooner_and_all_at_once_when_wanted() {
+        let mut heaps = [
+            chunk_heap(GEOMETRY_PACE, 0, Some(1_000)),
+            chunk_heap(GEOMETRY_PACE, STEP, None),
+            chunk_heap(GEOMETRY_PACE, 0, Some(1_000)),
+            // (Emptied this moment.)
+            chunk_heap(GEOMETRY_PACE, 0, Some(12_000)),
+        ];
+        let went = (10_000, GEOMETRY_PACE);
+        assert_eq!(paced_out(&heaps, went, 12_000, Wanted::No), None);
+        assert_eq!(paced_out(&heaps, went, 10_000 + GEOMETRY_GAP_SHORT_MS - 1, Wanted::Soon), None);
+        assert_eq!(paced_out(&heaps, went, 10_000 + GEOMETRY_GAP_SHORT_MS, Wanted::Soon), Some(2));
+        // Over the budget: one a look, each once idle, down to none.
+        for (now, goes) in [(12_000, Some(0)), (12_050, Some(2)), (12_100, None), (17_000, Some(3)), (17_050, None)] {
+            assert_eq!(paced_out(&heaps, (now - 50, GEOMETRY_PACE), now, Wanted::Now), goes, "{now}");
+            if let Some(i) = goes {
+                heaps[i] = None;
+            }
+        }
+        // Refused: also one that emptied this moment.
+        heaps[0] = chunk_heap(GEOMETRY_PACE, 0, Some(17_050));
+        heaps[2] = chunk_heap(GEOMETRY_PACE, 0, Some(1_000));
+        assert_eq!(empties_out(&mut heaps).len(), 2);
+        assert!(heaps[1].is_some() && heaps.iter().flatten().count() == 1);
+    }
+
+    /// Without the mix (no host here, as with the switch unset or on an AMD card) the worker's
+    /// look changes nothing, over the budget or not: one empty heap stays, a second goes as it
+    /// empties, and a refused allocation takes none of them.
+    #[test]
+    fn without_the_mix_the_geometrys_empty_heaps_go_as_they_empty() {
+        const GEOMETRY: usize = Kind::CardGeometryTiles as usize;
+        for card in [None, Some(crate::cardmem::Figures { budget: 8 << 30, system: 8 << 30, used: 9 << 30 })] {
+            assert!(!pace_geometry(card));
+        }
+        assert_eq!(release_empty_geometry_heaps(), 0);
+        assert_eq!(empties_kept(GEOMETRY), 1);
+        let heaps = [chunk_heap(GEOMETRY_PACE, STEP, None), chunk_heap(GEOMETRY_PACE, 0, Some(1)), chunk_heap(GEOMETRY_PACE, 0, Some(2))];
+        assert_eq!(spare_to_release(&heaps, 2, empties_kept(GEOMETRY)), Some(2));
+        assert_eq!(spare_to_release(&heaps[..2], 1, empties_kept(GEOMETRY)), None);
+        // The other kinds, whatever the worker said of them.
+        for kind in (0..KINDS).filter(|&k| k != GEOMETRY) {
+            assert_eq!(empties_kept_for(kind, true, true), EMPTIES_WITH_ROOM);
+            assert_eq!(empties_kept_for(kind, false, true), EMPTIES_LINGERING);
+            assert_eq!(empties_kept_for(kind, false, false), 1);
+        }
     }
 
     /// Order 66 C3 (2026-12-28): with the AMD arena pool on, the card-mapped

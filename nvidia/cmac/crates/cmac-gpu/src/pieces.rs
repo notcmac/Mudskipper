@@ -45,7 +45,10 @@
 //!   empty ([`pick_place`]; `CMAC_GEOMETRY_FULLEST_FIRST=0`: first fit, which
 //!   keeps them low and the chunks few). Where
 //!   the host cannot do it (`crate::sparse` has from which tier and why)
-//!   the buffer is committed whole.
+//!   the buffer is committed whole, and on a card of 14 GiB or more every one is
+//!   (`crate::sparse::geometry_next_whole`). With `CMAC_GEOMETRY_MIX` only the
+//!   first four are there, the later ones are reserved, and a piece goes to a
+//!   reserved one only when no whole one has room for it ([`place_in`]).
 //! - **A piece** is a range of one: on 256 bytes (a constant view's
 //!   alignment), its length the buffer's count times stride rounded up to
 //!   256. Free space per large buffer: free runs in 256-byte units
@@ -136,7 +139,7 @@ const OWN: u64 = LARGE / 2;
 /// operation on the graphics queue, which the copy queue then waits for:
 /// `Host::copies_behind_tiles`), small against what a buffer holds. A card of 14 GiB or
 /// more has none of these: its geometry is committed whole (`crate::sparse`,
-/// `CMAC_GEOMETRY_WHOLE`).
+/// `CMAC_GEOMETRY_WHOLE`; all of it but with `CMAC_GEOMETRY_MIX`).
 pub(crate) const CHUNK_NORMAL: u64 = 4 << 20;
 pub(crate) const CHUNK_TIGHT: u64 = 2 << 20;
 /// On a card whose budget is under 10 GiB (2026-12-25): in chunks of 2 MiB an 8 GB
@@ -343,9 +346,12 @@ struct Space {
     /// `crate::amd_speed::pieces_host::whole_first_fit`): an untracked room
     /// is placed by the first fit only, never by [`pick_place`].
     tracked: bool,
-    /// The units taken (sc-streaming-06's room count, `crate::amd_speed::pieces_host::make_unlocked`;
-    /// counted only, nothing reads it with the switch off).
+    /// The units taken (sc-streaming-06's room count, `crate::amd_speed::pieces_host::make_unlocked`,
+    /// and [`minute`]'s; no placement reads it).
     used: u32,
+    /// The buffer is committed whole ([`State::install`]): for [`place_in`]'s order and
+    /// [`State::whole_large`].
+    whole: bool,
 }
 
 impl Space {
@@ -358,6 +364,7 @@ impl Space {
             chunk_emptied_ms: vec![0; count],
             tracked: true,
             used: 0,
+            whole: false,
         }
     }
 
@@ -472,19 +479,26 @@ struct Fresh {
 
 /// A buffer's creation, with no slot yet: a reserved one where the host can for a large buffer,
 /// else a committed one. Under the lock as before ([`State::new_buffer`]), or outside it
-/// (sc-streaming-06, `crate::amd_speed::pieces_host::make_unlocked`).
-fn make_fresh(size: u64, large: bool) -> Option<Fresh> {
+/// (sc-streaming-06, `crate::amd_speed::pieces_host::make_unlocked`). `whole`: the large buffers
+/// committed whole so far ([`State::whole_large`]); the caller counts them, as it may hold the
+/// lock here.
+fn make_fresh(size: u64, large: bool, whole: u64) -> Option<Fresh> {
     let host = crate::host::host()?;
     let (chunk, _) = geometry_sizing();
     // A large buffer is a reserved one where the host can (module
-    // comment): in the common state, as a committed one is.
+    // comment), unless it is to be whole: in the common state, as a
+    // committed one is.
     let sparse = if large {
-        let sparse = crate::sparse::Sparse::new(
-            size,
-            chunk,
-            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
-            crate::sparse::Class::Geometry,
-        );
+        let sparse = if crate::sparse::geometry_next_whole(host, whole) {
+            None
+        } else {
+            crate::sparse::Sparse::new(
+                size,
+                chunk,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
+                crate::sparse::Class::Geometry,
+            )
+        };
         if sparse.is_none() {
             crate::sparse::whole(crate::sparse::Class::Geometry);
         }
@@ -581,22 +595,75 @@ fn chunks_by_use(space: &Space, by: &mut [u64; 4], units: &mut u64) {
     }
 }
 
+/// The large buffers by how they get their memory, and the work that took since the start: the
+/// last part of [`minute`]'s line. Whole ones never give back what is empty in them; those mapped
+/// by chunk do, for mappings and heaps of chunks made and released.
+#[derive(Default)]
+struct ByKind {
+    /// Large buffers committed whole, and the units used in them.
+    whole: u64,
+    whole_units: u64,
+    /// Those mapped by chunk, and the units used in them.
+    chunked: u64,
+    chunked_units: u64,
+    /// Since the start: chunks mapped, chunks unmapped, pieces refused for want of a chunk's
+    /// memory (`crate::sparse::since_start`).
+    chunks: [u64; 3],
+    /// Since the start: waits of the copy queue for a mapping ([`copies_waited`]).
+    copy_waits: u64,
+    /// Since the start: heaps of chunks made, and released.
+    heaps: [u64; 2],
+    /// Since the start: buffers of one piece made.
+    own_made: u64,
+}
+
+impl ByKind {
+    fn count(&mut self, space: &Space) {
+        let (buffers, units) =
+            if space.whole { (&mut self.whole, &mut self.whole_units) } else { (&mut self.chunked, &mut self.chunked_units) };
+        *buffers += 1;
+        *units += u64::from(space.used);
+    }
+
+    fn text(&self) -> String {
+        let mb = |units: u64| (units * UNIT) >> 20;
+        let [maps, unmaps, refused] = self.chunks;
+        let [made, released] = self.heaps;
+        format!(
+            "{} of the large buffers committed whole ({} MB, {} MB of it used), {} mapped by chunk ({} MB used); since the \
+             start: {maps} chunks mapped, {unmaps} unmapped, {} waits of the copy queue for a mapping, {refused} pieces \
+             refused for want of a chunk's memory, {made} heaps of chunks made, {released} released, {} buffers of one \
+             piece made",
+            self.whole,
+            self.whole * (LARGE >> 20),
+            mb(self.whole_units),
+            self.chunked,
+            mb(self.chunked_units),
+            self.copy_waits,
+            self.own_made,
+        )
+    }
+}
+
 /// The line of each minute of the session watch for the streamed geometry:
 /// the pieces, what they take, what of it only waits for the card, and how
 /// full the chunks with memory are, so that a log tells a title that streams
 /// more from space lost between pieces. `None` with no piece made. (Ours,
 /// 2026-12-25: on a player's 12 GB card the geometry grew from 1.05 to
-/// 2.35 GB in 40 minutes, and nothing said which it was.)
+/// 2.35 GB in 40 minutes, and nothing said which it was.) And the two kinds
+/// of large buffers apart ([`ByKind`]).
 pub(crate) fn minute() -> Option<String> {
     let (chunk, _) = geometry_sizing();
     let g = state();
     let s = g.as_ref()?;
     let (mut by, mut units, mut own, mut large) = ([0u64; 4], 0u64, 0u64, 0u64);
+    let mut kinds = ByKind { own_made: s.own_made, ..ByKind::default() };
     for b in s.buffers.values() {
         match &b.space {
             Some(space) => {
                 large += 1;
                 chunks_by_use(space, &mut by, &mut units);
+                kinds.count(space);
             }
             None => own += 1,
         }
@@ -606,13 +673,18 @@ pub(crate) fn minute() -> Option<String> {
     drop(g);
     let (held, mapped) = crate::sparse::held(crate::sparse::Class::Geometry);
     let [heaps, _, free, _] = crate::heaps::kind_figures(crate::heaps::Kind::CardGeometryTiles);
+    // (The heaps there are before those made: one made at the same moment can count as released.)
+    let made = crate::heaps::made_of(crate::heaps::Kind::CardGeometryTiles);
+    kinds.heaps = [made, made.saturating_sub(heaps)];
+    kinds.chunks = crate::sparse::since_start(crate::sparse::Class::Geometry);
+    kinds.copy_waits = COPY_QUEUE_WAITS.load(Relaxed);
     let mb = |b: u64| b >> 20;
     let used = units * UNIT;
     Some(format!(
         "streamed geometry: {pieces} pieces, {} MB in {large} large buffers ({} MB of it in {waiting} released pieces that wait \
          for the card), {own} buffers of one piece; {} chunks of {} MB with something in them, {} at most a quarter full, {} a \
          half, {} three quarters, {} more; memory on the card for them {} MB ({mapped} chunks mapped), so {} MB of it holds \
-         nothing; {heaps} heaps with {} MB more free",
+         nothing; {heaps} heaps with {} MB more free; {}",
         mb(used),
         mb(resting * UNIT),
         by.iter().sum::<u64>(),
@@ -622,8 +694,10 @@ pub(crate) fn minute() -> Option<String> {
         by[2],
         by[3],
         mb(held),
-        mb(held.saturating_sub(used)),
+        // (Of the memory mapped by chunk, so less what lies in buffers mapped so.)
+        mb(held.saturating_sub(kinds.chunked_units * UNIT)),
         mb(free),
+        kinds.text(),
     ))
 }
 
@@ -738,7 +812,7 @@ impl State {
         // sc-streaming-06: with the plan's counters on an AMD card and the switch off, the
         // creation under the lock is timed (off: nothing).
         let timer = large.then(crate::amd_speed::pieces_host::make_unlocked::Timer::start);
-        let fresh = make_fresh(size, large)?;
+        let fresh = make_fresh(size, large, self.whole_large())?;
         let slot = self.install(slot, slots, fresh, large);
         if let Some(us) = timer.as_ref().and_then(|t| t.us()) {
             self.say_made(crate::amd_speed::pieces_host::make_unlocked::UNDER_LOCK, us, size);
@@ -772,6 +846,14 @@ impl State {
         let slot = self.install(slot, 1, fresh, true);
         self.say_made(crate::amd_speed::pieces_host::make_unlocked::SPARE_TAKEN, 0, size);
         Some(Some(slot))
+    }
+
+    /// The large buffers committed whole, however they came to be, the spare with them: what
+    /// `crate::sparse::geometry_next_whole` goes by. Never fewer later: none is let go.
+    fn whole_large(&self) -> u64 {
+        let made = self.buffers.values().filter(|b| b.space.as_ref().is_some_and(|s| s.whole)).count();
+        let spare = self.spare.iter().filter(|f| f.sparse.is_none()).count();
+        (made + spare) as u64
     }
 
     /// The large buffers' free units (sc-streaming-06's look ahead; read with the switch on only).
@@ -817,12 +899,13 @@ impl State {
         // `CMAC_AMD_WHOLE_FIRST_FIT` on an AMD card it keeps no chunk counts and
         // takes the first fit (off, and on every other card: as before).
         let space = large.then(|| {
-            if crate::amd_speed::pieces_host::whole_first_fit::untracked(sparse.is_none()) {
+            let space = if crate::amd_speed::pieces_host::whole_first_fit::untracked(sparse.is_none()) {
                 crate::amd_speed::pieces_host::whole_first_fit::made_whole();
                 Space::untracked(chunk)
             } else {
                 Space::new(chunk)
-            }
+            };
+            Space { whole: sparse.is_none(), ..space }
         });
         self.buffers.insert(slot, Buffer { resource, slots, space, sparse });
         if large {
@@ -854,7 +937,8 @@ impl State {
         let n = (len / UNIT) as u32;
         let spaces = self.buffers.iter().filter_map(|(&slot, b)| Some((slot, b.space.as_ref()?)));
         let timer = crate::amd_speed::pieces_host::whole_first_fit::Timer::start();
-        let (found, by_first_fit) = place(spaces, n, fullest_first(), crate::host::now_ms);
+        let (found, by_first_fit) =
+            place_in(spaces, n, fullest_first(), crate::sparse::geometry_mix(), crate::host::now_ms);
         if found.is_some() {
             crate::amd_speed::pieces_host::whole_first_fit::placed(timer, by_first_fit);
         }
@@ -1062,6 +1146,28 @@ fn first_fit<'a>(mut spaces: impl Iterator<Item = (u32, &'a Space)>, n: u32) -> 
         let (&first, _) = s.free.iter().find(|&(_, &len)| len >= n)?;
         Some((slot, first))
     })
+}
+
+/// Where a piece of `n` units goes, of all the large buffers: [`place`]. With
+/// the `mix` (`crate::sparse::geometry_mix`) [`place`] over those committed
+/// whole, and over those mapped by chunk only where none of them has room,
+/// whichever search it makes: so that the chunks empty and their memory goes
+/// back.
+fn place_in<'a>(
+    spaces: impl Iterator<Item = (u32, &'a Space)> + Clone,
+    n: u32,
+    fullest: bool,
+    mix: bool,
+    now_ms: impl Fn() -> u64,
+) -> (Option<(u32, u32)>, bool) {
+    if !mix {
+        return place(spaces, n, fullest, now_ms);
+    }
+    let whole = place(spaces.clone().filter(|(_, s)| s.whole), n, fullest, &now_ms);
+    if whole.0.is_some() {
+        return whole;
+    }
+    place(spaces.filter(|(_, s)| !s.whole), n, fullest, now_ms)
 }
 
 /// Where a piece of `n` units goes: with `fullest` ([`fullest_first`]) the
@@ -1277,8 +1383,9 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             // go, handed in as the spare, and the placement made again (it installs the spare
             // where a buffer made under the lock would go, unless another making made room).
             Err(NeedLarge) => {
+                let whole = s.whole_large();
                 let (again, fresh, took) =
-                    crate::amd_speed::pieces_host::make_unlocked::outside(g, &STATE, || make_fresh(LARGE, true));
+                    crate::amd_speed::pieces_host::make_unlocked::outside(g, &STATE, || make_fresh(LARGE, true, whole));
                 g = again;
                 let s = g.get_or_insert_with(State::default);
                 if let Some(fresh) = fresh {
@@ -1369,8 +1476,9 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
 /// sc-streaming-06's worker: a large buffer made with no lock held, kept as the spare (or let
 /// go when one is ready by then).
 fn make_spare_ahead() {
+    let whole = state().as_ref().map_or(0, State::whole_large);
     let began = std::time::Instant::now();
-    let Some(fresh) = make_fresh(LARGE, true) else { return };
+    let Some(fresh) = make_fresh(LARGE, true, whole) else { return };
     let us = began.elapsed().as_micros() as u64;
     let surplus = {
         let mut g = state();
@@ -2156,10 +2264,14 @@ fn add(i: usize, n: u64) {
     let _ = (i, n, &FRAME);
 }
 
+/// [`copies_waited`]'s count since the start, in every build ([`minute`]).
+static COPY_QUEUE_WAITS: AtomicU64 = AtomicU64::new(0);
+
 /// The copy queue was told to wait for tile mappings of the pieces'
 /// buffers before a submission's copies (`Host::copies_behind_tiles`).
 pub(crate) fn copies_waited() {
     add(COPY_WAITS, 1);
+    COPY_QUEUE_WAITS.fetch_add(1, Relaxed);
 }
 
 /// The rectangle expansion found a piece's system copy gone at submission
@@ -3140,6 +3252,94 @@ mod space_tests {
         // Nothing fits anywhere: a new buffer is made, by neither.
         assert_eq!(place([(2, &whole), (4, &reserved)].into_iter(), UNITS, true, || 0), (None, false));
     }
+
+    /// `CMAC_GEOMETRY_MIX`: a piece goes to a buffer committed whole that has room, whatever the
+    /// chunks hold and whichever search is made; to one mapped by chunk only where none has. Off:
+    /// where it went.
+    #[test]
+    fn with_the_mix_whole_buffers_are_filled_before_any_chunk() {
+        // In the lower slot, and with the fuller chunk: every search of all of them ends there.
+        let mut mapped = Space::new(CHUNK_TIGHT);
+        let u = mapped.chunk_units;
+        mapped.take(0, u - 100);
+        for untracked in [false, true] {
+            let new = if untracked { Space::untracked(CHUNK_TIGHT) } else { Space::new(CHUNK_TIGHT) };
+            let mut whole = Space { whole: true, ..new };
+            whole.take(0, 1);
+            for fullest in [true, false] {
+                let place_in = |whole: &Space, n: u32, mix: bool| {
+                    place_in([(1, &mapped), (7, whole)].into_iter(), n, fullest, mix, || 0).0
+                };
+                assert_eq!(place_in(&whole, 50, false), Some((1, u - 100)));
+                assert_eq!(place_in(&whole, 50, true), Some((7, 1)));
+                assert_eq!(place_in(&whole, UNITS, true), None, "a new buffer is made");
+            }
+            whole.take(1, UNITS - 1);
+            for fullest in [true, false] {
+                let found = place_in([(1, &mapped), (7, &whole)].into_iter(), 50, fullest, true, || 0);
+                assert_eq!(found, (Some((1, u - 100)), false), "no whole buffer has room");
+            }
+        }
+    }
+
+    /// The mix over a busy time and after it: four buffers whole, the later ones by chunk; what is
+    /// made once there is room goes to the whole ones, so the chunks stay empty.
+    #[test]
+    fn the_mix_makes_four_buffers_whole_and_the_later_ones_empty_again() {
+        fn put(rooms: &mut Vec<Space>, n: u32) -> (usize, u32) {
+            let found = place_in(rooms.iter().enumerate().map(|(i, s)| (i as u32, s)), n, true, true, || 0).0;
+            let (slot, first) = found.unwrap_or_else(|| {
+                let whole = rooms.iter().filter(|s| s.whole).count() as u64;
+                let whole = crate::sparse::geometry_next_whole_for(true, true, whole);
+                rooms.push(Space { whole, ..Space::new(CHUNK_NORMAL) });
+                (rooms.len() as u32 - 1, 0)
+            });
+            rooms[slot as usize].take(first, n);
+            (slot as usize, first)
+        }
+        assert_eq!(State::default().whole_large(), 0);
+        // Two pieces a buffer.
+        let n = UNITS / 2;
+        let mut rooms = Vec::new();
+        let held: Vec<(usize, u32)> = (0..12).map(|_| put(&mut rooms, n)).collect();
+        assert_eq!(rooms.iter().map(|s| s.whole).collect::<Vec<_>>(), [true, true, true, true, false, false]);
+        // The busy time ends: those by chunk empty, and one piece of a whole one goes.
+        for &(slot, first) in held.iter().filter(|h| h.0 >= 4) {
+            rooms[slot].release(first, n, 1);
+        }
+        let mut last = held[2];
+        for _ in 0..8 {
+            rooms[last.0].release(last.1, n, 1);
+            last = put(&mut rooms, n);
+            assert!(rooms[last.0].whole);
+        }
+        assert_eq!(rooms.len(), 6);
+        for mapped in rooms.iter().filter(|s| !s.whole) {
+            assert_eq!(mapped.used, 0);
+            assert!(mapped.chunk_used.iter().all(|&c| c == 0));
+        }
+    }
+
+    /// The minute line's last part: each kind of large buffer apart, and the work since the start.
+    #[test]
+    fn the_minute_line_tells_the_two_kinds_of_buffers_apart() {
+        const MB: u32 = ((1 << 20) / UNIT) as u32;
+        let mut kinds = ByKind { chunks: [30, 12, 1], copy_waits: 9, heaps: [5, 3], own_made: 7, ..ByKind::default() };
+        // (An untracked one keeps no chunk counts: its units are told all the same.)
+        for (used, whole, tracked) in [(100, true, true), (50, true, false), (20, false, true)] {
+            let new = if tracked { Space::new(CHUNK_NORMAL) } else { Space::untracked(CHUNK_NORMAL) };
+            let mut space = Space { whole, ..new };
+            space.take(0, used * MB);
+            kinds.count(&space);
+        }
+        assert_eq!(
+            kinds.text(),
+            "2 of the large buffers committed whole (512 MB, 150 MB of it used), 1 mapped by chunk (20 MB used); since the \
+             start: 30 chunks mapped, 12 unmapped, 9 waits of the copy queue for a mapping, 1 pieces refused for want of a \
+             chunk's memory, 5 heaps of chunks made, 3 released, 7 buffers of one piece made"
+        );
+    }
+
     /// sc-streaming-06: with the switch off (every card but an AMD one asked for it) a placement
     /// that finds no room asks for nothing outside the lock and keeps no spare; asked to, it says
     /// a large buffer is wanted and makes nothing under the lock.
