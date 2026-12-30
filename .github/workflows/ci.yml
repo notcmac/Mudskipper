@@ -51,6 +51,15 @@ jobs:
           MUD_VISE_PACK: "0"
           MUD_XESS_PACK: "0"
         run: cargo build-release
+      - name: Check that the Visual C++ runtime is inside
+        # Its DLLs come from the runner's Visual Studio (apps/mudskipper/build.rs,
+        # `vcrt_pack`); the build only warns where they are not found.
+        shell: pwsh
+        run: |
+          $packs = Start-Process -FilePath (Resolve-Path target\release\mudskipper.exe) -ArgumentList 'packs', '--require', 'vcrt' -Wait -PassThru -NoNewWindow
+          if ($packs.ExitCode -ne 0) {
+            throw 'mudskipper.exe was built without the Visual C++ runtime: msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll were not found in VC\Redist\MSVC\<version>\x64\Microsoft.VC<toolset>.CRT of a Visual Studio on this runner. Install its C++ redistributable files, or name a folder that holds the three in MUD_VCRT_PACK_DIR.'
+          }
       - name: Name executable with commit SHA
         run: Copy-Item target\release\mudskipper.exe "target\release\mudskipper-${{ github.sha }}.exe"
       - name: Upload executable
@@ -200,15 +209,16 @@ jobs:
           # And the packs every card needs (2026-12-22, one engine for AMD
           # and NVIDIA): cmac, which plays on both, and FidelityFX, which
           # cmac upscales with on an AMD card. NVIDIA's DLSS files and the VISE
-          # mod menu too (2026-12-23: 2.2.1 went out without the menu).
+          # mod menu too (2026-12-23: 2.2.1 went out without the menu), and the
+          # Visual C++ runtime cmac needs on a Windows that lacks it.
           # `packs --require` lists what the exe carries and fails where one of
           # these packs is empty (apps/mudskipper build.rs). A Windows program: Start-Process waits for it.
           $listed = Join-Path $env:RUNNER_TEMP 'packs.txt'
           $errors = Join-Path $env:RUNNER_TEMP 'packs-errors.txt'
-          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
+          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess,vcrt' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
           Get-Content $listed, $errors
           if ($packs.ExitCode -ne 0) {
-            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise,xess). Build cmac (nvidia/cmac) and then Mudskipper with apps/mudskipper/bin/fidelityfx-2.4.0, dlss, VISE and xess there, and publish that exe." -f $asset)
+            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise,xess,vcrt). Build cmac (nvidia/cmac) and then Mudskipper with apps/mudskipper/bin/fidelityfx-2.4.0, dlss, VISE, xess and Visual Studio's C++ redistributable files there, and publish that exe." -f $asset)
           }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_NAME=$title" >> $env:GITHUB_ENV
