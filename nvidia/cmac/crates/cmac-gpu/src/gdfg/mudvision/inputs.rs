@@ -357,10 +357,35 @@ struct Slot {
     ready: Option<Sent>,
     /// `frame`'s copy took the surfaces too (not when only the surfaces changed and a remake is pending).
     surfaces_copied: bool,
-    /// The size the slides addressed this copy at when it was recorded (the last dispatch's [`used_size`]): N's own
-    /// depth (STEADY's GLASS, [`own_depth`]) is read only where N+1's is addressed alike.
+}
+
+/// A copy of a frame's own phase-82 depth (STEADY's GLASS), shared with every slide that binds it: a slide's clone (its
+/// lease, [`hold_for_list`]) is let go only once the list it was recorded into has run, behind that list's own signal.
+pub(crate) struct OwnTex(ID3D12Resource);
+// SAFETY: D3D12 resources are free-threaded; an `OwnTex` is only cloned, named in lists and dropped.
+unsafe impl Send for OwnTex {}
+unsafe impl Sync for OwnTex {}
+
+/// One slot of the own-depth ring: N's own depth for N's slides, apart from the N+1 slots (written again by N + the
+/// slots in use while a slide of N may still wait at its gate: up to the card grid's hold or its 500 ms watchdog).
+struct OwnSlot {
+    tex: Arc<OwnTex>,
+    frame: Option<FrameId>,
+    ready: Option<Sent>,
+    /// The size the slides addressed the copy at when it was recorded (the last dispatch's [`used_size`]).
     render: Option<[u32; 2]>,
 }
+
+impl OwnSlot {
+    /// A slide still holds it (a lease not yet let go).
+    fn leased(&self) -> bool {
+        Arc::strong_count(&self.tex) > 1
+    }
+}
+
+/// Own-depth slots: the picture ring's 3 frames may each have slides pending; with every slot held a frame's copy is
+/// skipped (counted) and its slides take the stash's test.
+const OWN_SLOTS: usize = 3;
 
 /// Our textures (ring of 2 slots, 3 with the picture ring, × {depth, motion} made like the title's (same size and format, so a whole-resource
 /// copy holds), at render size; + surfaces with FILL), resting in a shader-readable state.
@@ -377,10 +402,13 @@ pub(crate) struct Copies {
     sizes: [[u32; 2]; 2],
     /// Sets replaced by a remake, kept until no list can still name them.
     retired: Vec<[Slot; MOST_SLOTS]>,
+    /// The own-depth ring (STEADY's GLASS only; else empty), and the rings a remake replaced.
+    own: Vec<OwnSlot>,
+    retired_own: Vec<Vec<OwnSlot>>,
 }
 
 const SLOT_NONE: Slot =
-    Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false, render: None };
+    Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false };
 
 static COPIES: Mutex<Copies> = Mutex::new(Copies {
     slots: [SLOT_NONE, SLOT_NONE, SLOT_NONE],
@@ -390,6 +418,8 @@ static COPIES: Mutex<Copies> = Mutex::new(Copies {
     failed_for: None,
     sizes: [[0, 0]; 2],
     retired: Vec::new(),
+    own: Vec::new(),
+    retired_own: Vec::new(),
 });
 
 fn copies_lock() -> MutexGuard<'static, Copies> {
@@ -404,6 +434,17 @@ pub(crate) fn copies() -> Option<MutexGuard<'static, Copies>> {
 }
 
 impl Copies {
+    /// The own-depth ring retired with the copies (slides' leases keep their textures besides).
+    fn retire_own(&mut self) {
+        let old = std::mem::take(&mut self.own);
+        if !old.is_empty() {
+            if self.retired_own.len() >= RETIRED {
+                self.retired_own.remove(0);
+            }
+            self.retired_own.push(old);
+        }
+    }
+
     /// Remade for `key` (`descs`: motion, depth; `surfaces` with FILL): the old set retired. False if a texture
     /// could not be made (the slots are then empty).
     fn remake(&mut self, key: Key, descs: [&D3D12_RESOURCE_DESC; 2], surfaces: &[D3D12_RESOURCE_DESC]) -> bool {
@@ -425,6 +466,7 @@ impl Copies {
             }
             self.retired.push(old);
         }
+        self.retire_own();
         self.made_for = None;
         let like = |desc: &D3D12_RESOURCE_DESC| {
             let mut d = *desc;
@@ -455,6 +497,13 @@ impl Copies {
                 made.push(t);
             }
             *slot = Slot { depth: Some(depth), motion: Some(motion), surfaces: made, ..SLOT_NONE };
+        }
+        // (GLASS: N's own depth, made like N+1's depth copies; none made leaves the ring empty, the stash's test.)
+        if glass_wanted() {
+            let own: Option<Vec<OwnSlot>> = (0..OWN_SLOTS)
+                .map(|_| make(descs[1]).map(|t| OwnSlot { tex: Arc::new(OwnTex(t)), frame: None, ready: None, render: None }))
+                .collect();
+            self.own = own.unwrap_or_default();
         }
         self.sizes = [[descs[0].Width as u32, descs[0].Height], [descs[1].Width as u32, descs[1].Height]];
         tracing::info!(
@@ -572,12 +621,31 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     };
     slot.frame = Some(id);
     slot.ready = None;
-    slot.render = render;
     slot.surfaces_copied = with_surfaces && slot.surfaces.len() == surfaces.len();
     let taken = if slot.surfaces_copied { slot.surfaces.len() } else { 0 };
     let ours: Vec<ID3D12Resource> =
         [our_motion.clone(), our_depth.clone()].into_iter().chain(slot.surfaces.iter().take(taken).cloned()).collect();
     let surfaces: Vec<_> = surfaces.into_iter().take(taken).collect();
+    // (GLASS: N's own depth into an own slot no slide holds; never one a gated slide may still read.)
+    let own_tex = if copies.own.is_empty() {
+        None
+    } else {
+        let held: Vec<_> = copies.own.iter().map(|o| (o.frame, o.leased())).collect();
+        match own_pick(&held, id) {
+            Some(i) => {
+                let o = &mut copies.own[i];
+                o.frame = Some(id);
+                o.ready = None;
+                o.render = render;
+                Some(o.tex.0.clone())
+            }
+            None => {
+                OWN[OWN_ALL_HELD].fetch_add(1, Relaxed);
+                None
+            }
+        }
+    };
+    let ours: Vec<ID3D12Resource> = ours.into_iter().chain(own_tex.iter().cloned()).collect();
     drop(copies);
     // The title's textures from the layouts the submitted lists left them in to a copy's read, and back.
     let mut there = Vec::new();
@@ -599,6 +667,9 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         for (ours, theirs) in ours[2..].iter().zip(surfaces.iter()) {
             list.CopyResource(ours, &theirs.texture);
         }
+        if let Some(own) = &own_tex {
+            list.CopyResource(own, &depth.texture);
+        }
         crate::barriers::record_textures(list, &back);
         list.ResourceBarrier(&out);
     }
@@ -617,6 +688,9 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
 pub(crate) fn copied(id: FrameId, sent: Sent) {
     {
         let mut copies = copies_lock();
+        if let Some(o) = copies.own.iter_mut().find(|o| o.frame == Some(id)) {
+            o.ready = Some(sent);
+        }
         let depth = copies.depth;
         let slot = &mut copies.slots[slot_of(id, depth)];
         if slot.frame != Some(id) {
@@ -661,55 +735,83 @@ pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
     })
 }
 
-/// N's own phase-82 depth for N's slides (STEADY's GLASS): the copy made like N+1's, before the glass and the water.
+/// Whether STEADY's GLASS asks for N's own depth (the master on, an AMD card, the bit set).
+fn glass_wanted() -> bool {
+    super::steady::flags() & super::steady::flag::GLASS != 0
+}
+
+/// The own slot frame `id`'s copy goes into (pure; `slots`: each one's frame and whether a slide holds it): never one a
+/// slide still holds, however long its gate is held (the card grid's hold, its 500 ms watchdog: the lease is let go only
+/// behind the slide list's own signal), nor one already holding `id`; an empty one first, else the oldest frame. None:
+/// every slot held, no copy (that frame's slides take the stash's test).
+fn own_pick(slots: &[(Option<FrameId>, bool)], id: FrameId) -> Option<usize> {
+    slots
+        .iter()
+        .enumerate()
+        .filter(|(_, (frame, leased))| !leased && *frame != Some(id))
+        .min_by_key(|(_, (frame, _))| frame.map_or(0, |f| f.0.saturating_add(1)))
+        .map(|(i, _)| i)
+}
+
+/// N's own phase-82 depth for N's slides (STEADY's GLASS): the copy made like N+1's, before the glass and the water, in
+/// its own slot, held by this value (the lease) until [`hold_for_list`] hands it to the list's retirement.
 pub(crate) struct OwnDepth {
-    pub depth: ID3D12Resource,
-    /// The size its copy was addressed at (`Slot::render`).
+    lease: Arc<OwnTex>,
+    /// The size its copy was addressed at.
     pub render: [u32; 2],
     pub ready: Sent,
+}
+
+impl OwnDepth {
+    pub(crate) fn depth(&self) -> &ID3D12Resource {
+        &self.lease.0
+    }
 }
 
 /// Why N's own depth was not read (the stash's covered test then, as before): [`OWN`]'s fields after `USED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OwnRefused {
-    /// The slot holds another frame now, or none.
+    /// No own slot holds the frame (never copied, or written over once no slide held it).
     NotHeld = 1,
     /// Its copy has not finished on the card (never waited for).
     NotDone = 2,
-    /// The frame that writes the slot next may already be submitting ([`own_slot_safe`]).
-    Late = 3,
     /// Addressed at another size than N+1's, or before any dispatch's details.
-    Size = 4,
+    Size = 3,
 }
 
-/// N's own depth held, for N's slides: N's slides read N's slot only while the frame that writes it next (N + the
-/// slots in use) has not begun its submission (the last presented + 1 is the one submitting): the margin N+1's slot
-/// has under the same rule (its writer is one frame later than N's: `depth_wanted`'s note). Pure.
-fn own_slot_safe(n: FrameId, last: FrameId, depth: usize) -> bool {
-    last.0 + 1 < n.0 + depth.max(1) as u64
-}
-
-/// Frame `n`'s own phase-82 depth, while its slot still holds it, its group has signalled and the frame that writes the
-/// slot next has not begun ([`own_slot_safe`]). The caller checks it finished on the card and its size (`NotDone`,
-/// `Size`). Its texture lives as N+1's do: a remake retires the set behind the presenter's fence ([`forget_retired`]).
+/// Frame `n`'s own phase-82 depth, while an own slot holds it and its group has signalled; the lease taken here keeps
+/// the slot from being written again ([`own_pick`]). The caller checks it finished on the card and its size (`NotDone`,
+/// `Size`), and hands a bound one to [`hold_for_list`].
 pub(crate) fn own_depth(n: FrameId) -> Result<OwnDepth, OwnRefused> {
-    let last = super::frame::ring().last();
     let copies = copies_lock();
-    let slot = &copies.slots[slot_of(n, copies.depth)];
-    if slot.frame != Some(n) || copies.made_for.is_none() {
-        return Err(OwnRefused::NotHeld);
-    }
-    let (Some(depth), Some(ready)) = (slot.depth.clone(), slot.ready) else { return Err(OwnRefused::NotDone) };
-    if !own_slot_safe(n, last, copies.depth) {
-        return Err(OwnRefused::Late);
-    }
-    let Some(render) = slot.render else { return Err(OwnRefused::Size) };
-    Ok(OwnDepth { depth, render, ready })
+    let Some(o) = copies.own.iter().find(|o| o.frame == Some(n)) else { return Err(OwnRefused::NotHeld) };
+    let Some(ready) = o.ready else { return Err(OwnRefused::NotDone) };
+    let Some(render) = o.render else { return Err(OwnRefused::Size) };
+    Ok(OwnDepth { lease: o.tex.clone(), render, ready })
 }
 
-/// N's own depth for the slides since the start: [used, not held, not done, late, size].
+thread_local! {
+    /// The leases of the slides recorded into the list now being recorded on this thread (`dlssfg`'s `run`).
+    static LEASES: std::cell::RefCell<Vec<Arc<OwnTex>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A slide bound `d` in the list being recorded: its slot is held until that list has run ([`take_leases`]).
+pub(crate) fn hold_for_list(d: OwnDepth) {
+    LEASES.with(|l| l.borrow_mut().push(d.lease));
+}
+
+/// `dlssfg`'s `run`, after recording a list of ours: the leases its slides took, for `Presenting::retire` behind the
+/// list's own signal (on its own queue's fence: no wait, no fence shared across queues), the present queue's keeping
+/// where it ran unsignalled, or let go where it never ran. None when none (always with the master or GLASS off).
+pub(crate) fn take_leases() -> Option<Box<dyn std::any::Any + Send>> {
+    let v = LEASES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    (!v.is_empty()).then(|| Box::new(v) as Box<dyn std::any::Any + Send>)
+}
+
+/// N's own depth since the start: [used, not held, not done, size, a copy skipped with every own slot held].
 static OWN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 const USED: usize = 0;
+const OWN_ALL_HELD: usize = 4;
 /// The last window's [`OWN`], for 1008 aux 2's differences.
 static OWN_SAID: Mutex<[u64; 5]> = Mutex::new([0; 5]);
 
@@ -722,11 +824,11 @@ pub(crate) fn own_counted(r: Result<(), OwnRefused>) {
     OWN[at].fetch_add(1, Relaxed);
 }
 
-/// 1008 aux 2's fields from the counts since the start and the last window's: used, not held, not done, late + size.
-/// Pure.
+/// 1008 aux 2's fields from the counts since the start and the last window's: used, not held, not done, size + copies
+/// skipped with every own slot held. Pure.
 fn own_fields(now: &[u64; 5], said: &[u64; 5]) -> [u64; 4] {
     let d = |i: usize| now[i].saturating_sub(said[i]);
-    [d(USED), d(OwnRefused::NotHeld as usize), d(OwnRefused::NotDone as usize), d(OwnRefused::Late as usize) + d(OwnRefused::Size as usize)]
+    [d(USED), d(OwnRefused::NotHeld as usize), d(OwnRefused::NotDone as usize), d(OwnRefused::Size as usize) + d(OWN_ALL_HELD)]
 }
 
 /// M3 fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready. `id` is the
@@ -759,6 +861,7 @@ pub(crate) fn reset() {
         }
         c.retired.push(old);
     }
+    c.retire_own();
     c.made_for = None;
     c.pending = None;
     c.failed_for = None;
@@ -769,10 +872,10 @@ pub(crate) fn reset() {
 /// None when nothing is retired. Without it the retired sets were only dropped by a later reset while on.
 pub(crate) fn forget_retired() -> Option<Box<dyn std::any::Any + Send>> {
     let mut c = copies_lock();
-    if c.retired.is_empty() {
+    if c.retired.is_empty() && c.retired_own.is_empty() {
         return None;
     }
-    Some(Box::new(std::mem::take(&mut c.retired)))
+    Some(Box::new((std::mem::take(&mut c.retired), std::mem::take(&mut c.retired_own))))
 }
 
 /// Whether frame `id`'s copy may be written into a slot holding `held`: not when it already holds `id` (a slide
@@ -815,7 +918,7 @@ fn say_skips() {
             *said = now;
             p
         };
-        super::events::emit_note(super::events::TARGET, 2, p, "own depth: used, not_held, not_done, late_or_size");
+        super::events::emit_note(super::events::TARGET, 2, p, "own depth: used, not_held, not_done, size_or_all_held");
     }
 }
 
@@ -1032,19 +1135,45 @@ mod tests {
     }
 
     #[test]
-    fn ns_own_slot_is_read_only_before_its_next_writer_submits() {
-        // (2 slots, no picture ring: N's slides before N+1's present; N+2 writes N's slot.)
-        assert!(own_slot_safe(FrameId(10), FrameId(10), 2));
-        assert!(!own_slot_safe(FrameId(10), FrameId(11), 2), "N+2 is submitting");
-        // (3 slots with the ring: N's slides may still go after N+2's present; N+3 writes N's slot.)
-        assert!(own_slot_safe(FrameId(10), FrameId(11), 3));
-        assert!(!own_slot_safe(FrameId(10), FrameId(12), 3), "N+3 is submitting");
-        // (The same margin N+1's slot has: its writer N+1+depth.)
-        for depth in [2usize, 3] {
-            for last in 10..16u64 {
-                assert_eq!(own_slot_safe(FrameId(11), FrameId(last + 1), depth), own_slot_safe(FrameId(10), FrameId(last), depth));
-            }
+    fn an_own_slot_a_slide_holds_is_never_written() {
+        let f = |n: u64| Some(FrameId(n));
+        // (Empty first, then the oldest frame; never the one already holding this frame.)
+        assert_eq!(own_pick(&[(f(7), false), (None, false), (f(8), false)], FrameId(9)), Some(1));
+        assert_eq!(own_pick(&[(f(7), false), (f(5), false), (f(8), false)], FrameId(9)), Some(1));
+        assert_eq!(own_pick(&[(f(9), false), (f(5), true)], FrameId(9)), None);
+        // (The oldest is held by a slide still at its gate: the next oldest.)
+        assert_eq!(own_pick(&[(f(7), false), (f(5), true), (f(8), false)], FrameId(9)), Some(0));
+        // (Every slot held: no copy.)
+        assert_eq!(own_pick(&[(f(7), true), (f(5), true), (f(8), true)], FrameId(9)), None);
+    }
+
+    #[test]
+    fn a_gate_held_past_the_watchdog_keeps_its_slot() {
+        // (A slide of frame 10 bound own slot 0 and waits at its gate: 500 ms at 60 fps is 30 frames. However many
+        // frames come, slot 0 is not written while the lease is held: frames 11, 12, ... rotate through slots 1 and 2.)
+        let mut slots = [(Some(FrameId(10)), true), (None, false), (None, false)];
+        for id in 11..11 + 30u64 {
+            let at = own_pick(&slots, FrameId(id)).expect("a free slot");
+            assert_ne!(at, 0, "frame {id} wrote the held slot");
+            slots[at].0 = Some(FrameId(id));
         }
+        assert_eq!(slots[0].0, Some(FrameId(10)), "frame 10's depth still in its slot");
+        // (Let go behind the list's signal: the slot is free again, the oldest.)
+        slots[0].1 = false;
+        assert_eq!(own_pick(&slots, FrameId(41)), Some(0));
+    }
+
+    #[test]
+    fn a_lease_is_a_second_holder() {
+        // (`OwnSlot::leased`: the ring's own Arc plus any slide's clone, until the list's retirement drops it.)
+        let tex = Arc::new(());
+        assert_eq!(Arc::strong_count(&tex), 1);
+        let lease = tex.clone();
+        assert!(Arc::strong_count(&tex) > 1);
+        drop(lease);
+        assert_eq!(Arc::strong_count(&tex), 1);
+        // (Staged leases: none taken with nothing bound.)
+        assert!(take_leases().is_none());
     }
 
     #[test]
