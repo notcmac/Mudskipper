@@ -14,7 +14,7 @@
 - **Console**, on the left of Home: the game's live output.
 - **Report a problem**, on the left of Home, makes a zip of the logs, your settings and what your PC has, with your Windows user and computer names taken out. It goes on your Desktop. Nothing is sent until you send it.
 - **Updates** are checked against the release's checksums before they are installed, and nothing downloads until you say yes. **Settings > Launcher > Earlier version** goes back to an older one: it leaves the saves alone and first copies the launcher's settings files beside themselves, because an older launcher drops settings it doesn't know. Going back from 3.0.0 to 2.2.4 has not been tested, so keep a copy of your saves.
-- **Nineteen themes**, from Mangrove to Terminal, in a drop-down list under **Settings > Launcher**. Move over a name and the launcher tries it on; click to keep it. The fish wears the theme's colours, and so do F1, F3 and F5 in the game. You can also pick an accent colour of your own.
+- **Twenty themes**, from Mangrove to Cyberpunk, in a drop-down list under **Settings > Launcher**. Move over a name and the launcher tries it on; click to keep it. The fish wears the theme's colours, and so do F1, F3 and F5 in the game. You can also pick an accent colour of your own.
 - **Nine languages**, and a window that remembers its size and place.
 
 ## Texture detail

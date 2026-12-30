@@ -37,7 +37,7 @@ It doesn't come with the game. If you don't own it, this is a very pretty launch
 - **It tells you what's wrong.** Ready Check looks for the usual reasons a PC crashes or crawls, says it in plain words and offers a fix where there is one. Nothing changes until you say so.
 - **It measures itself.** The Benchmark page flies a fixed route and gives you your own numbers. Don't take ours for it.
 - **It looks after your saves.** Whatever changed is backed up before you play, and the last ten backups are kept.
-- **It dresses up.** Nineteen themes, and the fish wears every one of them. So do the menus in the game. Our keys and controller combinations can be changed with a click.
+- **It dresses up.** Twenty themes, and the fish wears every one of them. So do the menus in the game. Our keys and controller combinations can be changed with a click.
 
 ## GeForce or Radeon
 
