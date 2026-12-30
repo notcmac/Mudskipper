@@ -30,6 +30,8 @@ mod census;
 // The CMAC speed pack (2026-12-12).
 mod speed_pack;
 mod copyback;
+// A few of the title's heavy functions, done sooner (CMAC_FAST_TITLE).
+mod fast_title;
 mod header;
 mod heap_events;
 mod hooks;

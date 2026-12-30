@@ -532,6 +532,9 @@ pub fn run(
     // `CMAC_OCCLUSION_AVX512=0`; a processor without AVX-512 keeps the title's own routines. SAFETY: the
     // mapped title image and the hash of its file; no title thread runs yet.
     unsafe { crate::recomp::install(&hash, image.base(), image.info().size_of_image as usize) };
+    // A few of the title's heavy functions, done sooner with the same outcome (`CMAC_FAST_TITLE`, off), build
+    // 1.0.2.1 only. Behind the line above, which compares the title's own code of one it counts. SAFETY: as there.
+    unsafe { crate::fast_title::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Direct 1:1 mouse camera (`CMAC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     // 2026-12-18: identify the supported gameplay screens even for pad-only runs.
