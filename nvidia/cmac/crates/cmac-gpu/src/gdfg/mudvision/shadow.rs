@@ -19,7 +19,7 @@
 //!   the two visibilities and scales the warped colour by their lighting ratio.
 //! - **Gate.** No cascade matrix in [`GIVE_UP_FRAMES`] frames: the shadow fix stops for the run (the
 //!   `mudvision_shadow` 1012 counts show `maps_found` 0, the black box's inputs-missing detector warns).
-//!   [`flags`] sets the slide's SHADOW bit only when the maps are there.
+//!   The slide's SHADOW bit is set only when the maps are there (`slide.rs`).
 //!
 //! Matrices are row-major, `m[row][col]`, `out = m · v`. The slide pass puts their bytes into the root
 //! constants as they are; HLSL's default column-major packing then reads the transpose, so the shader
@@ -44,6 +44,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_UNKNOWN,
 };
 
+#[cfg(test)]
 use super::Config;
 use super::frame::{FrameId, Sent};
 use super::phase::CASCADES;
@@ -96,8 +97,8 @@ pub(crate) fn wanted() -> bool {
 
 /// The slide's flag bits this lane decides (`common.hlsl`: 1 SHADOW, 2 SHADOW_MASK): SHADOW only with the switch
 /// and the maps found for this slide; SHADOW_MASK only with its switch, the maps, and the game's mask done in
-/// time (no mask source yet: callers pass false). Pure.
-#[allow(dead_code)] // (slide.rs sets the same bits from `Extra::shadow`; kept for the mask source, L23 note 5.)
+/// time. Pure.
+#[cfg(test)] // (slide.rs sets the same bits from `Extra::shadow`: the rule they follow, for the tests.)
 pub(crate) fn flags(cfg: &Config, maps_found: bool, mask_in_time: bool) -> u32 {
     let shadow = cfg.master && cfg.shadow && maps_found;
     u32::from(shadow) | (u32::from(shadow && cfg.shadow_mask && mask_in_time) << 1)
@@ -593,7 +594,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     true
 }
 
-/// The copy list's group signal arrived (`HostList::after_group_signal`): `id`'s maps are ready at `sent`.
+/// The copy list's fence group was signalled (`host.rs`, at the end of a submission): `id`'s maps are ready at `sent`.
 pub(crate) fn copied(id: FrameId, sent: Sent) {
     if let Some(s) = store().as_mut()
         && let Some(c) = s.copied.iter_mut().flatten().find(|c| c.id == id)

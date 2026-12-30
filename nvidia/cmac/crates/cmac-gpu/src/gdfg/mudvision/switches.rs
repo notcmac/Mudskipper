@@ -146,8 +146,8 @@ pub(crate) struct Config {
     pub late: bool,
     pub jump_m: f32,
     pub shadow: bool,
-    #[allow(dead_code)] // (No source for the title's shadow mask yet: L23 note 5.)
     pub shadow_mask: bool,
+    /// (No effect on the picture yet: nothing names the title's reflection layer, `reflect::at_combine`.)
     pub reflect: bool,
     pub fill: bool,
     pub input_cam: bool,

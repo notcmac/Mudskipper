@@ -38,12 +38,9 @@ pub(crate) mod switches;
 #[cfg(test)]
 mod twin;
 
-// (Unused until the lanes call through it.)
-#[allow(unused_imports)]
 pub(crate) use switches::{Config, config, on};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, ID3D12Resource};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 /// Why Mud-Vision is off although asked (aux of event 1002).
 #[repr(u16)]
@@ -63,15 +60,11 @@ pub(crate) enum OffReason {
 /// For [`present`], which cannot see `crate::dlssfg`'s privates: what a slide needs of N (interfaces §1.9).
 /// Defined here so `dlssfg.rs` (L15), [`present`] (L16) and [`slide1`] (L13) share one frozen definition;
 /// `dlssfg.rs` may re-export it.
-#[allow(dead_code)] // (§1.9 interface: `out_index`, `format`, `has_ui_plane` are not read by any slide path yet.)
 pub(crate) struct SlideSources<'a> {
     pub kept: &'a ID3D12Resource,
     pub hudless: Option<&'a ID3D12Resource>,
     pub out: &'a ID3D12Resource,
-    pub out_index: u8,
     pub size: [u32; 2],
-    pub format: DXGI_FORMAT,
-    pub has_ui_plane: bool,
     /// N's GDFG stash id.
     pub stash_game: u64,
 }
@@ -87,8 +80,6 @@ pub(crate) trait PresentingMv {
     /// `fence`, `sent`.
     fn our_fence(&self) -> (&ID3D12Fence, u64);
     fn present_queue(&self) -> Option<&crate::present_queue::PresentQueue>;
-    #[allow(dead_code)] // (§1.9 interface: no slide path asks the window yet.)
-    fn window(&self) -> ([u32; 2], DXGI_FORMAT);
     fn focused(&self) -> bool;
     /// The swap chain's presentation mode (`IDXGISwapChainMedia::GetFrameStatisticsMedia`'s composition mode + 1:
     /// 1 composed by the desktop compositor, 2 overlay, 3 none; 0 not read). For 1022 aux 4 (2026-12-29: a topmost

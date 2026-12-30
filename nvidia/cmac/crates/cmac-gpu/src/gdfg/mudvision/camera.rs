@@ -302,7 +302,7 @@ pub(crate) fn calibrate(host: &crate::host::Host, queue: usize) -> Option<Calibr
 }
 
 /// At N's present: later reads are N+1's; the leads whose two ends are known join the window (1005 every
-/// 5 s); N's camera and read time go into its frame record.
+/// 5 s); N's camera goes into its frame record.
 pub(crate) fn at_present(host: &crate::host::Host, n: FrameId) {
     if !active() {
         return;
@@ -321,17 +321,16 @@ pub(crate) fn at_present(host: &crate::host::Host, n: FrameId) {
         for lead in st.leads() {
             st.window.add(lead);
         }
-        let mine = st.slot(n.0).map(|s| (s.camera, s.first_read));
+        let mine = st.slot(n.0).map(|s| s.camera);
         (st.window.due(now), mine)
     };
     if let Some(p) = fields {
         events::emit(events::CAMERA_AHEAD, 0, p);
     }
-    if let Some((camera, read)) = mine
+    if let Some(camera) = mine
         && let Some(f) = super::frame::ring().get_mut(n)
     {
         f.camera = camera;
-        f.camera_read_qpc = read;
     }
 }
 

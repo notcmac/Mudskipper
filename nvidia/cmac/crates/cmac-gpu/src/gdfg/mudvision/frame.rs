@@ -29,17 +29,12 @@ pub(crate) struct MvFrame {
     pub presented_at: Option<std::time::Instant>,
     /// N's display time when known (present.rs: fence + frame statistics).
     pub shown_at: Option<std::time::Instant>,
-    /// Our fence behind N's kept/hudless copies (dlssfg `sent`).
-    #[allow(dead_code)] // (Nothing fills it yet: slides wait on `mv_ready`.)
-    pub picture_ready: Option<Sent>,
     /// N's phase-82 copy done (inputs.rs).
     pub mv_ready: Option<Sent>,
     /// M3, end of phase 26.
     pub shadow_ready: Option<Sent>,
     /// N's velocity-pass camera (fgcamera).
     pub camera: Option<crate::fgcamera::Camera>,
-    /// When it was read on the CPU (camera.rs).
-    pub camera_read_qpc: Option<i64>,
     /// simstep.rs.
     pub sim_step_us: Option<u32>,
     /// Ring slot of inputs.rs textures (inputs.rs chooses it; 0 until then).
@@ -53,11 +48,9 @@ const EMPTY: MvFrame = MvFrame {
     id: FrameId(0),
     presented_at: None,
     shown_at: None,
-    picture_ready: None,
     mv_ready: None,
     shadow_ready: None,
     camera: None,
-    camera_read_qpc: None,
     sim_step_us: None,
     slot: 0,
 };
