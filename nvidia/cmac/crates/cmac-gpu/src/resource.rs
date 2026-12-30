@@ -531,7 +531,7 @@ impl Twin {
                 crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
                 crate::residency::set_resource(&host.device, &texture, crate::residency::Priority::Critical);
                 crate::host::name(&texture, || format!("depth plane twin {}x{} f{}", d.width, d.height, d.format));
-                Some(std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)))
+                Some(std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS).counted(CopyKind::Twin)))
             })
             .as_ref()
     }
@@ -710,7 +710,7 @@ fn twin_texture(
     };
     TWINS[0].fetch_add(1, Relaxed);
     let twin = Some(std::sync::Arc::new(Twin {
-        colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)),
+        colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS).counted(CopyKind::Twin)),
         through,
         through_rows,
         plane: std::sync::OnceLock::new(),
@@ -1431,6 +1431,8 @@ pub(crate) struct HostTexture {
     rest: Option<u32>,
     /// It lies in the alias pool's heap (`crate::poolheap::pooled`).
     pooled: bool,
+    /// What it is counted under while it lives ([`COPIES`]).
+    kind: CopyKind,
     /// When a command last named it.
     idle: idle::Idle,
 }
@@ -1721,6 +1723,20 @@ static TEXTURES: std::sync::Mutex<std::collections::BTreeSet<usize>> =
 
 fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize>> {
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How many [`TEXTURES`] holds, for a look without its lock
+/// ([`title_textures`]): written under that lock where one goes in or out.
+static TEXTURES_ALIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The title textures alive, with a host copy or without (2026-12-29).
+pub(crate) fn title_textures() -> u64 {
+    TEXTURES_ALIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The table `all` changed: [`TEXTURES_ALIVE`] follows.
+fn textures_changed(all: &std::collections::BTreeSet<usize>) {
+    TEXTURES_ALIVE.store(all.len() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// How many of the title's own textures have their memory at an address (made there,
@@ -2060,7 +2076,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 "depth textures: one with unordered access made"
             );
         }
-        let mut host = HostTexture::sized(texture, layout, sized);
+        let host = HostTexture::sized(texture, layout, sized);
+        let kind = CopyKind::of(r.desc.flags, r.host.placed.load(Relaxed), host.pooled);
+        let mut host = host.counted(kind);
         host.filled = fills(&r.desc);
         host.idle = idle::Idle::of(committed && !r.host.placed.load(Relaxed), host.flags, None);
         if !casts.is_empty() {
@@ -2334,6 +2352,262 @@ pub(crate) fn census() -> Census {
 pub(crate) static HOST_TEXTURES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// What a host texture is counted under while it lives ([`COPIES`]): a
+/// title texture's host copy by where it lies, and with a memory of its own
+/// by the bind flags the title gave the texture; any other by whose it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
+pub(crate) enum CopyKind {
+    Depth = 0,
+    Target,
+    /// Unordered access, and neither of the two above.
+    Written,
+    /// None of these: the title fills it ([`fills`]).
+    Filled,
+    /// Made for views placed in memory ([`texture_at`]).
+    PlacedView,
+    /// In the alias pool's heap, whose memory is counted with the heap.
+    AliasPool,
+    /// A depth texture's twin ([`Twin`]).
+    Twin,
+    /// The layer's own for something else, and the textures of loaded
+    /// handles, whose bytes are counted elsewhere ([`HostTexture::at_handle`]).
+    Own,
+}
+
+impl CopyKind {
+    /// Every kind, in the order of its number.
+    pub(crate) const ALL: [CopyKind; 8] = [
+        CopyKind::Depth,
+        CopyKind::Target,
+        CopyKind::Written,
+        CopyKind::Filled,
+        CopyKind::PlacedView,
+        CopyKind::AliasPool,
+        CopyKind::Twin,
+        CopyKind::Own,
+    ];
+
+    /// The kind of the host copy of a title texture with bind flags `flags`:
+    /// `placed` for one [`texture_at`] made, `pooled` for one in the alias
+    /// pool's heap.
+    fn of(flags: u32, placed: bool, pooled: bool) -> CopyKind {
+        match flags {
+            _ if placed => CopyKind::PlacedView,
+            _ if pooled => CopyKind::AliasPool,
+            f if f & 2 != 0 => CopyKind::Depth,
+            f if f & 1 != 0 => CopyKind::Target,
+            f if f & 4 != 0 => CopyKind::Written,
+            _ => CopyKind::Filled,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            CopyKind::Depth => "depth",
+            CopyKind::Target => "render targets",
+            CopyKind::Written => "shader-written",
+            CopyKind::Filled => "filled by the title",
+            CopyKind::PlacedView => "for placed views",
+            CopyKind::AliasPool => "in the alias pool",
+            CopyKind::Twin => "depth twins",
+            CopyKind::Own => "the layer's own and loaded handles'",
+        }
+    }
+
+    /// Whether `crate::hostmem` counts its memory as a texture object's
+    /// (`textures_alive`).
+    pub(crate) fn texture_object(self) -> bool {
+        !matches!(self, CopyKind::AliasPool | CopyKind::Own)
+    }
+}
+
+/// [`HOST_TEXTURES`] by [`CopyKind`]: what the session watch says of them
+/// once a minute, in every build (2026-12-29).
+static COPIES: [crate::hostmem::Alive; CopyKind::ALL.len()] =
+    [const { crate::hostmem::Alive::new() }; CopyKind::ALL.len()];
+
+/// The host textures alive and their bytes, in [`CopyKind::ALL`]'s order.
+pub(crate) fn copies_alive() -> [[u64; 2]; CopyKind::ALL.len()] {
+    COPIES.each_ref().map(crate::hostmem::Alive::read)
+}
+
+/// What the texture census puts in one group: textures alike in all of this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Shape {
+    kind: CopyKind,
+    width: u64,
+    height: u32,
+    depth: u16,
+    mips: u16,
+    format: u32,
+    samples: u32,
+}
+
+impl std::fmt::Display for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Shape { kind, width, height, depth, mips, format, samples } = self;
+        write!(f, "{} {width}x{height}x{depth} mips {mips} f{format}", kind.name())?;
+        if *samples > 1 { write!(f, " samples {samples}") } else { Ok(()) }
+    }
+}
+
+/// How many host copies a group has, and their bytes with their twins'.
+type Groups = std::collections::BTreeMap<Shape, [u64; 2]>;
+
+/// The groups a census line names, of the largest and of the most grown.
+const CENSUS_GROUPS: usize = 8;
+/// The most textures the census looks at under the table's lock at once: a
+/// thread of the title's that makes or releases one waits for these only.
+const CENSUS_PART: usize = 64;
+
+/// The census' next part of `all`: past address `after`, in address order,
+/// so each texture is met once whatever comes and goes between two parts.
+fn census_part(all: &std::collections::BTreeSet<usize>, after: Option<usize>) -> impl Iterator<Item = &usize> {
+    use std::ops::Bound;
+    all.range((after.map_or(Bound::Unbounded, Bound::Excluded), Bound::Unbounded)).take(CENSUS_PART)
+}
+
+/// The largest of `now`, by bytes.
+fn largest_groups(now: &Groups) -> String {
+    let mut all: Vec<(&Shape, [u64; 2])> = now.iter().map(|(shape, &alive)| (shape, alive)).collect();
+    all.sort_by_key(|&(_, [_, bytes])| std::cmp::Reverse(bytes));
+    let said: Vec<String> =
+        all.iter().take(CENSUS_GROUPS).map(|(shape, [n, bytes])| format!("{n} of {shape}: {} MB", bytes >> 20)).collect();
+    said.join(", ")
+}
+
+/// The groups of `now` that grew most since `then`, by bytes, from 1 MB on.
+fn grown_groups(then: &Groups, now: &Groups) -> String {
+    let mut all: Vec<(&Shape, i64, i64)> = now
+        .iter()
+        .filter_map(|(shape, &[n, bytes])| {
+            let [n_then, bytes_then] = then.get(shape).copied().unwrap_or_default();
+            let grew = bytes as i64 - bytes_then as i64;
+            (grew >= 1 << 20).then_some((shape, n as i64 - n_then as i64, grew))
+        })
+        .collect();
+    if all.is_empty() {
+        return "none by 1 MB".to_owned();
+    }
+    all.sort_by_key(|&(_, _, grew)| std::cmp::Reverse(grew));
+    let said: Vec<String> =
+        all.iter().take(CENSUS_GROUPS).map(|(shape, n, grew)| format!("{n:+} of {shape}: {:+} MB", grew >> 20)).collect();
+    said.join(", ")
+}
+
+/// What the census finds of one texture.
+enum Noted {
+    Copy(Shape, u64),
+    /// It has no host copy yet.
+    None,
+    /// Its copy is being made or let go.
+    Busy,
+}
+
+/// Notes `r`, waiting for nothing: called under the table's lock.
+fn noted(r: &Resource) -> Noted {
+    let made = match r.host.made.try_read() {
+        Ok(made) => made,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Noted::Busy,
+    };
+    let Some((copy, twin)) = made.as_ref() else { return Noted::None };
+    let twins = twin.as_ref().map_or(0, |t| t.colour.bytes + t.plane_if_made().map_or(0, |p| p.bytes));
+    let d = &r.desc;
+    let shape = Shape {
+        kind: copy.kind,
+        width: d.width,
+        height: d.height,
+        depth: d.depth_or_array_size,
+        mips: d.mip_levels,
+        format: d.format,
+        samples: d.sample_count,
+    };
+    Noted::Copy(shape, copy.bytes + twins)
+}
+
+/// One look through the title's textures, part by part, and its line
+/// (minute `minute` of the session watch). What grew is told against the
+/// first look after a minute in the world (`world`).
+fn census_line(minute: u32, world: bool) -> String {
+    static FIRST: std::sync::Mutex<Option<(u32, Groups)>> = std::sync::Mutex::new(None);
+    let mut groups = Groups::new();
+    let (mut met, mut without, mut busy, mut parts) = (0u64, 0u64, 0u64, 0u64);
+    let mut longest = std::time::Duration::ZERO;
+    let mut after = None;
+    let mut part = Vec::with_capacity(CENSUS_PART);
+    loop {
+        {
+            let all = textures();
+            let began = std::time::Instant::now();
+            for &at in census_part(&all, after) {
+                after = Some(at);
+                // (A texture leaves the table before it is freed, under the lock held here.)
+                part.push(noted(resource(at as This)));
+            }
+            longest = longest.max(began.elapsed());
+        }
+        if part.is_empty() {
+            break;
+        }
+        parts += 1;
+        met += part.len() as u64;
+        for one in part.drain(..) {
+            match one {
+                Noted::Copy(shape, bytes) => {
+                    let group = groups.entry(shape).or_default();
+                    group[0] += 1;
+                    group[1] += bytes;
+                }
+                Noted::None => without += 1,
+                Noted::Busy => busy += 1,
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut first = FIRST.lock().unwrap_or_else(|e| e.into_inner());
+    let grown = first
+        .as_ref()
+        .map_or_else(String::new, |(since, then)| format!("; grown most since minute {since}: {}", grown_groups(then, &groups)));
+    let line = format!(
+        "texture census (CMAC_TEXTURE_CENSUS): minute {minute}: {met} title textures, {without} of them with no host copy yet, \
+         {busy} passed over as their copy was being made; {} groups of like host copies (bytes with their twins'), the largest: \
+         {}{grown}; looked through in {parts} parts, the table's lock held {} us at the longest",
+        groups.len(),
+        largest_groups(&groups),
+        longest.as_micros(),
+    );
+    if world && first.is_none() {
+        *first = Some((minute, groups));
+    }
+    line
+}
+
+/// With `CMAC_TEXTURE_CENSUS=1` (off unless asked for: a measurement), with
+/// each minute's line of the session watch: which of the title's textures
+/// hold host copies, by size and format, and which of them grew. On a thread
+/// of its own: the presenting thread only starts it, and no thread of the
+/// title's waits for more than [`CENSUS_PART`] textures' looks. 2026-12-29.
+pub(crate) fn census_minute(minute: u32, world: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static WALKING: AtomicBool = AtomicBool::new(false);
+    let on = *ON.get_or_init(|| parse_texture_at_cache(std::env::var("CMAC_TEXTURE_CENSUS").ok().as_deref()));
+    if !on || WALKING.swap(true, Ordering::Acquire) {
+        return;
+    }
+    let started = std::thread::Builder::new().name("cmac-texture-census".into()).spawn(move || {
+        let line = census_line(minute, world);
+        tracing::info!("{line}");
+        WALKING.store(false, Ordering::Release);
+    });
+    if let Err(error) = started {
+        tracing::warn!(%error, "texture census: no thread for it this minute");
+        WALKING.store(false, Ordering::Release);
+    }
+}
+
 /// The bytes the host allocates for a texture described by `desc`.
 fn host_bytes(desc: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC) -> u64 {
     let Some(host) = crate::host::host() else {
@@ -2369,6 +2643,7 @@ impl HostTexture {
         let bytes = crate::amd_speed::memory_shadow::host_copy_bytes(committed, || host_bytes(desc));
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+        COPIES[CopyKind::Own as usize].enter(bytes);
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts::new(layout)),
             recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
@@ -2384,8 +2659,17 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            kind: CopyKind::Own,
             idle: idle::Idle::default(),
         }
+    }
+
+    /// It is counted as `kind` from here on ([`COPIES`]).
+    fn counted(mut self, kind: CopyKind) -> HostTexture {
+        COPIES[self.kind as usize].leave(self.bytes);
+        COPIES[kind as usize].enter(self.bytes);
+        self.kind = kind;
+        self
     }
 
     /// A texture of the layer's own that rests in legacy state `rest`
@@ -2404,6 +2688,8 @@ impl HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         let mut own = HostTexture::own(texture, rest);
         HOST_TEXTURES[1].fetch_sub(own.bytes, Relaxed);
+        COPIES[own.kind as usize].leave(own.bytes);
+        COPIES[own.kind as usize].enter(0);
         own.bytes = 0;
         own
     }
@@ -2541,6 +2827,7 @@ impl Drop for HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
+        COPIES[self.kind as usize].leave(self.bytes);
         if !self.casts.is_empty() {
             use crate::formatviews::{N, sub};
             sub(N::Alive, 1);
@@ -3110,7 +3397,11 @@ fn hand_out_resource(
     // The host copy waits for the texture's first use ([`Hosted`]).
     if desc.dimension != BUFFER {
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
-        textures().insert(at);
+        {
+            let mut all = textures();
+            all.insert(at);
+            textures_changed(&all);
+        }
         if !fills(&desc) {
             TARGETS_AT
                 .lock()
@@ -3173,7 +3464,11 @@ impl Drop for Resource {
         // Out of the table of textures first: whoever looks at the ones in
         // it does so under its lock.
         if self.desc.dimension != BUFFER {
-            textures().remove(&(std::ptr::from_ref::<Resource>(self) as usize));
+            {
+                let mut all = textures();
+                all.remove(&(std::ptr::from_ref::<Resource>(self) as usize));
+                textures_changed(&all);
+            }
             if !fills(&self.desc) {
                 let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
                 let at = self.data() as u64;
@@ -4182,6 +4477,7 @@ fn retire_placed(to_retire: Vec<Made>, evicted_ptrs: Vec<usize>, now_ms: u64) {
             for &ptr in &evicted_ptrs {
                 all.remove(&ptr);
             }
+            textures_changed(&all);
         }
         let started = crate::host::started();
         for &ptr in &evicted_ptrs {
@@ -5636,6 +5932,148 @@ pub(crate) mod placed_unmap_tests {
         reap_retired_placed(u64::MAX, 5_000 + PLACED_RETIRE_GRACE_MS);
         reap_detached(frame, 5_000);
         assert_eq!(DETACHED_COUNT.load(Acquire), 0);
+    }
+
+    /// The count beside the table, up and down, and the census' look through
+    /// the table (2026-12-29). No host copy is made here.
+    #[test]
+    fn the_textures_alive_and_the_census_follow_the_table() {
+        if crate::pager::alone::run(
+            "resource::placed_unmap_tests::the_textures_alive_and_the_census_follow_the_table",
+            &[],
+        ) {
+            return;
+        }
+        assert_eq!(title_textures(), 0);
+        let at = 0x5533_0000;
+        for i in 0..70 {
+            texture_at(at + i * 0x1000, &DESC).unwrap();
+        }
+        assert_eq!(title_textures(), 70);
+        let line = census_line(3, true);
+        assert!(line.contains("minute 3: 70 title textures, 70 of them with no host copy yet, 0 passed over"), "{line}");
+        assert!(line.contains("looked through in 2 parts") && !line.contains("grown most"), "{line}");
+        PlacedEvicted::take_address(at);
+        reap_detached(crate::frame::current() + 1000, 5_000);
+        assert_eq!(title_textures(), 69);
+        let line = census_line(4, true);
+        assert!(line.contains("minute 4: 69 title textures"), "{line}");
+        assert!(line.contains("grown most since minute 3: none by 1 MB"), "{line}");
+    }
+
+    /// A host copy is under its kind, and a texture object of the device's,
+    /// from its making to its end (2026-12-29). Nothing is said where there
+    /// is no device to make it on.
+    #[test]
+    fn a_host_copy_is_counted_under_its_kind_while_it_lives() {
+        if crate::pager::alone::run(
+            "resource::placed_unmap_tests::a_host_copy_is_counted_under_its_kind_while_it_lives",
+            &[],
+        ) {
+            return;
+        }
+        if crate::host::host().is_none() {
+            return;
+        }
+        // How many there are: what the device's own start made stays as it is.
+        let alive = || (copies_alive().map(|[n, _]| n), crate::hostmem::textures_alive()[0]);
+        let (kinds, objects) = alive();
+        let memory = Box::new([0u8; 4096]);
+        let at = (memory.as_ptr() as u64).next_multiple_of(256);
+        let Some(copy) = host_copy(texture_at(at, &DESC).unwrap()) else { return };
+        let mut with = kinds;
+        with[CopyKind::PlacedView as usize] += 1;
+        assert_eq!(alive(), (with, objects + 1));
+        assert_eq!(copies_alive()[CopyKind::PlacedView as usize], [1, copy.host_bytes()]);
+        PlacedEvicted::take_address(at);
+        drop(copy);
+        reap_detached(crate::frame::current() + 1000, 5_000);
+        // (The copy may be let go on a thread of its own, `crate::releases`.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while alive() != (kinds, objects) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(alive(), (kinds, objects));
+    }
+}
+
+/// The host copies by kind and the census' groups (2026-12-29).
+#[cfg(test)]
+mod copy_kind_tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    fn shape(kind: CopyKind, width: u64) -> Shape {
+        Shape { kind, width, height: 1080, depth: 1, mips: 1, format: 10, samples: 1 }
+    }
+
+    #[test]
+    fn a_kind_is_its_number_and_every_one_has_a_name_of_its_own() {
+        let mut names = std::collections::BTreeSet::new();
+        for (i, kind) in CopyKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, i);
+            assert!(names.insert(kind.name()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_textures_kind_is_where_it_lies_then_what_it_is_bound_as() {
+        assert_eq!(CopyKind::of(6, false, false), CopyKind::Depth, "depth shaders write too");
+        assert_eq!(CopyKind::of(5, false, false), CopyKind::Target);
+        assert_eq!(CopyKind::of(4, false, false), CopyKind::Written);
+        assert_eq!(CopyKind::of(0, false, false), CopyKind::Filled);
+        assert_eq!(CopyKind::of(8, false, false), CopyKind::Filled);
+        assert_eq!(CopyKind::of(1, false, true), CopyKind::AliasPool);
+        assert_eq!(CopyKind::of(1, true, false), CopyKind::PlacedView);
+        assert!(!CopyKind::AliasPool.texture_object() && !CopyKind::Own.texture_object());
+        assert!(CopyKind::PlacedView.texture_object() && CopyKind::Twin.texture_object());
+    }
+
+    #[test]
+    fn the_census_meets_each_texture_once_whatever_comes_and_goes() {
+        let mut all: std::collections::BTreeSet<usize> = (1..=150).map(|i| i * 16).collect();
+        let (mut met, mut after, mut parts) = (Vec::new(), None, 0);
+        loop {
+            let part: Vec<usize> = census_part(&all, after).copied().collect();
+            let Some(&last) = part.last() else { break };
+            assert!(part.len() <= CENSUS_PART);
+            met.extend(part);
+            after = Some(last);
+            parts += 1;
+            // Between two parts: the last one met goes, and one comes before it.
+            all.remove(&last);
+            all.insert(last - 1);
+        }
+        assert_eq!(parts, 3);
+        assert_eq!(met, (1..=150).map(|i| i * 16).collect::<Vec<_>>());
+        assert_eq!(census_part(&std::collections::BTreeSet::new(), None).count(), 0);
+    }
+
+    #[test]
+    fn the_census_names_the_largest_groups_and_those_that_grew_most() {
+        let then = Groups::from([
+            (shape(CopyKind::Target, 1920), [4, 64 * MB]),
+            (shape(CopyKind::Filled, 512), [10, 10 * MB]),
+            (shape(CopyKind::Depth, 1920), [2, 40 * MB]),
+        ]);
+        let now = Groups::from([
+            (shape(CopyKind::Target, 1920), [4, 64 * MB]),
+            (shape(CopyKind::Filled, 512), [31, 31 * MB]),
+            (shape(CopyKind::Depth, 1920), [1, 20 * MB]),
+            (shape(CopyKind::Written, 256), [3, 6 * MB]),
+        ]);
+        assert_eq!(
+            largest_groups(&now),
+            "4 of render targets 1920x1080x1 mips 1 f10: 64 MB, 31 of filled by the title 512x1080x1 mips 1 f10: 31 MB, \
+             1 of depth 1920x1080x1 mips 1 f10: 20 MB, 3 of shader-written 256x1080x1 mips 1 f10: 6 MB"
+        );
+        assert_eq!(
+            grown_groups(&then, &now),
+            "+21 of filled by the title 512x1080x1 mips 1 f10: +21 MB, +3 of shader-written 256x1080x1 mips 1 f10: +6 MB"
+        );
+        assert_eq!(grown_groups(&now, &now), "none by 1 MB");
+        assert_eq!(largest_groups(&Groups::new()), "");
     }
 }
 #[cfg(test)]
