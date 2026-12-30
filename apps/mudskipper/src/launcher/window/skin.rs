@@ -106,6 +106,12 @@ pub(super) fn set(n: usize) {
     set_own(own());
 }
 
+/// The colours that show what skin `n` looks like: its night, and PLAY's two, its own whatever
+/// accent the player typed.
+pub(super) fn swatch(n: usize) -> [u32; 3] {
+    [kit::NIGHT, kit::ROSE_BRIGHT, kit::ORANGE].map(|dusk| DUSK.iter().position(|&c| c == dusk).zip(ALL.get(n)).map_or(dusk, |(slot, skin)| skin.colours[slot]))
+}
+
 /// The accent of the player's own, as it was typed; none: the skin's.
 pub(super) fn own() -> Option<[u8; 3]> {
     OWN.get().map(|(wanted, _)| wanted)

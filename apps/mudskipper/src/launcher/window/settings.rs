@@ -33,7 +33,7 @@ use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit
 use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
 use super::super::{BUSY, CacheHealth, fmt_num};
-use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, edit_hint, help_text, hub, kit_tables, lang, passes, play_menu, set_text, switch_of, switch_page, usable, with};
+use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, drop_down, edit_hint, help_text, hub, kit_tables, lang, passes, play_menu, set_text, switch_of, switch_page, usable, with};
 #[cfg(test)]
 use super::values;
 
@@ -1355,6 +1355,7 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     let control_w = match kind {
         _ if switch => SWITCH_W,
         Kind::Step if side_by_side => ui.segmented_w(&labels).max(96),
+        Kind::Step if drop_down::drops(id) => drop_down::control_w(ui, id, &all),
         Kind::Step => stepper_w(ui, &all),
         Kind::Field => 110 + 12 + note.as_ref().map_or(0, |n| ui.c.text_width(n, 13, 400)),
         Kind::Button => ui.button_w(&button).max(132),
@@ -1403,6 +1404,8 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
             let count = all.len().max(1);
             if side_by_side {
                 ui.segmented(place, &labels, chosen, on && labels.len() > 1, pick);
+            } else if drop_down::drops(id) {
+                drop_down::control(ui, place, id, &all, chosen, on);
             } else {
                 let (back, fwd) = match what {
                     Some(what) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),

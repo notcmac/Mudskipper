@@ -396,7 +396,12 @@ impl Canvas {
 
     pub(super) fn gradient_h_argb(&self, at: [i32; 4], radius: i32, left: u32, right: u32) {
         // (In the skin in use, 2026-12-18: `skin::paint`.)
-        let (left, right) = (super::skin::paint(left), super::skin::paint(right));
+        self.gradient_h_as_is(at, radius, super::skin::paint(left), super::skin::paint(right));
+    }
+
+    /// [`Canvas::gradient_h_argb`] in the very colours given, whatever the skin in use: another
+    /// skin's swatch.
+    pub(super) fn gradient_h_as_is(&self, at: [i32; 4], radius: i32, left: u32, right: u32) {
         self.path(at, radius, |path| {
             let [x, y, w, _] = at.map(|v| px(v) as f32);
             let (from, to) = (PointF { X: x - 0.5, Y: y }, PointF { X: x + w + 0.5, Y: y });
