@@ -157,7 +157,7 @@ mod tests {
         let home = Path::new("C:\\home");
         let c = Choices::default();
         assert_eq!(counted(&c, home), home.join("cmac").join("cache").join("pipelines"), "nothing typed: today's");
-        let typed = Choices { extra: "CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\stagec\\cc-dr-1".to_owned(), ..Choices::default() };
-        assert_eq!(counted(&typed, home), Path::new("D:\\stagec\\cc-dr-1").join("pipelines"));
+        let typed = Choices { extra: "CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\cache-a".to_owned(), ..Choices::default() };
+        assert_eq!(counted(&typed, home), Path::new("D:\\cache-a").join("pipelines"));
     }
 }

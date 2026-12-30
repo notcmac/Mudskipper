@@ -151,8 +151,8 @@ pub(crate) fn draw_control(
 /// The input box of [`Control::Input`] between `x0` and `x1` (pixels), its
 /// middle at `mid`: a dark field framed lilac, or pink while it is typed,
 /// `value` at its left and, while typed, a caret after it, then the unit
-/// "fps" at its right in a dim ink (2026-12-12 evening, the user's (words left out)
-/// for the frame cap they set themselves). Where its text begins.
+/// "fps" at its right in a dim ink (2026-12-12, for a frame cap typed by
+/// hand). Where its text begins.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input_box(c: &mut Canvas, geo: Geo, (x0, x1): (f32, f32), mid: f32, value: &str, typing: bool, picked: bool, font: Font) -> f32 {
     let (half, pad, edge) = (geo.s(17.0), geo.s(12.0), geo.s(2.0).max(1.0));

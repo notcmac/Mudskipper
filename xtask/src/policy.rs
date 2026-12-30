@@ -41,23 +41,23 @@ const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/cmac/"];
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
         "bin/bcpack-tables.bin",
-        "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
+        "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (2026-11-23; docs/asset-policy.md)",
     ),
     (
         "bin/fidelityfx-2.4.0/amd_fidelityfx_loader_dx12.dll",
-        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: the PC upscaler's loader (owner's decision, 2026-11-28)",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: the PC upscaler's loader (2026-11-28; docs/asset-policy.md)",
     ),
     (
         "bin/fidelityfx-2.4.0/amd_fidelityfx_upscaler_dx12.dll",
-        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR 3.1 and 4 (owner's decision, 2026-11-28)",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR 3.1 and 4 (2026-11-28; docs/asset-policy.md)",
     ),
     (
         "bin/fidelityfx-2.4.0/amd_fidelityfx_framegeneration_dx12.dll",
-        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR frame generation (owner's decision, 2026-11-28)",
+        "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR frame generation (2026-11-28; docs/asset-policy.md)",
     ),
     (
         "apps/mudskipper/assets/mudskipper.png",
-        "Mudskipper's own logo, the project owner's picture (2026-12-05), drawn in the launcher; not from the game",
+        "Mudskipper's own logo (2026-12-05), drawn in the launcher; not from the game",
     ),
     (
         "apps/mudskipper/assets/mudskipper.ico",
@@ -66,7 +66,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     // (2026-12-12: the launcher's opening tune.)
     (
         "apps/mudskipper/assets/launcher-theme.mp3",
-        "the launcher's opening tune, made for Mudskipper and given by the project owner (2026-12-12), its tag removed; not from the game",
+        "the launcher's opening tune, made for Mudskipper by m3dw1g (2026-12-12), its tag removed; not from the game",
     ),
 ];
 

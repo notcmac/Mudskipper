@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn the_friends_logs_are_explained() {
+    fn logs_of_known_failures_are_explained() {
         // An RX 9070 XT started from Downloads beside a lone copy of the executable.
         let lone = "Error: the title's own DLLs are missing: a.dll, b.dll, c.dll not in C:\\Users\\x\\Downloads";
         assert_eq!(explain(lone, Some(1)).unwrap().key, "folder");

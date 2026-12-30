@@ -611,9 +611,9 @@ mod tests {
     fn the_scene_tool_is_told_the_cache_play_holds() {
         use cmac::learning::{CacheFrom, cache_folder};
         let home = Path::new("C:\\home");
-        let typed = Choices { extra: "CMAC_CACHE_DIR=D:\\stagec\\cc-off-1".to_owned(), ..Choices::default() };
+        let typed = Choices { extra: "CMAC_CACHE_DIR=D:\\cache-a".to_owned(), ..Choices::default() };
         let (dir, from) = cache_folder(&typed, home);
-        assert_eq!((dir.as_path(), from), (Path::new("D:\\stagec\\cc-off-1"), CacheFrom::Typed));
+        assert_eq!((dir.as_path(), from), (Path::new("D:\\cache-a"), CacheFrom::Typed));
         let (dir, from) = cache_folder(&Choices::default(), home);
         assert_eq!((dir, from), (home.join("cmac").join("cache"), CacheFrom::Default), "nothing typed: today's own\\cache");
     }
