@@ -3587,7 +3587,6 @@ fn bug_report(window: HWND) {
     // (Pressed: it need not be pointed at any more, 2026-12-28.)
     CRASHED.store(false, Ordering::Release);
     let Some(story) = ask::ask_text(window, problem_box(sends), "", &wrong) else { return };
-    let story = super::reportsend::clean(&story);
     *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // (Toasts since 2026-12-22: the status line had a path of 100 letters in
     // it, cut off, and nothing at all while a job's bar stood there.)
@@ -3606,7 +3605,9 @@ fn bug_report(window: HWND) {
             .unwrap_or_default();
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
         let diagnostics = super::diagnostics::report(&c);
-        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &story), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
+        // (What the player wrote stays as it is on this PC alone: not in the file, nor in what is sent.)
+        let told = super::reportsend::told(&story);
+        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &told), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
             Result::Ok(zip) => {
                 let way = if sends {
                     ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report_send"));
