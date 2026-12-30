@@ -358,7 +358,7 @@ fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
 
 /// The folder of AMD's DLLs: one named in the environment, a `fidelityfx`
 /// folder next to us, or our own copies (MIT licence, as in
-/// `bin/fidelityfx-2.4.0`), so that the executable alone is enough.
+/// `apps/mudskipper/bin/fidelityfx-2.4.0`), so that the executable alone is enough.
 ///
 /// Our copies ride in a compressed pack since 2026-12-08 (`build.rs`'s
 /// `fsr_pack`; for a much smaller exe), unpacked once into

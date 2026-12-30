@@ -4,7 +4,7 @@ Thanks for wanting to help. Forks, pull requests, translations and bug reports a
 
 ## The one rule that comes first
 
-**Nothing from the game goes in this repository.** No game files, no parts of them, nothing derived from them, and not the game's name or its file names in code, comments, docs or commit messages. Write "the game", "the title" or "the game's executable". The full rule is in [docs/asset-policy.md](docs/asset-policy.md). `cargo xtask policy` catches the common mistakes (pictures, game files, programs, archives, hidden data), but it can not tell where a text came from: that part is up to you.
+**Nothing from the game goes in this repository.** No game files, no parts of them, nothing derived from them, and not the game's name or its file names in code, comments, docs or commit messages. Write "the game", "the title" or "the game's executable". The full rule is in [docs/asset-policy.md](../docs/asset-policy.md). `cargo xtask policy` catches the common mistakes (pictures, game files, programs, archives, hidden data), but it can not tell where a text came from: that part is up to you.
 
 **Nothing private either.** No mail addresses, no paths with your Windows user name, no links that accept reports. The same command looks for these in every folder, the engine's included. To have it look for words of your own, such as a name, list them in a file outside the repository and set `MUD_POLICY_WORDS` to its path.
 
@@ -15,8 +15,8 @@ Thanks for wanting to help. Forks, pull requests, translations and bug reports a
 | `apps/mudskipper` | The launcher, which starts the CMAC Engine |
 | `crates/` | What the launcher and the CMAC Engine share: the menus, the black box, settings and logging. (Mudskipper's own AMD engine was here until 2026-12-22.) |
 | `nvidia/cmac` | The CMAC Engine: the engine every card plays, started from LarpCity's open-source engine. It is a Cargo workspace of its own. |
-| `docs/` | The documentation; [docs/README.md](docs/README.md) is its index |
-| `xtask/` | The repository's own checks |
+| `docs/` | The documentation; [docs/README.md](../docs/README.md) is its index |
+| `tools/xtask/` | The repository's own checks |
 
 ## Building
 
@@ -28,7 +28,7 @@ cd Mudskipper
 
 # 1. CMAC first: mudskipper.exe packs it inside.
 #    It needs the BCPack tables beside its texture reader (docs/asset-policy.md).
-Copy-Item bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
+Copy-Item apps\mudskipper\bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
 cd nvidia\cmac
 cargo build --locked --release -p cmac
 cd ..\..
@@ -38,7 +38,7 @@ $env:MUD_DLSS_PACK = '0'; $env:MUD_VISE_PACK = '0'; $env:MUD_XESS_PACK = '0'
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. The [README](README.md#build-it-yourself) says what the three left-out folders are and how to build with your own copies of them.
+The program is `target\release\mudskipper.exe`. The [README](../README.md#build-it-yourself) says what the three left-out folders are and how to build with your own copies of them.
 
 For a build of the launcher that logs more: `cargo build --locked --profile diag -p mudskipper --features diagnostics`.
 
@@ -59,9 +59,9 @@ cargo test --workspace --locked
 ```
 
 - `cargo xtask install-hooks`, once per clone, runs the policy check on the staged files at every commit.
-- The engine has rules of its own, on shaders, caches, switches and measuring: [nvidia/cmac/CONTRIBUTING.md](nvidia/cmac/CONTRIBUTING.md).
+- The engine has rules of its own, on shaders, caches, switches and measuring: [nvidia/cmac/CONTRIBUTING.md](../nvidia/cmac/CONTRIBUTING.md).
 - A `MUD_*` switch a document names must be read somewhere in the Rust sources (`cargo test -p xtask` checks it).
-- New text that players see goes in all nine files in `locales/`.
+- New text that players see goes in all nine files in `crates/mudskipper-core/locales/`.
 - Do not claim a check passed unless you ran it and it passed.
 
 ## Commits and pull requests
@@ -70,7 +70,7 @@ cargo test --workspace --locked
 - Work on a branch named `<kind>/<short-description>` (for example `fix/launcher-startup`) and open a pull request against `main`. Pull requests are squash-merged.
 - Keep a change focused. Do not reformat code you are not changing.
 - If `main` has moved on, merge it into your branch. Do not force-push a branch others have read. In a conflict keep both sides' changes.
-- If your change carries someone else's work, name the project, the commit and its author in the commit message and in a comment where the code goes, and add the project to [CREDITS.md](CREDITS.md) and, for the engine, the change to [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md). Only code under a licence compatible with GPL-3.0-or-later can be taken.
+- If your change carries someone else's work, name the project, the commit and its author in the commit message and in a comment where the code goes, and add the project to [CREDITS.md](../CREDITS.md) and, for the engine, the change to [docs/where-the-code-came-from.md](../docs/where-the-code-came-from.md). Only code under a licence compatible with GPL-3.0-or-later can be taken.
 
 ## Reporting a problem
 
@@ -86,4 +86,4 @@ Be respectful and patient with everyone, in issues, pull requests and on Discord
 
 ## Licence
 
-By contributing you agree that your work is released under [GPL-3.0-or-later](LICENSE), the project's licence.
+By contributing you agree that your work is released under [GPL-3.0-or-later](../LICENSE), the project's licence.

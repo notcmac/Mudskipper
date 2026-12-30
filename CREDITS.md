@@ -80,7 +80,7 @@ Many single fixes come from pull requests on larp's forge. Their authors are nam
 
 | Library | Licence | Where |
 |---|---|---|
-| **AMD FidelityFX SDK** 2.4.0 (FSR upscaling and frame generation) | MIT | `bin/fidelityfx-2.4.0/`, AMD's signed files, unchanged |
+| **AMD FidelityFX SDK** 2.4.0 (FSR upscaling and frame generation) | MIT | `apps/mudskipper/bin/fidelityfx-2.4.0/`, AMD's signed files, unchanged |
 | **D3D12 Memory Allocator** by AMD GPUOpen | MIT | `nvidia/cmac/crates/cmac-gpu/d3d12ma/`; its free-list search carries a fix from AMD's **VulkanMemoryAllocator** (MIT, 59734bb, by way of LarpCity #3700; 2026-12-12) |
 | **libopus** 1.5.2 by Xiph.Org and contributors | BSD 3-Clause | `nvidia/cmac/third-party/opus-1.5.2/` |
 | **libdeflate** 1.27 by Eric Biggers | MIT | `nvidia/cmac/third-party/libdeflate-1.27/` (Mudskipper's retired AMD engine built it too, 2026-12-13 to 2026-12-22) |

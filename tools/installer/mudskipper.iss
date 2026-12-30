@@ -1,4 +1,4 @@
-; The Mudskipper setup wizard (Inno Setup 7). Built by installer\build.ps1,
+; The Mudskipper setup wizard (Inno Setup 7). Built by tools\installer\build.ps1,
 ; which passes the version, the launcher exe and the folder of wizard pictures
 ; it renders from apps\mudskipper\assets\mudskipper.png (2026-12-18).
 ;
@@ -10,13 +10,13 @@
 ; Unsigned for now: Windows SmartScreen asks the player to choose "Run anyway".
 
 #ifndef AppVersion
-  #error Pass /DAppVersion=x.y.z (installer\build.ps1 does)
+  #error Pass /DAppVersion=x.y.z (tools\installer\build.ps1 does)
 #endif
 #ifndef LauncherExe
-  #error Pass /DLauncherExe=<path to mudskipper.exe> (installer\build.ps1 does)
+  #error Pass /DLauncherExe=<path to mudskipper.exe> (tools\installer\build.ps1 does)
 #endif
 #ifndef Art
-  #error Pass /DArt=<folder of wizard pictures> (installer\build.ps1 does)
+  #error Pass /DArt=<folder of wizard pictures> (tools\installer\build.ps1 does)
 #endif
 #ifndef OutDir
   #define OutDir "."
@@ -57,7 +57,7 @@ WizardImageFile={#Art}\wizard.bmp,{#Art}\wizard-150.bmp,{#Art}\wizard-200.bmp
 WizardSmallImageFile={#Art}\corner.bmp,{#Art}\corner-150.bmp,{#Art}\corner-200.bmp
 WizardBackColor=#161022
 WizardBackColorDynamicDark=#161022
-SetupIconFile=..\apps\mudskipper\assets\mudskipper.ico
+SetupIconFile=..\..\apps\mudskipper\assets\mudskipper.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 DisableWelcomePage=no
@@ -89,8 +89,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "{#LauncherExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-Source: "..\CREDITS.md"; DestDir: "{app}"; DestName: "CREDITS.md"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\CREDITS.md"; DestDir: "{app}"; DestName: "CREDITS.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; AppUserModelID: "{#AppUserModelID}"

@@ -2,7 +2,7 @@ name: CI
 
 # Started by hand only (Actions -> CI -> Run workflow), since 2026-12-07. The
 # same checks (clippy, tests, release build) run on the developer's PC before
-# every push (CONTRIBUTING.md); a hand run on main checks everything again and
+# every push (.github/CONTRIBUTING.md); a hand run on main checks everything again and
 # publishes a named release.
 on:
   workflow_dispatch:
@@ -207,7 +207,7 @@ jobs:
           $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
           Get-Content $listed, $errors
           if ($packs.ExitCode -ne 0) {
-            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise,xess). Build cmac (nvidia/cmac) and then Mudskipper with bin/fidelityfx-2.4.0, dlss, VISE and xess there, and publish that exe." -f $asset)
+            throw ("{0} does not carry every pack (mudskipper.exe packs --require cmac,dlss,fsr,vise,xess). Build cmac (nvidia/cmac) and then Mudskipper with apps/mudskipper/bin/fidelityfx-2.4.0, dlss, VISE and xess there, and publish that exe." -f $asset)
           }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_NAME=$title" >> $env:GITHUB_ENV
