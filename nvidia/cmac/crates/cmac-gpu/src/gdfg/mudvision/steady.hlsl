@@ -14,6 +14,16 @@
 //   (review 2 2026-12-30: it was carried at the wire's motion, a halo of up to 2 pixels under parallax that snapped
 //   back on the real frames). A texel past the grid's side is farther (a wire on the first or last row or column is
 //   thin) and no gap's other side.
+// (Bit 21 was first tried for landings judged within a render texel: that took a mover's inside for the pixel just
+// past its leading edge at a = 0.75; research note. It is SURFACE's now.)
+// - SURFACE (bit 21; t5 as GLASS, and only with REVEAL): a classed covered landing that GLASS, HALO, STILL, MASKS,
+//   REVEAL's same mover and GAPS let through takes the reveal search's N point (4 to 32 pixels) only where N's own
+//   phase-82 depth there is the landed surface's within MV_STEADY_GLASS_TOL; else that point counts as none at its
+//   depth (kept_far) and the classed point keeps N's own, as before REVEAL. In foliage the search lands past the
+//   leaves on another surface (the far hills past a bush's edge, the billboard behind a lit canopy, the water past
+//   the pond's canopy): one bright or dark pixel of it in the leaves (the slide-2 leaf speckles of the 12-30 build,
+//   most where BEHIND calls a back leaf under a swaying front leaf covered). The road the search finds behind a car,
+//   a pole or a tyre is at the landed road's depth and still taken. Unclassed points are as before (src the point).
 // - STEP (bit 21; was unused: landings judged within a render texel, tried in the twin, took a mover's inside for the
 //   pixel just past its leading edge at a = 0.75): the stash motion is N-1 to N, bm N+1 to N: motions over two
 //   different frames. At an uneven pace (the title's step N-1 -> N near nothing and N -> N+1 doubled, or the
@@ -90,6 +100,7 @@
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_STEP (1u << 21)
+#define MV_FLAG_STEADY_SURFACE (1u << 21)
 #define MV_FLAG_STEADY_REACT (1u << 22)
 #define MV_FLAG_STEADY_STILL (1u << 23)
 #define MV_FLAG_STEADY_SHARP (1u << 24)
@@ -258,6 +269,10 @@ bool mv_steady_halo(float2 was, float2 bm, float bn) {
     float2 d = (mv_steady_v(mv_stash_at(was)) + bm) * render_size;
     float tol = max(MV_STEADY_STILL_TEXELS, MV_STEADY_HALO_SHARE * length(bm * render_size));
     return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < tol;
+}
+// SURFACE: N's own phase-82 nearness at uv t is the landed surface's (bn) within MV_STEADY_GLASS_TOL.
+bool mv_steady_surface(float2 t, float bn) {
+    return abs(mv_steady_own_near(t) - bn) <= bn * MV_STEADY_GLASS_TOL + 1e-6;
 }
 // GAPS: the landing bq (motion bm, nearness bn) in a tiny gap of N+1: a texel nearer than bn by 2 % on both sides of it
 // within 1 to MV_STEADY_GAPS_TEXELS render texels along its motion. Then src the centre of the nearest render texel of
