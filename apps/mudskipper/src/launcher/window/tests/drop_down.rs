@@ -187,8 +187,8 @@ fn by_mouse(stage: &Stage) {
     stage.mouse(WM_LBUTTONDOWN, stage.at(line(5)).unwrap());
     stage.closed(5, "a line pressed");
     // A press anywhere else gives back what was in use, and does not go through: on another
-    // page's tab, a place of the Settings, the Console, PLAY, the box itself and the empty bottom.
-    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Play), BOX];
+    // page's tab, a place of the Settings, the Console, Discord, the box itself and the empty bottom.
+    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Discord), BOX];
     for at in nav.map(|hit| stage.at(hit).unwrap_or_else(|| panic!("{hit:?}"))).into_iter().chain([(600, HEIGHT - 4)]) {
         for message in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
             stage.open(5);

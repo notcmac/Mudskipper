@@ -393,7 +393,7 @@ fn pages(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     let mut at = title(ui, paint, [x, y, w], Icon::Page, t("launcher.info.heading.pages"), None);
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
     for (icon, key) in [
-        (Icon::Home, "launcher.info.page.home"),
+        (Icon::Play, "launcher.info.page.home"),
         (Icon::Checklist, "launcher.info.page.checks"),
         (Icon::Folder, "launcher.info.page.saves"),
         (Icon::Layers, "launcher.info.page.mods"),
