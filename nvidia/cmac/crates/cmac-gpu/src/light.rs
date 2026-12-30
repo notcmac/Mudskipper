@@ -1488,8 +1488,8 @@ pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPip
 // The green specks with ray tracing on (2026-12-08).
 // ---------------------------------------------------------------------------
 //
-// The user's screenshots (RTX 5070 Ti, 1440p, ray tracing on, sunset by the water), (words left out)
-//: acid-green specks along the edges of leaves and on the edge of the
+// Seen in screenshots (RTX 5070 Ti, 1440p, ray tracing on, sunset by the
+// water): acid-green specks along the edges of leaves and on the edge of the
 // player's hair. Here, with rays on and the scrub asked for, a pass of its own follows
 // the title's diffuse resolve and does only that: a texel of the resolve's light that is
 // acid green or electric cyan by the scrub's own ratios takes the mean of its neighbours

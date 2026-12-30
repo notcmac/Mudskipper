@@ -29,7 +29,7 @@ use super::canvas::{self, Area, Canvas, Px};
 use super::draw::awards::{self as draw, Front, Hot, Line, Medal, Pose, Status, View, Words};
 use super::draw::{CAPS, Cascade, Geo, Glyphs, Side};
 use super::surface::Surface;
-use super::{NOWHERE, Sign, Work, lead, place, sheet, sooner};
+use super::{NOWHERE, Sign, Stand, Work, lead, place, sheet, sooner};
 
 pub(crate) use toast::announce;
 
@@ -170,7 +170,7 @@ pub(super) struct Book {
     view: Option<Arc<View>>,
     pub(super) moves: Moves,
     // ---- its pictures: the page with its cards, and an opened one's medal
-    pub(super) face: Surface<u8>,
+    pub(super) face: Surface<Stand>,
     pub(super) painted: Option<(Arc<View>, Pose, Geo)>,
     pub(super) medal: Surface<Medal>,
     /// The medal as it is painted: which, how far the light over it is, and its size in pixels.
@@ -552,14 +552,14 @@ impl Book {
         let mut wait = self.face.left(now).filter(|_| same);
         if wait.is_none() {
             let pose = self.moves.pose(now, caps);
-            let size = draw::size(g);
+            let (size, stand) = (draw::size(g), (view.see, mudskipper_menu::skins::look()));
             let areas = match &self.painted {
-                Some((was, at, _)) if self.face.kept(size, view.see) => draw::touched(g, (was, at), (&view, &pose)),
+                Some((was, at, _)) if self.face.kept(size, stand) => draw::touched(g, (was, at), (&view, &pose)),
                 _ => vec![Area { x0: 0, y0: 0, x1: size.0, y1: size.1 }],
             };
             if !areas.is_empty() {
-                let (canvas, ground) = self.face.lend(size, view.see, now);
-                return Ok(Work::Page(Box::new(Job { canvas, ground, g, output, view, pose, areas, told: !same, took: Duration::ZERO })));
+                let (canvas, ground) = self.face.lend(size, stand, now);
+                return Ok(Work::Page(Box::new(Job { stand, canvas, ground, g, output, view, pose, areas, told: !same, took: Duration::ZERO })));
             }
             self.painted = Some((Arc::clone(&view), pose, g));
             wait = self.moves.paints(now).then_some(self.face.pace);
@@ -610,7 +610,7 @@ impl Book {
             ];
         }
         if let Some(ground) = job.ground {
-            self.face.back(job.canvas, (job.view.see, ground), job.areas, job.took);
+            self.face.back(job.canvas, (job.stand, ground), job.areas, job.took);
         }
         self.painted = Some((job.view, job.pose, job.g));
     }
@@ -641,6 +641,7 @@ impl Book {
 
 /// One painting of the page, with all it takes.
 pub(super) struct Job {
+    stand: Stand,
     canvas: Canvas,
     ground: Option<Arc<Vec<Px>>>,
     g: Geo,
@@ -655,7 +656,7 @@ pub(super) struct Job {
 impl Job {
     pub(super) fn paint(mut self) -> Self {
         let began = Instant::now();
-        let ground = self.ground.get_or_insert_with(|| Arc::new(draw::ground(self.g, self.view.see).px));
+        let ground = self.ground.get_or_insert_with(|| Arc::new(draw::ground(self.g, self.stand.0).px));
         for area in &self.areas {
             self.canvas.set_clip(*area);
             draw::paint(&mut self.canvas, self.g, ground, &self.view, &self.pose);

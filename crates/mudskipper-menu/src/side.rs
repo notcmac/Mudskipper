@@ -7,6 +7,7 @@ use crate::paint::{
     BODY_FACE, DIM, Geo, HEAD_FACE, INK, IVORY, LILAC, PINK, Rgb, TRACK, WHITE, mix_rgb,
 };
 use crate::raster::{Canvas, Font};
+use crate::skins::themed_rgb;
 use crate::view::Control;
 
 const PLUM: Rgb = (35, 22, 48);
@@ -1169,10 +1170,11 @@ fn panel(
     };
     let mut c = Canvas::new(pw, ph, v.chinese)?;
     let alpha = (255. * (1. - f32::from(v.see.min(99)) / 100.)).round() as u8;
+    let (plum, berry) = (themed_rgb(PLUM), themed_rgb(BERRY));
     for (y, row) in c.px().chunks_exact_mut(pw as usize * 4).enumerate() {
         let ty = y as f32 / ph as f32;
         for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let color = mix_rgb(PLUM, BERRY, (x as f32 / pw as f32) * (1. - ty * 0.8));
+            let color = mix_rgb(plum, berry, (x as f32 / pw as f32) * (1. - ty * 0.8));
             p.copy_from_slice(&[color.2, color.1, color.0, alpha]);
         }
     }

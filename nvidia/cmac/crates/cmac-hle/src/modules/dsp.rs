@@ -73,7 +73,7 @@ fn other_streams() -> bool {
         return true;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    // On by default again, as in the previous build (Mudskipper(1)): both engines keep the previous build's switch settings (2026-12-07).
     *ON.get_or_init(|| std::env::var_os("CMAC_DSP_STEREO").is_none_or(|v| v != "0"))
 }
 
@@ -706,7 +706,7 @@ mod tests {
 
         // Upstream's convolution cases left out (the R5-3 merge, 2026-12-07):
         // here those streams go through Mudskipper's convolver (`Other`,
-        // `CMAC_DSP_STEREO`, on by default at the user's word), whose own
+        // `CMAC_DSP_STEREO`, on by default), whose own
         // tests check them; only the mode no path takes must be silent.
         // (One case left, so a block, not a loop over one item, as clippy's
         // single_element_loop asks; 2026-12-08.)

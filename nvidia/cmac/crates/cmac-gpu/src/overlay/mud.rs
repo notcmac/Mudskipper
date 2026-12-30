@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use mudskipper_menu::skins::themed;
+
 use super::painted::canvas::{self, Canvas, Face};
 use super::{Band, Content, Panel, Place, Row, Span, Tile, Tone};
 
@@ -403,6 +405,7 @@ pub(super) fn fill(c: &mut Canvas, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: 
     if x1 <= x0 || y1 <= y0 {
         return;
     }
+    let rgb = themed(rgb);
     for y in y0.floor() as i32..y1.ceil() as i32 {
         let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
         for x in x0.floor() as i32..x1.ceil() as i32 {
@@ -423,6 +426,7 @@ pub(super) fn outside((x, y): (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32)
 
 /// A box with rounded corners of `rgb` at `alpha` over what is there.
 pub(super) fn round_fill(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, rgb: [u8; 3], alpha: f32) {
+    let rgb = themed(rgb);
     let r = r.min((b.2 - b.0) / 2.0).min((b.3 - b.1) / 2.0).max(0.0);
     for y in b.1.floor() as i32..b.3.ceil() as i32 {
         for x in b.0.floor() as i32..b.2.ceil() as i32 {
@@ -503,11 +507,12 @@ fn draw_tiles(c: &mut Canvas, tiles: &[Tile], (x0, y0, x1, y1): (f32, f32, f32, 
 }
 
 /// The card's colour at its corners (top left, top right, bottom left, bottom right): the one
-/// chosen in the menu, and with the default (black) Mudskipper's dark plum.
+/// chosen in the menu, and with the default (black) the launcher's theme's, which is
+/// Mudskipper's dark plum unless another was picked.
 fn card_colours() -> [[f32; 3]; 4] {
     let chosen = super::panels::background();
     if chosen == super::panels::COLOURS[0].1 {
-        [[40.0, 22.0, 58.0], [68.0, 32.0, 78.0], [20.0, 11.0, 32.0], [36.0, 17.0, 48.0]]
+        [[40, 22, 58], [68, 32, 78], [20, 11, 32], [36, 17, 48]].map(|c| themed(c).map(f32::from))
     } else {
         chosen
     }
@@ -525,6 +530,7 @@ pub(super) fn card_under(px: &mut [u8], w: u32, h: u32, k: f32) {
 /// rounder than the other panels (2026-12-22).
 pub(super) fn card_under_round(px: &mut [u8], w: u32, h: u32, k: f32, radius: f32) {
     let corners = card_colours();
+    let [rose, orange, edge] = [ROSE, ORANGE, LINE].map(|c| themed(c).map(f32::from));
     let solid = (0.3 + 0.7 * super::panels::opacity()).clamp(0.0, 1.0);
     let b = (0.0, 0.0, w as f32, h as f32);
     let r = (radius * k).max(2.0).min(h as f32 / 2.0);
@@ -540,7 +546,7 @@ pub(super) fn card_under_round(px: &mut [u8], w: u32, h: u32, k: f32, radius: f3
             }
             let fx = x as f32 / span(w);
             let (mut colour, mut alpha): ([f32; 3], f32) = if (y as f32) < stripe {
-                (std::array::from_fn(|i| f32::from(ROSE[i]) + (f32::from(ORANGE[i]) - f32::from(ROSE[i])) * fx), 1.0)
+                (std::array::from_fn(|i| rose[i] + (orange[i] - rose[i]) * fx), 1.0)
             } else {
                 let at: [f32; 3] = std::array::from_fn(|i| {
                     let top = corners[0][i] + (corners[1][i] - corners[0][i]) * fx;
@@ -553,7 +559,7 @@ pub(super) fn card_under_round(px: &mut [u8], w: u32, h: u32, k: f32, radius: f3
             let line = (1.0 - (d + 0.75).abs() / 0.75).clamp(0.0, 1.0) * 0.55;
             if line > 0.0 && (y as f32) >= stripe {
                 colour = std::array::from_fn(|i| {
-                    (f32::from(LINE[i]) * line + colour[i] * alpha * (1.0 - line)) / (line + alpha * (1.0 - line)).max(1e-3)
+                    (edge[i] * line + colour[i] * alpha * (1.0 - line)) / (line + alpha * (1.0 - line)).max(1e-3)
                 });
                 alpha = line + alpha * (1.0 - line);
             }
@@ -774,5 +780,37 @@ pub(super) mod tests {
             write_over_stripes(&std::path::Path::new(&dir).join(format!("card-language-{tag}.bmp")), &painted);
         }
         cmac_core::i18n::set_language(Some("en"));
+    }
+
+    /// F3's card, F5 and the plain panel in every theme of the launcher (`theme-<id>.bmp`, side
+    /// by side), where `CMAC_PANEL_PICTURES` says, and each unlike the default one. Ignored,
+    /// because it changes the look of the whole test process: run it alone
+    /// (`cargo test -p cmac-gpu pictures_in_every_theme -- --ignored`).
+    #[test]
+    #[ignore = "changes the theme of the whole test process: run it alone"]
+    fn pictures_in_every_theme() {
+        use mudskipper_menu::skins;
+        let dir = std::env::var_os("CMAC_PANEL_PICTURES");
+        let painted = || -> Vec<_> {
+            super::super::card::tests::samples()
+                .iter()
+                .filter(|(name, _)| matches!(*name, "fg-on" | "large-cap"))
+                .map(|(_, card)| super::super::card::paint(card, 1080))
+                .chain([(performance(), Place::Corner), (specs(), Place::Right)].map(|(panel, place)| paint(&panel, place, 1080).expect("painted")))
+                .collect()
+        };
+        let plain = painted();
+        for (n, skin) in skins::ALL.iter().enumerate() {
+            skins::wear(n, None);
+            let mine = painted();
+            for (mine, plain) in mine.iter().zip(&plain) {
+                assert_eq!(mine == plain, n == 0, "{}", skin.id);
+            }
+            if let Some(dir) = &dir {
+                write_over_stripes(&std::path::Path::new(dir).join(format!("theme-{}.bmp", skin.id)), &mine);
+            }
+        }
+        skins::wear(0, None);
+        assert!(painted() == plain, "the default again, pixel for pixel");
     }
 }

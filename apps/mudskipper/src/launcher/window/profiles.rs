@@ -3,12 +3,11 @@
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
 use super::super::choices::{DRAW, RT_MEDIUM, rt_level_on};
-use super::super::more_better;
+use super::super::{more_better, settings_file};
 use super::*;
 use kit::{INK, Icon, mix, with_alpha};
 use std::cell::RefCell;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::result::Result::Ok;
 use std::sync::atomic::AtomicBool;
@@ -64,7 +63,7 @@ pub(super) enum Action {
     /// such a file read into it (`cmac::cachepack`).
     PackSave,
     PackUse,
-    /// 2026-12-23, "Tune my PC" beside "Adaptive Engine" ([`tune_now`]), and Settings >
+    /// 2026-12-23, "Tune my card" beside "Adaptive Engine" ([`tune_now`]), and Settings >
     /// Advanced's two learning resets (`cmac::learning`).
     TuneNow,
     LibraryReset,
@@ -970,7 +969,7 @@ fn layout(experimental: &dyn Fn(&str) -> Option<(&'static str, &'static [&'stati
     use super::super::profile_check::{Layout, Place};
     const FIELDS: [&str; 14] = [
         "Console",
-        "Upscaler quality",
+        "Upscaler mode",
         "FSR version",
         "DLSS",
         "Frame generation",
@@ -1207,7 +1206,7 @@ fn keep_base(root: &Path, base: Option<&str>) {
 fn keep_base_with(root: &Path, base: Option<&str>, older: &str) {
     let third = if older.is_empty() { "" } else { "\n" };
     let _ = match base {
-        Some(base) => fs::write(root.join(BASE_FILE), format!("{base}\n{PRESETS_OF}\n{older}{third}")),
+        Some(base) => settings_file::write(&root.join(BASE_FILE), &format!("{base}\n{PRESETS_OF}\n{older}{third}")),
         None => fs::remove_file(root.join(BASE_FILE)),
     };
 }
@@ -1366,6 +1365,24 @@ pub(super) fn rest(c: &Choices, d: &Choices) -> Option<Choices> {
             p
         })
     })
+}
+
+/// What [`rest`] goes by besides the choices: the profile in use and the saved ones.
+pub(super) struct Stood {
+    base: Option<String>,
+    older: String,
+    saved: Vec<Picture>,
+}
+
+impl Stood {
+    pub(super) fn now() -> Stood {
+        LIST.with_borrow(|l| Stood { base: l.base.clone(), older: l.older.clone(), saved: l.saved.iter().map(|s| s.picture.clone()).collect() })
+    }
+
+    /// Whether it all is as it was.
+    pub(super) fn stands(&self) -> bool {
+        LIST.with_borrow(|l| self.base == l.base && self.older == l.older && self.saved.iter().eq(l.saved.iter().map(|s| &s.picture)))
+    }
 }
 
 /// The preset or saved profile in use put into `c` whole, where one is (Reset all).
@@ -1794,8 +1811,13 @@ fn own_profile(dir: &Path, path: &Path) -> Result<(String, Picture)> {
 /// own file written again with its settings as they are.
 fn rename(dir: &Path, path: &Path, name: &str) -> Result<()> {
     let (_, picture) = own_profile(dir, path)?;
-    fs::write(path, picture.encode(name))?;
-    Ok(())
+    write_profile(path, name, &picture)
+}
+
+/// A profile's file written whole or not at all: the old one stays where the PC stops or the
+/// disk is full.
+fn write_profile(path: &Path, name: &str, picture: &Picture) -> Result<()> {
+    Ok(settings_file::write(path, &picture.encode(name))?)
 }
 
 /// A copy of the saved profile at `path` named `name` (2026-12-22): a new
@@ -1906,8 +1928,8 @@ fn create(dir: &Path, name: &str, picture: &Picture) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let path = dir.join(format!("Mudskipper-{id}.mudprofile"));
-    let mut file = fs::File::create_new(&path)?;
-    file.write_all(picture.encode(name).as_bytes())?;
+    anyhow::ensure!(!path.exists(), "{} is there already", path.display());
+    write_profile(&path, name, picture)?;
     Ok(path)
 }
 
@@ -2034,7 +2056,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
         Action::Save => {
             let picture = Picture::capture(&c);
             let Some((path, name)) = LIST.with_borrow(|l| saved_of(l, &c).map(|s| (s.path.clone(), s.name.clone()))) else { return Ok(()) };
-            fs::write(&path, picture.encode(&name))?;
+            write_profile(&path, &name, &picture)?;
             keep_base(&root, path.file_name().and_then(|f| f.to_str()).map(|f| format!("saved:{f}")).as_deref());
             refresh();
             ask::toast(window, Tone::Good, &tf("launcher.profile.saved", &[&name]));
@@ -2283,7 +2305,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     Ok(())
 }
 
-/// "Tune my PC" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
+/// "Tune my card" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
 /// twice, unattended, with the engine's tuning in its session mode (`CMAC_TUNE=session`). Not
 /// while the game or a job runs; without the scene tool the page's own install is offered,
 /// and nothing is fetched without that press. Its results are kept apart from measuring runs
@@ -2300,7 +2322,7 @@ fn tune_now(window: HWND, c: &Choices) {
         return;
     }
     if !tool::view().installed {
-        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.now.label")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
+        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.go")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
         if get {
             tool::install(window);
         }
@@ -2775,6 +2797,26 @@ mod tests {
         assert_eq!(fs::read_to_string(&stray).unwrap(), "kept");
         assert!(!made.exists() && files() == before, "a refusal makes no file");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A profile saved again takes the old one's place whole: the old file itself is never cut
+    /// or written into, so a stop in the middle leaves it.
+    #[test]
+    fn a_saved_profile_is_never_half_written() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().unwrap();
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        preset(&mut c, 2);
+        let p = Picture::capture(&c);
+        let path = create(root.path(), "first", &p).unwrap();
+        let old = fs::read_to_string(&path).unwrap();
+        let mut open = fs::File::open(&path).unwrap();
+        rename(root.path(), &path, "second").unwrap();
+        let mut still = String::new();
+        open.read_to_string(&mut still).unwrap();
+        assert_eq!(still, old, "written into the old file");
+        assert_eq!(read_profile(&path), Some(("second".to_owned(), p)));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     /// 2026-12-22. A profile's name is refused in words where it is empty,
@@ -3876,8 +3918,7 @@ mod tests {
         let settings = table(include_str!("../../../../../nvidia/cmac/crates/cmac-game/src/settings.rs"), "pub const SETTINGS: &[Setting] = &[", &["key: ", "untested(", "fov("]);
         let mut menu = table(include_str!("../../../../../nvidia/cmac/crates/cmac-hle/src/settings/extra.rs"), "const STARTS: &[Start] = &[", &["key: "]);
         assert!(settings.len() > 100 && menu.len() > 70, "{} {}", settings.len(), menu.len());
-        let placed = mudskipper_menu::rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter().flat_map(|(_, keys)| keys.iter()));
-        menu.extend(placed.map(|k| k.trim_start_matches(['+', '*']).to_owned()));
+        menu.extend(mudskipper_menu::rows::placed().map(|(_, _, k)| k.trim_start_matches(['+', '*']).to_owned()));
         menu.extend(cmac::experimental::STARTS.map(|(k, _)| k.to_owned()));
         menu.retain(|k| !NO_ROW.contains(&k.as_str()) && !settings.contains(k));
         (settings, menu)

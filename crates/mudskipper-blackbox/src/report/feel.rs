@@ -5,7 +5,7 @@
 //! frame times the report already has.
 //!
 //! Why: a mean and a 1% low did not tell a run that felt worse (drive 26
-//! against 38); the owner judges by feel, which is the frame-to-frame swing
+//! against 38); how a run feels is the frame-to-frame swing
 //! and the worst stretch, not the average.
 //!
 //! Windows and pairs run over the counted frames (the report's game frames)
@@ -20,8 +20,8 @@ use crate::schema::{Col, FrameRec};
 /// The window's length (session µs of frame time).
 pub const WINDOW_US: u64 = 5_000_000;
 
-/// A stutter (lane v154-lows, 2026-12-22: the user's (words left out)
-///): a frame at least [`STUTTER_TIMES`] the median of its
+/// A stutter (lane v154-lows, 2026-12-22: frames well over
+/// their neighbours): a frame at least [`STUTTER_TIMES`] the median of its
 /// neighbours (up to [`STUTTER_SIDE`] following frames on each side, in the
 /// same run of following frames, at least two of them) and at least
 /// [`STUTTER_OVER_US`] longer than it. A steady 30 fps is no stutter; one

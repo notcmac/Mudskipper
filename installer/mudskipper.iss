@@ -61,8 +61,7 @@ SetupIconFile=..\apps\mudskipper\assets\mudskipper.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 DisableWelcomePage=no
-; The folder can be chosen on a first install (2026-12-18, the user: (words left out)
-;); an update stays where it is (ShouldSkipPage).
+; The folder can be chosen on a first install (2026-12-18); an update stays where it is (ShouldSkipPage).
 DisableDirPage=no
 InfoBeforeFile=notice.txt
 OutputDir={#OutDir}
@@ -154,8 +153,7 @@ begin
   end;
 end;
 
-{ Run again where Mudskipper is already installed (2026-12-18, the user: "if you re run the
-  setup what happens after is already installed"): setup says so, updates it in its own folder
+{ Run again where Mudskipper is already installed (2026-12-18): setup says so, updates it in its own folder
   (or repairs it, the same version), and keeps saves and settings, which live elsewhere. }
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C3A-4F7D-4B8E-9A1E-2D5C8F0A3B71}_is1';

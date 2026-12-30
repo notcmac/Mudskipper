@@ -2,7 +2,7 @@
 //! variants worth trying first. A pack only orders the candidates; each PC still proves every
 //! choice (the check and the duel). Program hashes and variant ids only: no game data, no code.
 //!
-//! The tables are empty until Gate B: the first one comes from the owner's (words left out) run,
+//! The tables are empty until Gate B: the first one comes from a "Tune my PC" run,
 //! made by `cmac tune pack --generation rdna3 <tuning.bin>...` ([`pack_source`]).
 //! A pack is never used across makers or across knob versions.
 //!

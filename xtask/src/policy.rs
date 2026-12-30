@@ -63,8 +63,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "apps/mudskipper/assets/mudskipper.ico",
         "the same logo as the executable's and its windows' icon (apps/mudskipper/build.rs); not from the game",
     ),
-    // (2026-12-12, the user: (words left out)
-    //.)
+    // (2026-12-12: the launcher's opening tune.)
     (
         "apps/mudskipper/assets/launcher-theme.mp3",
         "the launcher's opening tune, made for Mudskipper and given by the project owner (2026-12-12), its tag removed; not from the game",
@@ -278,7 +277,7 @@ mod tests {
         assert!(check(".gitignore", b"/target/\n").is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
         assert!(check(".github/CODEOWNERS", b"* @notcmac\n").is_empty());
-        assert!(check("CLAUDE.md", b"# Git and project guide\n").is_empty());
+        assert!(check("CONTRIBUTING.md", b"# Contributing\n").is_empty());
         assert!(check(
             ".github/pull_request_template.md",
             b"## Summary\n"

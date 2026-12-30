@@ -553,7 +553,7 @@ fn label(c: &Change) -> String {
     let t = cmac_core::i18n::text;
     match (c.line.place, c.line.key) {
         (Place::Menu, "console") => t("look.console.label").to_owned(),
-        (Place::Menu, key) => t(&format!("look.start.{key}.label")).to_owned(),
+        (Place::Menu, key) => menu::start_label(key).to_owned(),
         (Place::Settings, key) => SETTINGS.iter().find(|s| s.key == key).map_or(key, menu::setting_label).to_owned(),
     }
 }

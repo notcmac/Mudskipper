@@ -1,18 +1,15 @@
-//! The CMAC speed pack (2026-12-12, the user's CMAC Engine plan: (words left out)
-//! with (words left out)): one word turns on, for an
+//! The CMAC speed pack (2026-12-12): one word turns on, for an
 //! A/B, the speed switches that change no picture and are off by default here
 //! ([`SPEED_PACK`]; since 2026-12-12 late evening also the faster shader math
 //! the AMD engine has run since 2026-12-07, whose rare change is told there).
 //! Off by default at first, as every new switch starts (the
-//! parity rule); on unless `CMAC_SPEED_PACK=0` since 2026-12-12 evening, the
-//! user: (words left out)
-//!.
+//! parity rule); on unless `CMAC_SPEED_PACK=0` since 2026-12-12 evening, as
+//! one pack, not after a trial of each switch.
 //!
 //! (Until the engine's full rename the same day this file also handed each
 //! `CMAC_` name on under the engine's old switch prefix. Every switch is a
 //! `CMAC_` name of its own now, and the launcher turns the old names a player
-//! saved into these once, `apps/mudskipper/src/launcher/legacy.rs`: the user
-//! asked for the engine's old name to be gone from every file.)
+//! saved into these once, `apps/mudskipper/src/launcher/legacy.rs`.)
 
 /// The speed pack's switch (on unless an off word: `0`, `off`, `false` or `no`;
 /// since 2026-12-12 evening).
@@ -35,12 +32,11 @@ const SPEED_PACK: &[(&str, &str)] = &[
     // PC does not need, not run (`heap_events::skips_write_backs`, the
     // decompile study's CPU P5; 2026-12-12).
     ("CMAC_CLWB_SKIP", "1"),
-    // (Both below since 2026-12-12 late evening, the user, after a run at
-    // 33-40 fps with the card at 98-100 %: (words left out)
-    //.)
+    // (Both below since 2026-12-12 late evening, after a run at
+    // 33-40 fps with low lows and the card at 98-100 %.)
     // Faster shader math, less of the card's time a frame: the twin of the
     // AMD engine's `MUD_LEGACY_MUL=data`, which Mudskipper's launcher has
-    // passed on every PC since 2026-12-07 by the user's word (GPU busy 29.66
+    // passed on every PC since 2026-12-07 (GPU busy 29.66
     // to 28.20 ms on an RX 7900 XTX; -1.46 ms in the CMAC port's own notes),
     // so the two engines no longer differ (the parity rule). A legacy
     // product's zero test is dropped where a factor is computed from what
@@ -50,14 +46,11 @@ const SPEED_PACK: &[(&str, &str)] = &[
     ("CMAC_LEGACY_MUL", "data"),
     // It forgets everything at each new list, stage and frame.
     ("CMAC_COPY_MEMO", "1"),
-    // Out again since 2026-12-13 (the user, after a friend's RTX 5080
-    // benchmarks: (words left out)
-    // 
-    //): the second
+    // Out again since 2026-12-13 (after benchmarks on an RTX 5080): the second
     // review's two (2026-12-12 late evening, `CMAC_SKIP_GAME_TAA`, the title's
     // own TAA left out under DLSS or FSR, and `CMAC_TEXTURE_AT_CACHE`, a
     // per-thread cache of texture lookups) were the only runtime change
-    // between that night's 22:38 build, the friend's best, and v1.4.2. On the
+    // between that night's 22:38 build, the best there, and v1.4.2. On the
     // same route, settings and page file: 49.9 fps average, 1% low 29.1, 0.1%
     // low 24.2 without them; 47.0 to 48.5, 25.8 to 27.1 and 17.2 to 17.9 with
     // them (three runs). The card was 91-94 % busy either way, where upstream
@@ -132,8 +125,8 @@ pub(crate) fn report() {
 mod tests {
     use super::*;
 
-    /// The speed pack (2026-12-12): on unless turned off (since that evening,
-    /// the user's word); then each of its switches that is not given on its own.
+    /// The speed pack (2026-12-12): on unless turned off (since that
+    /// evening); then each of its switches that is not given on its own.
     #[test]
     fn the_speed_pack_sets_only_what_is_not_given() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
@@ -159,7 +152,7 @@ mod tests {
             assert!(!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'), "{name}");
             assert!(on_word(value) || (*name, *value) == ("CMAC_LEGACY_MUL", "data"), "{name}={value}");
         }
-        // The two the user's late-evening review added (2026-12-12).
+        // The two the late-evening review added (2026-12-12).
         assert!(SPEED_PACK.contains(&("CMAC_LEGACY_MUL", "data")) && SPEED_PACK.contains(&("CMAC_COPY_MEMO", "1")));
         // The second review's two (the same night) are out again since
         // 2026-12-13: the 22:38 build without them benchmarked best.

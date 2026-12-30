@@ -43,7 +43,7 @@
 //! Becomes default or removed: off by default again (2026-12-24): a standing off/on pair showed
 //! no measurable gain (48.2-50.7 fps baselines, 48.9 with it off). Removed with its code if the
 //! next idle round finds no use for it; `1` turns exact on (AMD only) for testing.
-//! The switch is removed with its `0` once a standing run and the owner's next drive on AMD show
+//! The switch is removed with its `0` once a standing run and a drive on AMD show
 //! no lost card and no change in the pictures; `named` becomes the AMD default if a standing run
 //! with it shows the same pictures and the counts show it fires (≥1 a call), else it is removed.
 //! Worth under 0.1 ms a frame by the plan's estimate: not counted as a gain.

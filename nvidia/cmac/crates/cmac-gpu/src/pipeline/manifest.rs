@@ -287,7 +287,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
 /// extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 13] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 14] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -304,6 +304,8 @@ const RUNTIME_ONLY_BEER_RR: [&str; 13] = [
     "CMAC_RR_RAW_WATER_HOLD",
     // (Ours, 2026-12-30: who reads what the title's reflection programs write.)
     "CMAC_RR_RAW_CENSUS",
+    // (Ours, 2026-12-30: the layout a barrier leaves a surface of its guides in. No program and no pipeline.)
+    "CMAC_RR_RAW_KEEP_LAYOUT",
 ];
 /// Neither touches a pipeline; kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
 const RUNTIME_ONLY_ROUND6: [&str; 2] = ["CMAC_SAFECOPY_SMALL", "CMAC_ACHIEVEMENTS"];
@@ -648,8 +650,8 @@ const RUNTIME_ONLY_TITLE_CRASHES: [&str; 25] = [
 /// painted and drawn by the layer's own programs over the title's picture. With their prefix below, the
 /// `CMAC_PANEL_` ones (size, corner, colour, motion): F1 and the launcher set them, and choosing another
 /// size of F3's card for the next start threw the warm manifest away. Kept apart so the lists above
-/// merge as they are.
-const RUNTIME_ONLY_PANELS: [&str; 2] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER"];
+/// merge as they are. And the folder the launcher keeps its theme in, for the panels' colours (2026-12-30).
+const RUNTIME_ONLY_PANELS: [&str; 3] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER", "CMAC_THEME_DIR"];
 /// Nor do these: where a list notes the copies it holds (`crate::host` `heldlately`), whether the bind path counts the fed heap's copy it reads (`crate::draw`
 /// `held`), and whether a table's constant view asked twice by a list is filled twice (`crate::draw` `constants_once`); how the fed heap's bytes reach their
 /// upload memory and which upload memory it is (`crate::heapfeed` `keep`, `fastcopy`); which kept tables and views are found without asking again (`crate::draw`
@@ -820,9 +822,11 @@ const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
 /// What feeds the card: counts of its time without work, the class Windows schedules our work on it
 /// by, and which of its queues the title's compute lists run on (2026-12-30).
 const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY", "CMAC_ASYNC_COMPUTE"];
-/// The title's stages on the processor, timed (`crate::stagetimes`), and how many of its job workers
-/// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`; 2026-12-30).
-const RUNTIME_ONLY_PROCESSOR: [&str; 2] = ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY"];
+/// The title's stages on the processor, timed (`crate::stagetimes`), how many of its job workers
+/// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`), and how many run at a higher
+/// priority, and at which, while the frame waits for it (`cmac-hle` `placement/raise.rs`; 2026-12-30).
+const RUNTIME_ONLY_PROCESSOR: [&str; 4] =
+    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).

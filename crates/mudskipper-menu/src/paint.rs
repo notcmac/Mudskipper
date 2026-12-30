@@ -7,6 +7,7 @@
 
 use crate::input::{Hits, Rect};
 use crate::raster::*;
+use crate::skins::themed_rgb;
 use crate::view::{Control, Line, View};
 
 pub type Rgb = (u8, u8, u8);
@@ -312,10 +313,12 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
     {
         let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
         let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
+        // (The four corners in the launcher's theme, 2026-12-30.)
+        let [tl, bl, tr, br] = [PLUM_TL, PLUM_BL, PLUM_TR, PLUM_BR].map(themed_rgb);
         let px = c.px();
         for y in 0..h as usize {
             let t = y as f32 / fh;
-            let (l, r) = (mix_rgb(PLUM_TL, PLUM_BL, t), mix_rgb(PLUM_TR, PLUM_BR, t));
+            let (l, r) = (mix_rgb(tl, bl, t), mix_rgb(tr, br, t));
             for x in 0..w as usize {
                 let col = mix_rgb(l, r, x as f32 / fw);
                 let i = (y * w as usize + x) * 4;
@@ -577,7 +580,7 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
             yy += 86.0;
         }
         let ly = yy - 86.0 + 53.0;
-        c.gradient(geo.x(480.0), geo.y(ly), geo.x(1130.0), geo.y(ly) + geo.s(2.0).max(1.0), PINK, mix_rgb(PINK, DIALOG, 0.8));
+        c.gradient(geo.x(480.0), geo.y(ly), geo.x(1130.0), geo.y(ly) + geo.s(2.0).max(1.0), PINK, mix_rgb(themed_rgb(PINK), themed_rgb(DIALOG), 0.8));
         let mut ty = ly + 45.0;
         for l in c.wrap(&v.words.reset_text, help_font, geo.s(620.0)) {
             c.text(geo.x(480.0), geo.y(ty), &l, help_font, WHITE);

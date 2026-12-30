@@ -7,7 +7,7 @@
 use super::{Severity, Verdict, View};
 use crate::schema::{Col, FrameRec};
 
-/// What a change of list costs the card, µs (docs/gpu-plan.md: ~4 µs into
+/// What a change of list costs the card, µs (~4 µs into
 /// a state list of ours, ~7 µs into a game list; the 2026-12-18 costs run
 /// 3.16 ms over ~440 changes a frame): the estimate of what was saved.
 const CHANGE_US: f64 = 5.0;

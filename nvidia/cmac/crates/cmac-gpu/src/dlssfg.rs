@@ -76,11 +76,14 @@
 //! can. A feature a generator refuses to make is not asked of it again
 //! for the same picture, render size and flags; it steps aside meanwhile,
 //! and the other does not take over.
+//!
+//! A generator the card had no memory for goes off as well, but only rests
+//! ([`rest`]): it comes back by itself, a few times, each later than the last.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{
@@ -110,6 +113,7 @@ const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 // Our `MOST_GENERATED` below stayed 3 then; 5 since 2026-12-22.
 /// `NVSDK_NGX_Result_FAIL_InvalidParameter`.
 const NGX_INVALID_PARAMETER: u32 = 0xBAD0_0005;
+const NGX_OUT_OF_CARD_MEMORY: u32 = 0xBAD0_000D;
 
 /// The most frames generated to one of the title's (a 6x rate). It was 3 (4x) until
 /// 2026-12-22: 5x and 6x What is generated stays within what each generator says it gives
@@ -211,6 +215,70 @@ static FSR_RUNS: Mutex<Option<String>> = Mutex::new(None);
 /// Why a generator was given up for the run, once it was.
 static GAVE_UP: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
 
+/// The pauses of the generators that memory was refused to ([`rest`]), and whether there
+/// ever was one: until then nobody asks.
+static RESTS: [Mutex<Rest>; 5] = [const { Mutex::new(Rest { times: 0, until: None }) }; 5];
+static RESTED: AtomicBool = AtomicBool::new(false);
+
+/// The first pause; each in a row is twice as long as the one before.
+const FIRST_REST: Duration = Duration::from_secs(5);
+
+/// The most in a row (the last 160 s): with one more the generator is given up.
+const MOST_RESTS: u32 = 6;
+
+/// A refusal this long after a pause is no longer in a row with it.
+const REST_FORGOTTEN: Duration = Duration::from_secs(60);
+
+struct Rest {
+    /// Pauses in a row.
+    times: u32,
+    until: Option<Instant>,
+}
+
+impl Rest {
+    /// Refused at `now`: how long the pause that begins is; none after too many in a row.
+    fn refused(&mut self, now: Instant) -> Option<Duration> {
+        let in_a_row = self.until.is_some_and(|until| now.saturating_duration_since(until) < REST_FORGOTTEN);
+        self.times = if in_a_row { self.times + 1 } else { 1 };
+        if self.times > MOST_RESTS {
+            return None;
+        }
+        let pause = FIRST_REST * (1 << (self.times - 1));
+        self.until = Some(now + pause);
+        Some(pause)
+    }
+
+    /// What is left of the pause at `now`, if it is not over.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        self.until.and_then(|until| until.checked_duration_since(now)).filter(|left| !left.is_zero())
+    }
+}
+
+/// What is left of `generator`'s pause, if it rests now.
+fn rests(generator: Generator) -> Option<Duration> {
+    if !RESTED.load(Relaxed) {
+        return None;
+    }
+    held(&RESTS[generator.index()]).left(Instant::now())
+}
+
+/// The card had no memory for what `generator` needs (`what`): it goes off at the title's
+/// next present, which lets go of what it holds, and on again after a pause. Given up only
+/// after too many in a row.
+fn rest(generator: Generator, what: &str) {
+    let pause = held(&RESTS[generator.index()]).refused(Instant::now());
+    let Some(pause) = pause else {
+        give_up(generator, format_args!("{what}, also after {MOST_RESTS} pauses"), || None);
+        return;
+    };
+    RESTED.store(true, Relaxed);
+    tracing::warn!(
+        "{} frame generation: {what}; tried again in {} s, the title's frames are presented as they are until then",
+        generator.name(),
+        pause.as_secs()
+    );
+}
+
 /// Frame generation does without [`prepare`] only where the layer does not
 /// answer the title's upscaler.
 const NO_UPSCALER: &str =
@@ -259,8 +327,8 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
 /// Whether DLSS frame generation can generate in this run (an RTX 40 or 50
 /// card with its model, nothing given up). For the settings menu, which
 /// offers FSR's frame generation on an NVIDIA card only where DLSS's cannot
-/// (an RTX 20 or 30 card; 2026-12-11, the user: (words left out)
-///).
+/// (an RTX 20 or 30 card; 2026-12-11: each maker's card is offered its own
+/// settings).
 pub fn dlss_generates() -> bool {
     can(Generator::Dlss)
 }
@@ -279,8 +347,7 @@ fn chosen() -> Generator {
 
 /// The generator with none named: DLSS where it can generate (an NVIDIA RTX 40 or 50 card), else GDFG
 /// where it can (any card: an AMD card's), else DLSS (its reason said). Never FSR's frame generation
-/// (2026-12-22, the user: (words left out)
-///); FSR's is had only by naming it (`CMAC_FRAME_GENERATOR=fsr`). Pure.
+/// (2026-12-22); FSR's is had only by naming it (`CMAC_FRAME_GENERATOR=fsr`). Pure.
 fn auto_choice(dlss: bool, gdfg: bool) -> Generator {
     if !dlss && gdfg { Generator::Gdfg } else { Generator::Dlss }
 }
@@ -352,6 +419,10 @@ pub fn status() -> String {
         Ok(found) => found,
         Err(why) => return cmac_core::i18n::format("status.not_there", &[&why]),
     };
+    if let Some(left) = rests(generator) {
+        let why = format!("{}: the card had no room for it, tried again in {} s", generator.name(), left.as_secs() + 1);
+        return cmac_core::i18n::format("status.not_there", &[&why]);
+    }
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
@@ -390,11 +461,12 @@ pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
-/// The generator asked for, and the count asked for within what it offers.
+/// The generator asked for, and the count asked for within what it offers (0 while it
+/// rests: the other one does not take over for a pause).
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
     match OFFERED[generator.index()].get() {
-        Some(Ok(most)) if can(generator) => (generator, asked().min(*most)),
+        Some(Ok(most)) if can(generator) && rests(generator).is_none() => (generator, asked().min(*most)),
         _ => (generator, 0),
     }
 }
@@ -440,8 +512,8 @@ const PASSED_OVER_FOR_FULL_RATE: u32 = 4;
 /// [`PASSED_OVER_FOR_FULL_RATE`] frames in a row had none. Added 2026-12-09:
 /// with the cap at 60 and 2x the game rendered 30 and showed 60, but the map
 /// (which gives the upscaler nothing, so nothing is generated for it) was
-/// held at 30 rendered and showed 30; the user: (words left out)
-///. Now the map renders at the cap itself, and the first generated
+/// held at 30 rendered and showed 30, unlike the game. Now the map
+/// renders at the cap itself, and the first generated
 /// frame after it puts the game back to 30 rendered.
 pub fn generating_now() -> u32 {
     counted(generated_each(), PASSED_OVER.load(Relaxed))
@@ -2160,7 +2232,7 @@ fn a_generator_outside_one_to_five_is_the_default() {
     }
 }
 
-/// With none named: DLSS where it can, else GDFG, never FSR's frame generation (2026-12-22, the user).
+/// With none named: DLSS where it can, else GDFG, never FSR's frame generation (2026-12-22).
 #[cfg(test)]
 #[test]
 fn the_default_generator_is_dlss_else_gdfg_never_fsr() {
@@ -3132,8 +3204,7 @@ impl Presenting {
         // shown or gone: a vehicle spawned, the mod menu used): the frame's
         // own pictures are kept, and a plane's copy is one made before for a
         // plane of its width, height and format where there is one
-        // (2026-12-12 late evening, the user: (words left out)
-        //. Every
+        // (2026-12-12 late evening, from a run's log. Every
         // change of the planes made all of them again before: the kept
         // frame and each generated one at the window's size, 2560x1440 HDR
         // there, a 40-57 ms frame (the hitch line's `dlssfg_ms`) at each
@@ -3335,6 +3406,9 @@ fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: 
                     )
                 },
             );
+        } else if result == NGX_OUT_OF_CARD_MEMORY {
+            // (Else it would not be asked for again until the picture's size changes.)
+            rest(Generator::Dlss, "NGX had no card memory for the feature");
         }
         return None;
     }
@@ -3705,8 +3779,8 @@ fn to_try(
 #[cfg(test)]
 mod give_up_tests {
     use super::{
-        FAILURES_TO_GIVE_UP, Generator, failures_in_a_row, give_up_line, gives_up,
-        refused_at_any_size, result_text, to_try,
+        Duration, FAILURES_TO_GIVE_UP, FIRST_REST, Generator, Instant, REST_FORGOTTEN, Rest, failures_in_a_row, give_up_line,
+        gives_up, refused_at_any_size, result_text, to_try,
     };
 
     #[test]
@@ -3725,6 +3799,46 @@ mod give_up_tests {
         for result in [0x1, 0xBAD0_0000, 0xBAD0_0005, 0xBAD0_000D, 0xBAD0_000E] {
             assert!(!refused_at_any_size(result), "{}", result_text(result));
         }
+    }
+
+    /// One refusal is a pause, not the end: it grows, and only the seventh in a row is one.
+    #[test]
+    fn a_generator_that_had_no_memory_rests_longer_each_time_and_is_then_given_up() {
+        let mut rest = Rest { times: 0, until: None };
+        let mut now = Instant::now();
+        assert_eq!(rest.left(now), None);
+        for seconds in [5, 10, 20, 40, 80, 160] {
+            let pause = Duration::from_secs(seconds);
+            assert_eq!(rest.refused(now), Some(pause));
+            // Not tried again before it is over, and then at once.
+            assert_eq!(rest.left(now), Some(pause));
+            assert_eq!(rest.left(now + pause - Duration::from_millis(1)), Some(Duration::from_millis(1)));
+            assert_eq!(rest.left(now + pause), None);
+            // It takes a while until the next frame with inputs.
+            now += pause + Duration::from_secs(3);
+        }
+        assert_eq!(rest.refused(now), None);
+    }
+
+    #[test]
+    fn a_refusal_long_after_the_last_pause_begins_anew() {
+        let mut rest = Rest { times: 0, until: None };
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            assert_eq!(rest.refused(now), Some(FIRST_REST));
+            now += FIRST_REST + REST_FORGOTTEN;
+        }
+        assert_eq!(rest.refused(now - Duration::from_millis(1)), Some(FIRST_REST * 2));
+    }
+
+    #[test]
+    fn a_generator_that_rests_is_not_given_up() {
+        // (No other test asks for this one, and it is offered in none.)
+        assert_eq!(super::rests(Generator::Fsr), None);
+        super::rest(Generator::Fsr, "no textures, says a test");
+        assert!(super::rests(Generator::Fsr).is_some_and(|left| left <= FIRST_REST));
+        assert!(super::GAVE_UP[Generator::Fsr.index()].get().is_none());
+        assert_eq!(super::rests(Generator::Mvfg), None, "each by itself");
     }
 
     #[test]
@@ -4084,11 +4198,7 @@ pub(crate) fn present(
         return aside(p, failed);
     }
     let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
-        give_up(
-            generator,
-            format_args!("no textures for the generated frames"),
-            || None,
-        );
+        rest(generator, "no textures for the generated frames");
         return aside(p, failed);
     };
     let reset = p.anew || inputs.reset || p.earlier.is_none();
@@ -4510,11 +4620,58 @@ pub(crate) fn present(
     true
 }
 
+/// How often in a row a change of the swap chain was put off: lists of ours that name its
+/// buffers still ran after the 2 s they are waited for.
+static PUT_OFF: AtomicU32 = AtomicU32::new(0);
+
+/// The most in a row, about 20 s in which the window keeps its last picture: past that the
+/// card does not come back, and the run ends with a report.
+const PUT_OFF_MOST: u32 = 10;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Now,
+    /// At a later present: the buffers are still the card's.
+    PutOff,
+    Never,
+}
+
+/// What becomes of a change of the swap chain, by whether all lists of ours `ran`.
+fn change(ran: bool, put_off: &AtomicU32) -> Change {
+    if ran {
+        put_off.store(0, Relaxed);
+        Change::Now
+    } else if put_off.fetch_add(1, Relaxed) + 1 < PUT_OFF_MOST {
+        Change::PutOff
+    } else {
+        Change::Never
+    }
+}
+
+/// Waits for `p`'s lists; whether the swap chain may be changed now. If not, it stays as it
+/// is until the next present.
+fn may_change(p: &mut Presenting) -> bool {
+    let settled = p.settle();
+    match change(settled.is_ok(), &PUT_OFF) {
+        Change::Now => true,
+        Change::PutOff => {
+            tracing::warn!(?settled, "frame generation: lists of ours still ran after 2 s, so the swap chain is not changed yet; tried again at the next present");
+            false
+        }
+        Change::Never => crate::host::fail(format_args!(
+            "frame generation: lists of ours still ran after {PUT_OFF_MOST} waits of 2 s ({settled:?}); the swap chain cannot be changed"
+        )),
+    }
+}
+
 // Take the pacer's state out while waiting. A timed-out queue still owns its buffers, so
 // keep the old presenter intact and retry on the next picture.
 pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     if !crate::rev5::chain() {
-        before_resize();
+        if !before_resize() {
+            let _ = for_streamline(false);
+            return None;
+        }
         crate::slfg::resizing();
         return Some(());
     }
@@ -4529,10 +4686,8 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
         p.anchor = None;
         p.anew = true;
         p.earlier = None;
-        if p.settle().is_err() {
+        if !may_change(p) {
             *held(&PRESENTING) = old;
-            static WARN: Once = Once::new();
-            WARN.call_once(|| tracing::warn!("frame generation: retrying resize after a busy fence"));
             let _ = for_streamline(false);
             return None;
         }
@@ -4554,11 +4709,13 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours
-/// waits to be shown, and no list of ours that names a buffer still runs.
-pub(crate) fn before_resize() {
+/// waits to be shown, and, if true, no list of ours that names a buffer still
+/// runs. False: they must not be made again yet.
+#[must_use]
+fn before_resize() -> bool {
     MIDFRAME_TARGET.store(0, Release);
     let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return };
+    let Some(p) = presenting.as_mut() else { return true };
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
@@ -4567,10 +4724,7 @@ pub(crate) fn before_resize() {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
-    if let Err(e) = p.settle() {
-        static SAID: Once = Once::new();
-        SAID.call_once(|| tracing::warn!(?e, "frame generation: lists of ours still ran at a resize after 2 s"));
-    }
+    may_change(p)
 }
 
 /// Whether the steps between shown pictures start when the card has made
@@ -5679,8 +5833,8 @@ mod midframe_tests {
 #[cfg(test)]
 mod fence_tests {
     use super::{
-        AtomicU64, Finished, Mutex, Publication, Release, ResizeError, completion, current_inputs, next_signal, preflight,
-        publish_current, retire_completed, start_worker,
+        AtomicU32, AtomicU64, Change, Finished, Mutex, PUT_OFF_MOST, Publication, Release, ResizeError, change, completion,
+        current_inputs, next_signal, preflight, publish_current, retire_completed, start_worker,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -5724,6 +5878,22 @@ mod fence_tests {
         );
         assert_eq!(sleeps, [200, 50]);
         assert_eq!(done, Ok([Finished(7); 2]));
+    }
+
+    /// The buffers of a swap chain are the card's until our lists have run.
+    #[test]
+    fn a_change_of_the_swap_chain_waits_for_our_lists_and_never_for_good() {
+        let put_off = AtomicU32::new(0);
+        assert_eq!(change(true, &put_off), Change::Now);
+        for _ in 0..3 {
+            for _ in 1..PUT_OFF_MOST {
+                assert_eq!(change(false, &put_off), Change::PutOff);
+            }
+            // The lists ran after all: the count begins anew.
+            assert_eq!(change(true, &put_off), Change::Now);
+        }
+        (1..PUT_OFF_MOST).for_each(|_| drop(change(false, &put_off)));
+        assert_eq!(change(false, &put_off), Change::Never);
     }
 
     #[test]

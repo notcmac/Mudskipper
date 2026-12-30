@@ -12,8 +12,7 @@
 //! named so they can be sent apart when asked for. The zip is written to
 //! the user folder; nothing is sent anywhere.
 //!
-//! Since 2026-12-11 (the user: (words left out)
-//!) every file is deflated (zlib-rs, already
+//! Since 2026-12-11 every file is deflated (zlib-rs, already
 //! the workspace's), and the launcher's bug report goes to the Desktop and
 //! keeps under [`BUG_REPORT_BUDGET`] by taking less of each file's end.
 
@@ -27,8 +26,7 @@ use anyhow::{Context, Result};
 /// The most of one file the zip takes (its end: what came last).
 const MOST: usize = 32 << 20;
 
-/// How big a bug report's zip may grow (2026-12-11, the user: (words left out)
-///): small enough for Discord's and most mail's
+/// How big a bug report's zip may grow (2026-12-11): small enough for Discord's and most mail's
 /// attachments. Where the files deflate to more, each is cut to a shorter
 /// end ([`BUG_REPORT_TAILS`]) until it fits.
 const BUG_REPORT_BUDGET: usize = 8 << 20;
@@ -67,8 +65,8 @@ const NOT_A_NAME: [&str; 9] = ["mudskipper", "cmac", "user", "admin", "administr
 /// `\\` a JSON text has).
 ///
 /// Since 2026-12-22. Until then it was replaced wherever its letters stood,
-/// inside other words too, which damaged the logs a bug report zips: on a
-/// PC whose Windows user is called as the NVIDIA engine is, 2,507 of the
+/// inside other words too, which damaged the logs a bug report zips: where
+/// the Windows user is called as the NVIDIA engine is, 2,507 of the
 /// 2,876 replacements in one play log were module and switch names
 /// (`<user>_gpu::host`, `<user>_SHADER_TRANSLATOR`), and a player called Max
 /// had `<user>imum`. Now a match is the name only where no letter, digit or
@@ -373,8 +371,7 @@ pub fn run() -> Result<()> {
 /// printed (`doctor`, cleaned as the rest), all in one folder named as the
 /// bug reports' are (`<date>_<card>`, the card the game runs on, `card`), so
 /// the zip unpacks straight into a `bug_reports\new` folder. Written to the
-/// Desktop since 2026-12-11 (the user: (words left out)
-///; the user folder before, and still where Windows names no
+/// Desktop since 2026-12-11 (the user folder before, and still where Windows names no
 /// Desktop), deflated and kept under [`BUG_REPORT_BUDGET`] (the zip's path
 /// is returned); nothing is sent anywhere. Crash dumps are left out, as by
 /// [`run`].
@@ -522,12 +519,11 @@ mod tests {
     /// replaced inside other words too ([`replace_word`]).
     #[test]
     fn a_name_is_taken_out_without_damaging_other_words() {
-        // A play log's line on a PC whose Windows user is called as the NVIDIA
-        // engine is. It came out as "<user>_gpu::host: <user> keeps ...
-        // mudskipper\<user>\cache (<user>_SHADER_TRANSLATOR=vodka077)".
-        let line = "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\Player\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)";
+        // A play log's line on a PC whose Windows user is called as the
+        // launcher is. Its own folder came out as "<user>\cmac\cache" before.
+        let line = "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\Mudskipper\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)";
         assert_eq!(
-            sanitize_text(line, Some("Cmac"), None),
+            sanitize_text(line, Some("Mudskipper"), None),
             "2026-12-22T00:25:19.120Z  INFO cmac_gpu::host: CMAC keeps its cache in C:\\Users\\<user>\\AppData\\Local\\mudskipper\\cmac\\cache (CMAC_SHADER_TRANSLATOR=vodka077)"
         );
         // A name inside a longer word stays that word ("<user>imum" before);
@@ -601,7 +597,7 @@ mod tests {
     }
 
     /// A log deflates (method 8) to far less, and inflates back to itself
-    /// (2026-12-11, the user: (words left out)).
+    /// (2026-12-11).
     #[test]
     fn a_log_is_deflated_and_comes_back_whole() {
         let log: Vec<u8> = (0..20_000).flat_map(|n| format!("2026-12-11T23:{:02}:00Z INFO frames: 60.0 fps, line {n}\n", n % 60).into_bytes()).collect();

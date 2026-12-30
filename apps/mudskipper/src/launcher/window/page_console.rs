@@ -1,8 +1,8 @@
 //! The Console (2026-12-10, the launcher rework; a tab of the Settings page since
-//! 2026-12-11, the user: (words left out)):
+//! 2026-12-11, next to Game & tools):
 //! what the game and the launcher's jobs print, shown as it happens. Modelled on the
 //! Console page of the launcher, in our own look. Its All/Game/Shaders filter and its
-//! count of lines are left out, at the user's word. The lines themselves are
+//! count of lines are left out. The lines themselves are
 //! `launcher\console.rs`'s.
 //!
 //! The page keeps its own state in its own statics. `draw` runs while the
@@ -209,8 +209,7 @@ fn turn(auto: bool, sticks: bool, offset: i32, most: i32, before: i32) -> Turn {
 }
 
 /// Draws the console in `area` (layout units: the room under the Settings
-/// page's sub-tabs since 2026-12-11, the user: (words left out)
-///; a page of its own with its own header
+/// page's sub-tabs since 2026-12-11; a page of its own with its own header
 /// before) for the choices `c`. Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     // (The same on every card and engine: it shows whatever the run printed.)
@@ -252,8 +251,7 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     let copy = Button::secondary(t("launcher.console.copy")).icon(Icon::Copy).enabled(some);
     let clear = Button::secondary(t("launcher.console.clear")).icon(Icon::Delete).enabled(some);
     let logs = Button::secondary(t("launcher.console.open_logs")).icon(Icon::Folder);
-    // Beside Open logs folder (2026-12-11, the user: (words left out)
-    //): one zip of
+    // Beside Open logs folder (2026-12-11): one zip of
     // the logs a bug report needs, on the Desktop (`super::bug_report`). It
     // was a row of the Game & tools tab before.
     let report = Button::primary(t("launcher.bug_report.label")).icon(Icon::Page);

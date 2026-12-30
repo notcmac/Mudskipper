@@ -85,7 +85,7 @@ pub fn tail_preludes(view: &View<'_>) -> Vec<Verdict> {
     let (lists, uploads, copies, moves) = (sum(0), sum(1), sum(2), sum(3));
     let frames: u64 = tallies.iter().map(|e| u64::from(e.aux & 0x7fff)).sum::<u64>().max(view.frames.len() as u64).max(1);
     let per = |n: u64| n as f64 / frames as f64;
-    // (Into a state list of ours: ~4 µs, docs/gpu-plan.md.)
+    // (Into a state list of ours: ~4 µs.)
     let card_ms = per(lists) * 4.0 / 1000.0;
     let mut v = Verdict::new(
         Severity::Info,

@@ -83,18 +83,26 @@ fn needs(text: &str) -> (bool, bool) {
     (starting(text, "upscaler").is_none_or(|v| v == 1.0), starting(text, "ray_reconstruction") == Some(1.0))
 }
 
+/// What the menu has for the option `key`: the environment's value, else the one chosen.
+fn chosen(s: &super::State, key: &str) -> Option<f64> {
+    let opt = s.opts.iter().find(|o| o.def.key == key)?;
+    opt.env.as_ref().map(|(_, v)| *v).or_else(|| Some(opt.def.choices[opt.wanted?].value))
+}
+
+/// Whether Ray Reconstruction is not on in the menu: the row is grey then, and says that
+/// it needs it, whether it is on or off itself.
+pub(super) fn needs_rr(s: &super::State) -> bool {
+    chosen(s, "ray_reconstruction") != Some(1.0)
+}
+
 /// Whether the row is on in the menu and something it runs on is not, so that it
 /// would do nothing at the next start: F1 says so under the row's help.
 pub(super) fn idle(s: &super::State) -> bool {
-    let chosen = |key: &str| {
-        let opt = s.opts.iter().find(|o| o.def.key == key)?;
-        opt.env.as_ref().map(|(_, v)| *v).or_else(|| Some(opt.def.choices[opt.wanted?].value))
-    };
     let on = |key: &str| super::extra::start(key).map(|i| super::extra::current(s, i));
     // (The first of the row's values, `super::extra::STARTS`.)
     on("rr_raw") == Some(0)
-        && (chosen("upscaler").is_some_and(|v| v != 1.0)
-            || chosen("ray_reconstruction") != Some(1.0)
+        && (chosen(s, "upscaler").is_some_and(|v| v != 1.0)
+            || needs_rr(s)
             || super::menu::value(s, "ray_tracing").as_deref() == Some("0"))
 }
 

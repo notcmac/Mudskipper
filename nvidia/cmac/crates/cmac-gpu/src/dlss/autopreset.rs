@@ -5,7 +5,7 @@
 //! lower render size gains.
 //!
 //! `CMAC_DLSS_PRESET_AUTO=0`: such a run asks M in every mode, as it did from 2026-12-11
-//! to 2026-12-22 (`nvidia/cmac-port-notes.md`, "DLSS preset"). A preset asked by its
+//! to 2026-12-22. A preset asked by its
 //! letter or number holds in every mode and on every card, as before (the launcher's CMAC
 //! profile types K).
 
@@ -149,7 +149,7 @@ mod tests {
                 assert_eq!((name(Some(asked), false, scale), name(Some(asked), true, scale)), (preset.into(), preset.into()));
             }
         }
-        // The owner's mode, 1712x960 of 2560x1440, on his card: K.
+        // 1712x960 of 2560x1440 on an RTX 5070 Ti: K.
         assert_eq!(preset_name(sr_preset(None, false, perf_quality(1712.0 / 2560.0))), "K");
     }
 

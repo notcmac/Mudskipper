@@ -556,7 +556,7 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // Two engines to choose from: the choice, with what it is of before it (2026-12-28). (The
     // version stands in the updater's pill under it.)
     if let Some(native_on) = v.native {
-        let (label, both) = (t("launcher.engine.label"), ["CMAC", native::NAME]);
+        let (label, both) = (t("launcher.engine.label"), [native::STANDARD, native::NAME]);
         let (label_w, both_w) = (c.text_width(label, 13, 600), ui.segmented_w(&both));
         let from = cx - (label_w + 12 + both_w) / 2;
         let top = s.tag + ENGINE_ABOVE;

@@ -76,7 +76,7 @@
 *.7z
 *.rar
 
-# cmac, the NVIDIA engine (nvidia/cmac-port-notes.md), built from its GPL source
+# cmac, the CMAC Engine (docs/where-the-code-came-from.md), built from its GPL source
 # in this repository. Only its build output and its one binary table stay out
 # (the asset policy keeps the repository text-only).
 #
@@ -95,6 +95,9 @@
 Thumbs.db
 .DS_Store
 /.claude
+# Each developer's own notes for their tools, in any folder.
+CLAUDE.md
+AGENTS.md
 
 # NVIDIA's DLSS and Streamline files, packed into the launcher by apps/mudskipper/build.rs
 # (2026-12-06): NVIDIA's binaries and licences, kept beside the repo, never in it.

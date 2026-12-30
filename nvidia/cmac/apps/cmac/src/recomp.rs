@@ -236,7 +236,7 @@ mod tests {
     const BOTH: Cpu = Cpu { avx512f: true, avx2_fma: true, exact: true };
     const NO_512: Cpu = Cpu { avx512f: false, avx2_fma: true, exact: true };
     const NEITHER: Cpu = Cpu { avx512f: false, avx2_fma: false, exact: true };
-    /// The owner's processor under a build of the engine without optimisation.
+    /// A processor with both, under a build of the engine without optimisation.
     const NOT_OPTIMISED: Cpu = Cpu { avx512f: true, avx2_fma: true, exact: false };
 
     /// The image's size in the tests: past the last of the four routines.

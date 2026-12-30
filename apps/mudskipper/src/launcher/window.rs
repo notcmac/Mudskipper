@@ -1648,7 +1648,7 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
 
 /// The engine the next run plays, as the top bar and Home say it under the name.
 fn engine_tag(c: &Choices) -> &'static str {
-    if super::cmac::native::chosen(c) { super::cmac::native::NAME } else { t("launcher.engine.cmac") }
+    super::cmac::native::in_use(c)
 }
 
 
@@ -3587,7 +3587,6 @@ fn bug_report(window: HWND) {
     // (Pressed: it need not be pointed at any more, 2026-12-28.)
     CRASHED.store(false, Ordering::Release);
     let Some(story) = ask::ask_text(window, problem_box(sends), "", &wrong) else { return };
-    let story = super::reportsend::clean(&story);
     *BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // (Toasts since 2026-12-22: the status line had a path of 100 letters in
     // it, cut off, and nothing at all while a job's bar stood there.)
@@ -3606,7 +3605,9 @@ fn bug_report(window: HWND) {
             .unwrap_or_default();
         let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
         let diagnostics = super::diagnostics::report(&c);
-        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &story), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
+        // (What the player wrote stays as it is on this PC alone: not in the file, nor in what is sent.)
+        let told = super::reportsend::told(&story);
+        match crate::ziplogs::bug_report(&card, &[("what-happened.txt", &told), ("diagnostics.txt", &diagnostics), ("doctor.txt", &doctor)]) {
             Result::Ok(zip) => {
                 let way = if sends {
                     ask::toast_about(window, "report", Tone::Busy, t("launcher.pop.toast.report_send"));
@@ -5420,6 +5421,65 @@ mod tests {
         }
         let (mean, median, _) = spread(&mut all);
         eprintln!("paint, every page ({WIDTH} x {HEIGHT}): mean {mean:.2} ms, median {median:.2} ms");
+    }
+
+    /// The Settings page while its search is typed in (2026-12-30): the time of a paint with
+    /// nothing typed, a letter and a word, over F1's files as a player has them, and how many
+    /// paints each letter asks for until the page stands still. Run by hand:
+    /// `cargo test -p mudskipper search_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures paint times; run by hand with --nocapture"]
+    fn search_times() {
+        gdiplus();
+        const FRAMES: usize = 60;
+        let home = settings::f1_files_for_test();
+        crate::launcher::cmac::F1_FOR_TEST.set(Some(home.path().to_owned()));
+        crate::launcher::cmac::F1_KEPT_FOR_TEST.set(true);
+        let state = timed_state(Page::Settings);
+        for every in [false, true] {
+            settings::advanced_as(every);
+            settings::typed("");
+            let mut tables = Tables::default();
+            // SAFETY: as `paint_times`.
+            unsafe {
+                let screen = GetDC(null_mut());
+                let dc = CreateCompatibleDC(screen);
+                let bitmap = CreateCompatibleBitmap(screen, WIDTH, HEIGHT);
+                let old = SelectObject(dc, bitmap);
+                let mut now = 10_000;
+                let mut paint = |tables: &mut Tables| {
+                    now += 16;
+                    let began = std::time::Instant::now();
+                    render(dc, WIDTH, HEIGHT, tables, now, |ui| draw_over(ui, &state));
+                    GdiFlush();
+                    began.elapsed().as_secs_f64() * 1000.0
+                };
+                for _ in 0..60 {
+                    paint(&mut tables);
+                }
+                for query in ["", "s", "sh", "sha", "shad", "shado", "shadow", "shadow s", ""] {
+                    settings::typed(query);
+                    let first = paint(&mut tables);
+                    let mut moved = 1;
+                    while tables.motion() == kit::Motion::Fast && moved < 200 {
+                        paint(&mut tables);
+                        moved += 1;
+                    }
+                    let mut times: Vec<f64> = (0..FRAMES).map(|_| paint(&mut tables)).collect();
+                    let (mean, median, slowest) = spread(&mut times);
+                    eprintln!("search {query:?}, every setting {every}: first {first:.2} ms, {moved} paints to rest, then mean {mean:.2} ms, median {median:.2} ms, slowest {slowest:.2} ms");
+                }
+                SelectObject(dc, old);
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                ReleaseDC(null_mut(), screen);
+            }
+            settings::search_parts(&state.choices);
+        }
+        settings::advanced_as(false);
+        settings::typed("");
+        crate::launcher::cmac::F1_KEPT_FOR_TEST.set(false);
+        crate::launcher::cmac::F1_FOR_TEST.set(None);
     }
 
     /// The frames a window shows while something moves (2026-12-11, the

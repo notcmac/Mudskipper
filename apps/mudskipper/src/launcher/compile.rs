@@ -10,8 +10,7 @@
 //! > the number of pipelines (about M on this PC).
 //!
 //! with **Compile now** | **Play now** | **Always do this**. Added 2026-12-06
-//! evening: the user chose the plan's dialog over cmac's old always-compile
-//! ((words left out)). What each answer does:
+//! evening, in place of cmac's old always-compile. What each answer does:
 //!
 //! - **Mudskipper**: Compile now translates the shaders and compiles every
 //!   known pipeline (`warm`) before the run. Play now is the run as before:
@@ -54,8 +53,8 @@ pub(super) const RATE_FILE: &str = "pipeline-rate.txt";
 /// would weigh too much), and a rate kept from one is not read. 200 until
 /// 2026-12-12; then 20,000, well past a compile's slow start (the first
 /// thousands come at a fraction of the later pace, [`Eta`]'s notes): a compile
-/// stopped in it kept a rate far too slow, and the question offered hours (the
-/// user's PC had 6,322 in 671 s kept, about 2 hours 40 minutes for 89,746).
+/// stopped in it kept a rate far too slow, and the question offered hours (one
+/// PC had 6,322 in 671 s kept, about 2 hours 40 minutes for 89,746).
 /// Below it the reference rate for the processor stands.
 const MEASURE_MADE: u64 = 20_000;
 const MEASURE_SECS: f64 = 20.0;
@@ -175,10 +174,8 @@ fn read(home: &Path) -> String {
     std::fs::read_to_string(home.join(RATE_FILE)).unwrap_or_default()
 }
 
-// The time left of a compile under way, for the launcher's bar (2026-12-11,
-// the user's note: (words left out)
-// 
-//). It was the pipelines left at
+// The time left of a compile under way, for the launcher's bar (2026-12-11, for
+// AMD and NVIDIA alike; it said 181 minutes, which was not true). It was the pipelines left at
 // the average rate since the pass began: the first seconds make the pipelines
 // the driver already has (fast), the rest are compiled fresh (slow), so the
 // early time was far too short and then climbed for the whole compile. Now:
@@ -193,12 +190,10 @@ fn read(home: &Path) -> String {
 // - until there are 30 seconds of counts, and while nothing has been made for
 //   20 seconds ([`ETA_STALL`]), there is no time: "estimating" is shown.
 //
-// 2026-12-12, the user: (words left out)
-// 
-//. The note above read "it will
-// shoot up" as the time; it is the count. A compile starts slow (the first
+// 2026-12-12: the estimate was still wrong. It is not the time that shoots
+// up but the count. A compile starts slow (the first
 // pipelines bring new shaders to translate and the driver to compile; later
-// ones reuse them, his preload.log of 00:16: about 20 a second for the first
+// ones reuse them, a preload.log of 00:16: about 20 a second for the first
 // 3,000 of 89,746) and then runs many times faster. So now:
 //
 // - no time is shown over the slow start, the first 4% of the list made in
@@ -253,10 +248,8 @@ pub(super) struct Eta {
     work: std::collections::VecDeque<(f64, u64, u64)>,
 }
 
-// The time left from the programs' counts too (2026-12-12, the user again:
-// (words left out); (words left out)
-// 
-//). The CMAC engine says, beside the pipelines made of those listed,
+// The time left from the programs' counts too (2026-12-12: the first
+// 3,000 pipelines are slow, the next 50,000 fast). The CMAC engine says, beside the pipelines made of those listed,
 // how many programs it has translated of those the list needs (`PROGRESS
 // preload <made> <of> <translated> <programs>`). After a new translator the
 // first pipelines bring most of the programs to translate (slow), the rest
@@ -276,7 +269,7 @@ pub(super) struct Eta {
 //   the rest; slices without new programs measure it, and the fit follows.
 
 /// What a pipeline is taken to cost, seconds, until the counts tell: one made
-/// from its blob on disk (the user's preload.log of 2026-12-12: 89,760 in 20 s,
+/// from its blob on disk (a preload.log of 2026-12-12: 89,760 in 20 s,
 /// 4,488 a second; a little slower here so the time errs long).
 const PIPELINE_PRIOR: f64 = 1.0 / 3_000.0;
 /// How much that is held to against the counts, as a share of the pipelines'
@@ -621,8 +614,8 @@ impl StageEta {
             count as f64 * (1.0-read) / read.max(0.001)
         };
         let average = (cached as f64*self.costs[0] + fresh as f64*self.costs[1]) / (count as f64*slots);
-        // The pace the stage has really kept (2026-12-18, the user's friend:
-        // (words left out) at 80% for minutes): the shader stage reads the
+        // The pace the stage has really kept (2026-12-18, on one PC:
+        // "about 5 s left" at 80% for minutes): the shader stage reads the
         // game's whole install, ~44 GB, and on a slower drive that reading,
         // not translating, is the work. The time it took to come this far,
         // for the part still to come, is a floor under the items' estimate.
@@ -759,7 +752,7 @@ mod tests {
         assert!((70.0..=110.0).contains(&left), "{left} s left");
     }
 
-    /// The user's own run of 2026-12-18 (`run-…-shaders.txt`): the game's
+    /// A real run of 2026-12-18 (`run-…-shaders.txt`): the game's
     /// 44 GB read in 12 s, then 13,400 shaders from the cache and 12,353
     /// new, the last of them slowly, ending 89 s in. It said "about 5 s
     /// left" at 98% for over a minute.
@@ -808,8 +801,8 @@ mod tests {
         assert_eq!(text, "mudskipper 88479 780.0\ncmac 24000 3000.0\n");
         assert_eq!(parse_rate(&text, Engine::Cmac), Some(8.0));
         assert_eq!(parse_rate("cmac 0 10\n", Engine::Cmac), None);
-        // (2026-12-12: one from a compile stopped in its slow start, as the
-        // user's PC kept, is not read.)
+        // (2026-12-12: one from a compile stopped in its slow start, as
+        // one PC kept, is not read.)
         assert_eq!(parse_rate("cmac 6322 670.8\n", Engine::Cmac), None);
         assert_eq!(parse_rate("cmac x 10\n", Engine::Cmac), None);
         assert_eq!(parse_rate("", Engine::Cmac), None);
@@ -844,8 +837,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    // The time-left estimate's cases (2026-12-11, the user's note: (words left out)
-    //), with counts
+    // The time-left estimate's cases (2026-12-11), with counts
     // made up a second apart.
 
     /// Feeds `eta` the counts of `rate(second)` pipelines a second from
@@ -878,7 +870,7 @@ mod tests {
         }
     }
 
-    /// The case the user saw: the first seconds fast (pipelines the driver
+    /// The case seen: the first seconds fast (pipelines the driver
     /// had), then fresh compiles at a tenth of the rate. The old estimate
     /// (the average since the start) was far too short and climbed; this one
     /// is near the truth once it shows a time and does not climb after.
@@ -952,9 +944,8 @@ mod tests {
         assert_eq!(eta.update(62.0, 5_000, 5_000), Some(0));
     }
 
-    /// The case the user saw on 2026-12-12 ((words left out)
-    /// 
-    ///), as his preload.log had it: 89,746 listed, 1,289 there at
+    /// The case seen on 2026-12-12 (slow at first, then really fast), as a
+    /// preload.log had it: 89,746 listed, 1,289 there at
     /// the first count, about 20 a second to 3,000, then many times faster.
     /// No time over the slow start (it said over an hour there), and once the
     /// fast pace has run 30 seconds the time is near the truth.
@@ -1017,11 +1008,10 @@ mod tests {
         unreachable!("the pass ends")
     }
 
-    /// The user's case (2026-12-12: (words left out)
-    ///),
+    /// The case of 2026-12-12 (slow at first, then really fast),
     /// as a new translator gives it: the first pipelines bring the list's 20,000
     /// programs to translate, 230 a second, 20 pipelines a second; the rest
-    /// come from their blobs on disk, 4,000 a second (the user's log: 4,488).
+    /// come from their blobs on disk, 4,000 a second (a real log: 4,488).
     /// The time is near the truth from its first showing, never an hour.
     #[test]
     fn a_slow_start_of_new_programs_is_timed_by_the_programs_left() {

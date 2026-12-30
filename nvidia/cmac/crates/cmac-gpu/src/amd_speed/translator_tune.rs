@@ -49,8 +49,8 @@ pub fn start(is_amd: bool) {
     mudskipper_blackbox::set_meta("amd.39f0_hoist", "armed, not yet lowered");
 }
 
-/// 2026-12-28 (the translator plan's phase 3 bundle, made the AMD default after the user's picture
-/// look): each valued translator switch taken unset from the RDNA 3 defaults
+/// 2026-12-28 (the translator plan's phase 3 bundle, made the AMD default after a look at its
+/// pictures): each valued translator switch taken unset from the RDNA 3 defaults
 /// (`cmac_shader::emit::amd_speed::AMD_DEFAULT_VALUES_RDNA3`) says so once, a line and the meta
 /// `speed.<name>`, as a table default of [`super::translator_switch`] does. Nothing on another
 /// card, another generation, or for a switch set (its own reader says what it took).

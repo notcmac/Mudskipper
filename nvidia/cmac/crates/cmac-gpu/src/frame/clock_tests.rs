@@ -358,8 +358,8 @@ fn alternating_producer_times_converge_without_drift() {
     }
 }
 
-/// The same producer with no cap chosen (a tick every microsecond): what the
-/// owner plays with. Evened out as well, at the producer's own rate.
+/// The same producer with no cap chosen (a tick every microsecond).
+/// Evened out as well, at the producer's own rate.
 #[test]
 fn an_uncapped_alternating_producer_is_evened_out_too() {
     let start = Instant::now();

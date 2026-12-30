@@ -1,5 +1,5 @@
-//! Sending a problem report by itself (2026-12-26, the user: (words left out); and "spam protection, also protection against
-//! anyone using slurs or sending in illicit illegal links").
+//! Sending a problem report by itself (2026-12-26): it goes straight in, guarded against spam, slurs and
+//! illegal links.
 //!
 //! "Report a problem" makes one zip (`crate::ziplogs::bug_report`). Where this launcher knows an address to send it to, the box has "Send" and the zip
 //! goes there; nothing goes anywhere without that press. Without an address, or where sending fails, the zip is copied for the player to paste.
@@ -15,6 +15,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+
+use super::redact::{self, Redactor};
 
 /// Between two reports, and how many go in a day.
 const APART: u64 = 10 * 60;
@@ -110,6 +112,17 @@ pub(super) fn clean(words: &str) -> String {
         }
     }
     out.trim().chars().take(WORDS).collect()
+}
+
+/// The player's words as a report has them, sent and in its file: [`clean`], and without what the
+/// diagnostics do not tell of this PC either (names, folders, addresses, passwords).
+pub(super) fn told(words: &str) -> String {
+    told_by(words, &redact::this_pc())
+}
+
+fn told_by(words: &str, redactor: &Redactor) -> String {
+    // (Cleaned first: a sign that shows nothing hides a name from the look for it.)
+    redactor.text(&clean(words))
 }
 
 /// Signs that show nothing or turn the text around: with them a link or a word hides from a look at it.
@@ -217,7 +230,7 @@ fn quoted(text: &str) -> String {
     out + "\""
 }
 
-/// The PC a report comes from: whether it is one of NVIDIA's or AMD's side has to be plain at a glance (2026-12-26, the user), for the two are looked
+/// The PC a report comes from: whether it is one of NVIDIA's or AMD's side has to be plain at a glance (2026-12-26), for the two are looked
 /// after by different people. It goes by the card the game runs on and never by the processor.
 pub(super) struct Origin {
     vendor: Option<u32>,
@@ -291,14 +304,21 @@ fn form(message: &str, title: Option<&str>, name: &str, zip: &[u8], line: &str) 
     out
 }
 
-/// Sends the report and keeps that it went. Not on the window's thread. An error never says the address.
+/// The message and the title of a report with the player's `words`.
+fn post_of(words: &str, from: &Origin, redactor: &Redactor) -> (String, String) {
+    let words = told_by(words, redactor);
+    (message(&words, from), title(&words, from))
+}
+
+/// Sends the report and keeps that it went. `words`: as they were written ([`again`] knows them so); what goes out is [`told`]. Not on the window's thread. An error never says the address.
 pub(super) fn send(zip: &Path, words: &str, from: &Origin) -> Result<()> {
     let address = address().context("there is no address to send it to")?;
     ensure!(may_send() && !again(words) && !rude(words), "it may not be sent now");
     let bytes = std::fs::read(zip).context("the report's file could not be read")?;
     ensure!(bytes.len() <= MOST, "the report is too large to send ({} MB)", bytes.len() / 1_000_000);
     let name: String = zip.file_name().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
-    hand_over(&address, &message(words, from), &title(words, from), &name, &bytes)?;
+    let (message, title) = post_of(words, from, &redact::this_pc());
+    hand_over(&address, &message, &title, &name, &bytes)?;
     let mut all = sent();
     all.push((now(), mark(&clean(words).to_lowercase())));
     let first = all.len().saturating_sub(20);
@@ -498,6 +518,24 @@ mod tests {
         assert!(title("x", &none) == "\u{26aa} Unknown card | x" && message("", &none).contains("(nothing written)"));
         let long = title(&"word ".repeat(300), &Origin { card: "card".repeat(40), ..nvidias() });
         assert!(long.chars().count() <= 100 && long.ends_with("..."), "{long}");
+    }
+
+    /// The names are made up.
+    #[test]
+    fn what_the_player_writes_is_told_without_names_and_folders() {
+        let redactor = Redactor::new(vec![(r"C:\Users\Zoe Liddell".into(), "<home>")], vec![("Zoe Liddell".into(), "<user>"), ("LIDDELL-PC".into(), "<computer>")]);
+        let words = "Zoe Liddell here, on liddell-pc.\nIt stops at C:\\Users\\Zoe Liddell\\saves\nZoe\u{200b} Liddell again\nD:\\Private Things\\game: black\npassword=hunter2";
+        let (message, title) = post_of(words, &nvidias(), &redactor);
+        let saved = told_by(words, &redactor);
+        for text in [&message, &title, &saved] {
+            let lower = text.to_lowercase();
+            for private in ["zoe", "liddell", "private things", "hunter2"] {
+                assert!(!lower.contains(private), "{private}: {text}");
+            }
+        }
+        assert_eq!(saved, "<user> here, on <computer>.\nIt stops at <home>\\saves\n<user> again\n<path>: black\npassword=<private>");
+        assert!(message.contains("> <user> here") && title.contains("<user> here"));
+        assert_eq!(told_by("The screen is black at 60.5 fps.", &redactor), "The screen is black at 60.5 fps.");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! that is free at all, not only at the end of another member. The layout that
 //! takes the fewest bytes is kept, the seven's best unless one is smaller.
 //!
-//! Off; on here unless `0`, by the owner's word of the same day. `CMAC_UHD_PACK=0` leaves
+//! Off; on here unless `0`, since the same day. `CMAC_UHD_PACK=0` leaves
 //! pools of more than 256 members out.
 
 use super::PAGE;

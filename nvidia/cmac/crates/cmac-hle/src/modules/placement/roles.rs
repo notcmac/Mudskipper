@@ -12,7 +12,7 @@
 //! and `CMAC_JOB_PRIO` (the job workers' level, -2 to 2; 0). The places are build 1.0.2.1's; in
 //! another build no thread starts at them.
 //!
-//! On by default since 2026-12-22 (the owner: everything on), as in the source; no measured pair of
+//! On by default since 2026-12-22, as in the source; no measured pair of
 //! runs yet. What the source's order rests on is not so here (review, 2026-12-22):
 //! - there the storage workers run below normal, so job workers at normal stay above them (its
 //!   comment at `SetThreadPriority`: "remaining above dstorage/pipelines (7)"); ours run at normal
@@ -42,7 +42,7 @@ const RENDER: [usize; 2] = [0x23c_efb0, 0x23c_efe0];
 /// The job workers, and the audio mixer, told apart by the level they ask for.
 const JOBS_AND_MIXER: usize = 0x221_c1f0;
 /// `THREAD_PRIORITY_HIGHEST`.
-const HIGHEST: i32 = 2;
+pub(super) const HIGHEST: i32 = 2;
 
 /// Where the title's threads start, by handle.
 static STARTS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -55,7 +55,7 @@ fn jobs_level(roles: Option<&str>, jobs: Option<&str>) -> Option<i32> {
     Some(jobs.and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0).clamp(-2, 2))
 }
 
-fn jobs() -> Option<i32> {
+pub(super) fn jobs() -> Option<i32> {
     static JOBS: OnceLock<Option<i32>> = OnceLock::new();
     *JOBS.get_or_init(|| {
         let level = jobs_level(

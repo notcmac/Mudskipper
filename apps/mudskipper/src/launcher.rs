@@ -10,8 +10,7 @@ mod comfort;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
 /// One countdown for everything Play does before the game (2026-12-19). Its
-/// time left is no longer shown (the owner: (words left out)
-///); it still learns each kind of work's cost for the log.
+/// time left is no longer shown (it could not be made right enough); it still learns each kind of work's cost for the log.
 #[cfg_attr(not(test), allow(dead_code))]
 mod countdown;
 // 2026-12-17. Ready Check opens the local installer for optional components.
@@ -64,7 +63,7 @@ mod music;
 mod benchmark;
 mod outputs;
 /// The saves the next Play starts with: a fresh game or an imported save
-/// (2026-12-12, the to-do list).
+/// (2026-12-12).
 mod saves;
 /// The settings files, read and written so that a damaged or a held one is not lost.
 mod settings_file;
@@ -89,7 +88,7 @@ use windows_sys::Win32::Foundation::HWND;
 
 /// The game's executable as the launcher's texts say it. Its file name is
 /// read from the package's manifest ([`manifest_executable`]), never
-/// written here: the repository names no game file (the user, 2026-12-06).
+/// written here: the repository names no game file (2026-12-06).
 const TITLE: &str = "the game's executable";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CANCELLED_CODE: u32 = 0xC000_013A;
@@ -362,7 +361,7 @@ fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
 /// `bin/fidelityfx-2.4.0`), so that the executable alone is enough.
 ///
 /// Our copies ride in a compressed pack since 2026-12-08 (`build.rs`'s
-/// `fsr_pack`; the user asked for a much smaller exe), unpacked once into
+/// `fsr_pack`; for a much smaller exe), unpacked once into
 /// `home\fidelityfx-files\<hash>` like cmac's and DLSS's. They were four
 /// uncompressed `include_bytes!` (83 MB) written to `home\fidelityfx-2.4.0`
 /// and compared byte by byte on every start; that old folder is cleared.
@@ -458,7 +457,7 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             let mut said = mudskipper_core::i18n::format("launcher.status.running", &[&job.title()]);
             // The game waits at its start screen for a press (2026-12-07: no
             // longer skipped, `choices::skip_intro`); said, so that it is not
-            // taken for a hang as on a friend's PC on 6 Dec.
+            // taken for a hang as on a player's PC on 6 Dec.
             if job == Job::Play && !choices::skip_intro(&c) {
                 said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
             }
@@ -531,8 +530,7 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
     // A PC game's folder is refused with words that say so (2026-12-13: a
     // Windows game the Xbox app installed, started in the game's place, was
-    // told as an antivirus stopping it; the user: (words left out)
-    //). The launcher no longer finds one by itself
+    // told as an antivirus stopping it). The launcher no longer finds one by itself
     // ([`executable_in`]); this is for one chosen by hand.
     if manifest_bytes(dir).is_some_and(|bytes| for_pc_only(&manifest_text(&bytes))) {
         // (2026-12-22. Home alone, whose Browse takes the folder: Settings
@@ -623,8 +621,7 @@ fn amd_engine_saves(c: &Choices, home: &Path) -> PathBuf {
     named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from)
 }
 
-/// The saves choice for this Play (2026-12-12, the to-do list: "have an
-/// option to pick your save in settings before you play"; `saves`): a fresh
+/// The saves choice for this Play (2026-12-12, `saves`): a fresh
 /// game or an imported save, after the backup. What was done, for the run's
 /// output and the Console page; `None` with neither chosen. Where the saves
 /// could not be changed the game is not started: a fresh game asked for and
@@ -653,8 +650,7 @@ fn choose_saves(c: &Choices, home: &Path) -> Result<Option<String>> {
 /// How many runs' outputs the logs folder keeps (`run-*.txt`). It was 20
 /// until 2026-12-12: with Translate, Warm and Play each a file of their own
 /// that was six or seven clicks of Play, and a day's tests lost the morning's
-/// logs (the user: (words left out)). About 0.1-2 MB
-/// each.
+/// logs. About 0.1-2 MB each.
 const KEPT_OUTPUTS: usize = 100;
 
 /// The output file of a run of `job` that starts now, in the logs folder
@@ -663,8 +659,7 @@ const KEPT_OUTPUTS: usize = 100;
 /// link), so whatever reads that name (the bug report, the doctor, the docs'
 /// and the launcher's own "send launcher-output.txt") reads this run's.
 ///
-/// Added 2026-12-12, from the to-do list: "launcher output keeps overridings
-/// logs not making new standalone logs". Until then every run wrote into
+/// Added 2026-12-12. Until then every run wrote into
 /// `launcher-output.txt` itself, and the last one was renamed to `run-*.txt`
 /// (named by the time it was last written) as the next one started: where
 /// that rename failed (the file held open by another program) the next run
@@ -749,8 +744,7 @@ fn prune_outputs(logs: &Path) {
 /// it is kept as `run-<date>_<time>.txt` in the logs folder `logs`, its local
 /// time when last written.
 ///
-/// Added 2026-12-06: the user asked whether the logs folder holds the latest
-/// logs ((words left out)). On the NVIDIA engine a
+/// Added 2026-12-06, so that the logs folder holds the latest logs. On the NVIDIA engine a
 /// run's whole log is its output (cmac writes no `play-*.log`), and every
 /// start replaced the one before, so only the last run was ever there.
 fn keep_earlier_output(log_path: &Path, logs: &Path) {
@@ -828,8 +822,7 @@ mod output_tests {
         assert!(!runs.contains(&"run-2026-11-01_10-00-00.txt".to_owned()), "the oldest went");
     }
 
-    /// (2026-12-12, the to-do list: "launcher output keeps overridings logs
-    /// not making new standalone logs") Every run writes a file of its own
+    /// (2026-12-12) Every run writes a file of its own
     /// from its start, and `launcher-output.txt` is always the newest run's:
     /// what a run wrote stays as it was when the next one starts.
     #[test]
@@ -896,9 +889,8 @@ fn kept() -> Choices {
     c.exe = game_to_play(&c.exe, &here()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // The choices the game's F1 menu changed where cmac plays (the frame cap,
     // frame generation, the upscaler and the rest it shares), as the
-    // launcher's own, and kept (2026-12-11, the user: (words left out)
-    //, then "the fps cap in the f1 menu doesnt work needs to be same
-    // switch as launcher"; [`cmac::follow_menu`]).
+    // launcher's own, and kept (2026-12-11: the menu and the launcher share
+    // one switch for each; [`cmac::follow_menu`]).
     if let Ok(home) = home()
         && cmac::follow_menu(&mut c, &home)
         && let Err(e) = keep(&c)
@@ -933,7 +925,7 @@ fn game_in(dir: &Path) -> Option<PathBuf> {
 
 /// The executable a package's manifest in `dir` names (`MicrosoftGame.config`:
 /// `<ExecutableList><Executable Name="Ã¢â‚¬Â¦"`): how the launcher knows the game
-/// without naming any of its files (the user, 2026-12-06).
+/// without naming any of its files (2026-12-06).
 fn manifest_executable(dir: &Path) -> Option<String> {
     executable_in(&manifest_text(&manifest_bytes(dir)?))
 }
@@ -983,8 +975,7 @@ fn manifest_text(bytes: &[u8]) -> String {
 /// took a PC game the Xbox app installed (`C:\XboxGames\<title>\Content`,
 /// whose manifest names a `TargetDeviceFamily="PC"` placeholder) for the
 /// game, since drive C: is looked at before the game's drive; the run then
-/// stopped with "Access is denied" and was told as an antivirus (the user:
-/// (words left out)). A console package names
+/// stopped with "Access is denied" and was told as an antivirus. A console package names
 /// `Scarlett` or `XboxOne`; an element without the attribute is taken, as
 /// before.
 fn executable_in(manifest: &str) -> Option<String> {
@@ -1050,8 +1041,8 @@ fn for_pc_only(manifest: &str) -> bool {
 }
 
 /// A whole game near `here` (where this program is): in a folder under it,
-/// two levels down at most, or in a folder beside it. A friend's launcher
-/// in Downloads, the game in `Downloads\dev software` (2026-12-06), is found
+/// two levels down at most, or in a folder beside it. A launcher in Downloads
+/// with the game in a folder of `Downloads` (2026-12-06) is found
 /// so without choosing it.
 fn find_game(here: &Path) -> Option<PathBuf> {
     fn folders(dir: &Path) -> Vec<PathBuf> {
@@ -1102,8 +1093,7 @@ fn find_game(here: &Path) -> Option<PathBuf> {
 /// `D:\Games\<game>`, `D:\Games\<title>\game`), Windows' own folders left
 /// out; 20,000 folders a drive and 4 seconds in all at most. Added
 /// 2026-12-06 so that the launcher can stay in Downloads with the game on
-/// another drive (the user: (words left out));
-/// three levels since an RX 9070 XT's game was at `D:\Games\<title>\game`.
+/// another drive; three levels since an RX 9070 XT's game was at `D:\Games\<title>\game`.
 /// Network and removable drives are not looked at. Not in tests (they would
 /// find this PC's game).
 fn anywhere() -> Option<PathBuf> {
@@ -1231,8 +1221,8 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
         }
         None => println!("card memory    the system's counters cannot be read"),
     }
-    // What this PC gives the game and what to set (2026-12-06, the user:
-    // (words left out)).
+    // What this PC gives the game and what to set (2026-12-06), so
+    // that players know how much memory to give it.
     if let Some(p) = memory::this_pc(&c, users.as_deref().unwrap_or_default()) {
         println!("card memory    {}", memory::advice(&c, &p));
     }
@@ -1298,7 +1288,7 @@ pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
             println!("{from:.1} FPS before, {to:.1} FPS now: {:+.1} FPS with {shaders} shaders changed. Play uses them from now on.", to - from);
             println!("To take it back: mudskipper tune --forget");
         }
-        benchmark::tune::Outcome::Same { from, to } => println!("{from:.1} FPS now, {to:.1} FPS with the best list: not better, so nothing was changed."),
+        benchmark::tune::Outcome::Same { from, to } => println!("{from:.1} FPS now, {to:.1} FPS with the best list: not clearly better, so nothing was changed."),
         benchmark::tune::Outcome::Nothing => println!("No shader is faster the other way on this card: nothing was changed."),
     }
     Ok(())
@@ -1346,7 +1336,7 @@ pub(crate) fn run() -> Result<()> {
     // 2026-12-17. This local kit must never replace itself with a public build.
     update::set_trial_override(option_env!("MUD_COMPONENTS_HASH").is_some() || std::env::var_os("MUD_NV_TRIAL").is_some());
     // The CMAC Engine's files and saved names under its own name, once, before anything reads them
-    // (2026-12-12: the user asked for the engine's old name gone everywhere, its local data too).
+    // (2026-12-12: the engine's old name is gone everywhere, from its local data too).
     if let Ok(home) = home() {
         legacy::migrate(&home);
     }
@@ -1394,7 +1384,7 @@ pub(crate) fn packs(require: &[String]) -> Result<()> {
 /// first time, and `MUD_DLSS_DIR` pointed at them for this program and every
 /// run it starts (cmac's DLSS models, the AMD engine's Streamline files, the
 /// window's DLSS label all read it). Added 2026-12-06: a launcher sent on
-/// its own had no `dlss` folder beside it, so the friends' NVIDIA cards got
+/// its own had no `dlss` folder beside it, so NVIDIA cards got
 /// FSR in DLSS's place. A complete `dlss` folder beside the program (or one
 /// `MUD_DLSS_DIR` names) is used as before; AMD and other cards are left
 /// alone (no DLSS there). The folder used, where the pack's was.

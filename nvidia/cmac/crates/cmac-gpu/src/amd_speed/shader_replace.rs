@@ -909,7 +909,7 @@ mod raybin_tests {
     }
 
     // onewave-4: AMD only, only with 2809's scan on; never read off AMD. On by default on an AMD card
-    // since 2026-12-27 (C10 + the final check's pictures, the user's look).
+    // since 2026-12-27 (C10 + a look at the final check's pictures).
     #[test]
     fn raybin_9d1d_needs_the_scan_and_its_own_switch() {
         assert!(!raybin_9d1d_for(false, true, || panic!("not read off AMD")));
@@ -1323,7 +1323,7 @@ mod hand_39f0_tests {
 }
 
 // ---------------------------------------------------------------------------------------------
-// X16 (2026-12-28, the to-do list's item 12; Desktop tomorrow list 6b; the cut plan's PO-P1):
+// X16 (2026-12-28; the cut plan's PO-P1):
 // `CMAC_AMD_COMPOSITE_FMA`. The final picture's full-screen composite (pixel 7c649c422f6208e4,
 // phase 15, about 0.357 ms at 3840x2160) runs our hand replacement on AMD. Its source writes
 // `precise` on 15 of its 127 mads, and dxc carries the mark back onto 170 of its 177 FMads, which
@@ -1332,7 +1332,7 @@ mod hand_39f0_tests {
 // with that mark taken off their FMads (and off nothing else) into `amd-fma-7c64/` and its
 // `heap-2097152/`; `crate::shader_replace::take_amd_composite_fma` takes them only on an AMD card
 // with this switch. NOT bit-identical to today's AMD picture (about 170 operations round once,
-// toward the console): picture-changing, so off by default until the user has seen pictures.
+// toward the console): picture-changing, so off by default until its pictures are looked at.
 // Never read on another card; NVIDIA keeps its own `user-zero/` build.
 // ---------------------------------------------------------------------------------------------
 

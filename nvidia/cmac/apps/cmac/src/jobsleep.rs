@@ -50,6 +50,7 @@ pub(crate) mod standby;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use cmac_hle::modules::placement::raise;
 use windows_sys::Win32::System::Threading::WaitOnAddress;
 
 use events::{Park, WaitMode};
@@ -326,8 +327,31 @@ fn fallback_wake<'a>(
 extern "system" fn sysdep_worker_wait(slot: usize) {
     // SAFETY: the slot the title's worker loop holds in rsi there.
     unsafe {
+        if raise::on() {
+            make_known(slot);
+        }
         if matches!(worker_sleep(slot), Park::TimeLimit | Park::Failed) {
             time_limit(slot);
+        }
+    }
+}
+
+/// `CMAC_JOB_RAISE`: this thread, the worker of `slot`, is told of once if it is one of the first pool's.
+///
+/// # Safety
+/// As [`worker_sleep`].
+unsafe fn make_known(slot: usize) {
+    thread_local! {
+        static KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if KNOWN.try_with(std::cell::Cell::get).unwrap_or(true) {
+        return;
+    }
+    // SAFETY: as this function's contract.
+    if let Some((first, at)) = unsafe { standby::place(slot) } {
+        let _ = KNOWN.try_with(|known| known.set(true));
+        if first {
+            raise::worker(at);
         }
     }
 }
@@ -554,7 +578,9 @@ unsafe fn install_with(on: bool, known: bool, base: usize, sites: &Sites) -> Out
 pub fn install(blake3_hex: &str, base: usize) {
     let known = blake3_hex == crate::title_opt::TITLE_IMAGE_BLAKE3;
     // SAFETY: the caller's image, before the title runs.
-    match unsafe { install_with(job_futex_enabled(), known, base, &SITES) } {
+    let outcome = unsafe { install_with(job_futex_enabled(), known, base, &SITES) };
+    raise::start(outcome == Outcome::Installed);
+    match outcome {
         Outcome::Off => {
             tracing::info!("hook: the job workers' sleep and wake left as the title has them ({JOB_FUTEX_OPT}=0)");
         }

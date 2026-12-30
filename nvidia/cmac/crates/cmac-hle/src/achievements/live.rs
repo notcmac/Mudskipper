@@ -17,7 +17,7 @@ use mudskipper_menu::achievements::{self as shared, Progress, Store};
 use super::rule::{Judge, Step};
 
 /// A read of at least this much of a save not written in this run is taken for a load each
-/// time, not only the first: a profile blob the title looks at again is smaller (MY ESTIMATE).
+/// time, not only the first: a profile blob the title looks at again is smaller (an estimate).
 const LOAD_SIZE: usize = 64 << 10;
 
 /// How often the thread looks, and how often while an unlock waits to be announced.

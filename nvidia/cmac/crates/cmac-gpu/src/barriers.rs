@@ -1365,7 +1365,21 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
-        let (after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        let (mut after, terminal) = after_side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
+        // (2026-12-30, Beer RR: a surface its guides read later in the frame, which the title puts back to
+        // UNDEFINED as it takes the pages for another texture. The host copy shares no memory, so with
+        // `CMAC_RR_RAW_KEEP_LAYOUT` it stays in the layout it is in, open to any later read; the title's next
+        // entry leaves UNDEFINED, which any layout may be left as. Without the switch: counted alone.)
+        if r.layout[1] == LAYOUT_UNDEFINED && copy.read_late() && !copy.pooled() {
+            use crate::rrraw::guides::surfaces;
+            if r.layout[0] != LAYOUT_UNDEFINED {
+                if surfaces::put_back() {
+                    after = (before.0, ACCESS_COMMON, SYNC_ALL);
+                }
+            } else if surfaces::keeps_layout() {
+                return;
+            }
+        }
         // (sc-barriers-15, AMD speed plan, counted only: a terminal entry `after_side` widened, a
         // depth entry `side` took to the common layout.)
         crate::amd_speed::barrier_tally::texture_entry(
@@ -1885,8 +1899,7 @@ fn card_copy_scopes(compute: bool, writers: CopyWriters) -> CardCopy {
 /// D3D12 refuses a whole list as it closes (0x80070057, and a list that does not close ends the
 /// program) when a barrier names an access its buffer was not made for. So unordered access is
 /// named for a buffer made with it alone; one made without it has copies as its only writers;
-/// and one in upload memory, which nothing on the card can write, is named by no barrier. The
-/// rule is agent beer-core's.
+/// and one in upload memory, which nothing on the card can write, is named by no barrier.
 ///
 /// Every host copy's buffer is made for unordered access, and none lies in upload or read-back
 /// memory (`crate::shadow`: the card's memory, card memory the CPU maps, system memory the CPU
@@ -3977,7 +3990,7 @@ mod scope_hardware_test;
 // Buffer barriers for the passes of Beer RR (`crate::rrraw`): `Buffer` and `record_buffers` of another port,
 // 2026-12-22. (Its `card_copy_before` and `card_copy_after` are not here twice: Beer RR's copies take the one
 // implementation above, [`card_copy_before`] and [`card_copy_after`], whose rule for the copied buffer,
-// [`CopyWriters`], is the one agent beer-core found for them on the card. Merged 2026-12-22.)
+// [`CopyWriters`], is the one found for them on the card. Merged 2026-12-22.)
 /// A buffer barrier over a whole host buffer (`D3D12_BUFFER_BARRIER`'s
 /// layout): sync and access before and after, the buffer (borrowed: whoever
 /// records the barrier holds it).

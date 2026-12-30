@@ -2,7 +2,7 @@
 //! game's threads against ours (`MUD_PAGER_DEFER`, `MUD_PAGER_KEEP_BG`),
 //! from the `pager_threads` event (316), by switch side.
 //!
-//! In the user's city drives 126 of 201 hitches were the game's own job
+//! In the city drives 126 of 201 hitches were the game's own job
 //! workers late while the city streamed in, and the pager's changes on
 //! those threads grew with them (7.5 ms in a late frame against 1.7 in a
 //! smooth one). This tells how much of that time each side of the switches

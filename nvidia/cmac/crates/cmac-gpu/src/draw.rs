@@ -8021,9 +8021,8 @@ impl State {
             gi::recorded(pass, hit, false);
         }
         self.keep_rr_water(list, hooks);
-        // The light estimate for ray tracing Off (2026-12-06, `crate::light`): the user
-        // asked that players who cannot use ray tracing get a very good light estimate.
-        // It binds its own root signature, pipeline and heap, so the title's are set
+        // The light estimate for ray tracing Off (2026-12-06, `crate::light`), for players
+        // who cannot use ray tracing. It binds its own root signature, pipeline and heap, so the title's are set
         // again at the next bind. Ray tracing on: none of it runs (only the green speck
         // scrub below, 2026-12-08).
         if crate::rt::off() {
@@ -8036,8 +8035,8 @@ impl State {
                 self.after_foreign(list);
             }
         } else {
-            // Ray tracing on (2026-12-08, the user's screenshots: (words left out)
-            //, acid-green specks on leaf edges and hair): only the
+            // Ray tracing on (2026-12-08, screenshots with
+            // acid-green specks on leaf edges and hair): only the
             // scrub of those specks after the diffuse resolve, when asked for
             // (`crate::light::scrub_after`, `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB`).
             let roots = self.roots_ref(true);

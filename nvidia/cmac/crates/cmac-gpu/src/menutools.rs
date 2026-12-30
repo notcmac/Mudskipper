@@ -1,5 +1,5 @@
 //! The F1 menu's Tools buttons on cmac, as Mudskipper's Tools tab has them
-//! (2026-12-07, the user's word: Mudskipper's F1 menu items ported into
+//! (2026-12-07: Mudskipper's F1 menu items ported into
 //! cmac's menu, one menu on both engines). Each writes to the run's log at
 //! once, when pressed; nothing here runs unless the button is pressed.
 //!

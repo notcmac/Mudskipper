@@ -38,7 +38,7 @@ fn names(text: &str) -> BTreeSet<String> {
 /// Markdown files whose switch names are history, not a promise (the
 /// module's list).
 fn history(path: &str) -> bool {
-    const RECORDS: [&str; 2] = ["docs/findings.md", "docs/framegen-plan.md"];
+    const RECORDS: [&str; 1] = ["docs/where-the-code-came-from.md"];
     path.starts_with("docs/release-notes/") || path.starts_with("nvidia/") || RECORDS.contains(&path)
 }
 

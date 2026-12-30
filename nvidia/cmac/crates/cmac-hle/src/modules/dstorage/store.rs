@@ -2303,7 +2303,7 @@ mod tests {
     /// another mode; the median of each kept.
     /// `cargo test -p cmac-hle --lib benchmark_library_off_vs_on -- --ignored --nocapture`
     ///
-    /// Measured 2026-12-23 on the owner's PC (C:, NTFS; test profile, so `cmac-hle` at
+    /// Measured 2026-12-23 on one PC (C:, NTFS; test profile, so `cmac-hle` at
     /// opt-level 0; about 20 other compiler processes were running, so single runs are noisy).
     /// Five runs, each a median of nine rounds; "sparse" and "on" against "off":
     ///

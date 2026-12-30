@@ -22,6 +22,7 @@
 
 use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use mudskipper_core::i18n::{format as tf, text as t};
@@ -110,7 +111,7 @@ fn groups_of(tab: Tab) -> &'static [Group] {
         Tab::Controller => &[Group::Controller],
         Tab::Game => &[Group::Game],
         Tab::Launcher => &[Group::Launcher],
-        // ("Adaptive Engine" and "Tune my PC" first on the tab, 2026-12-23.)
+        // ("Adaptive Engine" and "Tune my card" first on the tab, 2026-12-23.)
         Tab::Advanced => &[Group::Adaptive, Group::Advanced, Group::Experimental],
 
     }
@@ -192,6 +193,58 @@ pub(super) fn advanced_as(on: bool) {
     LOOK.with_borrow_mut(|l| l.advanced = on);
 }
 
+/// The launcher's folder with F1's files as a player has them, every row of the title's written
+/// out, for the search's timing.
+#[cfg(test)]
+pub(super) fn f1_files_for_test() -> tempfile::TempDir {
+    use super::super::cmac::experimental::{ALL, PICTURE, PLAYER};
+    let home = tempfile::tempdir().expect("a folder");
+    let title = home.path().join("cmac").join("data").join("T");
+    std::fs::create_dir_all(&title).expect("the title's folder");
+    let rows = ALL.iter().chain(PICTURE).chain(PLAYER).map(|f| format!("{} = {}\r\n", f.key, f.values[0]));
+    std::fs::write(title.join("settings.ini"), format!("[picture]\r\n{}", rows.collect::<String>())).expect("F1's file");
+    std::fs::write(title.join("menu_style.ini"), "vsync = 1\r\nachievement_popup = 1\r\n").expect("the menu's file");
+    home
+}
+
+/// What each part of a paint of the page costs with the choices `c` (ms, the mean of a few),
+/// printed: what the page works out before it draws a line, and what a search adds.
+#[cfg(test)]
+pub(super) fn search_parts(c: &Choices) {
+    const TIMES: u32 = 20;
+    let time = |name: &str, what: &mut dyn FnMut()| {
+        let began = std::time::Instant::now();
+        (0..TIMES).for_each(|_| what());
+        eprintln!("  {name}: {:.3} ms", began.elapsed().as_secs_f64() * 1000.0 / f64::from(TIMES));
+    };
+    let (d, own) = (catalog::defaults(c), catalog::own_defaults(c));
+    let rest = profiles::rest(c, &own);
+    let every = entries_in(View::All, c);
+    eprintln!("  {} settings", every.len());
+    time("the settings listed", &mut || drop(entries_in(View::All, c)));
+    time("the defaults", &mut || drop(catalog::defaults(c)));
+    time("the preset in use", &mut || drop(profiles::rest(c, &catalog::own_defaults(c))));
+    time("what is changed", &mut || drop(every.iter().map(|e| changed(e.id, c, &d, rest.as_ref())).collect::<Vec<_>>()));
+    time("the words of every setting", &mut || drop(every.iter().map(|e| catalog::haystack(e, c)).collect::<Vec<_>>()));
+    time("the places", &mut || drop(places_found("shadow")));
+    // (The dearest settings of the two loops, to see whether it is one or all of them.)
+    let mut each: Vec<(f64, String)> = every
+        .iter()
+        .map(|e| {
+            let began = std::time::Instant::now();
+            for _ in 0..TIMES {
+                changed(e.id, c, &d, rest.as_ref());
+                catalog::haystack(e, c);
+            }
+            (began.elapsed().as_secs_f64() * 1000.0 / f64::from(TIMES), format!("{:?}", e.id))
+        })
+        .collect();
+    each.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (ms, id) in each.iter().take(8) {
+        eprintln!("    {id}: {ms:.3} ms");
+    }
+}
+
 /// The window's own rows ([`What`]) the groups of `tab` hold for the
 /// choices `c` (`cmac`: cmac plays), top down: the language tests' and the
 /// pictures' way to every row.
@@ -232,6 +285,72 @@ struct Look {
 
 thread_local! {
     static LOOK: RefCell<Look> = RefCell::new(Look::default());
+    static KNOWN: RefCell<Option<Known>> = const { RefCell::new(None) };
+}
+
+/// What the page works out of the choices before it draws a line, kept from one paint to the next
+/// (2026-12-30: worked out at each, it was half of a paint's time, and a letter typed into the
+/// search asks for up to ten of them), and what it was worked out of.
+struct Known {
+    choices: Choices,
+    language: usize,
+    /// F1's files (`cmac::f1_turn`), the profiles, whether something is done just now.
+    f1: (u64, u64, bool),
+    profiles: profiles::Stood,
+    enabled: bool,
+    /// How far the page had come in: less now, and it was opened again since.
+    came: f32,
+    at: std::time::Instant,
+    ids: Vec<Id>,
+    /// For each setting whether it was changed ([`changed`]), and the words a search looks
+    /// through (`catalog::haystack`; none before the first search).
+    differs: Vec<bool>,
+    words: Rc<[String]>,
+}
+
+/// It is worked out again after this whatever stands: what is installed on the PC has a say too.
+const KNOWN_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether each setting of `every` was changed, and with `searched` the words of each.
+fn known(every: &[Entry], c: &Choices, enabled: bool, came: f32, searched: bool) -> (Vec<bool>, Rc<[String]>) {
+    use mudskipper_core::i18n;
+    let f1 = super::super::cmac::f1_turn();
+    KNOWN.with_borrow_mut(|kept| {
+        kept.take_if(|k| {
+            !(k.choices == *c
+                && (k.language, k.f1, k.enabled) == (i18n::index(), f1, enabled)
+                && came >= k.came
+                && k.at.elapsed() <= KNOWN_FOR
+                && k.profiles.stands()
+                && k.ids.iter().eq(every.iter().map(|e| &e.id)))
+        });
+        let k = kept.get_or_insert_with(|| {
+            // (Changed from the preset or profile in use, where one is.)
+            let (d, rest) = (catalog::defaults(c), profiles::rest(c, &catalog::own_defaults(c)));
+            Known {
+                choices: c.clone(),
+                language: i18n::index(),
+                f1,
+                profiles: profiles::Stood::now(),
+                enabled,
+                came,
+                at: std::time::Instant::now(),
+                ids: every.iter().map(|e| e.id).collect(),
+                differs: every.iter().map(|e| changed(e.id, c, &d, rest.as_ref())).collect(),
+                words: Rc::default(),
+            }
+        });
+        k.came = came;
+        if searched && k.words.is_empty() {
+            k.words = every.iter().map(|e| catalog::haystack(e, c)).collect();
+        }
+        // (The launcher's own behaviours are no part of the choices.)
+        let differs = every.iter().zip(&k.differs).map(|(e, &was)| match e.id {
+            Id::Mine(m) if outside(m) => catalog::mine_on(m) != 0,
+            _ => was,
+        });
+        (differs.collect(), k.words.clone())
+    })
 }
 
 /// The search's text as typed (`EN_CHANGE` of [`SEARCH`]).
@@ -481,16 +600,13 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let c = &s.choices;
     let cmac = true;
     let enabled = !BUSY.load(Ordering::Acquire);
-    let d = catalog::defaults(c);
     let view_as = view_now();
     let tab = tab_in(view_as, s.tab);
-    // (Changed from the preset or profile in use, where one is.)
-    let rest = profiles::rest(c, &catalog::own_defaults(c));
     let quick_was = QUICK_SEEN.take();
     let (query, only, was) = LOOK.with_borrow(|l| (l.query.clone(), l.changed_only, l.at));
     let terms = catalog::terms(&query);
     let every = entries_in(View::All, c);
-    let differs: Vec<bool> = every.iter().map(|e| changed(e.id, c, &d, rest.as_ref())).collect();
+    let (differs, words) = known(&every, c, enabled, came, !terms.is_empty());
     let n_changed = differs.iter().filter(|&&b| b).count();
     let changed_only = only && n_changed > 0;
     let filtering = changed_only || !terms.is_empty();
@@ -519,8 +635,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     } else {
         (every, differs)
     };
-    let shown = |n: usize, e: &Entry| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms));
-
+    // (With words to look for `all` is every setting, in the order of `words`.)
+    let shown = |n: usize| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&words[n], &terms));
 
     // The settings, and what the one under the mouse or the keys does: beside them, or under
     // them where the page is narrow.
@@ -565,7 +681,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let lists: Vec<(Group, Vec<(usize, &Entry)>)> = groups
         .iter()
         .map(|&group| {
-            let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n, e)).collect();
+            let mut found: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(n, e)| e.group == group && shown(*n)).collect();
             // (Those under one heading together, else in their order.)
             found.sort_by_key(|(_, e)| (place(e).0, place(e).1));
             (group, found)
@@ -1235,7 +1351,7 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Id::Mine(Mine::PackSave) => Button::secondary(t("launcher.pack.save.button")),
         Id::Mine(Mine::PackUse) => Button::secondary(t("launcher.pack.use.button")),
         // (The learning library and the self-tuning shaders, 2026-12-23: `cmac::learning`.)
-        Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.now.button")),
+        Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.go")),
         Id::Mine(Mine::LibraryReset) => Button::secondary(t("launcher.library.reset.button")),
         Id::Mine(Mine::TuneReset) => Button::secondary(t("launcher.tune.reset.button")),
         _ => Button::secondary("Make shortcut"),
@@ -1714,8 +1830,10 @@ mod tests {
                 assert!(main.contains(&id), "{maker:?}: {id:?}");
             }
             // The expert ones with every setting alone.
+            // (The Adaptive Engine on a Radeon card alone.)
             for group in [Group::Adaptive, Group::Advanced, Group::Experimental] {
-                assert!(all.iter().any(|e| e.group == group && !main.contains(&e.id)), "{maker:?} {group:?}");
+                let there = group != Group::Adaptive || maker == Maker::Amd;
+                assert_eq!(all.iter().any(|e| e.group == group && !main.contains(&e.id)), there, "{maker:?} {group:?}");
             }
             // Each main setting stands under the group whose tab holds its section.
             for e in entries_in(View::Main, &c) {
@@ -1894,5 +2012,89 @@ mod tests {
         let c = Choices { maker: Maker::Amd, ..Choices::default() };
         assert!(profiles::rest(&c, &catalog::own_defaults(&c)).is_none());
         profiles::use_for_test(None, None);
+    }
+
+    /// What the page keeps between its paints ([`known`]) is what it would work out anew: what a
+    /// search finds, for every word of every setting, pieces and pairs of them, and what is said
+    /// to be changed. After the choices, F1's file, the profile in use, a saved one or the
+    /// language changed too.
+    #[test]
+    fn a_search_finds_the_same_over_what_the_page_keeps() {
+        let home = f1_files_for_test();
+        super::super::super::cmac::F1_FOR_TEST.set(Some(home.path().to_owned()));
+        let anew = |c: &Choices, every: &[Entry]| -> (Vec<bool>, Vec<String>) {
+            let (d, rest) = (catalog::defaults(c), profiles::rest(c, &catalog::own_defaults(c)));
+            (every.iter().map(|e| changed(e.id, c, &d, rest.as_ref())).collect(), every.iter().map(|e| catalog::haystack(e, c)).collect())
+        };
+        // As the page asks for it, twice: worked out, then kept.
+        let check = |c: &Choices, what: &str| {
+            let every = entries_in(View::All, c);
+            let (differs, words) = anew(c, &every);
+            for time in ["worked out", "kept"] {
+                let (kept_differs, kept_words) = known(&every, c, true, 1.0, true);
+                assert!(kept_differs == differs, "{what}: {time}: what is changed");
+                assert!(*kept_words == words[..], "{what}: {time}: the words");
+            }
+            differs.iter().filter(|&&d| d).count()
+        };
+        let mut searches = 0;
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            profiles::use_for_test(None, None);
+            let c = Choices::default().for_maker(maker);
+            check(&c, "the defaults");
+            // Every word there is, its first letters, and it with the next one.
+            let every = entries_in(View::All, &c);
+            let old: Vec<String> = every.iter().map(|e| catalog::haystack(e, &c)).collect();
+            let kept = known(&every, &c, true, 1.0, true).1;
+            let all: Vec<&str> = old.iter().flat_map(|w| w.split_whitespace()).collect();
+            let mut queries: std::collections::BTreeSet<String> = all.iter().map(|w| (*w).to_owned()).collect();
+            queries.extend(all.iter().flat_map(|w| [1, 2, 3].map(|n| w.chars().take(n).collect::<String>())));
+            queries.extend(all.windows(2).map(|w| w.join(" ")));
+            queries.extend(["zzqq", "SHADOW", "  fps   cap "].map(str::to_owned));
+            for query in &queries {
+                let terms = catalog::terms(query);
+                let found = |words: &[String]| -> Vec<usize> { (0..every.len()).filter(|&n| catalog::matches(&words[n], &terms)).collect() };
+                assert_eq!(found(&kept), found(&old), "{maker:?}: {query:?}");
+            }
+            searches += queries.len();
+            // The choices changed, one after the other.
+            let mut c = c;
+            let was = check(&c, "before");
+            catalog::set(Id::Key("CMAC_MOTION_BLUR"), 1, &mut c);
+            c.borderless = !c.borderless;
+            assert_ne!(check(&c, "two rows changed"), was, "{maker:?}");
+            // A preset in use, then a saved profile, then another of the same name.
+            profiles::use_for_test(Some(profiles::HIGH), None);
+            check(&c, "a preset in use");
+            profiles::use_for_test(None, Some((&c, "Mine")));
+            check(&c, "a saved profile in use");
+            let other = Choices { draw: 3, fsr: 0, ..c.clone() };
+            profiles::use_for_test(None, Some((&other, "Mine")));
+            check(&c, "the profile saved over");
+            profiles::use_for_test(None, None);
+            // F1's file changed in the game.
+            let file = home.path().join("cmac").join("data").join("T").join("settings.ini");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("water_quality = low", "water_quality = ultra").replace("gamma = ", "gamma = 9")).unwrap();
+            check(&c, "F1's file changed");
+            std::fs::write(&file, text).unwrap();
+            check(&c, "and back");
+            // Another language, the page opened again, a long time: nothing kept is taken.
+            for n in 0..3 {
+                KNOWN.with_borrow_mut(|k| {
+                    let k = k.as_mut().unwrap();
+                    (k.differs, k.words) = (vec![true; k.ids.len()], vec![String::new(); k.ids.len()].into());
+                    match n {
+                        0 => k.language += 1,
+                        1 => k.came = 2.0,
+                        _ => k.at -= KNOWN_FOR * 2,
+                    }
+                });
+                check(&c, "kept from before");
+            }
+        }
+        assert!(searches > 3000, "{searches} searches");
+        super::super::super::cmac::F1_FOR_TEST.set(None);
+        KNOWN.set(None);
     }
 }

@@ -57,8 +57,8 @@
 //! # Without the copy ([`prepare_dlss_target`], [`record_from`], `CMAC_SHARPEN_DIRECT`)
 //!
 //! What the pass reads is what DLSS wrote and what it writes is the output, as with the
-//! copy; the copy of the whole output (2560 by 1440 16-bit float texels at the owner's
-//! settings, each rendered frame) and the four barriers around it are not recorded. With
+//! copy; the copy of the whole output (2560 by 1440 16-bit float texels at 1440p,
+//! each rendered frame) and the four barriers around it are not recorded. With
 //! `0` [`record`] and the copy stay as they were. The DLSS call (`crate::dlss`
 //! `dispatch`) hands its output over since the merge of 2026-12-22; a caller that does
 //! not leaves the switch without effect, and that is said once.
@@ -1420,7 +1420,7 @@ mod tests {
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };
-        // The owner's sizes: the colour is made for the output's size and rendered into a corner of it.
+        // Sizes as in play: the colour is made for the output's size and rendered into a corner of it.
         assert!(holds_corner(&texture(2560, 1440), [1712, 960]));
         assert!(holds_corner(&texture(2560, 1440), [2560, 1440]));
         assert!(!holds_corner(&texture(1712, 960), [2560, 1440]));

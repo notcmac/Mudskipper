@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
+use crate::cardmem::again::Gate;
 use crate::host::{CopyClass, CopyRef};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
@@ -1932,6 +1933,90 @@ fn coalesce_done(c: &mut Coalesce) {
 /// submission's pause, and a snapshot's offset stays far inside its `u32`.
 const RETAKE_MOST: usize = 16 << 20;
 
+/// `ranges` (start, length) sorted, those that meet as one.
+fn join(ranges: &mut Vec<(u64, u64)>) {
+    ranges.sort_unstable();
+    let mut joined = 0usize;
+    for i in 0..ranges.len() {
+        let (at, len) = ranges[i];
+        if joined > 0 && at <= ranges[joined - 1].0 + ranges[joined - 1].1 {
+            let last = &mut ranges[joined - 1];
+            last.1 = last.1.max(at + len - last.0);
+        } else {
+            ranges[joined] = (at, len);
+            joined += 1;
+        }
+    }
+    ranges.truncate(joined);
+}
+
+// ------------------------------------------------------------------------ What had no
+// upload memory (2026-12-30). An announcement refused some was dropped from there on: the
+// card kept the bytes before it until the title announced them again. Its rest is noted now
+// and announced again, by the layer, as any other range would be: with the title's bytes
+// as they are then, and none of an announcement of its own that came since is put back.
+
+/// When small writes that had none ([`Coalesce::lost`]) are read again, and when the
+/// ranges below are announced again.
+static LOST: Gate = Gate::new("small writes of the title's graphics heap");
+static OWED: Gate = Gate::new("ranges of the title's graphics heap");
+
+/// Those ranges: title address and bytes.
+static REST: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// The most bytes announced again at a time: a smaller buffer is more easily had.
+const REST_MOST: u64 = 4 << 20;
+/// More ranges than this are joined where they meet.
+const JOIN_OVER: usize = 256;
+
+thread_local! {
+    /// How often this thread noted a rest ([`owe`]).
+    static OWED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// No upload memory could be made for title memory `[from, to)`, announced now: it is
+/// announced again later ([`announce_again`]). The caller holds no lock of the feed's.
+fn owe(from: usize, to: usize) {
+    no_upload_memory();
+    OWED_HERE.with(|n| n.set(n.get() + 1));
+    let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
+    rest.push((from as u64, (to - from) as u64));
+    if rest.len() > JOIN_OVER {
+        join(&mut rest);
+    }
+    OWED.refused(rest.len());
+    // (A submission looks only when told that something waits.)
+    publish_queued();
+}
+
+/// Before a submission takes what is queued: as many ranges of [`REST`] announced again as
+/// the gate lets through, by `announce` (title address, bytes).
+fn announce_again(announce: impl Fn(usize, usize)) {
+    for _ in 0..OWED.due() {
+        let (at, len) = {
+            let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
+            if rest.is_empty() {
+                OWED.left(0);
+                return;
+            }
+            // (The oldest: one refused again goes behind the others.)
+            let (at, len) = rest.remove(0);
+            if len > REST_MOST {
+                rest.push((at + REST_MOST, len - REST_MOST));
+            }
+            (at, len.min(REST_MOST))
+        };
+        let before = OWED_HERE.with(std::cell::Cell::get);
+        announce(at as usize, len as usize);
+        let up = OWED_HERE.with(std::cell::Cell::get) == before;
+        let rest = REST.lock().unwrap_or_else(|e| e.into_inner());
+        OWED.tried(up, rest.len());
+        if !up {
+            return;
+        }
+    }
+}
+
 /// What the card owns by now (`cards_own`) is left out. Ours: the ranges are joined
 /// first, so bytes lost twice are read once and the list cannot outgrow the heap; at most
 /// [`RETAKE_MOST`] bytes are read, the rest stays in `lost`; and the read of title memory
@@ -1946,19 +2031,7 @@ fn retake(
     writes: &mut Vec<ShardedSmallWrite>,
     read: &mut dyn FnMut(usize, *mut u8, usize),
 ) {
-    lost.sort_unstable();
-    let mut joined = 0usize;
-    for i in 0..lost.len() {
-        let (at, len) = lost[i];
-        if joined > 0 && at <= lost[joined - 1].0 + lost[joined - 1].1 {
-            let last = &mut lost[joined - 1];
-            last.1 = last.1.max(at + len - last.0);
-        } else {
-            lost[joined] = (at, len);
-            joined += 1;
-        }
-    }
-    lost.truncate(joined);
+    join(lost);
     while let Some((at, len)) = lost.pop() {
         let room = RETAKE_MOST.saturating_sub(scratch.len()) as u64;
         if room == 0 {
@@ -2112,7 +2185,7 @@ fn put_outside<W, M>(
                 drop(made.take());
                 made = make(want);
                 if made.is_none() {
-                    no_upload_memory();
+                    owe(a, to);
                     return refused;
                 }
             }
@@ -2345,7 +2418,9 @@ fn stage_pieces(
             match keep::make(w) {
                 Some(m) => made = Some(m),
                 None => {
-                    no_upload_memory();
+                    for &(a, b) in &pieces[i..] {
+                        owe(a, b);
+                    }
                     return;
                 }
             }
@@ -2943,7 +3018,7 @@ pub fn written(address: usize, len: usize, event: Event) {
         match keep::make(want) {
             Some(m) => made = Some(m),
             None => {
-                no_upload_memory();
+                owe(a, end);
                 return;
             }
         }
@@ -4094,7 +4169,16 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
     // 2026-12-22. Small writes an earlier submission had no upload memory for
     // go up with this one, read again ([`retake`]); their scratch is the entry
     // behind every shard's, which `coalesce_done` empties as the others.
-    if !coalesce.lost.is_empty() {
+    // (Not at every submission since 2026-12-30: each read them all again only
+    // to be refused again.)
+    let waited = coalesce.lost.len();
+    let again = waited != 0 && LOST.due() != 0;
+    // (A retry only where this submission has no small writes of its own.)
+    let retry = again && coalesce.writes.is_empty();
+    if waited > JOIN_OVER && !again {
+        join(&mut coalesce.lost);
+    }
+    if again {
         if coalesce.scratch_pool.len() <= MAX_SHARDS {
             coalesce.scratch_pool.resize_with(MAX_SHARDS + 1, Vec::new);
         }
@@ -4108,6 +4192,7 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
             &mut |src, dst, len| take_unannounced(heap_start, src, dst, len),
         );
     }
+    let (mut cut, mut refused) = (false, false);
     coalesce_into(
         coalesce,
         queued,
@@ -4120,23 +4205,47 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
             let piece = loop {
                 match staging.cut_from(len as u64, made) {
                     Ok(piece) => break piece,
+                    // (Refused once in this submission: not asked for again in it.)
+                    Err(_) if refused => return None,
                     Err(want) => {
                         drop(made.take());
-                        match want.make() {
+                        let make = || if retry { crate::cardmem::commit::retrying(|| want.make()) } else { want.make() };
+                        #[cfg(not(test))]
+                        let more = make();
+                        #[cfg(test)]
+                        let more = if crate::cardmem::commit::refusing() { None } else { make() };
+                        match more {
                             Some(m) => *made = Some(m),
                             None => {
                                 no_upload_memory();
+                                refused = true;
                                 return None;
                             }
                         }
                     }
                 }
             };
+            cut = true;
             let Piece { buffer, offset, data, arena } = piece;
             staging.taken(arena, number);
             Some((Queued { seq, buffer, offset, arena, at, len: len as u64, pieces: 1 }, data))
         },
     );
+    told_of_lost(&LOST, coalesce.lost.len(), waited, again, cut, refused);
+}
+
+/// Tells `gate` what became of a submission's small writes: `lost` have no upload memory
+/// now, `waited` had none before it, and were read `again` or not; some was `cut`, and
+/// some was `refused`.
+fn told_of_lost(gate: &Gate, lost: usize, waited: usize, again: bool, cut: bool, refused: bool) {
+    if again {
+        gate.tried(!refused, lost);
+    } else if refused {
+        gate.refused(lost);
+    } else if waited != 0 && cut {
+        // The writes since had some: those that wait are read again with the next one.
+        gate.room();
+    }
 }
 
 /// Drains `pending_small` into `queued` (allocating upload memory unlocked if
@@ -4149,6 +4258,8 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
 /// bytes ([`writers_done`]).
 fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     use crate::submitzones::parts::{Part, timed};
+    // (First, with no lock of the feed's held: they are queued for this one.)
+    announce_again(|at, len| crate::cardmem::commit::retrying(|| written(at, len, Event::Layer)));
     let mut made: Option<Made> = None;
     let (mut guard, held) = loop {
         let mut guard = feed();
@@ -4181,6 +4292,10 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     // Before the shards' queues are taken with their locks: a shard that
     // queues after this sets it again under its lock.
     QUEUED.store(!guard.pending_small.is_empty(), Ordering::Release);
+    // (Behind the store, as with the shards: `owe` tells of what it notes with its lock held.)
+    if !REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        QUEUED.store(true, Ordering::Release);
+    }
     let mut queued = std::mem::take(&mut guard.queued);
     take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| guard.staging.taken(arena, number));
     // The coalescer's lock, then every shard's, under the feed's: the one
@@ -5918,6 +6033,136 @@ mod shard_coalesce_tests {
         assert_eq!(card[140..150], title[140..150]);
         assert_eq!(card[400..450], title[400..450], "over the shard's write, numbered before");
         assert!(card[..100].iter().chain(&card[150..400]).chain(&card[450..]).all(|&b| b == CARD_BEFORE));
+    }
+
+    /// Refused at submission after submission, small writes are read again as the gate lets
+    /// them, not each time; and are on their way with the first that has upload memory. (Every
+    /// ask for some is refused here: the memory it has at last is the test's own.)
+    #[test]
+    fn small_writes_refused_for_long_are_not_read_at_every_submission() {
+        const NAME: &str = "heapfeed::shard_coalesce_tests::small_writes_refused_for_long_are_not_read_at_every_submission";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+        let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: plain creations on a device of the test's own, the buffer mapped for good.
+        let (buffer, data) = unsafe {
+            let adapter = CreateDXGIFactory1::<IDXGIFactory4>().unwrap().EnumWarpAdapter::<IDXGIAdapter>().unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..crate::poolheap::buffer_desc(1 << 16) };
+            let state = D3D12_RESOURCE_STATE_GENERIC_READ;
+            let mut made: Option<ID3D12Resource> = None;
+            device.unwrap().CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made).unwrap();
+            let (made, mut data) = (made.unwrap(), std::ptr::null_mut());
+            made.Map(0, None, Some(&mut data)).unwrap();
+            (made, data.cast::<u8>())
+        };
+        let mut title = vec![0x22u8; 4096];
+        let heap_start = title.as_ptr() as usize;
+        let mut sc = SubmitCoalescer {
+            staging: Staging::new("a test's", uploads_made),
+            coalesce: Coalesce::default(),
+            cards_own_gen: u64::MAX,
+            cards_own: None,
+        };
+        let mut queued = Vec::new();
+        let mut submit = |sc: &mut SubmitCoalescer, write: Option<u64>, mut made: Option<Made>| {
+            sc.coalesce.scratch_pool.resize_with(1, Vec::new);
+            if let Some(at) = write {
+                sc.coalesce.scratch_pool[0].resize(32, 0x11);
+                sc.coalesce.writes.push(ShardedSmallWrite { at, seq: next_seq(), scratch_off: 0, len: 32, shard: 0 });
+            }
+            // (Every snapshot read again has a number of its own.)
+            let before = SEQ.load(Ordering::Relaxed);
+            crate::cardmem::commit::refusing_all(|| coalesce_shards(sc, &mut queued, heap_start, 1, &mut made));
+            coalesce_done(&mut sc.coalesce);
+            (SEQ.load(Ordering::Relaxed) - before, std::mem::take(&mut queued))
+        };
+        // (One is lost in the first submission, another in the third.)
+        let mut reads = 0;
+        for n in 0..1000 {
+            let (read, sent) = submit(&mut sc, [Some(64), None, Some(1024)].get(n).copied().flatten(), None);
+            assert!(sent.is_empty());
+            reads += read;
+        }
+        assert!(reads <= 2, "read again {reads} times in 1000 submissions (the pause is a second)");
+        let mut lost = sc.coalesce.lost.clone();
+        lost.sort_unstable();
+        assert_eq!(lost, [(64, 32), (1024, 32)]);
+        // The pause is over, and it is refused again: read once, and kept.
+        LOST.hurry();
+        assert_eq!(submit(&mut sc, None, None).0, 2);
+        assert_eq!(submit(&mut sc, None, None).0, 0);
+        assert_eq!(sc.coalesce.lost.len(), 2);
+        // Another write gets upload memory: that ends the pause for those that wait, and the
+        // next submission carries them, as the title's memory is by then.
+        let some = || Some(Made::own_buffer(buffer.clone(), data, 1 << 16));
+        assert_eq!(submit(&mut sc, Some(2048), some()).1.len(), 1);
+        title[64..96].fill(0x33);
+        LOST.hurry();
+        // (One buffer of its own carries one copy: the other is refused again.)
+        let (_, sent) = submit(&mut sc, None, some());
+        assert_eq!(sent.len(), 1);
+        // SAFETY: the copy's 32 bytes in the mapped buffer.
+        let carried = unsafe { std::slice::from_raw_parts(data.add(sent[0].offset as usize), 32) }.to_vec();
+        let (went, stayed) = if sent[0].at == 64 { (0x33, 1024) } else { (0x22, 64) };
+        assert_eq!((carried, sc.coalesce.lost.clone()), (vec![went; 32], vec![(stayed, 32)]));
+        LOST.hurry();
+        assert_eq!(submit(&mut sc, None, some()).1.len(), 1);
+        assert!(sc.coalesce.lost.is_empty());
+        LOST.hurry();
+        assert_eq!(LOST.due(), 0, "nothing is lacking");
+    }
+
+    /// A range that had no upload memory is announced again when the gate lets it, a piece at a
+    /// time, until all of it went up; refused for good it is not asked for at every submission.
+    #[test]
+    fn a_range_with_no_upload_memory_is_announced_again() {
+        if crate::pager::alone::run("heapfeed::shard_coalesce_tests::a_range_with_no_upload_memory_is_announced_again", &[]) {
+            return;
+        }
+        let first = |at: usize, to: usize| (0, Some((at, to)));
+        let put = |(_, _): (usize, usize), _: u64, made: &mut Option<()>| if made.is_some() { Put::Done } else { Put::Want(()) };
+        // The announcement's own way, refused at its first piece.
+        assert!(!super::queued());
+        put_outside((0x1000, 0x1000 + 100), first, put, |()| None::<()>);
+        assert!(super::queued(), "the next submission looks");
+        owe(0x10_0000, 0x10_0000 + REST_MOST as usize + 7);
+        for _ in 0..1000 {
+            announce_again(|_, _| panic!("asked for in the pause"));
+        }
+        // Refused again: one try, and the others wait for theirs.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refused = |at: usize, len: usize| {
+            asked.borrow_mut().push((at, len));
+            owe(at, at + len);
+        };
+        for _ in 0..3 {
+            OWED.hurry();
+            announce_again(refused);
+            announce_again(|_, _| panic!("asked for in a longer pause"));
+        }
+        let of = |(at, len): (usize, usize)| (at, at + len);
+        assert_eq!(asked.borrow().len(), 3);
+        assert_eq!(asked.borrow()[0], (0x1000, 100));
+        assert_eq!(of(asked.borrow()[1]), (0x10_0000, 0x10_0000 + REST_MOST as usize), "a smaller buffer at a time");
+        // There is room: all of it, and once.
+        asked.borrow_mut().clear();
+        for _ in 0..8 {
+            OWED.hurry();
+            announce_again(|at, len| asked.borrow_mut().push((at, len)));
+        }
+        assert_eq!(OWED.due(), 0, "nothing is lacking");
+        let mut went: Vec<(u64, u64)> = asked.borrow().iter().map(|&(at, len)| (at as u64, len as u64)).collect();
+        assert_eq!(went.iter().map(|&(_, len)| len).sum::<u64>(), 100 + REST_MOST + 7);
+        join(&mut went);
+        assert_eq!(went, [(0x1000, 100), (0x10_0000, REST_MOST + 7)]);
+        assert!(REST.lock().unwrap().is_empty());
     }
 
     /// Ranges lost more than once are read once, in pieces no longer than a

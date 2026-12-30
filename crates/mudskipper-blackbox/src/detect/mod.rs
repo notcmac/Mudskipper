@@ -215,7 +215,7 @@ pub mod finals_probe;
 pub mod gate;
 // The fed graphics heap's v0.8.1 form: lock-free announcements, batching, the in-flight wait, the check (lane r-feed, 2026-12-22).
 pub mod feed;
-/// Lane D08-A (swarm 6, 2026-12-22): the title CPU trio and the RT phase raise (events 686-689).
+/// Lane D08-A (2026-12-22): the title CPU trio and the RT phase raise (events 686-689).
 pub mod cpu_defaults;
 // Small allocation churn counted and linked to the card's spikes (lane fx-fix2, design F3's measurement, 2026-12-22).
 pub mod alloc_churn;
@@ -234,7 +234,7 @@ pub mod route;
 pub mod mouse;
 // The keyboard layer's counters (strip, side buttons, extra actions) and controls.ini's reloads and imports (lane d02-input, 2026-12-22).
 pub mod input_feel;
-// The jitter fed to the upscaler: stuck, its query path, its sequence (lane jitter, swarm 6 D03, 2026-12-22).
+// The jitter fed to the upscaler: stuck, its query path, its sequence (lane jitter, D03, 2026-12-22).
 pub mod jitter;
 // D04 lows toolkit (2026-12-22): slow frames over 18.2/20.0 ms labelled by class, the lows by class, captures, streaks.
 pub mod slow;
@@ -242,11 +242,11 @@ pub mod slow;
 pub mod rootbind;
 // The title's texture layouts passed through, MUD_TITLE_LAYOUTS (lane p4-lay-l3, D06 L3, 2026-12-22).
 pub mod layouts;
-// Title barriers holding the argument fetch counted as the in-place wait (swarm-6 D07, 2026-12-22).
+// Title barriers holding the argument fetch counted as the in-place wait (D07, 2026-12-22).
 pub mod place_title;
-// Memory and streaming against the slow frames, the gate of D11 Stage B (lane p4-mem, swarm 6 D11, 2026-12-22).
+// Memory and streaming against the slow frames, the gate of D11 Stage B (lane p4-mem, 2026-12-22).
 pub mod mem_stream;
-// Swarm 6 D10 (2026-12-22): the Phase 5 visual options, asked against running, the RT tune, heap headroom, the pool raise, live costs.
+// D10 (2026-12-22): the Phase 5 visual options, asked against running, the RT tune, heap headroom, the pool raise, live costs.
 pub mod visopts;
 // The heap buffer-view pass and our line's waits for it at the lists' turns, MUD_ASIDE_HEAP (lane line-aside, 2026-12-22).
 pub mod heap_pass;
@@ -314,7 +314,7 @@ pub struct Detector {
 /// Every detector, run in this order. Id ranges: memory 1-9, stall 10-19,
 /// hitch 20-29 (multi-frame batches 21), texture 30-39, compile 40-49, image 50-59,
 /// stale GPU data 60-69, the card lost 70-79, RT stand-ins and skips 80-89,
-/// RT accuracy 90-99, the CPU lane 100-109; swarm 6 D11's memory and
+/// RT accuracy 90-99, the CPU lane 100-109; D11's memory and
 /// streaming 580-589; the card's clocks 590.
 ///
 /// Retired with Mudskipper's own AMD engine and its shader translator
@@ -710,7 +710,7 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 523, name: "upscaler_version", run: upscaler::upscaler_version },
     Detector { id: 524, name: "upscaler_fallback", run: upscaler::upscaler_fallback },
     Detector { id: 525, name: "upscaler_dispatches", run: upscaler::upscaler_dispatches },
-    // Lane jitter (swarm 6 D03, 2026-12-22): the jitter fed to FSR per window (event 670), its offset queries (671), sampled
+    // Lane jitter (D03, 2026-12-22): the jitter fed to FSR per window (event 670), its offset queries (671), sampled
     // sequences against FSR's Halton (672).
     Detector { id: 554, name: "upscaler_jitter_stuck", run: jitter::upscaler_jitter_stuck },
     Detector { id: 555, name: "upscaler_jitter_path", run: jitter::upscaler_jitter_path },
@@ -760,20 +760,20 @@ pub const DETECTORS: &[Detector] = &[
     Detector { id: 564, name: "layouts_integrity", run: layouts::layouts_integrity },
     Detector { id: 565, name: "layout_assumptions", run: layouts::layout_assumptions },
     Detector { id: 566, name: "layouts_gain", run: layouts::layouts_gain },
-    // Swarm-6 D07 (2026-12-22): title barriers holding the argument fetch counted as the in-place wait (events 684, 685).
+    // D07 (2026-12-22): title barriers holding the argument fetch counted as the in-place wait (events 684, 685).
     Detector { id: 567, name: "place_title_wait", run: place_title::place_title_wait },
     Detector { id: 568, name: "place_after_title_wait", run: place_title::place_after_title_wait },
-    // Lane D08-A (swarm 6, 2026-12-22): the title fence wait as a sleep (event 686), the write-back skip's owner and the
+    // Lane D08-A (2026-12-22): the title fence wait as a sleep (event 686), the write-back skip's owner and the
     // fast clear (687), the RT phase raise (688, part B); sides by the CPU switches' state (689).
     Detector { id: 569, name: "fence_sleep", run: cpu_defaults::fence_sleep },
     Detector { id: 570, name: "title_cpu_skips", run: cpu_defaults::title_cpu_skips },
     Detector { id: 571, name: "phase_boost", run: cpu_defaults::phase_boost },
-    // Lane p4-mem (swarm 6 D11): T6 memory and streaming. Slow frames' memory share, the gate of Stage B (events 700,
+    // Lane p4-mem (D11): T6 memory and streaming. Slow frames' memory share, the gate of Stage B (events 700,
     // 701), against memory pressure (701, event 582), and Stage B's mip handles and pieces (event 702; empty until then).
     Detector { id: 580, name: "mem_stream_share", run: mem_stream::mem_stream_share },
     Detector { id: 581, name: "mem_pressure_slow", run: mem_stream::mem_pressure_slow },
     Detector { id: 582, name: "mip_piece_health", run: mem_stream::mip_piece_health },
-    // Swarm 6 D10 (2026-12-22): the visual options (694-699): asked against running, the RT tune, the title heap's headroom,
+    // D10 (2026-12-22): the visual options (694-699): asked against running, the RT tune, the title heap's headroom,
     // the texture pool raise, and the live options' cost from MUD_AB (201).
     Detector { id: 575, name: "vis_options", run: visopts::vis_options },
     Detector { id: 576, name: "rt_tune", run: visopts::rt_tune },
@@ -783,7 +783,7 @@ pub const DETECTORS: &[Detector] = &[
     // Lane line-aside (2026-12-22): the heap buffer-view pass by MUD_ASIDE_HEAP mode and the line's waits for it (event 720).
     Detector { id: 600, name: "heap_pass_mode", run: heap_pass::heap_pass_mode },
     // Lane gpu-clocks (2026-12-22): a launch whose card clocks started low, or shared the 3D engine (event 703). (590, not
-    // 583: 580-589 are swarm 6 D11's.)
+    // 583: 580-589 are D11's.)
     Detector { id: 590, name: "card_clocks_slow_start", run: card_clocks::card_clocks_slow_start },
     // Lane rt-commit (2026-12-22): the structure memory's UpdateTileMappings on the drawing queue a frame (event 740)
     // against the card's list-in-hand idle (531).

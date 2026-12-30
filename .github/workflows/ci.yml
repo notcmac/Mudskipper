@@ -1,11 +1,9 @@
 name: CI
 
-# Started by hand only (Actions -> CI -> Run workflow), since 2026-12-07: the
-# automatic runs on every push and pull request used up the account's free
-# Actions minutes and storage and GitHub stopped starting jobs at the spending
-# limit. The same checks (clippy, tests, release build) run on the developer's
-# PC before every build and push (the project guide's "Project commands"); a hand run on
-# main checks everything again and publishes a named release.
+# Started by hand only (Actions -> CI -> Run workflow), since 2026-12-07. The
+# same checks (clippy, tests, release build) run on the developer's PC before
+# every push (CONTRIBUTING.md); a hand run on main checks everything again and
+# publishes a named release.
 on:
   workflow_dispatch:
     inputs:
@@ -199,8 +197,7 @@ jobs:
   check:
     needs: [build, clippy, test-default, test-diagnostics]
     if: always()
-    # Only reads the other jobs' results: Linux, whose minutes count half of
-    # Windows' (2026-12-07, the spending limit).
+    # Only reads the other jobs' results: Linux is enough.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

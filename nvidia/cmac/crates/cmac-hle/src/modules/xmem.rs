@@ -1988,7 +1988,7 @@ fn commit_limit_message(
 /// Whether a run the host will not commit whole for want of commit is
 /// committed in smaller pieces before the mapping is refused
 /// (`CMAC_COMMIT_PIECES`: on unless `0`, `off`, `false` or `no` since 2026-12-12
-/// evening, the user's word; read once, and said once whichever way; 2026-12-12, round 8).
+/// evening; read once, and said once whichever way; 2026-12-12, round 8).
 fn commit_pieces_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -2003,7 +2003,7 @@ fn commit_pieces_on() -> bool {
 }
 
 /// What a `CMAC_COMMIT_PIECES` value asks (2026-12-12, round 8): on unless
-/// `0`, `off`, `false` or `no` (since 2026-12-12 evening, the user: (words left out); it was off unless asked).
+/// `0`, `off`, `false` or `no` (since 2026-12-12 evening; it was off unless asked).
 fn commit_pieces_asked(value: Option<&str>) -> bool {
     value.is_none_or(|v| {
         let v = v.trim();
@@ -2313,7 +2313,7 @@ mod tests {
     }
 
     #[test]
-    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    // (On unless turned off since 2026-12-12 evening.)
     fn commit_pieces_is_on_unless_turned_off() {
         for (value, on) in [
             (None, true),

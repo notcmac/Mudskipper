@@ -1,4 +1,4 @@
-//! Lane line-aside (swarm 6, 2026-12-22): the heap's buffer-view pass and
+//! Lane line-aside (2026-12-22): the heap's buffer-view pass and
 //! our line's waits for it at a list's turn (`aside.rs:165`, the largest
 //! named part of the 1 % lows in the Phase 1 sessions).
 //!

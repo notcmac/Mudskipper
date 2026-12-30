@@ -129,8 +129,8 @@ pub(super) fn fix_result(window: HWND) {
     }
     WAITING_FOR_FIX.store(false, Ordering::Release);
     let Some(said) = report.said else { return };
-    // No "done" box after a fix or an Undo that worked (2026-12-19, the owner:
-    // (words left out)): it is said for
+    // No "done" box after a fix or an Undo that worked, here or elsewhere in
+    // the launcher (2026-12-19): it is said for
     // a few seconds; a failure still says why in a box.
     if said.ok && !said.text.starts_with(t("launcher.checks.done.restart")) {
         return ask::toast(window, kit::Tone::Good, &said.text);
@@ -206,7 +206,7 @@ pub(super) fn box_closed(window: HWND) {
     }
 }
 
-/// Before a press of Play starts it (2026-12-20, the owner): a warning when the
+/// Before a press of Play starts it (2026-12-20): a warning when the
 /// recommended components are not all in place or Ready Check was never run
 /// (Yes opens the page, No plays anyway), and, the first Play of each install or
 /// update, that the first run may stutter while it warms up. Whether to go on.
@@ -258,7 +258,7 @@ pub(super) fn ready_box(missing: &[&str], checked: bool) -> Popup {
     popup.yes(t("launcher.pop.ready.go")).no(t("launcher.pop.ready.play"))
 }
 
-/// The first Play of each install or update (the owner's own words).
+/// The first Play of each install or update.
 pub(super) fn first_run_box() -> Popup {
     Popup::info(t("launcher.pop.first.title")).text(t("launcher.pop.first.text")).note(t("launcher.pop.first.note")).ok(t("launcher.pop.first.go"))
 }

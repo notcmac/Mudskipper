@@ -385,7 +385,7 @@ fn avx2_wide() -> bool {
     })
 }
 
-/// Off; on here unless `0`, by the owner's word.
+/// Off; on here unless `0`.
 #[cfg(target_arch = "x86_64")]
 fn avx2_compact() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

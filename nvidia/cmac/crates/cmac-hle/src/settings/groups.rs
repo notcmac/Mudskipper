@@ -1,7 +1,7 @@
 //! What is new in the engine (2026-12-22), in four groups, each with one switch that
 //! turns all of it off, to find which piece a fault comes from. All four are on.
-//! (They were rows in F1 and the launcher until 2026-12-23, the owner: (words left out)
-//!. A `new_speed_work = 0` that an older
+//! (They were rows in F1 and the launcher until 2026-12-23; the features stay, without
+//! a row to turn them on or off. A `new_speed_work = 0` that an older
 //! version left in the menu's file says nothing any more.)
 //!
 //! [`TABLE`] is the one place that says what belongs to which group: the
@@ -326,8 +326,8 @@ pub const NOT_YET_ON_AMD: &[&str] = &[
     "CMAC_VOTE_FOLD",
     // The learning library and the self-tuning shaders (2026-12-23): each until its gate
     // passes (the learning plan's Gates 0, A, B and C); a gate passed is one line deleted here.
-    // The trim came back 2026-12-23: a user drive with it on lost the card (cause not found).
-    // The library left 2026-12-24 (the owner: on by default on AMD), its 15-minute drive not
+    // The trim came back 2026-12-23: a drive with it on lost the card (cause not found).
+    // The library left 2026-12-24 (on by default on AMD), its 15-minute drive not
     // run: the Gate A hang was never pinned on it, and two clean drives ran without it.
     "CMAC_LDS_AUTO_TRIM",
     "CMAC_CONST_LEARN",

@@ -79,7 +79,7 @@ pub(super) fn sources(from: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     {
         return Ok(vec![(title, from.to_path_buf())]);
     }
-    Err(format!("no saves in {}: pick a backup's folder, a title's folder or a saves folder", from.display()))
+    Err(format!("no saves in {}: pick a backup's folder, a game's folder or a saves folder", from.display()))
 }
 
 /// Import a save: the saves in `from` ([`sources`]) copied into `data` (the

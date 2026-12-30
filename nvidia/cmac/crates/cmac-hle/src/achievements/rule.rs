@@ -1,8 +1,8 @@
-//! When an achievement is announced, and when it is only written down (2026-12-22, the owner:
-//! (words left out)). Pure: times and reports come in, what to say comes out.
+//! When an achievement is announced, and when it is only written down (2026-12-22: no
+//! bulk unlock on load). Pure: times and reports come in, what to say comes out.
 //!
 //! The game reports state, not events: a number and a percentage, with no time and no mark for
-//! "this is new" (`swarm/notes/achievements-investigation.md`, section 3). Whether it sends old
+//! "this is new". Whether it sends old
 //! ones again after a save is loaded is not known. So an unlock is announced only where every one
 //! of these holds, and whatever fails one is written down as "complete before", silently:
 //!

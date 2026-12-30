@@ -1,4 +1,4 @@
-//! Swarm 6 D10 (Phase 5 visual options, lane L0, 2026-12-22): verdicts on
+//! D10 (Phase 5 visual options, lane L0, 2026-12-22): verdicts on
 //! the visual options, each off by default (events 694-699).
 //!
 //! - `vis_options` (575), from events 694, 637, 607, 698, 699: what was

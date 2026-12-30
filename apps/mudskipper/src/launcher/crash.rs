@@ -38,7 +38,7 @@ const OUT_OF_MEMORY: Cause = cause("launcher.crash.out_of_memory.cause", "launch
 const PANIC: Cause = cause("launcher.crash.panic.cause", "launcher.crash.panic.fix");
 const STOPPED: Cause = cause("launcher.crash.stopped.cause", "launcher.crash.stopped.fix");
 // For RivaTuner another port's second advice is to turn frame generation off; it is not
-// given here (the owner: frame generation stays on), its first one, closing RivaTuner,
+// given here (frame generation stays on), its first one, closing RivaTuner,
 // is. (Their words are in the catalogs since the same day; they stood here in English.)
 const RIVATUNER: Cause = cause("launcher.crash.rivatuner.cause", "launcher.crash.rivatuner.fix");
 const ARCHIVE: Cause = cause("launcher.crash.archive.cause", "launcher.crash.archive.fix");
@@ -265,12 +265,12 @@ mod tests {
         assert_eq!(cause_of(0xC000_0409, hooked, Maker::NvidiaRtx), Some(RIVATUNER));
         assert_eq!(cause_of(0xC000_0005, &hooked.replace("RTSSHooks64.dll", "other.dll"), Maker::NvidiaRtx), Some(NVIDIA_DRIVER));
         assert_eq!(cause_of(0x8000_0003, hooked, Maker::NvidiaRtx), Some(STOPPED), "another end");
-        // It is not told to turn frame generation off (the owner's word).
+        // It is not told to turn frame generation off.
         let fix = mudskipper_core::i18n::english(RIVATUNER.fix).expect("its words");
         assert!(fix.contains("RivaTuner") && !fix.to_ascii_lowercase().contains("frame generation"), "{fix}");
     }
 
-    /// 2026-12-22, the owner: frame generation stays on. No cause's fix says
+    /// 2026-12-22: frame generation stays on. No cause's fix says
     /// to turn it off or to try without it, in any of the nine languages (the
     /// driver's two said so until that day); each of the two says instead
     /// where the run's log is to be had.

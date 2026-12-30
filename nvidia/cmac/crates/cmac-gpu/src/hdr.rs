@@ -43,7 +43,7 @@ pub fn ask_max_nits(_nits: Option<f32>) {}
 /// (Round 5 R5-5, 2026-12-07, with Mudskipper's `MUD_HDR`): off, and the
 /// menu's choice no longer reaches it; `CMAC_HDR=1` (or `DARNER_HDR=1`) is
 /// read only in diagnostics builds, so the code stays compiled but no player
-/// reaches it until the user decides on deleting it. (Before: `CMAC_HDR`
+/// reaches it. (Before: `CMAC_HDR`
 /// `0`/`1` if set, else the menu's choice, else on.)
 pub fn hdr_enabled() -> bool {
     let var = |name| std::env::var(name).ok();
@@ -184,12 +184,11 @@ pub fn display_info() -> Option<[f32; 3]> {
 }
 
 // The title told HDR while its picture stays SDR (added 2026-12-07, both
-// engines alike: Mudskipper's `hdr.rs` has the same). On the user's PC the
-// display is in HDR mode, so the title was told HDR10 and made its picture
+// engines alike: Mudskipper's `hdr.rs` has the same). On a PC whose
+// display is in HDR mode the title was told HDR10 and made its picture
 // for it, but it presented an 8-bit picture (R8G8B8A8) all along: the swap
 // chain never took HDR10 (that needs 10-bit buffers, `apply_swap_chain`) and
-// the HDR-made picture was shown as SDR, flat and grey ("why does the game
-// look so washed out"). The older cmac had no HDR and looked right.
+// the HDR-made picture was shown as SDR, flat and grey. The older cmac had no HDR and looked right.
 
 /// How long the title may present a picture that is not 10-bit after being
 /// told HDR before it is told SDR instead: long enough for a start-up

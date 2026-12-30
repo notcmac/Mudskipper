@@ -215,9 +215,9 @@ pub fn build_of(bits: u64) -> &'static str {
     }
 }
 
-/// Which of the two user-confirmed RT accuracy fixes the run's ray tracing
+/// Which of the two RT accuracy fixes confirmed in play the run's ray tracing
 /// build had (lane rtacc-5d, 2026-12-19; [`Col::RtAccBits`](crate::schema::Col)):
-/// the keep by default (`wide-tmin3-keep`, the user's drive 4: f22a's kept
+/// the keep by default (`wide-tmin3-keep`, drive 4: f22a's kept
 /// miss distance, `MUD_RT_UNDEF_KEEP`, against the shade blotches); the
 /// distant shadow's margin (`MUD_RT_DISTANT_MARGIN`, against the 40-60 m
 /// band) is off by default since drives 6-7 showed black blotches in shade

@@ -3118,6 +3118,13 @@ impl HostHeap {
                     super::MAKINGS[super::PLACED_AT_WRITE_NULL].fetch_add(1, Relaxed);
                 }
             }
+            // 2026-12-30. No memory for the texture's host copy, which is asked for again
+            // (`crate::resource::copies_again`): the slot is not counted made, else the same
+            // record written again is passed over, and waits for the copy as before a first use.
+            if kept.is_none() && !later && let Some(texture) = view.short_texture() {
+                self.made[index as usize].store(0, std::sync::atomic::Ordering::Relaxed);
+                super::wait_for(texture, handle);
+            }
             let typed = kept.is_some() && typed_buffer(&view);
             write_view(self.shifts.as_ref().map(|s| &*s.1), index, kept.as_ref().map_or(0, |k| k.1), typed);
             let kept = kept.map(|k| k.0);
@@ -5368,19 +5375,20 @@ pub(crate) struct TextureSide {
 impl TextureSide {
     /// Of `view`, a view as [`placed_texture`] leaves it (`placed`: one it
     /// gave), found as a use finds it: the host copy is made if it is not
-    /// yet. Empty for a view of neither kind.
+    /// yet. Empty for a view of neither kind. (A view states no layout:
+    /// `crate::resource::host_side_viewed`.)
     pub(crate) fn of(view: &View, placed: bool) -> Self {
         match view {
             View::Shader(resource, _) => {
                 let this = *resource as crate::object::This;
                 TextureSide {
                     cast: placed && !crate::resource::made_for_views(this),
-                    copy: crate::resource::host_side(this).map(|(copy, _)| copy),
+                    copy: crate::resource::host_side_viewed(this).map(|(copy, _)| copy),
                     twin: None,
                     alias: crate::resource::alias_of(this).map(|source| source as usize),
                 }
             }
-            View::Unordered(resource, ..) => match crate::resource::host_side(*resource as crate::object::This) {
+            View::Unordered(resource, ..) => match crate::resource::host_side_viewed(*resource as crate::object::This) {
                 Some((copy, twin)) => TextureSide { copy: Some(copy), twin, ..TextureSide::default() },
                 None => TextureSide::default(),
             },

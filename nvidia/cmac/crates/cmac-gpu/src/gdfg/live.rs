@@ -1,6 +1,6 @@
 //! GDFG's switches (ported from Mudskipper's AMD engine, its `live` frame-generation switches): the same names
 //! and defaults as there (`MUD_FRAMEGEN_*`, each also as `CMAC_GDFG_*` with the same suffix, which wins), read
-//! once at first use. Every rule is on by default as in the AMD engine's release the user called perfect; the
+//! once at first use. Every rule is on by default as in the AMD engine's release; the
 //! debug view (`MUD_FRAMEGEN_VIEW`) is 0. What each does is said where the passes read it (`crate::gdfg`).
 
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};

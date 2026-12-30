@@ -40,6 +40,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11, and is back since 2026-12-22.)
+use super::settings_file;
 use super::choices::{ANTILAG, Choices, DRAW, GRAPHICS, Maker, NEURAL, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 // 2026-12-17. Ready Check may translate in advance. Play joins that pass
@@ -1896,7 +1897,7 @@ fn picked_done(own: &Path) {
 
 fn write_mark(own: &Path, last: &BTreeMap<String, String>) {
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
-    if let Err(e) = std::fs::write(own.join(MENU_MARK), text) {
+    if let Err(e) = settings_file::write(&own.join(MENU_MARK), &text) {
         tracing::warn!("{} not written ({e})", own.join(MENU_MARK).display());
     }
     forget_waiting();
@@ -1915,7 +1916,7 @@ fn forget_waiting() {
 pub(super) fn pick_waits() -> bool {
     let mut kept = WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((at, waits)) = *kept
-        && !cfg!(test)
+        && !f1_read_anew()
         && at.elapsed() <= std::time::Duration::from_secs(2)
     {
         return waits;
@@ -2018,12 +2019,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         return said;
     }
     let mark = own.join(MENU_MARK);
-    let mut last: BTreeMap<String, String> = std::fs::read_to_string(&mark)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-        .collect();
+    let mut last = written_last(own);
     let picked = waits_in(&last);
     let tried = last.remove(PICKED).as_deref() == Some(TRIED);
     // (What could not be written, 2026-12-29: a row no title's file took is not kept as written.)
@@ -2040,8 +2036,14 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         match (from, to) {
             (None, Some(to)) => {
                 for place in places {
-                    let kept = preset_before(to, &read_kept(store.as_ref(), &files, place, MenuFile::Settings), &read_kept(store.as_ref(), &files, place, MenuFile::Menu));
-                    entered.push((place, kept));
+                    let text = |file| read_kept(store.as_ref(), &files, place, file);
+                    match text(MenuFile::Settings).and_then(|settings| Ok(preset_before(to, &settings, &text(MenuFile::Menu)?))) {
+                        Ok(kept) => entered.push((place, kept)),
+                        Err(e) => {
+                            failed = true;
+                            said.push(format!("what was there before the graphics preset is not kept ({e})"));
+                        }
+                    }
                 }
             }
             (Some(from), None) => {
@@ -2078,7 +2080,15 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
         let (all, mut refused) = (places.len(), 0);
         for place in places {
-            let text = read_kept(store.as_ref(), &files, place, MenuFile::Settings);
+            let text = match read_kept(store.as_ref(), &files, place, MenuFile::Settings) {
+                Ok(text) => text,
+                Err(e) => {
+                    failed = true;
+                    refused += 1;
+                    said.push(format!("{key} not put back at the game's own ({e})"));
+                    continue;
+                }
+            };
             if ini_value(&text, key).is_some_and(|now| now.eq_ignore_ascii_case(&wrote)) {
                 match write_kept(store.as_ref(), place, MenuFile::Settings, &set_ini(&text, key, "default")) {
                     Ok(()) => said.push(format!("{key} back at the game's own (no longer chosen in the launcher)")),
@@ -2102,7 +2112,15 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         for file in [MenuFile::Settings, MenuFile::Menu] {
             let mut refused = 0;
             for &place in &places {
-                let was = read_kept(store.as_ref(), &files, place, file);
+                let was = match read_kept(store.as_ref(), &files, place, file) {
+                    Ok(was) => was,
+                    Err(e) => {
+                        failed = true;
+                        refused += 1;
+                        said.push(format!("CMAC's {} not written ({e})", file.name()));
+                        continue;
+                    }
+                };
                 let mut text = was.clone();
                 for (key, _, rest) in rests.iter().filter(|r| r.1 == file) {
                     let Some(now) = ini_value(&text, key).filter(|now| ![rest, "default"].iter().any(|r| now.eq_ignore_ascii_case(r))) else { continue };
@@ -2125,6 +2143,8 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
         }
     }
+    // (The files that could not be opened or written: each is waited for once, not for every row.)
+    let (mut shut, mut written): (Vec<PathBuf>, Vec<PathBuf>) = (Vec::new(), Vec::new());
     for (n, m) in menu.iter().enumerate() {
         // (Named twice, by the detail distance or the ray tracing level and then by hand: the
         // last one counts. Both were written at every Play, over a change made in F1. 2026-12-23.)
@@ -2178,7 +2198,22 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         let mut refused = 0;
         for settings in &files {
             let file = settings.with_file_name(m.file.name());
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            if shut.contains(&file) {
+                refused += 1;
+                continue;
+            }
+            // (One that cannot be opened now is left as it is, 2026-12-30: it was taken for an empty
+            // one and written over.)
+            let text = match settings_file::to_change(&file) {
+                Ok(text) => text,
+                Err(e) => {
+                    failed = true;
+                    refused += 1;
+                    said.push(format!("{} could not be opened and is left as it is ({e})", file.display()));
+                    shut.push(file);
+                    continue;
+                }
+            };
             let new = match m.file {
                 MenuFile::Settings => set_ini(&text, m.key, &m.value),
                 // (An empty value: the row's own first, which is no line there.)
@@ -2188,10 +2223,15 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                 },
                 MenuFile::Menu => set_line(&text, m.key, &m.value),
             };
-            if let Err(e) = std::fs::write(&file, new) {
-                failed = true;
-                refused += 1;
-                said.push(format!("{} not written to {} ({e})", m.key, file.display()));
+            match settings_file::write_of_many(&file, &new) {
+                Ok(()) if written.contains(&file) => {}
+                Ok(()) => written.push(file),
+                Err(e) => {
+                    failed = true;
+                    refused += 1;
+                    said.push(format!("{} not written to {} ({e})", m.key, file.display()));
+                    shut.push(file);
+                }
             }
         }
         let kept = refused < files.len();
@@ -2202,9 +2242,14 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             last.insert(m.key.to_owned(), m.value.clone());
         }
     }
+    for file in written {
+        if let Err(e) = settings_file::settle(&file) {
+            said.push(format!("{} may not be on the disk yet ({e})", file.display()));
+        }
+    }
     for (place, kept) in entered {
-        let text = set_line(&read_kept(store.as_ref(), &files, place, MenuFile::Menu), PRESET_BEFORE, &kept);
-        if let Err(e) = write_kept(store.as_ref(), place, MenuFile::Menu, &text) {
+        let text = read_kept(store.as_ref(), &files, place, MenuFile::Menu);
+        if let Err(e) = text.and_then(|text| write_kept(store.as_ref(), place, MenuFile::Menu, &set_line(&text, PRESET_BEFORE, &kept))) {
             failed = true;
             said.push(format!("what was there before the graphics preset is not kept ({e})"));
         }
@@ -2230,8 +2275,11 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         }
         for settings in &files {
             let path = settings.with_file_name(file.name());
-            let Some(new) = std::fs::read_to_string(&path).ok().and_then(|t| without_key(&t, key)) else { continue };
-            match std::fs::write(&path, new) {
+            if shut.contains(&path) {
+                continue;
+            }
+            let Some(new) = settings_file::to_change(&path).ok().and_then(|t| without_key(&t, key)) else { continue };
+            match settings_file::write(&path, &new) {
                 Ok(()) => said.push(format!("{key} dropped from CMAC's {} (HDR is no option)", file.name())),
                 Err(e) => said.push(format!("{key} not dropped from {} ({e})", path.display())),
             }
@@ -2248,7 +2296,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
         }
     }
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
-    if let Err(e) = std::fs::write(&mark, text) {
+    if let Err(e) = settings_file::write(&mark, &text) {
         said.push(format!("{} not written ({e})", mark.display()));
     }
     forget_waiting();
@@ -2256,20 +2304,21 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
 }
 
 /// One of cmac's two files: the settings store's part, else the one beside
-/// `place`, a title's settings file (2026-12-22).
-fn read_kept(store: Option<&mudskipper_menu::store::Store>, files: &[PathBuf], place: Option<&PathBuf>, file: MenuFile) -> String {
+/// `place`, a title's settings file (2026-12-22). An error where that cannot be opened: it
+/// must not be written then.
+fn read_kept(store: Option<&mudskipper_menu::store::Store>, files: &[PathBuf], place: Option<&PathBuf>, file: MenuFile) -> Result<String, String> {
     if let Some(store) = store {
         let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
-        return store.read_or_take(store_part(file), &old);
+        return Ok(store.read_or_take(store_part(file), &old));
     }
-    place.and_then(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()).unwrap_or_default()
+    place.map_or(Ok(String::new()), |f| settings_file::to_change(&f.with_file_name(file.name())).map_err(|e| e.to_string()))
 }
 
 /// [`read_kept`]'s file written; why not, if it could not be.
 fn write_kept(store: Option<&mudskipper_menu::store::Store>, place: Option<&PathBuf>, file: MenuFile, text: &str) -> Result<(), String> {
     match (store, place) {
         (Some(store), _) => store.write(store_part(file), text).map_err(|e| e.to_string()),
-        (None, Some(f)) => std::fs::write(f.with_file_name(file.name()), text).map_err(|e| e.to_string()),
+        (None, Some(f)) => settings_file::write(&f.with_file_name(file.name()), text).map_err(|e| e.to_string()),
         (None, None) => Ok(()),
     }
 }
@@ -2291,8 +2340,8 @@ fn leave_preset(
     files: &[PathBuf],
     place: Option<&PathBuf>,
 ) -> Result<(), String> {
-    let mut settings = read_kept(store, files, place, MenuFile::Settings);
-    let mut starts = read_kept(store, files, place, MenuFile::Menu);
+    let mut settings = read_kept(store, files, place, MenuFile::Settings)?;
+    let mut starts = read_kept(store, files, place, MenuFile::Menu)?;
     let kept = ini_value(&starts, PRESET_BEFORE).unwrap_or_default();
     let was = |key: &str| kept.split('|').filter_map(|part| part.split_once(':')).find(|(k, _)| *k == key).map(|(_, v)| v.to_owned());
     for (key, file) in preset_rows(preset) {
@@ -2417,7 +2466,7 @@ fn preset_line(c: &Choices, own: &Path, env: &BTreeMap<String, String>, look: &s
         .then(mudskipper_menu::store::Store::in_user_dir)
         .flatten();
     let newest = files.iter().max_by_key(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
-    let text = |file| read_kept(store.as_ref(), &files, newest, file);
+    let text = |file| read_kept(store.as_ref(), &files, newest, file).unwrap_or_default();
     let (settings, menu) = (text(MenuFile::Settings), text(MenuFile::Menu));
     let seeds = env.get(SEED_SWITCH).map_or("", String::as_str);
     let values = SAID_OF_PRESET.map(|(key, switch, file)| {
@@ -2448,8 +2497,8 @@ pub(super) fn title_settings(own: &Path) -> Vec<PathBuf> {
 /// What the launcher wrote last into cmac's files ([`MENU_MARK`]), by key
 /// (read as [`hand_to_menu`] reads it; 2026-12-11).
 fn written_last(own: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(own.join(MENU_MARK))
-        .unwrap_or_default()
+    settings_file::read(&own.join(MENU_MARK))
+        .text
         .lines()
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
@@ -2547,7 +2596,7 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
         let mark = own.join(MENU_MARK);
         // (As [`hand_to_menu`] writes it.)
         let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
-        if let Err(e) = std::fs::write(&mark, text) {
+        if let Err(e) = settings_file::write(&mark, &text) {
             tracing::warn!("{} not written ({e})", mark.display());
         }
     }
@@ -2850,6 +2899,21 @@ thread_local! {
     /// The launcher's folder whose F1 files a test's Settings show; none: no file of the PC the
     /// tests run on is read.
     pub(super) static F1_FOR_TEST: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Whether they are kept for two seconds as the launcher keeps them (the search's timing),
+    /// or read at every call.
+    pub(super) static F1_KEPT_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether F1's files are read again at every call: in the tests, which change them in between.
+fn f1_read_anew() -> bool {
+    #[cfg(test)]
+    {
+        !F1_KEPT_FOR_TEST.get()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// The launcher's folder, for what F1's files hold ([`menu_value`], [`pick_waits`]).
@@ -2868,25 +2932,40 @@ fn f1_home() -> Option<PathBuf> {
 /// that have no value of their own (2026-12-20: no Auto row). The file is read at
 /// most every two seconds: the page asks at every paint.
 pub(crate) fn menu_value(key: &str) -> Option<String> {
-    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
-    held_value(&TEXT, MenuFile::Settings, key)
+    held(MenuFile::Settings).as_ref().and_then(|f| ini_value(&f.text, key))
 }
 
 /// The same for a start option, kept in the menu's own file (2026-12-22).
 pub(crate) fn menu_start(key: &str) -> Option<String> {
-    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
-    held_value(&TEXT, MenuFile::Menu, key)
+    held(MenuFile::Menu).as_ref().and_then(|f| ini_value(&f.text, key))
 }
 
-fn held_value(text: &std::sync::Mutex<Option<(std::time::Instant, String)>>, file: MenuFile, key: &str) -> Option<String> {
-    let mut kept = text.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cfg!(test) || kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+/// What F1's files say, as numbers that change with it: how often each was found changed, and
+/// whether a picked preset waits ([`pick_waits`]). For a page that keeps what it worked out.
+pub(super) fn f1_turn() -> (u64, u64, bool) {
+    let turn = |file| held(file).as_ref().map_or(0, |f| f.turn);
+    (turn(MenuFile::Settings), turn(MenuFile::Menu), pick_waits())
+}
+
+/// One of F1's files as last read.
+struct Held {
+    at: std::time::Instant,
+    text: String,
+    /// One more each time it held something else than before.
+    turn: u64,
+}
+
+fn held(file: MenuFile) -> std::sync::MutexGuard<'static, Option<Held>> {
+    static KEPT: [std::sync::Mutex<Option<Held>>; 2] = [const { std::sync::Mutex::new(None) }; 2];
+    let mut kept = KEPT[file as usize].lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if f1_read_anew() || kept.as_ref().is_none_or(|f| f.at.elapsed() > std::time::Duration::from_secs(2)) {
         let text = f1_home()
             .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()))
             .unwrap_or_default();
-        *kept = Some((std::time::Instant::now(), text));
+        let turn = kept.as_ref().map_or(1, |f| f.turn + u64::from(f.text != text));
+        *kept = Some(Held { at: std::time::Instant::now(), text, turn });
     }
-    kept.as_ref().and_then(|(_, text)| ini_value(text, key))
+    kept
 }
 /// `key`'s value in `text` (cmac's settings file: `key = value` lines in
 /// sections, `;` and `#` comments), trimmed; none without the key
@@ -2920,17 +2999,35 @@ fn seed_saves(c: &Choices, home: &Path, to: &Path) -> Vec<String> {
     let mut done = Vec::new();
     let Ok(titles) = std::fs::read_dir(&from) else { return done };
     for title in titles.filter_map(Result::ok).filter(|e| e.path().is_dir()) {
+        let name = title.file_name().to_string_lossy().into_owned();
         let target = to.join(title.file_name());
         if target.exists() {
             continue;
         }
-        for part in ["saves", "storage"] {
-            let source = title.path().join(part);
-            if source.is_dir() {
-                match copy_tree(&source, &target.join(part)) {
-                    Ok(n) => done.push(format!("{} {part}: {n} files", title.file_name().to_string_lossy())),
-                    Err(e) => done.push(format!("{} {part}: not copied ({e})", title.file_name().to_string_lossy())),
+        // Copied beside its place and then put there whole (2026-12-30): a copy that stopped
+        // half-way counted as cmac's own saves for good.
+        let coming = to.join(format!("{name}.new"));
+        let copied = (|| {
+            if coming.exists() {
+                std::fs::remove_dir_all(&coming)?;
+            }
+            let mut parts = Vec::new();
+            for part in ["saves", "storage"] {
+                let source = title.path().join(part);
+                if source.is_dir() {
+                    parts.push(format!("{name} {part}: {} files", copy_tree(&source, &coming.join(part))?));
                 }
+            }
+            if !parts.is_empty() {
+                settings_file::patiently(|| std::fs::rename(&coming, &target))?;
+            }
+            std::io::Result::Ok(parts)
+        })();
+        match copied {
+            Ok(parts) => done.extend(parts),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&coming);
+                done.push(format!("{name}: its saves were not copied ({e})"));
             }
         }
     }
@@ -2975,7 +3072,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
-        let name = if native::chosen(c) { native::NAME } else { "CMAC" };
+        let name = native::in_use(c);
         writeln!(out, "engine         {name}, NVIDIA RTX card (DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)
@@ -3080,6 +3177,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if let Some(dir) = crate::mods::vise_dir() {
         cmd.env("CMAC_VISE_DIR", dir);
     }
+    // 2026-12-30: the game's menus and panels are painted in the theme picked here
+    // (`window::skin`, whose files are in this folder).
+    cmd.env("CMAC_THEME_DIR", home);
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);
@@ -4781,6 +4881,41 @@ mod tests {
         assert_eq!(env.get("CMAC_UPSCALER_SCALE").map(String::as_str), Some("0.667"));
     }
 
+    /// F1's file held open by another program for a start is left as it is, and what was to be
+    /// written comes at the next one; a damaged one is kept beside it (2026-12-30).
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_written_over() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let own = tempfile::tempdir().unwrap();
+        let title = own.path().join("data").join("0000AAAA");
+        std::fs::create_dir_all(&title).unwrap();
+        let file = title.join("settings.ini");
+        std::fs::write(&file, "[picture]\nmotion_blur = off\n").unwrap();
+        let rows = |value: &str| {
+            ["imposter_quality", "mirror_quality", "hair_simulation_quality"]
+                .map(|key| ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "a test", file: MenuFile::Settings })
+        };
+        let mut env = BTreeMap::from([(STORE_SWITCH.to_owned(), "0".to_owned())]);
+        // (It may be written, and not read: what a scanner does. Read as empty, it was lost.)
+        let held = std::fs::File::options().read(true).share_mode(2 | 4).open(&file).unwrap();
+        let from = std::time::Instant::now();
+        let said = hand_to_menu(own.path(), &rows("high"), &mut env);
+        assert!(from.elapsed() < std::time::Duration::from_secs(5), "waited for once and not for each row");
+        assert!(said.iter().any(|l| l.contains("is left as it is")), "{said:?}");
+        drop(held);
+        assert_eq!(std::fs::read(&file).unwrap(), b"[picture]\nmotion_blur = off\n");
+        hand_to_menu(own.path(), &rows("high"), &mut env);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("motion_blur = off") && text.contains("mirror_quality = high"), "{text}");
+
+        let bad = b"[picture]\nmotion_blur = off\nname = \xFF\n";
+        std::fs::write(&file, bad).unwrap();
+        hand_to_menu(own.path(), &rows("low"), &mut env);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("motion_blur = off") && text.contains("mirror_quality = low"), "{text}");
+        assert_eq!(std::fs::read(title.join("settings.ini.bak")).unwrap(), bad);
+    }
+
     /// A level of the game's own no longer chosen in the launcher goes back to the game's
     /// where F1's file still has what was written, and stays where F1 changed it; and of a
     /// row named twice the later value alone is written, once (2026-12-23).
@@ -6135,6 +6270,31 @@ mod tests {
         std::fs::write(to.join("7952987A").join("saves").join("u").join("v1").join("0"), b"cmac's").unwrap();
         assert!(seed_saves(&c, home.path(), &to).is_empty());
         assert_eq!(std::fs::read(save.join("0")).unwrap(), b"progress");
+    }
+
+    /// A copy that stops half-way, by a fault or with the launcher, is no copy: it is made anew.
+    #[test]
+    fn half_copied_saves_are_copied_again() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let title = home.path().join("data").join("7952987A");
+        for (part, file) in [("saves", "a"), ("storage", "b")] {
+            std::fs::create_dir_all(title.join(part)).unwrap();
+            std::fs::write(title.join(part).join(file), b"progress").unwrap();
+        }
+        let to = home.path().join("cmac").join("data");
+        let c = Choices::default();
+        let held = std::fs::File::options().read(true).share_mode(0).open(title.join("storage").join("b")).unwrap();
+        let done = seed_saves(&c, home.path(), &to);
+        assert!(done.len() == 1 && done[0].contains("not copied"), "{done:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "nothing that counts as cmac's");
+        drop(held);
+        // What a launcher that was stopped in the middle left.
+        std::fs::create_dir_all(to.join("7952987A.new").join("saves")).unwrap();
+        std::fs::write(to.join("7952987A.new").join("saves").join("stale"), b"half").unwrap();
+        assert_eq!(seed_saves(&c, home.path(), &to), ["7952987A saves: 1 files", "7952987A storage: 1 files"]);
+        assert_eq!(std::fs::read(to.join("7952987A").join("storage").join("b")).unwrap(), b"progress");
+        assert!(!to.join("7952987A").join("saves").join("stale").exists() && !to.join("7952987A.new").exists());
     }
 
     /// 2026-12-23, the learning plan's A5 7.4: on another card than AMD's with nothing chosen,

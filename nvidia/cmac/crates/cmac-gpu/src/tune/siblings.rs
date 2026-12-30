@@ -33,7 +33,7 @@
 //!
 //! What a variant needs to run for real is [`crate::tune::may_run_live`]: checked at each duel's
 //! and confirmation's start (`cardzones::duel`) and for each choice at the fence. Never in play:
-//! a `Won` variant without "Tune my PC"'s confirmation (the owner's Q4).
+//! a `Won` variant without "Tune my PC"'s confirmation (Q4).
 //!
 //! Black box: 876 `tune_siblings` (at the fence), 877 `tune_slot` (each slot change), the meta
 //! `shader.tune.siblings`.

@@ -1354,8 +1354,8 @@ pub(crate) fn buffer_seq() -> u64 {
 
 /// [`buffer_seq`] for this tree's own per-list memo (`super::host`'s `find_in_list`,
 /// `CMAC_COPY_MEMO`), which another port does not have: the same count, unless
-/// `CMAC_BUFFER_SEQ_ISOLATE=0` ([`seq`]). (On since 2026-12-22, the owner's word:
-/// everything on; not yet seen in the game.)
+/// `CMAC_BUFFER_SEQ_ISOLATE=0` ([`seq`]). (On since 2026-12-22;
+/// not yet seen in the game.)
 #[inline]
 pub(crate) fn list_memo_seq() -> u64 {
     if isolate().1 { buffer_seq() } else { seq() }

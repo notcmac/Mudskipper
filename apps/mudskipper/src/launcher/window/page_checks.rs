@@ -7,9 +7,9 @@
 //!   action (with "Needs administrator" and "Restart" where so); the passed
 //!   ones folded under "N checks passed".
 //! - **Recommended settings for your card** (`launcher\recommend.rs`): the settings for
-//!   the card's video memory, with Apply. Last and folded since 2026-12-25 (the owner:
-//!   minimised, with the components up).
-//! - **Components** (`launcher\addons.rs`): (words left out) with
+//!   the card's video memory, with Apply. Last and folded since 2026-12-25
+//!   (minimised, with the components up).
+//! - **Components** (`launcher\addons.rs`): "Recommended for your GPU" with
 //!   how many are verified and "Install recommended", then "Optional", each
 //!   with its state, which engine loads it, Install, Repair or Remove; the
 //!   components folder with Open folder. The Components page of before
@@ -255,7 +255,7 @@ pub(super) fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
 
     // Title and the line under it.
     // (A fix that simply worked says nothing: its row leaves the list,
-    // 2026-12-18, the user: (words left out).)
+    // 2026-12-18.)
     let said = r.said.as_ref().filter(|s| !(s.ok && [t("launcher.checks.done.ok"), t("launcher.checks.undo.done")].contains(&s.text.as_str())));
     let line = match (said, busy) {
         (_, true) if r.fixing => (t("launcher.checks.page.fixing_text").to_owned(), kit::SUBTEXT),
@@ -340,7 +340,7 @@ fn has_undo() -> bool {
 }
 
 /// "Recommended settings for your card": the table's settings for the card. Its height.
-/// Smaller and quieter since 2026-12-21 (the owner: players should pick their own settings;
+/// Smaller and quieter since 2026-12-21 (players should pick their own settings;
 /// shown, not pushed): lines of 30, no warning colour, and Apply a plain button.
 fn low_card(ui: &mut Ui, x: i32, y: i32, w: i32, a: &Advice) -> i32 {
     const LINE_H: i32 = 30;

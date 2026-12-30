@@ -523,6 +523,35 @@ fn control_left(g: Geo, ctl: &Ctl) -> f32 {
     }
 }
 
+/// The size a row's name is written in: a name too long for its `room` in smaller letters
+/// (2026-12-30: it was cut with three dots, in some languages at the normal text size too),
+/// and never smaller than 13 of the normal text size's.
+fn name_size(g: Geo, name: &str, room: f32) -> f32 {
+    let mut size = 18.5;
+    while size * g.text > 13.0 && g.wide(false, size, name) > room {
+        size -= 0.5;
+    }
+    size
+}
+
+/// The names of `v`'s rows, and its card's words, that are cut on an output `w` x `h`.
+#[cfg(test)]
+pub(super) fn cut(w: u32, h: u32, v: &SideView) -> Vec<String> {
+    let g = Geo::of(w, h, v);
+    let inside = indented(&v.lines);
+    let rows = v.lines.iter().enumerate().filter_map(|(i, line)| {
+        let SideLine::Row { label, .. } = line else { return None };
+        let left = LIST_X0 + if inside[i] { INDENT } else { 0.0 };
+        let room = control_left(g, &control_of(g, line)) - 14.0 - (left + 28.0);
+        (g.wide(false, name_size(g, label, room), label) > room).then(|| label.clone())
+    });
+    let card = card(g, v);
+    let ends = [(card.title, &v.help_title), (card.help, &v.help_text)];
+    let cut = |(lines, text): &(Vec<String>, &String)| lines.concat().replace(' ', "") != text.replace([' ', '\n'], "");
+    let card = ends.into_iter().filter(cut).map(|(_, text)| format!("{}, its card: {text}", v.help_title));
+    rows.chain(card).collect()
+}
+
 // ---------------------------------------------------------------- the hint row's measures
 
 struct Foot {
@@ -623,7 +652,7 @@ const CARD_BOTTOM: f32 = HEIGHT;
 fn card(g: Geo, v: &SideView) -> Card {
     let g = g.cap(1.3);
     let room = CARD_END - CARD_X - 2.0 * CARD_PAD;
-    let title = g.wrap(true, 21.0, &v.help_title, room, 2);
+    let title = g.wrap(true, 21.0, &v.help_title, room, 3);
     let mut y = CARD_TOP + CARD_PAD + title.len() as f32 * 28.0 * g.text + 8.0;
     let options_h = |n: usize| if n == 0 { 0.0 } else { 40.0 + n as f32 * OPTION_H };
     // The options keep at least four lines; the words above them take what is left.
@@ -805,14 +834,19 @@ fn tool_cap(t: Geo, tool: &Tool) -> f32 {
 
 // ---------------------------------------------------------------- the ground
 
+/// Clear, but of the pill's own dark, so that its soft edge has no black in it.
+fn clear() -> canvas::Px {
+    let (r, g, b) = canvas::themed(INK);
+    [r, g, b, 0]
+}
+
 /// The two drawers with nothing on them: the gradient, the glass's sheen and hairline, the rail,
 /// the keys' strip. Painted once for a size and a see-through, and copied from after. What is
 /// outside them shows nothing.
 pub(super) fn ground(g: Geo, see: u8) -> Canvas {
     let (pw, ph) = g.size();
     let mut c = Canvas::new(pw, ph);
-    // (Clear, but of the pill's own dark, so that its soft edge has no black in it.)
-    c.px.fill([INK.0, INK.1, INK.2, 0]);
+    c.px.fill(clear());
     let alpha = (255.0 * (1.0 - f32::from(see.min(99)) / 100.0)).round() as u8;
     first(&mut c, g, alpha);
     second(&mut c, g, g.details(), alpha);
@@ -1299,14 +1333,15 @@ fn rows(c: &mut Canvas, g: Geo, s: &Scene, p: &Pose) {
                 }
                 let room = (value_left - 14.0 - (left + 28.0)).max(40.0);
                 let ink = if *dim { TRACK } else if on { IVORY } else { WHITE };
-                let shown = g.fit(false, 18.5, label, room);
+                let size = name_size(g, label, room);
+                let shown = g.fit(false, size, label, room);
                 for (from, to) in s.find.iter().flat_map(|f| marked(&shown, &f.words)) {
                     // What was searched for, lit in the name.
-                    let (a, b) = (g.wide(false, 18.5, &shown[..from]), g.wide(false, 18.5, &shown[..to]));
+                    let (a, b) = (g.wide(false, size, &shown[..from]), g.wide(false, size, &shown[..to]));
                     let slab = (left + 28.0 + a - 2.0, mid - 13.0, left + 28.0 + b + 2.0, mid + 13.0);
                     c.round(g.b(slab), g.s(5.0), Paint::Across(PEACH, PINK), 0.34);
                 }
-                let label_w = say(c, g, false, 18.5, left + 28.0, mid, At::Left, &shown, ink, 1.0);
+                let label_w = say(c, g, false, size, left + 28.0, mid, At::Left, &shown, ink, 1.0);
                 if let Some((tone, word)) = look.filter(|l| !l.1.is_empty()) {
                     let t = g.cap(1.15);
                     let w = t.wide(true, 12.0, word);

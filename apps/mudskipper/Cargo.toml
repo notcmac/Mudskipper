@@ -18,8 +18,8 @@ blake3.workspace = true
 # Unpacks the files this program carries (`src/launcher/cmac/pack.rs`,
 # 2026-12-08: packed small so the exe is about a third of its 214 MB).
 lzma-rust2.workspace = true
-# Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11, the user:
-# (words left out)).
+# Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11), to keep it
+# small enough to send.
 zlib-rs.workspace = true
 memchr.workspace = true
 clap.workspace = true
@@ -66,13 +66,13 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     # SHBrowseForFolderW and its item lists: the folder picker of Settings >
-    # Game & tools > Import a save (2026-12-12, the to-do list's "pick your
-    # save in settings before you play").
+    # Game & tools > Import a save (2026-12-12: the save is picked in
+    # the settings before Play).
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The game's sound level for the fish's glow (`launcher\music.rs`,
-# 2026-12-12, the user: (words left out)): Windows' per-app audio
+# 2026-12-12; it glows with the music): Windows' per-app audio
 # meters, the volume mixer's own, through COM. Already the workspace's (the
 # AMD engine's audio recorder used the same features until 2026-12-22).
 windows = { workspace = true, features = [

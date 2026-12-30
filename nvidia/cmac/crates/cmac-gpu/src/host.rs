@@ -1858,8 +1858,7 @@ pub(crate) fn host_ram_ok() -> bool {
 // leaves every draw reading that copy across the bus for as long as the title keeps the buffer (such a
 // copy is not one the placement mover takes later), which a 16 GB PC under a 2 GB floor meets all through
 // a load. Windows' card copies (`card_window_for`) already ask the card alone. Off by default at first
-// (adapted, and unproven without a game run); on since 2026-12-12 evening, the user: (words left out)
-//.
+// (adapted, and unproven without a game run); on since 2026-12-12 evening, for fps.
 
 /// Whether a new card-side copy of a title buffer asks the card's room alone, not the host RAM
 /// floor too.
@@ -1877,7 +1876,7 @@ pub(crate) fn card_room_split() -> bool {
 }
 
 /// What an on/off switch's value asks: on unless `0`, `off`, `false` or
-/// `no` (any case, spaces trimmed), so on when unset (since 2026-12-12 evening, the user: (words left out); it was off
+/// `no` (any case, spaces trimmed), so on when unset (since 2026-12-12 evening; it was off
 /// unless `1`, `on` or `true`; 2026-12-12, round 8).
 fn switch_asked(value: Option<&str>) -> bool {
     value.is_none_or(|v| {
@@ -1922,7 +1921,7 @@ mod card_room_split_tests {
     use super::*;
 
     #[test]
-    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    // (On unless turned off since 2026-12-12 evening.)
     fn the_split_is_on_unless_turned_off() {
         for (value, on) in [
             (None, true),
@@ -11582,8 +11581,8 @@ enum RelayBoost {
 /// for an A/B); unset or another value, by `logical` processors: MMCSS above 12, above
 /// normal at 12 or fewer.
 ///
-/// That default is NOT taken here: the user's rule keeps an existing default until they
-/// say otherwise, and a tester's 9800X3D (16 logical, not hybrid) had our best lows of
+/// That default is NOT taken here: the default there was stays, and a tester's
+/// 9800X3D (16 logical, not hybrid) had our best lows of
 /// the three engines with MMCSS on.
 fn relay_boost_for(value: Option<&str>, logical: usize) -> RelayBoost {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -11719,6 +11718,38 @@ fn late_helper() {
     }
 }
 
+/// What `work` panicked with, if it did; every lock it held is free again by then.
+fn panicked(work: impl FnOnce()) -> Option<String> {
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).err()?;
+    let words = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+    Some(words.unwrap_or("it left no words").to_owned())
+}
+
+/// `work` of a thread that never ends and that others wait for: should it panic, the run
+/// ends with a report instead of standing still for good. (The panic's place is in the
+/// crash log.)
+fn waited_for(what: &str, work: fn()) {
+    if let Some(why) = panicked(work) {
+        fail(format_args!("the thread that {what} panicked: {why}"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_panic_of_a_thread_others_wait_for_is_told_and_leaves_no_lock_taken() {
+    assert_eq!(panicked(|| ()), None);
+    assert_eq!(panicked(|| panic!("plain words")).as_deref(), Some("plain words"));
+    assert_eq!(panicked(|| std::panic::panic_any(7)).as_deref(), Some("it left no words"));
+    // The report takes locks that the thread may have held.
+    let line = Mutex::new(0);
+    let why = panicked(|| {
+        let _held = line.lock().unwrap();
+        panic!("flight {}", 3);
+    });
+    assert_eq!(why.as_deref(), Some("flight 3"));
+    assert!(!matches!(line.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+}
+
 /// Starts the threads of [`late`], once: the one that looks at what
 /// queues hold, the lander, and the one that lands flights.
 fn late_threads() {
@@ -11728,12 +11759,14 @@ fn late_threads() {
             tracing::warn!(error = %e, "submissions: no thread to look at what queues hold once flights land");
         }
         // Without it landed lists would never come back for reuse.
-        if let Err(e) = std::thread::Builder::new().name("cmac-land".into()).spawn(lander) {
+        let land = || waited_for("resets the lists of landed submissions", lander);
+        if let Err(e) = std::thread::Builder::new().name("cmac-land".into()).spawn(land) {
             fail(format_args!("no thread to reset the lists of landed submissions: {e}"));
         }
         tracing::debug!("submissions: sent to the card without a wait for each, landed by a thread of their own");
         // Without it nothing would ever land.
-        if let Err(e) = std::thread::Builder::new().name("cmac-relay".into()).spawn(relay_worker) {
+        let relay = || waited_for("lands submissions sent ahead", relay_worker);
+        if let Err(e) = std::thread::Builder::new().name("cmac-relay".into()).spawn(relay) {
             fail(format_args!("no thread to land submissions sent ahead: {e}"));
         }
     });
@@ -13083,66 +13116,10 @@ impl Host {
                 local[2 * c.class as usize + 1] += len;
             });
         };
-        let mut first_list: Option<Small> = None;
-        // Overlapping runs in one list with global enhanced barriers between them only where
-        // `CMAC_COPY_ENHANCED_BARRIER` allows: not on AMD cards unless asked, where each run
-        // goes in a list and `ExecuteCommandLists` of its own (the fallback below). AMD's copy
-        // engine (SDMA) hung the device (0x887A0006) on the global barriers. NVIDIA and Intel:
-        // as before.
-        if opt && count > 1 && copy_enhanced_barrier_enabled(self.is_amd()) {
-            let Some((lease, list)) = self.copy_list() else {
-                fail(format_args!("no list for the copy queue"));
-            };
-            if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-                let global = D3D12_GLOBAL_BARRIER {
-                    SyncBefore: D3D12_BARRIER_SYNC_COPY,
-                    SyncAfter: D3D12_BARRIER_SYNC_COPY,
-                    AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
-                    AccessAfter: D3D12_BARRIER_ACCESS_COPY_DEST,
-                };
-                let group = D3D12_BARRIER_GROUP {
-                    Type: D3D12_BARRIER_TYPE_GLOBAL,
-                    NumBarriers: 1,
-                    Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global },
-                };
-                let mut local = [0u64; 2 * COPY_CLASSES];
-                // SAFETY: `list` is open on this thread's copy allocator; buffers
-                // stay live until `number` finishes; global COPY_DEST->COPY_DEST
-                // enhanced barrier orders overlapping runs on a COPY queue.
-                let sent = unsafe {
-                    crate::submitzones::host(|| -> windows::core::Result<()> {
-                        for r_idx in 0..count {
-                            if r_idx > 0 {
-                                list7.Barrier(&[group]);
-                            }
-                            emit_run(&list, r_idx, &mut local);
-                        }
-                        crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
-                        list.Close()?;
-                        crate::blackbox::shape::called(crate::blackbox::shape::COPY);
-                        self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-                        Ok(())
-                    })
-                };
-                if let Err(e) = sent {
-                    fail(format_args!("copies could not be sent on the copy queue ({e})"));
-                }
-                keep_copy(number, (lease, list));
-                copylane::sent(&local);
-                for (idx, val) in local.into_iter().enumerate() {
-                    if val != 0 {
-                        COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
-                    }
-                }
-                COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
-                COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
-                return;
-            }
-            // Reuse the already-open base list for the first fallback run.
-            first_list = Some((lease, list));
-        }
+        // (Each run in a list and a call of its own. Barriers between runs in one list hung the
+        // copy engine of AMD cards, 0x887A0006.)
         for r_idx in 0..count {
-            let Some((lease, list)) = first_list.take().or_else(|| self.copy_list()) else {
+            let Some((lease, list)) = self.copy_list() else {
                 fail(format_args!("no list for the copy queue"));
             };
             let mut local = [0u64; 2 * COPY_CLASSES];
@@ -21289,40 +21266,6 @@ pub(crate) fn on_wine() -> bool {
     })
 }
 
-/// Whether overlapping runs on the copy queue go in one list with global enhanced barriers
-/// between them ([`Host::copy_send_refs`]). `CMAC_COPY_ENHANCED_BARRIER=1|0` (also
-/// `on`/`off`, `true`/`false`, `yes`/`no`) decides; unset, off on AMD cards and on elsewhere.
-fn copy_enhanced_barrier_enabled_for(asked: Option<bool>, is_amd: bool) -> bool {
-    asked.unwrap_or(!is_amd)
-}
-
-/// [`copy_enhanced_barrier_enabled_for`] with the switch read once.
-fn copy_enhanced_barrier_enabled(is_amd: bool) -> bool {
-    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
-        let v = std::env::var("CMAC_COPY_ENHANCED_BARRIER").ok()?;
-        match v.trim().to_ascii_lowercase().as_str() {
-            "1" | "on" | "true" | "yes" => Some(true),
-            "0" | "off" | "false" | "no" => Some(false),
-            _ => None,
-        }
-    });
-    copy_enhanced_barrier_enabled_for(asked, is_amd)
-}
-
-#[cfg(test)]
-mod copy_enhanced_barrier_tests {
-    use super::copy_enhanced_barrier_enabled_for;
-
-    #[test]
-    fn copy_enhanced_barrier_defaults_off_on_amd_and_honors_override() {
-        assert!(!copy_enhanced_barrier_enabled_for(None, true));
-        assert!(copy_enhanced_barrier_enabled_for(None, false));
-        assert!(copy_enhanced_barrier_enabled_for(Some(true), true));
-        assert!(!copy_enhanced_barrier_enabled_for(Some(false), false));
-    }
-}
-
 /// Copies host memory into title memory after a submission (what shaders
 /// wrote), leaving pages that are not mapped alone. Whether every byte was
 /// written: if not, a 4 KiB piece or more was not (others may have been).
@@ -21494,8 +21437,10 @@ impl Host {
         };
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
+        // With a second try of its own: while the heaps' pause runs, which a retry of
+        // something missing can start too, this is the frame's only way to upload memory.
         // SAFETY: plain creation and mapping of an upload buffer.
-        let made = unsafe {
+        let made = crate::cardmem::commit::again("an upload buffer", size, || unsafe {
             let _making = crate::releases::making();
             self.device
                 .CreateCommittedResource(
@@ -21510,7 +21455,7 @@ impl Host {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                     b.Map(0, None, Some(&mut data))
                 })
-        };
+        });
         match made {
             Ok(()) => Some((
                 buffer.inspect(|b| {
@@ -22843,14 +22788,10 @@ impl Meter {
             }
         }
         // "Mudskipper × CMAC": this build is cmac's engine as the Mudskipper
-        // launcher plays it on an NVIDIA card (the user's name for it), in
-        // place of the title's own window text (2026-12-11, the user: (words left out)
-        // 
-        //); the figures after it as before. "CMAC"
-        // since 2026-12-12 (the user: (words left out)
-        //).
-        // (The engine's own name since 2026-12-28, the owner: (words left out)
-        //.)
+        // launcher plays it on an NVIDIA card, in
+        // place of the title's own window text (2026-12-11); the figures
+        // after it as before. "CMAC" since 2026-12-12.
+        // (The engine's own name since 2026-12-28.)
         let text = format!("Mudskipper \u{00d7} {} | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", crate::engine_name());
         let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
@@ -29012,8 +28953,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            // ("CMAC" since 2026-12-11, the user's name for it; "CMAC" since
-            // 2026-12-12, the user: (words left out); the
+            // ("CMAC" since 2026-12-12; the name of the
             // engine that plays since 2026-12-28.)
             &windows::core::HSTRING::from(format!("Mudskipper \u{00d7} {}", crate::engine_name())),
             // 2026-12-17. The one-time discovery stage has no player

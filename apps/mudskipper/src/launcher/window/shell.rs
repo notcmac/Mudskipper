@@ -3,9 +3,8 @@
 //! number badges, the slim left panel with "Your PC", Info and Discord, and
 //! the bottom bar with the readiness checks and PLAY.
 //!
-//! The tabs stand along the top, as the launcher had them before (the
-//! user, the same evening, on the first shape with the pages down the
-//! left: (words left out)).
+//! The tabs stand along the top, as the launcher had them before
+//! (the first shape, the same evening, had the pages down the left).
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -77,8 +76,7 @@ pub(super) fn icon_of(page: Page) -> Icon {
         Page::Market => Icon::Bag,
         Page::Achievements => Icon::Star,
         Page::Benchmark => Icon::Stopwatch,
-        // (A checklist since 2026-12-11, the user asking for new icons
-        // beside PC Checks and Components; the shield before.)
+        // (A checklist since 2026-12-11; the shield before.)
         Page::Checks => Icon::Checklist,
         Page::Settings => Icon::Settings,
         Page::Info => Icon::Info,
@@ -131,8 +129,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     let size = [12, 11].into_iter().find(|&size| ui.c.text_width(tag, size, 600) <= room).unwrap_or(10);
     ui.c.text(tag, [58, 28, room, 16], size, 600, ROSE, LINE);
     // One step back, before the tabs, on every page there is somewhere to go
-    // back from (2026-12-23, the owner: (words left out)
-    //). Its place is kept where it does not show: nothing moves.
+    // back from (2026-12-23). Its place is kept where it does not show: nothing moves.
     if s.trail.leads_back(s.page) {
         let at = [SIDE_W + 8 - BACK_W, 8, BACK_W, 36];
         let hover = ui.hit(at, Own::Back);
@@ -143,7 +140,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     let (checks, runtimes) = summaries(s);
     let mut x = SIDE_W + 16;
     // Every tab's name whole where they all fit before the window's buttons
-    // (2026-12-18, the user: (words left out) with its badge was cut though
+    // (2026-12-18: "Ready Che..." with its badge was cut though
     // there was room); an equal share each, names cut, only where they do
     // not (a long language on a small layout).
     let room = width - 3 * 46 - 12 - x;
@@ -191,8 +188,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
 pub(super) fn window_buttons(ui: &mut Ui) {
     let width = lw();
     // Maximise shows the restore picture while the window fills the screen,
-    // maximised or full screen (2026-12-11, the user: (words left out)
-    //).
+    // maximised or full screen (2026-12-11).
     let size_icon = if super::filled() { Icon::Restore } else { Icon::Maximize };
     for (n, (own, icon)) in [(Own::Close, Icon::Close), (Own::Maximize, size_icon), (Own::Minimize, Icon::Minimize)].into_iter().enumerate() {
         let at = [width - 46 * (n as i32 + 1), 0, 46, 32];
@@ -259,8 +255,7 @@ fn next_row_h(ui: &Ui, name: &str, value: &str, room: i32) -> i32 {
 /// The left panel's handle's width past the panel's edge (2026-12-12).
 const HANDLE_W: i32 = 20;
 
-/// The left panel's handle (2026-12-12, the user: (words left out)
-///): a tab on the
+/// The left panel's handle (2026-12-12): a tab on the
 /// panel's edge near its top, at the window's left edge while the panel is
 /// out, with an arrow the way a click slides it.
 pub(super) fn panel_handle(ui: &mut Ui, s: &State, side: i32) {
@@ -310,29 +305,24 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
         y += 16 + h + 6;
     }
 
-    // "Next run" under it (2026-12-11, the user: (words left out)
-    //; Home's right side before): what
+    // "Next run" under it (2026-12-11; Home's right side before): what
     // the next run gets, each name with its value in the value's colour,
     // and a quiet "Change" that opens Settings. It ends over the foot,
     // whatever is left out at the end where a language's rows are long.
     let next = top + card_h + 10;
     next_run(ui, [x, next, w, foot - 42 - 12 - next], &super::next_run_rows(&s.choices));
 
-    // (2026-12-26, the user: a report that is (words left out): one click from
-    // every page.)
+    // (2026-12-26: a report is one click from every page.)
     let problem = [x, foot - 42, w, 36];
     ui.button(problem, &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
     super::lit_after_a_crash(ui, problem);
     // The foot, from the top down: Discord, GitHub, then Info, small as the
-    // bottom bar's chips, beside the version (2026-12-11, the user: (words left out)
-    //;
+    // bottom bar's chips, beside the version (2026-12-11;
     // a large Info button on top before).
     ui.button([x, foot, w, 36], &Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat), Own::Discord);
     // (A quiet line while there was no link. Since 2026-12-12 late evening
-    // the repository is public, the user: (words left out)
-    //: the line opens it, brighter under the mouse.)
-    // (And it shows the link itself, the user the same night: (words left out)
-    //: the repository's address in
+    // the repository is public: the line opens it, brighter under the mouse.)
+    // (And it shows the link itself since the same night: the repository's address in
     // the accent, as a link reads, at 13 px where it fits the panel, else
     // 12 px, else without its host.)
     let github = [x, foot + 42, w, 26];
@@ -495,8 +485,7 @@ fn worse(a: Tone, b: Tone) -> Tone {
 /// NVIDIA RTX card, else AMD FidelityFX's), the PC checks and the shaders
 /// (the shader cache, or cmac's pipelines). The engine's and the upscaler's
 /// say what their rows on the Components page say, and open it (2026-12-10,
-/// the shell's joins). The Components chip went on 2026-12-11 (the user:
-/// (words left out)): what it said, the rest of what the engine
+/// the shell's joins). The Components chip went on 2026-12-11: what it said, the rest of what the engine
 /// needs to run, is in the Engine chip's colour since.
 pub(super) fn readiness(seen: &Seen) -> [Check; CHECKS] {
     let upscaler = Check {
@@ -612,7 +601,7 @@ pub(super) fn job_bar_end(ui: &mut Ui, over: bool) {
     }
     ui.glide_end(kit::key("job-progress", 1));
 }
-/// The line under a job's bar (2026-12-22, the owner: the bar must never
+/// The line under a job's bar (2026-12-22: the bar must never
 /// stand still without saying why): the job's own `detail`, and before it,
 /// once the bar has stood `still` milliseconds, the step's name (`title`)
 /// and `why` the bar waits: no higher count for so many seconds, a count
@@ -635,7 +624,7 @@ pub(super) fn under_bar(title: &str, detail: &str, why: kit::Stands, still: u64)
 /// The bottom bar, across the whole window: the readiness checks under
 /// their headline on the left (or a job's progress), PLAY on the right.
 /// ("Prepare shaders" stood beside PLAY in the first shape; taken out the
-/// same evening at the user's word: PLAY already offers to compile first,
+/// same evening: PLAY already offers to compile first,
 /// and Translate and Warm are under Settings, Game & tools.)
 pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
     // (Across the layout's width, at its bottom, as it is now: 2026-12-11.)
@@ -659,7 +648,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
         // (The fill and its percent glide between the engine's few reports a
         // second at the screen's pace, 2026-12-20: they jumped to each one.)
-        // One bar for the whole job since 2026-12-22 (the owner: never a
+        // One bar for the whole job since 2026-12-22 (never a
         // jump, never back, never standing without a word; `Ui::glide`):
         // each step's own count took the fill back to nothing at the next
         // step and at every new pass, and the step that saves the pipelines

@@ -6,9 +6,9 @@
 //! and other programs hold is taken off); with ray tracing on, cmac held
 //! 6.4 to 6.8 GB (107%), Windows moved the excess to the PC's memory, the
 //! game ran at 16 to 20 fps for six minutes with textures loading late,
-//! and then stopped. The user asked that 8 GB cards keep to 80 to 85% of
-//! what they are given, that players be told what to set for their PC, on
-//! AMD cards as on NVIDIA's, and for ray tracing levels.
+//! and then stopped. So 8 GB cards keep to 80 to 85% of
+//! what they are given, players are told what to set for their PC, on
+//! AMD cards as on NVIDIA's, and there are ray tracing levels.
 //!
 //! [`plan`] works it out before play: what Windows will give a game (the
 //! card less a tenth, less what other programs hold), the aim of 85% of
@@ -17,9 +17,8 @@
 //! tracing level that fit. Advice on both engines since 2026-12-08: until
 //! then on NVIDIA (cmac) the launcher set the texture budget itself on cards
 //! under 10.5 GB (`cmac::stream_budget`) and cmac's guard held the use under
-//! 85% while playing (`cmac_gpu::cardmem::guard`); both were taken out at
-//! the user's word ((words left out)
-//!).
+//! 85% while playing (`cmac_gpu::cardmem::guard`); both were taken out,
+//! as they could starve the game and ruin its textures.
 //!
 //! The figures are from play logs, rounded up: cmac at 1080p with DLSS
 //! Quality and ray tracing held 6.4 to 6.8 GB with a texture budget of
@@ -39,7 +38,7 @@ use super::choices::{Choices, RT_LEVELS};
 /// The share of the card Windows gives a game: about nine tenths (the RTX
 /// 4060's 7,956 MB gave a budget of 7,188 MB at the start, 90.3%).
 const WINDOWS_SHARE: u64 = 90;
-/// The aim, in hundredths of what Windows gives (the user: 80 to 85%).
+/// The aim, in hundredths of what Windows gives (80 to 85%).
 pub(super) const AIM_PERCENT: u64 = 85;
 /// What the desktop takes besides the named programs (its compositor is
 /// not named to other programs; 0.5 to 1 GB seen).
@@ -148,9 +147,9 @@ pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
 }
 
 /// The programs holding the card's memory now (`mudskipper_hle::card_users`),
-/// any reading larger than the card itself left out. Added 2026-12-08: a
-/// friend's RTX 5080 (16 GB) listed (words left out), so the
-/// doctor said the game had 0 GB, told him to turn ray tracing off and to
+/// any reading larger than the card itself left out. Added 2026-12-08: an
+/// RTX 5080 (16 GB) listed "NVIDIA Overlay.exe 129373 MB", so the
+/// doctor said the game had 0 GB, told the player to turn ray tracing off and to
 /// close a program holding 126 GB of a 16 GB card. A reading past the card
 /// is the system's counter gone wrong, not memory anyone holds.
 pub(super) fn card_users() -> Option<Vec<(String, u64)>> {
@@ -181,11 +180,11 @@ pub(super) fn others(users: &[(String, u64)]) -> u64 {
 /// `card_mb` under the aim: first DLSS 5 off, an extra on top of the game's own picture,
 /// then ray tracing off, then the output a size down. `None` where it fits already or
 /// nothing left to take off helps (the advice then says what else to do). Frame
-/// generation stays as it is (2026-12-22, the owner: it stays on; Trim turned it off
+/// generation stays as it is (2026-12-22: it stays on; Trim turned it off
 /// before it lowered the output).
 ///
-/// Of another port's other extras none is here: Ray Reconstruction is left alone at the
-/// owner's word, and Frame Warp is no choice of this launcher's.
+/// Of another port's other extras none is here: Ray Reconstruction is left
+/// alone, and Frame Warp is no choice of this launcher's.
 pub(super) fn trim(c: &Choices, card_mb: u64) -> Option<Choices> {
     if plan(c, card_mb, 0).fits {
         return None;
@@ -240,7 +239,7 @@ pub(super) fn advice(c: &Choices, p: &Plan) -> String {
     match p.textures_mb {
         // Advice only since 2026-12-08: the launcher no longer sets the
         // texture budget and cmac no longer steps textures down by itself
-        // (the card safety feature, taken out at the user's word: it starved
+        // (the card safety feature, taken out: it starved
         // an 8 GB card's textures). The game streams by its own budget.
         Some(textures) => s.push_str(&format!(
             "Recommended here: ray tracing {rt}{}; about {} is left for textures. If the game stutters or runs out \
@@ -268,7 +267,7 @@ mod tests {
 
     #[test]
     fn an_8_gb_card_at_1080p_fits_with_ray_tracing() {
-        // The friend's RTX 4060: 7,956 MB, nothing else holding it.
+        // An RTX 4060: 7,956 MB, nothing else holding it.
         let off = plan(&nvidia(1, 0), 7_956, 0);
         assert_eq!(off.usable_mb, 7_160 - 400);
         assert_eq!(off.aim_mb, 6_760 * 85 / 100);

@@ -1473,6 +1473,21 @@ impl View {
             _ => None,
         }
     }
+
+    /// The texture a view made at a slot is of: the object it names, or of one placed at a
+    /// texture object's memory the texture made for such views (`host::placed_texture`).
+    fn texture(&self) -> Option<View> {
+        match self {
+            View::Placed(false, ..) => host::placed_texture(self),
+            View::Shader(..) | View::Unordered(..) => Some(self.clone()),
+            _ => None,
+        }
+    }
+
+    /// [`View::waiting_texture`] of a view that was made and shows nothing.
+    fn short_texture(&self) -> Option<usize> {
+        self.texture()?.waiting_texture()
+    }
 }
 
 /// Title slots (their handles) written with a view of a texture object
@@ -1487,7 +1502,12 @@ impl View {
 /// view's write if the statement stands (`host::HostHeap::mirror_by`), at
 /// the statement if slots wait (`crate::texevents` `feed`). With no
 /// statement its slots stay null, which read the zeros its copy would hold.
-static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
+///
+/// A set of each: a texture the system has no memory for goes on waiting while
+/// the title copies its views into table after table, each of which comes here
+/// (2026-12-30). It holds a slot of the title's heaps once, so no more than
+/// they have, and none is lost.
+static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, std::collections::BTreeSet<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Textures given their host copy since [`make_waiting`] last ran.
@@ -1568,13 +1588,13 @@ fn wait_for(resource: usize, handle: u64) {
     let many = {
         let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         let slots = waiting.entry(resource).or_default();
-        if !slots.contains(&handle) {
-            slots.push(handle);
-        }
+        slots.insert(handle);
         slots.len() > MOST
     };
     if many {
-        // Makes it, and notes it made.
+        // Makes it, and notes it made. (Made by another thread by now: noted
+        // too, and `make_waiting` had not taken these slots when this one was
+        // added to them, so it takes them all.)
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {
         // Made by another thread since the slot was looked at: that making
@@ -1608,7 +1628,7 @@ pub(crate) fn make_waiting() {
             let Some((heap, index)) = shader_slot(handle) else {
                 continue;
             };
-            let same = match view(handle) {
+            let same = match view(handle).and_then(|view| view.texture()) {
                 Some(View::Shader(r, _) | View::Unordered(r, _, _)) => r == resource,
                 _ => false,
             };
@@ -2866,6 +2886,119 @@ mod host_retry_tests {
         });
         assert!(made.is_none());
         assert_eq!(attempts, 3);
+    }
+}
+
+/// 2026-12-30. The slots of a texture the title has stated written, which the system had no
+/// memory for (`crate::resource::copies_again`).
+#[cfg(test)]
+mod short_of_memory_tests {
+    use super::host::By;
+    use super::*;
+    use crate::resource::placed_unmap_tests::{DESC, filled_texture, filled_texture_at_address, hurry_copies};
+
+    /// A shader-visible heap of `count` views, as the title makes one.
+    fn view_heap(count: u32) -> &'static Heap {
+        #[repr(C)]
+        struct Described(HeapDesc, Placement);
+        let desc = Described(HeapDesc::views(count), Placement { address: 0, size: 0 });
+        let mut made: This = std::ptr::null();
+        create_heap(std::ptr::null(), (&raw const desc).cast(), &HEAP_IIDS[0], &mut made);
+        assert!(!made.is_null());
+        heap(made)
+    }
+
+    /// Every way a slot is made while the memory is refused, the same view written again before
+    /// and after there is some, and more slots than a texture not yet used is let have.
+    #[test]
+    fn a_slot_written_without_memory_shows_its_texture_once_there_is_some() {
+        const NAME: &str =
+            "descriptor::short_of_memory_tests::a_slot_written_without_memory_shows_its_texture_once_there_is_some";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        let heap = view_heap(512);
+        let Some(host) = heap.host() else {
+            eprintln!("skipped: no host GPU here");
+            return;
+        };
+        let memory: &'static [u8] = vec![0x55; 1 << 18].leak();
+        let texture = filled_texture((memory.as_ptr() as u64).next_multiple_of(1 << 16));
+        let resource = texture as usize;
+        let slot = |i: u32| heap.handle(i).unwrap();
+        let write = |i: u32| create_srv(std::ptr::null(), texture, std::ptr::null(), slot(i));
+        let record = |i: u32| assert!(write_record(slot(i), View::Shader(resource, None)));
+        crate::cardmem::commit::refusing_all(|| {
+            // By the title; by it again; by its copy of a view; inside a drain; for a draw.
+            [1, 2, 2].into_iter().for_each(write);
+            copy_simple(std::ptr::null(), 1, slot(3), slot(1), VIEWS_KIND);
+            for (i, by) in [(4, By::Drain), (5, By::Draw)] {
+                record(i);
+                mirror(slot(i), by);
+            }
+            (10..110).for_each(write);
+        });
+        // Room again, and the pause still runs: the same view again, and one more slot of it.
+        [2, 6].into_iter().for_each(write);
+        remake(slot(6), By::Write);
+        make_waiting();
+        let slots = || (1..7).chain(10..110);
+        assert!(crate::resource::host_waits(texture) && waits(resource));
+        assert!(slots().all(|i| host.kept_by(i).is_none()));
+
+        hurry_copies();
+        crate::resource::copies_again();
+        make_waiting();
+        let copy = crate::resource::host_copy_made(texture).expect("the copy asked for again");
+        let null = |slots: &mut dyn Iterator<Item = u32>| -> Vec<u32> {
+            slots.filter(|&i| host.kept_by(i).as_ref() != Some(&copy.texture)).collect()
+        };
+        assert_eq!(null(&mut slots()), [], "slots left null");
+        assert!(!waits(resource));
+
+        // One found without a copy, and noted only after the others had their turn.
+        record(7);
+        wait_for(resource, slot(7));
+        make_waiting();
+        assert_eq!((null(&mut [7].into_iter()), waits(resource)), (Vec::new(), false));
+    }
+
+    /// The same of a view placed at the memory of a texture object, which is a view of another
+    /// texture, made for it.
+    #[test]
+    fn a_view_placed_at_an_objects_memory_shows_it_once_there_is_some() {
+        const NAME: &str =
+            "descriptor::short_of_memory_tests::a_view_placed_at_an_objects_memory_shows_it_once_there_is_some";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        let heap = view_heap(64);
+        let Some(host) = heap.host() else {
+            eprintln!("skipped: no host GPU here");
+            return;
+        };
+        let memory: &'static [u8] = vec![0x55; 1 << 18].leak();
+        let at = (memory.as_ptr() as u64).next_multiple_of(1 << 16);
+        filled_texture_at_address(at);
+        let mut desc = [0; 16];
+        // (A 2D view of its one level, the components as they are.)
+        [desc[0], desc[1], desc[2], desc[5]] = [DESC[8], 4, 0x1688, 1];
+        [desc[10], desc[11]] = [at as u32, (at >> 32) as u32];
+        let slot = |i: u32| heap.handle(i).unwrap();
+        let write = |i: u32| create_placed_srv(std::ptr::null(), &DESC, &desc, slot(i));
+        crate::cardmem::commit::refusing_all(|| [1, 2, 2].into_iter().for_each(write));
+        let Some(View::Shader(texture, _)) = view(slot(1)).and_then(|view| view.texture()) else {
+            panic!("a view of the texture made for it");
+        };
+        assert!(crate::resource::host_waits(texture as This) && waits(texture));
+        write(2);
+
+        hurry_copies();
+        crate::resource::copies_again();
+        make_waiting();
+        let copy = crate::resource::host_copy_made(texture as This).expect("the copy asked for again");
+        let null: Vec<u32> = (1..3).filter(|&i| host.kept_by(i).as_ref() != Some(&copy.texture)).collect();
+        assert_eq!((null, waits(texture)), (Vec::new(), false), "slots left null");
     }
 }
 

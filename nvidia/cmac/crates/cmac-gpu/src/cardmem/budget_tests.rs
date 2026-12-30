@@ -8,7 +8,7 @@ const GIB: u64 = 1 << 30;
 /// What the system gives a card of 8 GB, about.
 const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
 
-/// The owner's card (RTX 5070 Ti, 16 GB; 2560x1440, DLSS, Ray Reconstruction,
+/// A card of 16 GB (RTX 5070 Ti; 2560x1440, DLSS, Ray Reconstruction,
 /// frame generation 2x) as the play logs have it, in MB: the use and the
 /// budget of one "card memory by pool" line each. 649 such lines in 33
 /// sessions were read (2026-12-22 20:04); these are the highest use of all

@@ -20,8 +20,7 @@ pub enum Control {
     /// A box a number is typed into: the row's value is what the box shows
     /// (the digits typed while it is typed, else the setting's text); `true`
     /// while it is typed, when its frame is lit and a caret follows the
-    /// digits (2026-12-12 evening, the user: (words left out)
-    ///).
+    /// digits (2026-12-12 evening, for the frame rate cap).
     Input(bool),
 }
 

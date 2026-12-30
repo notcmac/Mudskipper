@@ -1,5 +1,5 @@
 //! Lane rw-vram2 (2026-12-21): host ray tracing's card memory at the peak,
-//! after the user's (words left out) (drives 14-19: ours up to 18.5
+//! which came close to the card's budget (drives 14-19: ours up to 18.5
 //! GB, in use 20.0-20.3 GB of a 20.6-20.9 GB budget; RT structures 3.0-3.1
 //! GB at the peak, 2.9-4.3x their live structures).
 //!

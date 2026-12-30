@@ -3,7 +3,7 @@
 //! waited for, in its late hitches and a second at a time, by
 //! `MUD_TITLE_BOOST`'s side.
 //!
-//! Why: in the user's drive 10 (2026-12-21) 114 of 317 hitches were the
+//! Why: in drive 10 (2026-12-21) 114 of 317 hitches were the
 //! title late, its threads waiting on each other (its busiest, a job worker,
 //! idle at its queue's event 40 of 65 ms). Whether the chain of jobs to its
 //! present was long, or its threads were woken and then stood ready behind

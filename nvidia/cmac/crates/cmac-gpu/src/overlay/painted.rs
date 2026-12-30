@@ -114,8 +114,8 @@ fn paint_loop(from: Receiver<Snapshot>) {
             continue;
         }
         let mut canvas = small::paint(&s, s.height);
-        // On Mudskipper's card, as the medium panel and the specs (2026-12-08, the user: the F3
-        // menu (words left out); was a flat shade).
+        // On Mudskipper's card, as the medium panel and the specs (2026-12-08; was a
+        // flat shade).
         super::mud::card_under(&mut canvas.px, canvas.w, canvas.h, canvas.k);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is

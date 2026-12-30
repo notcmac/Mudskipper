@@ -171,7 +171,8 @@ struct Parts {
 pub(super) fn report(c: &Choices) -> String {
     let home = super::home().ok();
     let checks = super::pcchecks::report();
-    let engine = super::cmac::find(&super::here()).map_or_else(|why| format!("CMAC, not found: {why}"), |engine| engine.describe());
+    let name = super::cmac::native::in_use(c);
+    let engine = super::cmac::find(&super::here()).map_or_else(|why| format!("{name}, not found: {why}"), |engine| format!("{name}, {}", engine.describe()));
     let parts = Parts {
         engine,
         windows: windows(),

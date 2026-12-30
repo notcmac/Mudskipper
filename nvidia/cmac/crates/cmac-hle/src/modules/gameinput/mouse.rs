@@ -3145,8 +3145,8 @@ fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool
 }
 
 /// Whether the Windows cursor is shown over the game as before (`CMAC_SHOW_CURSOR=1`; off).
-/// NVIDIA's engine only: the AMD engine is another developer's, left alone (the user's word,
-/// 2026-12-08). See [`should_hide_play_cursor`].
+/// NVIDIA's engine only: the AMD engine is another developer's, left alone
+/// (2026-12-08). See [`should_hide_play_cursor`].
 #[cfg(windows)]
 fn show_cursor() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3160,9 +3160,7 @@ fn show_cursor() -> bool {
 /// window, the title bar or the edges, and once the game is not in front (Alt+Tab), Windows'
 /// own cursor shows.
 ///
-/// 2026-12-08, the user: (words left out)
-/// 
-///. Before,
+/// 2026-12-08, so that it plays as on a console. Before,
 /// the cursor showed whenever the mouse was let go: before the first click, on the map and in
 /// the menu.
 #[cfg(windows)]
@@ -3362,7 +3360,7 @@ pub fn handle_window_message(
     }
 
     // No cursor over the game while it is in front, the map's and the start's included, but
-    // Mudskipper's menu's (2026-12-08, the user's word; `should_hide_play_cursor`). Asked of the
+    // Mudskipper's menu's (2026-12-08; `should_hide_play_cursor`). Asked of the
     // foreground only for `WM_SETCURSOR`, not at each of the mouse's raw packets.
     if message == wm::WM_SETCURSOR && !show_cursor() {
         let foreground = !hwnd.is_null() && unsafe { wm::GetForegroundWindow() == hwnd };
@@ -6039,7 +6037,7 @@ mod tests {
 
     #[test]
     fn a_classic_file_from_before_preset_additions_stays_classic_and_takes_them() {
-        // The user's file: profile = classic with the layout as it shipped.
+        // A player's file: profile = classic with the layout as it shipped.
         let mut old = preset_entries(Profile::Classic);
         for k in PRESET_ADDITIONS {
             old.remove(*k);

@@ -223,8 +223,8 @@ fn line(label: &str, value: &str, tone: Tone) -> Row {
 
 /// The specs' rows.
 fn rows() -> Vec<Row> {
-    // Mudskipper's title band, as the performance panel's (2026-12-08, the user: the F5 menu
-    // (words left out); was a plain heading row).
+    // Mudskipper's title band, as the performance panel's (2026-12-08; was a plain
+    // heading row).
     let heading = "SYSTEM SPECS";
     let mut rows = vec![Row {
         band: Band::Title,
@@ -260,7 +260,7 @@ fn rows() -> Vec<Row> {
 /// Makes the top right corner's panel anew: the recording's mark while F2
 /// records, and the specs while F5 shows them; nothing, hidden.
 ///
-/// (Restored 2026-12-07, the user's word: the specs (words left out); plan
+/// (Restored 2026-12-07 as it was before; plan
 /// UI-8b had moved them to a bottom right panel of their own that day.)
 pub(crate) fn refresh() {
     let rec = super::record::corner();

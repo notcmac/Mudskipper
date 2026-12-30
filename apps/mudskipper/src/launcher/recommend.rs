@@ -1,7 +1,5 @@
-//! Ready Check's "Recommended settings for your card" (2026-12-19, the
-//! owner: (words left out)
-//! 
-//!).
+//! Ready Check's "Recommended settings for your card" (2026-12-19):
+//! card by card, without giving up the picture on an older card.
 //!
 //! Series S is the console's lower profile: shorter detail distances (trees, cars and
 //! props popping in), coarser shadows and water. An RTX 4070 player saw exactly that.
@@ -37,10 +35,10 @@
 //!
 //! Since 2026-12-23 it agrees with the presets on a card of 10 GB or more: the console's
 //! detail distances and Ray Reconstruction where the card is quick enough for it
-//! ([`ray_reconstruction_suits`]). Frame generation is no longer recommended to anyone: the
-//! owner's word of that day, (words left out); whoever has it on keeps it.
+//! ([`ray_reconstruction_suits`]). Frame generation is no longer recommended to anyone;
+//! whoever has it on keeps it.
 //!
-//! The same day (the owner: (words left out)): Balanced on every card of 10 GB or
+//! The same day: Balanced on every card of 10 GB or
 //! more that is none of the slower ones, the CMAC profile on the fastest ([`profile_for`]);
 //! and one table for every maker, since one engine plays on them all. AMD's was that of the
 //! engine it had: High rays on a 16 GB card, none on a 12 GB one.
@@ -174,7 +172,7 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
         // From 11 GB on less than Balanced has: the memory's limit (2026-12-19, the rig as a
         // 12 GB card: Low cost about 3 of 57 fps and fit, 8.5 GB of the card at 1440p).
         10..=13 => 1,
-        // (High before 2026-12-21, the owner: it would cost players too much of their frame rate.)
+        // (High before 2026-12-21: it would cost players too much of their frame rate.)
         _ => 2,
     };
     let textures = match preset {

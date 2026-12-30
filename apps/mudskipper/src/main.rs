@@ -5,9 +5,8 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
-// A Windows program, not a console one, since 2026-12-12 (the user: (words left out)
-// 
-//). A console program
+// A Windows program, not a console one, since 2026-12-12: no
+// console window shows when it is opened, not even for a moment. A console program
 // gets its console window from Windows before any of our code runs, so the
 // launcher's `FreeConsole` could only close it after it had flashed up. As a
 // Windows program nothing is opened. A command started by hand in a terminal

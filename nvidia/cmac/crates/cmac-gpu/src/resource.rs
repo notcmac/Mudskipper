@@ -1391,6 +1391,9 @@ pub(crate) struct HostTexture {
     /// it is recorded and not as it is submitted, with Beer RR armed only
     /// ([`HostTexture::note_recorded_layout0`]).
     recorded_layout0: std::sync::atomic::AtomicU32,
+    /// The guides of Beer RR read it after the title's last use of it and once found
+    /// it in no layout ([`HostTexture::note_read_late`]).
+    read_late: std::sync::atomic::AtomicBool,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// The bytes the host gives it.
@@ -1547,8 +1550,8 @@ struct Hosted {
     /// the texture with.
     layout: u32,
     clear: Option<[u32; 5]>,
-    /// The host refused to make it: not tried again.
-    refused: std::sync::atomic::AtomicBool,
+    /// The host refused to make it ([`REFUSED`], [`SHORT_OF_MEMORY`]), or 0.
+    refused: std::sync::atomic::AtomicU8,
     /// A texture of [`PLACED_TEXTURES`].
     placed: std::sync::atomic::AtomicBool,
     /// Last frame a [`PLACED_TEXTURES`] resource was looked up, viewed, or touched.
@@ -1985,7 +1988,7 @@ pub(crate) fn host_waits(this: This) -> bool {
     }
     let r = resource(this);
     r.desc.dimension != BUFFER
-        && !r.host.refused.load(std::sync::atomic::Ordering::Relaxed)
+        && r.host.refused.load(std::sync::atomic::Ordering::Relaxed) != REFUSED
         && r.host.made.read().unwrap_or_else(|e| e.into_inner()).is_none()
         && !split_uav_registered(this, &r.desc)
 }
@@ -2010,6 +2013,12 @@ fn hosted_shared() -> bool {
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 fn hosted(this: This, make: bool) -> Option<Made> {
+    hosted_for(this, make, false)
+}
+
+/// [`hosted`]; `stated`: for a command of the title's, which goes by where there is
+/// none ([`comes_again`]).
+fn hosted_for(this: This, make: bool, stated: bool) -> Option<Made> {
     use std::sync::atomic::Ordering::Relaxed;
     let r = resource(this);
     if r.desc.dimension == BUFFER {
@@ -2027,8 +2036,13 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     // Alone: it may have been made since the look above.
     let mut made = r.host.made.write().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
+        if stated {
+            // (Under the lock, before the look below: one just let through by
+            // `copies_again_by` is made here instead, and the command finds it.)
+            let _ = r.host.refused.compare_exchange(SHORT_OF_MEMORY, REFUSED, Relaxed, Relaxed);
+        }
         if !make
-            || r.host.refused.load(Relaxed)
+            || r.host.refused.load(Relaxed) != 0
             || r.host.evicted.load(std::sync::atomic::Ordering::Acquire)
         {
             return None;
@@ -2048,8 +2062,14 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
             _ => 0,
         };
-        let Some((texture, casts, committed, sized)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at) else {
-            r.host.refused.store(true, Relaxed);
+        let (texture, short) =
+            crate::cardmem::commit::short_of(|| host_texture(&r.desc, layout, clear, Some(&r.host.casts), at));
+        let Some((texture, casts, committed, sized)) = texture else {
+            let again = short && !stated && comes_again(r, layout);
+            r.host.refused.store(if again { SHORT_OF_MEMORY } else { REFUSED }, Relaxed);
+            if again {
+                note_short(this);
+            }
             return None;
         };
         // Over the name `host_texture` gave it: the title's object, and the
@@ -2104,6 +2124,93 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         crate::descriptor::texture_made(this as usize);
     }
     made.clone()
+}
+
+// ------------------------------------------------------------------------ Host copies the
+// system had no memory for (2026-12-30). Every view of such a texture read nothing for as
+// long as the title kept it.
+
+/// What [`Hosted::refused`] says: not asked for again, as before; or asked for again
+/// later ([`copies_again`]), its slots waiting meanwhile as before a first use.
+const REFUSED: u8 = 1;
+const SHORT_OF_MEMORY: u8 = 2;
+
+/// The textures of the second kind, and when one is asked for again.
+static SHORT: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static SHORT_GATE: crate::cardmem::again::Gate = crate::cardmem::again::Gate::new("textures of the title's own");
+
+/// Whether a host copy of `r` made later than at its first use is as good: its
+/// contents are in title memory, at the title's events ([`Hosted::evented`]), and
+/// the layout it begins in, the one the title created it in, is one shaders read it
+/// in. (A target's, a depth buffer's or one's the host wrote are lost with the lists
+/// that would have written them.)
+///
+/// It fits what the title takes the layout to be only while no barrier of the title's
+/// named the texture. One before the refusal would have been its first use and made
+/// the copy ([`host_side`]). One that meets the refusal, or comes after it, goes by:
+/// from then on the texture is not asked for again ([`hosted_for`]'s `stated`), since
+/// the next barrier would leave a layout the copy is not in.
+fn comes_again(r: &Resource, layout: u32) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    fills(&r.desc)
+        && r.host.evented.load(Relaxed)
+        && !r.host.locked.load(Relaxed)
+        && !r.host.host_written.load(Relaxed)
+        && crate::barriers::holds(layout, crate::barriers::ACCESS_SHADER_RESOURCE)
+}
+
+fn note_short(this: This) {
+    let mut short = SHORT.lock().unwrap_or_else(|e| e.into_inner());
+    if !short.contains(&(this as usize)) {
+        short.push(this as usize);
+    }
+    SHORT_GATE.refused(short.len());
+}
+
+/// Before a submission takes the uploads into host copies: as many of [`SHORT`] as
+/// the gate lets through are asked for again. Making one queues its fill and notes it
+/// made, as at a first use ([`hosted`]): the next submission makes its slots.
+pub(crate) fn copies_again() {
+    copies_again_by(|this| crate::cardmem::commit::retrying(|| hosted(this, true).is_some()));
+}
+
+fn copies_again_by(make: impl Fn(This) -> bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let list = || SHORT.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..SHORT_GATE.due() {
+        // (Held so that none is freed meanwhile: [`host_copy_stated`].)
+        let all = textures();
+        let this = loop {
+            let mut short = list();
+            if short.is_empty() {
+                SHORT_GATE.left(0);
+                return;
+            }
+            let at = short.remove(0);
+            // (Gone, or another at its address by now; or the host wrote it meanwhile, by
+            // a copy that went nowhere.)
+            if !all.contains(&at) {
+                continue;
+            }
+            let host = &resource(at as This).host;
+            let now = if host.host_written.load(Relaxed) { REFUSED } else { 0 };
+            if host.refused.compare_exchange(SHORT_OF_MEMORY, now, Relaxed, Relaxed).is_ok() && now == 0 {
+                break at as This;
+            }
+        };
+        let made = make(this);
+        let refused = !made && resource(this).host.refused.load(Relaxed) == SHORT_OF_MEMORY;
+        drop(all);
+        let left = list().len();
+        if made || refused {
+            SHORT_GATE.tried(made, left);
+        } else {
+            SHORT_GATE.left(left);
+        }
+        if refused {
+            return;
+        }
+    }
 }
 
 /// A statement of the title's said the memory of texture `resource` written
@@ -2647,6 +2754,7 @@ impl HostTexture {
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts::new(layout)),
             recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
+            read_late: std::sync::atomic::AtomicBool::new(false),
             shape: shape_of(&texture, &desc),
             pooled: crate::poolheap::pooled(&texture),
             texture,
@@ -2712,6 +2820,17 @@ impl HostTexture {
     /// (`HostList::guide_layout_of_now`).
     pub(crate) fn recorded_layout0(&self) -> u32 {
         self.recorded_layout0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // 2026-12-30.
+    /// Beer RR's guides found it in no layout when they were to read it. Whether that was noted before.
+    pub(crate) fn note_read_late(&self) -> bool {
+        self.read_late.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether [`HostTexture::note_read_late`] was ever said of it.
+    pub(crate) fn read_late(&self) -> bool {
+        self.read_late.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -2970,8 +3089,18 @@ pub(crate) fn host_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
 
 /// A title texture's host copy and twin, made now if this is its first use,
 /// in one ask ([`hosted`]): what a use passes down to the steps that need
-/// either. Asking is a use.
+/// either. Asking is a use, and a command's (a barrier, a copy), which may state a
+/// layout: a texture there was no memory for is not asked for again after it
+/// ([`comes_again`]).
 pub(crate) fn host_side(this: This) -> Option<Made> {
+    if this.is_null() {
+        return None;
+    }
+    hosted_for(this, true, true)
+}
+
+/// [`host_side`] for a view of the texture, which states no layout.
+pub(crate) fn host_side_viewed(this: This) -> Option<Made> {
     if this.is_null() {
         return None;
     }
@@ -3441,7 +3570,7 @@ fn new_resource(
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),
-            refused: std::sync::atomic::AtomicBool::new(false),
+            refused: std::sync::atomic::AtomicU8::new(0),
             placed: std::sync::atomic::AtomicBool::new(false),
             last_used_frame: std::sync::atomic::AtomicU64::new(crate::frame::current()),
             remapped: std::sync::atomic::AtomicBool::new(false),
@@ -5826,9 +5955,140 @@ pub(crate) mod placed_unmap_tests {
         this
     }
 
+    /// One at `at` the title has stated written.
+    pub(crate) fn filled_texture(at: u64) -> This {
+        let this = anchor(at);
+        textures().insert(this as usize);
+        crate::texevents::state_written(at);
+        this
+    }
+
+    /// One the title created at the address `at` (its device is only asked for being one).
+    pub(crate) fn filled_texture_at_address(at: u64) {
+        // SAFETY: `DESC` is a complete texture description.
+        let desc = ResourceDesc1::from_desc(unsafe { DESC.as_ptr().cast::<ResourceDesc>().read_unaligned() });
+        let mut made = std::ptr::null();
+        let device = std::ptr::dangling();
+        assert_eq!(create_at_address(device, at, &desc, 0, std::ptr::null(), &RESOURCE_IIDS[0], &mut made), S_OK);
+        crate::texevents::state_written(at);
+    }
+
+    /// The pause of the textures refused for want of memory is over.
+    pub(crate) fn hurry_copies() {
+        SHORT_GATE.hurry();
+    }
+
     fn let_anchor_go(this: This) {
         // SAFETY: made by `anchor`, and used by nobody any more.
         drop(unsafe { Box::from_raw(this.cast_mut().cast::<Resource>()) });
+    }
+
+    /// A texture the title fills, refused for want of memory, waits as before its first use
+    /// and is asked for again when the gate lets it; one whose contents are lost is not.
+    #[test]
+    fn a_texture_refused_for_want_of_memory_is_asked_for_again() {
+        const NAME: &str = "resource::placed_unmap_tests::a_texture_refused_for_want_of_memory_is_asked_for_again";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        let refuse = |this: This| {
+            resource(this).host.refused.store(SHORT_OF_MEMORY, Relaxed);
+            note_short(this);
+            false
+        };
+        let all = [0x5533_0000u64, 0x5534_0000, 0x5535_0000].map(anchor);
+        let [stays, written, gone] = all;
+        for this in all {
+            textures().insert(this as usize);
+            const RENDER_TARGET: u32 = 2;
+            assert!(comes_again(resource(this), 0) && !comes_again(resource(this), RENDER_TARGET));
+            refuse(this);
+            // (No pause of the texture's own: whoever asks gets none, and its slots wait.)
+            assert!(host_waits(this) && hosted(this, true).is_none());
+        }
+        for _ in 0..1000 {
+            copies_again_by(|_| panic!("asked for in the pause"));
+        }
+        // Refused again: one try, a longer pause, and the others keep their turn.
+        let asked = std::cell::RefCell::new(Vec::new());
+        SHORT_GATE.hurry();
+        copies_again_by(|this| {
+            asked.borrow_mut().push(this);
+            refuse(this)
+        });
+        copies_again_by(|_| panic!("asked for in a longer pause"));
+        assert_eq!(*asked.borrow(), [stays]);
+        // One the host wrote meanwhile is refused for good, one the title let go is forgotten.
+        assert!(note_host_written(written) && !comes_again(resource(written), 0));
+        let_anchor_go(gone);
+        SHORT_GATE.hurry();
+        copies_again_by(|this| {
+            asked.borrow_mut().push(this);
+            true
+        });
+        assert_eq!(*asked.borrow(), [stays, stays]);
+        assert!(!host_waits(written) && resource(stays).host.refused.load(Relaxed) == 0);
+        SHORT_GATE.hurry();
+        assert_eq!((SHORT.lock().unwrap().len(), SHORT_GATE.due()), (0, 0));
+        // The making's own way: refused for want of memory with a card here, and made once there is
+        // room; for another reason without one, and not asked for again.
+        assert!(crate::cardmem::commit::refusing_all(|| hosted(stays, true).is_none()));
+        if crate::host::host().is_some() {
+            assert_eq!((host_waits(stays), SHORT.lock().unwrap().len()), (true, 1));
+            assert!(hosted(stays, true).is_none(), "in the pause");
+            SHORT_GATE.hurry();
+            copies_again();
+            assert!(hosted(stays, false).is_some());
+        } else {
+            assert!(!host_waits(stays));
+        }
+        assert!(SHORT.lock().unwrap().is_empty());
+        let_anchor_go(stays);
+        let_anchor_go(written);
+    }
+
+    /// A barrier that finds no host copy for want of memory goes by, and the layout it states
+    /// with it: no copy is made later, which the next barrier would name in a layout it is not
+    /// in. A view states none. One the gate has just let through is made for the barrier.
+    #[test]
+    fn a_texture_a_command_named_without_memory_is_not_asked_for_again() {
+        const NAME: &str =
+            "resource::placed_unmap_tests::a_texture_a_command_named_without_memory_is_not_asked_for_again";
+        if crate::pager::alone::run(NAME, &[]) {
+            return;
+        }
+        use crate::cardmem::commit::refusing_all;
+        let state = |this: This| resource(this).host.refused.load(Relaxed);
+        let [viewed, named, met, let_through] = [0x5536_0000u64, 0x5537_0000, 0x5538_0000, 0x5539_0000].map(filled_texture);
+        for this in [viewed, named, let_through] {
+            resource(this).host.refused.store(SHORT_OF_MEMORY, Relaxed);
+            note_short(this);
+        }
+        assert!(host_side_viewed(viewed).is_none() && host_copy(viewed).is_none());
+        assert!(host_side(named).is_none());
+        assert_eq!((state(viewed), state(named)), (SHORT_OF_MEMORY, REFUSED));
+        assert!(host_waits(viewed) && !host_waits(named));
+        // The refusal itself met by a barrier.
+        assert!(refusing_all(|| host_side(met)).is_none());
+        assert_eq!(state(met), REFUSED);
+        let here = crate::host::host().is_some();
+        let asked = std::cell::RefCell::new(Vec::new());
+        for _ in 0..3 {
+            SHORT_GATE.hurry();
+            copies_again_by(|this| {
+                asked.borrow_mut().push(this);
+                if this == let_through {
+                    // (Between the gate and the making.)
+                    assert_eq!((state(this), host_side(this).is_some()), (0, here));
+                }
+                hosted(this, true).is_some()
+            });
+        }
+        assert_eq!(*asked.borrow(), [viewed, let_through]);
+        for (this, made) in [(viewed, here), (named, false), (met, false), (let_through, here)] {
+            assert_eq!(host_copy_made(this).is_some(), made);
+        }
+        assert_eq!((SHORT.lock().unwrap().len(), SHORT_GATE.due()), (0, 0));
     }
 
     #[test]

@@ -33,7 +33,7 @@
 //!   to normal priority meanwhile ([`super::boost_maker`]).
 //! - **Cost.** No work on the title's threads. One pipeline at a time, on
 //!   one thread below normal priority. Once the title plays ([`in_play`]) it
-//!   makes none at all as built ([`IN_PLAY`] is off: the owner's rule is no
+//!   makes none at all as built ([`IN_PLAY`] is off: the rule is no
 //!   pipeline work while playing). With that on, it would make none while a
 //!   pipeline of the title's is queued or waited for
 //!   ([`title_busy`]), none for [`AFTER_SLOW_MS`] after a slow frame
@@ -72,7 +72,7 @@ const TELL_EVERY: Duration = Duration::from_secs(10);
 const TELL_MOST: Duration = Duration::from_secs(600);
 
 /// Whether the thread goes on once the title plays ([`in_play`]). Off: the
-/// owner's rule of 2026-12-17 is no pipeline work of any kind while playing,
+/// rule of 2026-12-17 is no pipeline work of any kind while playing,
 /// so the thread works from the memory's return to the world's first frame,
 /// and what is left then is made at its first draw, as before. The pacing
 /// below is what it would keep to in play; `true` turns it on.
@@ -319,8 +319,8 @@ fn put_down(back: Option<Arc<Pending>>) {
 // The render phases' fence (2026-12-22).
 //
 // The thread above makes one pipeline at a time, below normal priority, and
-// stops for good once the title plays ([`IN_PLAY`] is off). In the owner's
-// last run the guard resumed 8.7 s before the render phases were built: what
+// stops for good once the title plays ([`IN_PLAY`] is off). In
+// one run the guard resumed 8.7 s before the render phases were built: what
 // was not made by then was made at its first draw, on the thread that drew
 // (22 of 22 runs with a paused guard had such waits in their first minute, the
 // 11 without a pause none). So the title's thread, which already stands at

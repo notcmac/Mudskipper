@@ -3,7 +3,7 @@
 //! event the GPU crate records once, and, with the device-removed data
 //! (`MUD_D3D12_DRED`, in every build since lane r-gpu), the [`EventKind::DeviceLostDred`]
 //! summary: the program of the first command that did not finish, and the
-//! faulting address. The hangs at the user's save (2026-12-18) stopped in
+//! faulting address. The hangs at one save (2026-12-18) stopped in
 //! the ray-binned V-buffer trace; the verdict names the program so the next
 //! run can skip it (`MUD_RT_DISPATCH_SKIP`) or look at its loops.
 

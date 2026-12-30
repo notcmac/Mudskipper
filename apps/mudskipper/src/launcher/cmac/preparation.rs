@@ -367,8 +367,8 @@ pub(super) fn shaders(
                 fresh,
                 workers,
             };
-            // No time left is shown (2026-12-19, the owner: (words left out)
-            //; it said about 2 h for a pass far shorter): the time so far instead. The
+            // No time left is shown (2026-12-19:
+            // it said about 2 h for a pass far shorter): the time so far instead. The
             // estimates are still kept for the log and the countdown's learning.
             let _ = eta.update(elapsed, sample);
             // The bar by the shaders done, not the bytes read (2026-12-18:
@@ -559,7 +559,7 @@ pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::Stage
         fresh,
         workers,
     };
-    // No time left is shown (2026-12-19, the owner): the time so far instead.
+    // No time left is shown (2026-12-19): the time so far instead.
     let _ = eta.update(elapsed, sample);
     launcher::countdown::with(|cd, at| {
         cd.pipelines_count(at, progress.done as u64, progress.total as u64, cached as u64, fresh as u64, workers);

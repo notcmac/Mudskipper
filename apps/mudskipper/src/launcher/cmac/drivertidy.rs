@@ -5,7 +5,7 @@
 //! of `%LOCALAPPDATA%\NVIDIA\DXCache`, one pair a program name, and reads the
 //! pair whole whenever that program opens the card. It drops nothing before
 //! its size cap (100 GB where the player raised it), so each new build of the
-//! engine adds a set of its own and the old ones stay. On the owner's PC on
+//! engine adds a set of its own and the old ones stay. On one PC on
 //! 2026-12-23 the pair was 48 GB: a program named `cmac.exe` that did nothing
 //! but open the card took 30 s and filled the PC's memory (19.6 GB held, 0.5
 //! GB left free), the same program under another name 0.2 s. Every start of
@@ -48,7 +48,7 @@ fn named(text: &str) -> Vec<&str> {
 /// The files of `folder` that belong to `names`: those named, and the other
 /// half of each one's pair. The driver tells a program by the last eight
 /// digits of a name and maps the halves one after the other, so the engine's
-/// list can hold one alone: on the owner's PC on 2026-12-23 it did, the
+/// list can hold one alone: on one PC on 2026-12-23 it did, the
 /// 32 GB half went, the 16 GB one stayed and the next start still took 31 s.
 fn pairs(folder: &Path, names: &[&str]) -> Vec<(PathBuf, u64)> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
@@ -138,7 +138,7 @@ mod tests {
         file(other, 1 << 20);
         // No list yet: nothing is known to be the engine's.
         assert_eq!(clear(&folder, &pipelines, "one").unwrap(), None);
-        // (The engine saw one of the pair alone, as on the owner's PC: both go.)
+        // (The engine saw one of the pair alone, as on 2026-12-23: both go.)
         std::fs::write(pipelines.join(FILES), format!("{a}\n")).unwrap();
         // Under the limit: kept.
         assert_eq!(clear(&folder, &pipelines, "one").unwrap(), None);

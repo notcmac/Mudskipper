@@ -98,7 +98,7 @@ struct Pooled {
 /// next reset instead of kept (`CMAC_ALLOCATOR_TRIM_S`, 30 s by default, 5 to 3600). A
 /// reset keeps an allocator's high-water memory; one made again starts small.
 /// SmokinDoinkV1's allocator trim (plan C12, 2026-12-07), the twin of Mudskipper's
-/// `MUD_ALLOCATOR_TRIM`. On by default since 2026-12-22; the times on the owner's card
+/// `MUD_ALLOCATOR_TRIM`. On by default since 2026-12-22; its times on a card
 /// are not measured.
 fn trim_after() -> Option<std::time::Duration> {
     static AGE: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();

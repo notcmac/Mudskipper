@@ -239,8 +239,8 @@ pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
 
 /// Whether DLSS can upscale in this run, as far as is known (nothing said
 /// against it by [`missing`]). For the settings menu, which offers FSR on an
-/// NVIDIA card only where DLSS cannot do the job (2026-12-11, the user: (words left out)
-///).
+/// NVIDIA card only where DLSS cannot do the job (2026-12-11: each maker's
+/// card is offered its own settings).
 pub fn dlss_can_upscale() -> bool {
     why_missing(DLSS).is_none()
 }
@@ -1351,7 +1351,7 @@ pub(crate) fn model_folder() -> Option<String> {
 /// starts NGX first, from `slInit`'s plugin folders, so `crate::slfg` must pass
 /// these too. Without them, NGX never finds `nvngx_dlssd.dll` or
 /// `nvngx_dlssnr.dll`. It then reports Ray Reconstruction unavailable and
-/// offers no DLSS 5 (the owner's 2.1 run, 2026-12-19).
+/// offers no DLSS 5 (seen in a run of 2.1, 2026-12-19).
 pub(crate) fn search_folders() -> (Option<String>, Vec<String>) {
     let model = model_folder();
     let extra = extra_folders(
@@ -2354,7 +2354,7 @@ fn feature_for(
     (feature, made_here)
 }
 
-// The owner's session of 2026-12-22: Ray Reconstruction's feature made five
+// A play session of 2026-12-22: Ray Reconstruction's feature made five
 // times at one size. Each of the four in play followed the setting turned off
 // and on; these say that nothing else makes one again.
 #[cfg(test)]

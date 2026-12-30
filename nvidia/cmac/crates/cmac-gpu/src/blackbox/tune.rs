@@ -54,7 +54,7 @@ pub(crate) fn lds_auto_trim_start(is_amd: bool) {
 
 // ---- C2's crash trail (to-do item 15, 2026-12-28) ----
 //
-// A user drive with the trim on lost the card (2026-12-23, cause never found). With the trim on,
+// A drive with the trim on lost the card (2026-12-23, cause never found). With the trim on,
 // every program it laid out again is kept by hash with what it did (fresh this run, or remembered
 // from an earlier run of the same trim code), and a lost card names them all
 // ([`lds_auto_trim_removal`], from `host::log_removal_context`), to be matched against the

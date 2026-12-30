@@ -28,6 +28,8 @@
 //! rate in words, twice the frames in its graph, how the last minute's frames are spread, and what
 //! the picture is made on and with.
 
+use mudskipper_menu::skins::themed;
+
 use super::mud::{fill, round_fill};
 use super::painted::canvas::{self, Canvas, Face};
 use super::stage::Plot;
@@ -149,6 +151,8 @@ pub(super) struct Large {
     /// The size shown, and the one the title renders at (the same without an upscaler).
     pub(super) output: Option<[u32; 2]>,
     pub(super) rendered: Option<[u32; 2]>,
+    /// The engine that plays, by its name (`crate::engine_name`).
+    pub(super) engine: &'static str,
 }
 
 /// The steps of the large panel's spread of frame times, and the time its last one ends at.
@@ -577,6 +581,7 @@ impl Strokes {
 
     /// Lays the strokes on `c` in `rgb` at `alpha`.
     fn lay(&self, c: &mut Canvas, rgb: [u8; 3], alpha: f32) {
+        let rgb = themed(rgb);
         for y in 0..self.h {
             for x in 0..self.w {
                 let cover = self.cover[(y * self.w + x) as usize];
@@ -590,6 +595,7 @@ impl Strokes {
 
 /// A box with rounded corners filled from `from` at its left to `to` at its right.
 fn round_gradient(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, from: [u8; 3], to: [u8; 3], alpha: f32) {
+    let (from, to) = (themed(from), themed(to));
     let r = r.min((b.2 - b.0) / 2.0).min((b.3 - b.1) / 2.0).max(0.0);
     let wide = (b.2 - b.0).max(1.0);
     for y in b.1.floor() as i32..b.3.ceil() as i32 {
@@ -606,6 +612,7 @@ fn round_gradient(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, from: [u8; 3]
 
 /// The line `thick` wide just inside a box with rounded corners.
 fn round_ring(c: &mut Canvas, b: (f32, f32, f32, f32), r: f32, thick: f32, rgb: [u8; 3], alpha: f32) {
+    let rgb = themed(rgb);
     let r = r.min((b.2 - b.0) / 2.0).min((b.3 - b.1) / 2.0).max(0.0);
     for y in b.1.floor() as i32..b.3.ceil() as i32 {
         for x in b.0.floor() as i32..b.2.ceil() as i32 {
@@ -770,6 +777,7 @@ impl Pen<'_> {
     /// `text` with its cell's top at `top`, without the shadow `Canvas::write` lays under it:
     /// written on a picture of its own and laid over, less what the shadow darkened.
     fn plain(&mut self, s: Style, x: f32, top: f32, colour: [u8; 3], text: &str) {
+        let colour = themed(colour);
         let (w, h) = self.measure(s, text);
         let (bw, bh) = ((w + 8.0).ceil() as u32, (h + 6.0).ceil() as u32);
         let mut own = Canvas::new(bw, bh);
@@ -816,7 +824,10 @@ impl Pen<'_> {
         }
         let middle = median(shown);
         if live {
-            let ink = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+            let ink = |c: [u8; 3]| {
+                let [r, g, b] = themed(c).map(|v| f32::from(v) / 255.0);
+                [r, g, b, 1.0]
+            };
             // (The same line, colours and rule for a spike as below.)
             let line = Plot {
                 frame: [plot.0, plot.1, plot.2, plot.3],
@@ -843,6 +854,7 @@ impl Pen<'_> {
         // under each.
         let calm_at = at(middle);
         let shade = |p: &(f32, f32, bool)| if p.2 { calm_at } else { p.1 };
+        let pink = themed(PINK);
         for x in points[0].0.ceil() as i32..=plot.2.floor() as i32 {
             let fx = x as f32 + 0.5;
             let i = (((fx - points[0].0) / step).floor().max(0.0) as usize).min(points.len() - 2);
@@ -850,7 +862,7 @@ impl Pen<'_> {
             let line = shade(&points[i]) + (shade(&points[i + 1]) - shade(&points[i])) * along;
             for yy in line.ceil() as i32..plot.3.ceil() as i32 {
                 let depth = (yy as f32 + 0.5 - line) / (plot.3 - line).max(1.0);
-                self.c.put(x, yy, PINK, 0.24 * (1.0 - depth).clamp(0.0, 1.0));
+                self.c.put(x, yy, pink, 0.24 * (1.0 - depth).clamp(0.0, 1.0));
             }
         }
         // The line, and over it the spikes in the warm colour, each with a dot.
@@ -945,8 +957,9 @@ impl Pen<'_> {
     }
 
     /// The line that says how frame generation stands, with its dot, under `y`, and
-    /// Mudskipper's name at the right where there is room; where it ends.
-    fn footer(&mut self, generation: Generation, left: f32, right: f32, y: f32) -> f32 {
+    /// Mudskipper's name and the `engine`'s (none where it is empty) at the right where there
+    /// is room; where it ends.
+    fn footer(&mut self, generation: Generation, engine: &str, left: f32, mut right: f32, y: f32) -> f32 {
         let k = self.k;
         let base = y + 23.0 * k;
         let (key, dot, colour) = standing(generation.making);
@@ -968,6 +981,9 @@ impl Pen<'_> {
         let from = left + 15.0 * k;
         let style = self.fitted(FOOT, text, right - from);
         let wide = self.put(style, from, base, colour, text);
+        if !engine.is_empty() && from + wide + 14.0 * k + self.measure(LABEL, engine).0 <= right {
+            right -= self.put_right(LABEL, right, base, DIM, engine) + 7.0 * k;
+        }
         if from + wide + 14.0 * k + self.measure(MARK, "MUDSKIPPER").0 <= right {
             self.put_right(MARK, right, base, PINK, "MUDSKIPPER");
         }
@@ -1204,13 +1220,13 @@ pub(super) fn paint_for(card: &Card, height: u32, live: bool) -> (Painted, Optio
         (y, line) = pen.graph(&card.times, LINE_FRAMES_LARGE, left, right, y, 112.0, live);
         y = pen.columns(card, left, right, y);
         y = pen.halves(card, large, left, right, y);
-        y = pen.footer(card.generation, left, right, y);
+        y = pen.footer(card.generation, large.engine, left, right, y);
     } else {
         y = pen.tags(&tags(card.generation, card.run), left, right, y);
         (y, line) = pen.graph(&card.times, LINE_FRAMES, left, right, y, 74.0, live);
         y = pen.columns(card, left, right, y);
         y = pen.memory("VRAM", card.vram, left, right, y);
-        y = pen.footer(card.generation, left, right, y);
+        y = pen.footer(card.generation, "", left, right, y);
         y = pen.quiet(card, left, right, y);
     }
     let h = ((y + BOTTOM * k).ceil() as u32).min(c.h);
@@ -1487,6 +1503,7 @@ pub(super) mod tests {
             names: Some(["RTX 5070 Ti".into(), "32.0.15.6614 (566.14)".into(), "Ryzen 7 9800X3D".into(), "32GB G.Skill DDR5-6000".into()]),
             output: Some([2560, 1440]),
             rendered: Some([1706, 960]),
+            engine: "CMAC",
         };
         vec![
             // Frame generation off, the memory half full.
@@ -1566,7 +1583,7 @@ pub(super) mod tests {
                     cpu_ms: Some(4.4),
                     busy: Some(73.0),
                     compiling: Some((3, 12)),
-                    large: Some(Large { limit: Some(Limit::Cap), cap: Some(60.0), ..large }),
+                    large: Some(Large { limit: Some(Limit::Cap), cap: Some(60.0), engine: "CMAC Native", ..large }),
                     ..quiet.clone()
                 },
             ),
@@ -1600,6 +1617,22 @@ pub(super) mod tests {
         }
         for key in ["graphics", "driver", "processor", "memory", "output", "rendered", "cap", "cap_none", "busy", "copied", "at_least"] {
             assert!(cmac_core::i18n::lookup(&format!("perf.card.{key}")).is_some(), "{key}");
+        }
+    }
+
+    /// The full panel names the engine, either one, on the line it has already.
+    #[test]
+    fn the_full_panel_names_the_engine_without_a_new_line() {
+        let large = |name: &str| samples().into_iter().find(|(n, _)| *n == name).expect("a sample").1;
+        for name in ["large", "large-cap"] {
+            let paint = |engine: &'static str| {
+                let mut card = large(name);
+                card.large.as_mut().expect("a large one").engine = engine;
+                paint_for(&card, 1080, false).0
+            };
+            let (none, standard, native) = (paint(""), paint("CMAC"), paint("CMAC Native"));
+            assert!(none.2 != standard.2 && standard.2 != native.2, "{name}: named");
+            assert_eq!([(standard.0, standard.1), (native.0, native.1)], [(none.0, none.1); 2], "{name}: no new line");
         }
     }
 

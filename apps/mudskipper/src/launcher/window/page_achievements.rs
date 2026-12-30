@@ -1,5 +1,4 @@
-//! The Achievements page (2026-12-22, the owner: (words left out)
-//!): all the game's achievements
+//! The Achievements page (2026-12-22): all the game's achievements
 //! as tiles to move through, filter and order, and one of them opened with
 //! everything there is to say of it. The NVIDIA engine's F1 menu has the same
 //! list (`cmac-hle\src\settings\sheet\awards.rs`), from the same store, table,
