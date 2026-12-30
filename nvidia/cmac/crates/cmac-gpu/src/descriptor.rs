@@ -1487,7 +1487,12 @@ impl View {
 /// view's write if the statement stands (`host::HostHeap::mirror_by`), at
 /// the statement if slots wait (`crate::texevents` `feed`). With no
 /// statement its slots stay null, which read the zeros its copy would hold.
-static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
+///
+/// A set of each: a texture the system has no memory for goes on waiting while
+/// the title copies its views into table after table, each of which comes here
+/// (2026-12-30). It holds a slot of the title's heaps once, so no more than
+/// they have, and none is lost.
+static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, std::collections::BTreeSet<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Textures given their host copy since [`make_waiting`] last ran.
@@ -1568,13 +1573,13 @@ fn wait_for(resource: usize, handle: u64) {
     let many = {
         let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         let slots = waiting.entry(resource).or_default();
-        if !slots.contains(&handle) {
-            slots.push(handle);
-        }
+        slots.insert(handle);
         slots.len() > MOST
     };
     if many {
-        // Makes it, and notes it made.
+        // Makes it, and notes it made. (Made by another thread by now: noted
+        // too, and `make_waiting` had not taken these slots when this one was
+        // added to them, so it takes them all.)
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {
         // Made by another thread since the slot was looked at: that making
