@@ -2,7 +2,7 @@
 
 Mudskipper is made by **Mud** and **Cmac**. It stands on a great deal of other people's work. This page lists the projects it builds on, the forks it carries work from, and the libraries it ships, so that each author can see what was taken and under which licence.
 
-Where code was taken, the commit that brought it in names the source commit and its author, and a comment beside the code names the project. The full record for the CMAC Engine, change by change, is in [nvidia/cmac-port-notes.md](nvidia/cmac-port-notes.md).
+Where code was taken, the commit that brought it in names the source commit and its author, and a comment beside the code names the project. The full record for the CMAC Engine, change by change, is in [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md).
 
 **The CMAC Engine**, the engine every card plays, is built on **larp** (GPL-3.0-or-later), with work carried from the forks below. The name is ours; the source, its authors and its licence are larp's, and every file taken from it keeps its notices. Since 2026-12-12 its folder (`nvidia/cmac`), its crates (`cmac-*`), its program (`cmac.exe`) and its switches (`CMAC_*`) carry the CMAC name too; each upstream sync first runs `cargo xtask engine-names` on the upstream checkout, so its changes still meet ours file for file, and the credits stay as they are.
 
@@ -72,7 +72,7 @@ Each of these is a project in its own right. We took the parts named here, kept 
 | **Praisser** | GPL-3.0-or-later | Letting translations' host code go after the start, by way of MiniXS. |
 | **VIda**, **VI-Patch**, **Boxon** and the other community builds the projects above credit | as each states | Fixes that reached us through the forks above, under their authors' names. |
 
-Many single fixes come from pull requests on larp's forge. Their authors are named with each fix in the [port notes](nvidia/cmac-port-notes.md).
+Many single fixes come from pull requests on larp's forge. Their authors are named with each fix in the [port notes](docs/where-the-code-came-from.md).
 
 **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read to learn how the same title behaves under another layer. No code of it is here.
 
