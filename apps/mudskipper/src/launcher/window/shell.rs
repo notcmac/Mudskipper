@@ -641,10 +641,11 @@ fn state_aside(ui: &mut Ui, s: &State, checks: &[Check; CHECKS], [x, y, w]: [i32
         let percent_w = ui.c.text_width(&job.percent, 12, 700) + 4;
         let under_w = room - percent_w - 6;
         let under_h = ui.c.text_height(&job.under, under_w, 12, 400).clamp(18, 64);
-        card(ui, 8 + 18 + 5 + 5 + 6 + under_h + 9);
-        // (The title has the whole line to itself: it is long in most languages.)
-        let size = if ui.c.text_width(&job.title, 12, 600) <= room { 12 } else { 11 };
-        ui.c.text(&job.title, [left, y + 8, room, 18], size, 600, INK, LINE);
+        // (The title whole, on as many lines as it needs: it is long in most languages.)
+        let title_h = ui.c.text_height(&job.title, room, 12, 600).clamp(18, 54);
+        card(ui, 8 + title_h + 5 + 5 + 6 + under_h + 9);
+        ui.c.text(&job.title, [left, y + 8, room, title_h], 12, 600, INK, DT_WORDBREAK | DT_END_ELLIPSIS);
+        let y = y + title_h - 18;
         ui.progress([left, y + 31, room, 5], job.ratio, job.done);
         ui.c.text(&job.percent, [x + w - PAD - percent_w, y + 41, percent_w, 18], 12, 700, job.ink(), LINE | DT_RIGHT);
         ui.c.text(&job.under, [left, y + 42, under_w, under_h], 12, 400, DIM, DT_WORDBREAK | DT_END_ELLIPSIS);
