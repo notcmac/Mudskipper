@@ -786,6 +786,10 @@ pub(crate) fn send(host: &crate::host::Host) -> bool {
         }
     });
     host.geometry_tiles_sent();
+    // The queue may not have run them yet, and these can be the last references to a resource and its
+    // heap. Every caller is past `ActiveGuard::advance_started`, so this submission counts as started
+    // and they go once it has finished.
+    crate::host::retire_gone(0, mappings);
     true
 }
 
@@ -2049,6 +2053,30 @@ mod tests {
             less += usize::from(kept < alone);
         }
         assert!(less > 0, "no pool of 400 was placed in less than largest first alone");
+    }
+
+    /// What [`send`] keeps goes at once where no submission counts as started, so nothing may send
+    /// before that: all four sends of `host.rs` stand behind it, or in what `submit` calls behind it.
+    #[test]
+    fn every_send_is_past_the_count_of_its_submission() {
+        let host = include_str!("host.rs");
+        let body = |name: &str| {
+            let from = host.find(name).expect(name);
+            &host[from..from + host[from..].find("\n    }\n").expect(name)]
+        };
+        let submit = body("    fn submit<'a>(");
+        let started = submit.find("active.advance_started()").unwrap();
+        let sends = "crate::poolheap::send(self)";
+        for call in ["tiles_first::send_first(self", "self.small_and_heap_send(", "self.small_send(", sends] {
+            assert!(started < submit.find(call).expect(call), "{call}");
+        }
+        for (name, n) in [("    fn submit<'a>(", 2), ("    fn small_and_heap_send(", 1), ("    fn small_send(", 1)] {
+            assert_eq!(body(name).matches(sends).count(), n, "{name}");
+        }
+        assert_eq!(host.matches(sends).count(), 4);
+        for name in ["self.small_and_heap_send(", "self.small_send(", "send_first(self"] {
+            assert_eq!(host.matches(name).count(), submit.matches(name).count(), "{name}");
+        }
     }
 
     #[test]
