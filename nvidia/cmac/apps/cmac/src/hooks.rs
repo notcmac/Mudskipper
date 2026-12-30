@@ -2263,6 +2263,11 @@ extern "system" fn table_filled_gfx(block: u64, layout: u64, table: u64) -> u64 
     table_filled::<0>(block, layout, table)
 }
 
+/// [`table_filled_gfx`], counted (`CMAC_NATIVE_COUNT`).
+extern "system" fn table_filled_counted(block: u64, layout: u64, table: u64) -> u64 {
+    crate::native_count::fill(|| table_filled::<0>(block, layout, table))
+}
+
 extern "system" fn table_filled_compute(block: u64, layout: u64, table: u64) -> u64 {
     table_filled::<1>(block, layout, table)
 }
@@ -2301,8 +2306,9 @@ pub fn descriptor_tables(blake3_hex: &str, base: usize) {
         }),
         tables.nulls.map(|at| base + at),
     );
+    let gfx = if crate::native_count::wanted() { table_filled_counted } else { table_filled_gfx };
     let fills = [
-        ("descriptor_table_fill", table_filled_gfx as *const () as usize),
+        ("descriptor_table_fill", gfx as *const () as usize),
         ("cctx_descriptor_table_fill_impl", table_filled_compute as *const () as usize),
     ];
     for (((name, hook), f), original) in fills.into_iter().zip(&tables.fills).zip(&TABLE_FILLS) {

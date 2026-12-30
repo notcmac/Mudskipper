@@ -643,7 +643,7 @@ const RUNTIME_ONLY_PANELS: [&str; 2] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER"]
 /// `elide`, `crate::descriptor::stage` `savings`), when a list closes (`crate::draw` `settle`), where a submission's signals stand (`crate::host` `preludesplit`),
 /// which textures' second copies are followed (`crate::twingate`) and which memory a texture is read into (`crate::mips` `readpool`); how a view's shape is hashed
 /// (`crate::lmbsmall`). The same views of the same bytes; no shader's code and no pipeline's description.
-const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 28] = [
+const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 29] = [
     // (Ours, 2026-12-28: which of the title's work on a draw the layer does itself,
     // `crate::nativefill`, how long a buffer's copy is known, `crate::nativefind`, where a bind
     // reads what a program is, `crate::nativebind`, which stages' tables get a list,
@@ -654,6 +654,7 @@ const RUNTIME_ONLY_LMB_DRAW_SMALL: [&str; 28] = [
     "CMAC_NATIVE_BINDS",
     "CMAC_NATIVE_DIRECT",
     "CMAC_NATIVE_KEEP",
+    "CMAC_NATIVE_COUNT",
     // (Ours, 2026-12-26: which memory the recording threads share, `crate::lean`.)
     "CMAC_LEAN_BINDS",
     "CMAC_TABLES_AT_FILL",
@@ -913,7 +914,7 @@ const RUNTIME_ONLY_PAD_MORE: [&str; 6] = [
 /// Nor does this: which code runs the title's software occlusion test on the processor, the title's own or
 /// ours with AVX-512. Routines of the title on the processor: no shader and nothing a pipeline is described
 /// by. Kept apart so the lists above merge as they are.
-const RUNTIME_ONLY_OCCLUSION: [&str; 1] = ["CMAC_OCCLUSION_AVX512"];
+const RUNTIME_ONLY_OCCLUSION: [&str; 2] = ["CMAC_OCCLUSION_AVX512", "CMAC_FAST_TITLE"];
 /// Nor do the cache packs' two files: where the cache is written to as one file when the game ends, and which
 /// file a preparation stage reads into the cache. Files beside the cache, no pipeline's description.
 const RUNTIME_ONLY_CACHE_PACK: [&str; 2] = ["CMAC_CACHE_PACK_WRITE", "CMAC_CACHE_PACK_READ"];

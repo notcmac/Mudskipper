@@ -30,6 +30,8 @@ mod census;
 // The CMAC speed pack (2026-12-12).
 mod speed_pack;
 mod copyback;
+// A few of the title's heavy functions, done sooner (CMAC_FAST_TITLE).
+mod fast_title;
 mod header;
 mod heap_events;
 mod hooks;
@@ -39,6 +41,8 @@ mod inspect;
 mod load_report;
 mod mips;
 mod mods;
+// The title's own flush before a draw, counted (CMAC_NATIVE_COUNT).
+mod native_count;
 #[cfg(windows)]
 mod nvprofile;
 mod output_budget;
