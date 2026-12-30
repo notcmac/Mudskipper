@@ -22,6 +22,10 @@
 //! - `CMAC_STEADY_CORNERS`: small things near the player that were gone for a picture, see [`steady_corners`].
 //! - `CMAC_PHONE_LIGHT`: the light that jumped as the phone came out, see [`phone_light`].
 //! - `CMAC_SOUND_PLACES`: no guard but a limit of the title's that goes, see [`sound_places`].
+//! - `CMAC_UPLOAD_LIST_END`, `CMAC_EMPTIED_REQUEST`, `CMAC_KEEP_DRAWN_SHADER`, `CMAC_WORLD_OBJECT_ROOM`,
+//!   `CMAC_ENTRY_SIZE_GUARD`: five more crashes, each off unless asked for, see [`ASKED`].
+//! - `CMAC_MANY_DOORS`, `CMAC_NO_MODEL`, `CMAC_SOUND_EFFECTS`, `CMAC_CUTSCENE_QUESTION`, `CMAC_LIGHT_CACHE_CLEAR`,
+//!   `CMAC_LISTS_OF_RETURNS`: six more faults, each on unless `0`, see [`KNOWN`].
 //!
 //! (`CMAC_TITLE_WATCHDOG=0` is `run.rs`'s: the 30 s watchdog itself told to quit.)
 
@@ -78,6 +82,7 @@ pub fn install(hash: &str, base: usize, size_of_image: usize) {
     if crashes {
         crash_guards(hash, base);
     }
+    switched_guards(hash, base);
     sound_places::install(hash, base);
     still_things::install(hash, base);
     no_rays::install(hash, base);
@@ -89,14 +94,22 @@ pub fn install(hash: &str, base: usize, size_of_image: usize) {
 }
 
 mod broken_halves;
+mod cutscene_question;
 mod denoisers;
+mod drawn_shader;
 mod early_mark;
+mod emptied_request;
 mod empty_pool;
 mod endless_search;
 mod entity_parts;
+mod entry_size;
 mod event_pool;
 mod interior_bounds;
 mod late_leave;
+mod light_cache;
+mod lists_of_returns;
+mod many_doors;
+mod no_model;
 mod no_rays;
 mod node_lock;
 mod page_transitions;
@@ -105,13 +118,19 @@ mod phone_light;
 mod rounds;
 mod script_end;
 pub(crate) mod site;
+mod sound_effects;
 mod sound_places;
 mod steady_corners;
 mod still_things;
 mod texture_records;
 mod unmade_pass;
+mod upload_list;
 mod vehicle_distances;
 mod watchdog_table;
+mod world_objects;
+
+/// Puts one guard in the title image mapped at an address, or says why it did not.
+type Place = unsafe fn(usize) -> Result<(), String>;
 
 /// Has the crash handler answer where the title or one of its scripts uses what is gone, and where a frame pool is asked
 /// before it is set up. Nothing of the title's code changes. (Last: a place whose code something else has changed is left
@@ -141,7 +160,6 @@ fn crash_guards(hash: &str, base: usize) {
         tracing::warn!("title crash guards: none for this build of the title");
         return;
     }
-    type Place = unsafe fn(usize) -> Result<(), String>;
     let guards: [(&str, Place, &str); 13] = [
         ("event pool", event_pool::place, "many batches of jobs at once can end the game"),
         ("vehicle distances", vehicle_distances::place, "leaving a long pause can end the game"),
@@ -166,7 +184,66 @@ fn crash_guards(hash: &str, base: usize) {
     }
 }
 
-/// The code they compare, which holds all they change, and how many bytes at each.
+/// The guards that are off unless their own switch asks: the switch, what goes wrong, the guard, and what
+/// happens without it. (2026-12-29: crashes that players of another port met; none was seen in a run of ours
+/// yet, so none is on by itself.)
+const ASKED: [(&str, &str, Place, &str); 5] = [
+    (upload_list::SWITCH, "a round of queues that goes on past its end", upload_list::place, "a teleport can end the game"),
+    (emptied_request::SWITCH, "a request emptied while it is waited for", emptied_request::place, "it can end the game"),
+    (drawn_shader::SWITCH, "a shader freed while a frame draws with it", drawn_shader::place, "a changed graphics option can end the game"),
+    (world_objects::SWITCH, "room for the world's objects", world_objects::place, "more than the title's own number end the game"),
+    (entry_size::SWITCH, "the size of an entry in no table", entry_size::place, "a damaged file of the game ends it"),
+];
+
+/// The guards that are on unless their own switch says `0`, as [`ASKED`] has them. (2026-12-30: faults that other
+/// ports know and guard against; as with [`crash_guards`], nothing changes where the fault does not come up.)
+const KNOWN: [(&str, &str, Place, &str); 6] = [
+    (many_doors::SWITCH, "more than 255 doors in sight", many_doors::place, "the picture can stand still for good"),
+    (no_model::SWITCH, "a question about no model", no_model::place, "it ends the game"),
+    (sound_effects::SWITCH, "sound effects that were freed", sound_effects::place, "many pictures a second can end the game or an echo"),
+    (cutscene_question::SWITCH, "a question about cutscenes with no script", cutscene_question::place, "a mod that asks it can end the game"),
+    (light_cache::SWITCH, "the light cache after a change of the settings", light_cache::place, "light can keep wrong colours"),
+    (lists_of_returns::SWITCH, "room for what a frame gives back", lists_of_returns::place, "more than 40,000 can end the game"),
+];
+
+/// Puts in those of [`ASKED`] that are asked for, and those of [`KNOWN`] that are not turned off. As with
+/// [`crash_guards`], each compares the code first and works without the others.
+fn switched_guards(hash: &str, base: usize) {
+    let asked = ASKED.into_iter().filter(|(switch, ..)| cmac_core::switch::on(switch));
+    let known = KNOWN.into_iter().filter(|(switch, ..)| cmac_core::switch::on_unless_off(switch));
+    for (switch, what, place, without) in asked.chain(known) {
+        if !WATCHDOG_BUILD.eq_ignore_ascii_case(hash) {
+            tracing::warn!("title guards: {what}: not guarded, this is another build of the title: {without} ({switch})");
+            continue;
+        }
+        // SAFETY: the known image is mapped for good and the title's threads have not started.
+        match unsafe { place(base) } {
+            Ok(()) => tracing::info!("title guards: {what}: guarded ({switch})"),
+            Err(why) => tracing::warn!("title guards: {what}: not guarded whole ({why}): {without} ({switch})"),
+        }
+    }
+}
+
+/// The code the guards of [`ASKED`] and of [`KNOWN`] compare.
+#[cfg(test)]
+fn switched_sites() -> Vec<&'static site::Site> {
+    [
+        &upload_list::SITES[..],
+        &emptied_request::SITES,
+        &drawn_shader::SITES,
+        &world_objects::SITES,
+        &entry_size::SITES,
+        &many_doors::SITES,
+        &no_model::SITES,
+        &sound_effects::SITES,
+        &cutscene_question::SITES,
+        &light_cache::SITES,
+        &lists_of_returns::SITES,
+    ]
+    .concat()
+}
+
+/// The code all of them compare, which holds all they change, and how many bytes at each.
 #[cfg(test)]
 fn crash_guard_places() -> Vec<(usize, usize)> {
     [
@@ -186,6 +263,7 @@ fn crash_guard_places() -> Vec<(usize, usize)> {
     ]
     .concat()
     .into_iter()
+    .chain(switched_sites())
     .map(|site| (site.at, site.bytes.len()))
     .collect()
 }
@@ -1046,7 +1124,7 @@ mod tests {
         own.extend(node_lock::places());
         own.extend(crash_guard_places());
         own.extend(sound_places::places());
-        assert_eq!(own.len(), 72);
+        assert_eq!(own.len(), 100);
         // The ray tracing guards' code too, where it was: `cmac_hle::rtguards` keeps its places to
         // itself, so they are read from its source.
         let rt = code_places(include_str!("../../../crates/cmac-hle/src/rtguards.rs"));
@@ -1061,6 +1139,34 @@ mod tests {
             for &(other, bytes) in &own[i + 1..] {
                 assert!(at + len <= other || other + bytes <= at, "guards at {at:#x} and {other:#x}");
             }
+        }
+    }
+
+    #[test]
+    fn each_switched_guard_has_a_switch_of_its_own_and_only_the_asked_are_off_without_it() {
+        let switches: std::collections::BTreeSet<&str> = ASKED.iter().chain(&KNOWN).map(|(switch, ..)| *switch).collect();
+        assert_eq!(switches.len(), ASKED.len() + KNOWN.len());
+        for (switch, ..) in ASKED {
+            assert!(std::env::var_os(switch).is_some() || !cmac_core::switch::on(switch), "{switch}");
+        }
+        for (switch, ..) in KNOWN {
+            assert!(std::env::var_os(switch).is_some() || cmac_core::switch::on_unless_off(switch), "{switch}");
+        }
+    }
+
+    /// `CMAC_OCCLUSION_VERIFY_EXE`: the player's own program, which is only read.
+    #[test]
+    #[ignore = "needs the player's own program"]
+    fn the_titles_own_code_is_what_the_switched_guards_compare() {
+        let path = std::env::var_os("CMAC_OCCLUSION_VERIFY_EXE").expect("CMAC_OCCLUSION_VERIFY_EXE");
+        let file = std::fs::read(path).unwrap();
+        for site in switched_sites() {
+            assert_eq!(site::in_file(&file, site.at, site.bytes.len()), site.bytes, "+{:#x}", site.at);
+            // The loader changes every read of the thread's storage, `mov r64, gs:[58h]`, before the guards look: with a
+            // part of one in what it compares, a guard would stay out at every start.
+            let around = site::in_file(&file, site.at - 8, site.bytes.len() + 16);
+            let reads = |code: &[u8]| code[0] == 0x65 && code[1] & 0xFB == 0x48 && code[2] == 0x8B && code[4..] == [0x25, 0x58, 0, 0, 0];
+            assert!(!around.windows(9).any(reads), "+{:#x} meets a read of the thread's storage", site.at);
         }
     }
 
@@ -1097,7 +1203,7 @@ mod tests {
         own.extend(denoisers);
         own.extend(rounds::places());
         own.extend(crash_guard_places());
-        assert_eq!(own.len(), 61);
+        assert_eq!(own.len(), 89);
         for &(at, len) in &own {
             for (other, bytes, name) in OTHERS {
                 assert!(at + len <= other || other + bytes <= at, "guard at {at:#x} meets {name}");

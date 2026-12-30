@@ -594,10 +594,10 @@ const RUNTIME_ONLY_VODKA9_ENGINE: [&str; 12] = [
     "CMAC_DSTORAGE_TOPOLOGY_V2",
     "CMAC_DSTORAGE_ZLIB_RECLAIM",
 ];
-/// Nor do the guards for five crashes of the title's own code and the places for its sound (`apps/cmac`
+/// Nor do the guards for crashes of the title's own code and the places for its sound (`apps/cmac`
 /// `title_guards.rs`), and the time a crash gets before the process ends (`cmac_loader` `crash_exit.rs`):
 /// none touches a shader's bytes nor how a pipeline is described.
-const RUNTIME_ONLY_TITLE_CRASHES: [&str; 13] = [
+const RUNTIME_ONLY_TITLE_CRASHES: [&str; 24] = [
     "CMAC_TITLE_CRASH_GUARDS",
     "CMAC_SOUND_PLACES",
     "CMAC_CRASH_EXIT_S",
@@ -614,6 +614,19 @@ const RUNTIME_ONLY_TITLE_CRASHES: [&str; 13] = [
     // (What the driver is told in play, and which views a bind gives an end.)
     "CMAC_DRIVER_WORK",
     "CMAC_HIT_RECORD_ENDS",
+    // (Five more of the title's crashes, each off unless asked for: 2026-12-29.)
+    "CMAC_UPLOAD_LIST_END",
+    "CMAC_EMPTIED_REQUEST",
+    "CMAC_KEEP_DRAWN_SHADER",
+    "CMAC_WORLD_OBJECT_ROOM",
+    "CMAC_ENTRY_SIZE_GUARD",
+    // (Six more faults of the title's, each on unless 0: 2026-12-30.)
+    "CMAC_MANY_DOORS",
+    "CMAC_NO_MODEL",
+    "CMAC_SOUND_EFFECTS",
+    "CMAC_CUTSCENE_QUESTION",
+    "CMAC_LIGHT_CACHE_CLEAR",
+    "CMAC_LISTS_OF_RETURNS",
 ];
 /// Nor do the performance panel at the start and the FPS counter (ours, 2026-12-22, `crate::overlay`):
 /// painted and drawn by the layer's own programs over the title's picture. With their prefix below, the
