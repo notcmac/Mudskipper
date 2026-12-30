@@ -31,6 +31,7 @@ pub(crate) mod slide;
 pub(crate) mod slide1;
 pub(crate) mod slidecap;
 pub(crate) mod stamps;
+pub(crate) mod steady;
 pub(crate) mod switches;
 /// A CPU twin of the warp maths for the slide shader's tests (L30).
 #[cfg(test)]

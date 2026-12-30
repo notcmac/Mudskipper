@@ -27,6 +27,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("reflect.hlsl"),
     include_str!("fill.hlsl"),
     include_str!("inputcam.hlsl"),
+    include_str!("steady.hlsl"),
     include_str!("slide.hlsl")
 );
 
@@ -555,6 +556,10 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     }
     if i.extra.rot.is_some() {
         flags |= flag::INPUT_CAM;
+    }
+    // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before.)
+    if i.mode == MODE_NEXT {
+        flags |= super::steady::flags();
     }
     let consts = Consts {
         cam_override: i.cam_override.unwrap_or(UNIT),

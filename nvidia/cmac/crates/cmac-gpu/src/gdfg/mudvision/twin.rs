@@ -39,7 +39,16 @@ pub(crate) mod flag {
     pub const STASH: u32 = 128;
     pub const STASH_LOG: u32 = 256;
     pub const STASH_NEAR: u32 = 512;
+    /// `steady.hlsl`'s (`steady::flag`).
+    pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
+    pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
+    pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
 }
+
+/// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
+const STEADY_NEARER: f32 = 1.02;
+/// `steady.hlsl`'s `MV_STEADY_STILL_TEXELS`: relative motion over a frame below which nothing was revealed.
+const STEADY_STILL_TEXELS: f32 = 1.0;
 
 /// The shader's "far" and "none yet" bounds (`3.4e38` in `mv_find_next`/`mv_find_own`).
 const BIG: f32 = 3.4e38;
@@ -378,6 +387,67 @@ impl Inputs<'_> {
         [[-8.0 * px[0], 0.0], [8.0 * px[0], 0.0], [0.0, -8.0 * px[1]], [0.0, 8.0 * px[1]]]
     }
 
+    /// `mv_steady_dil`: N+1's nearest texel of the 3 x 3 around uv (the centre first): (nearness, motion in shares).
+    pub fn steady_dil(&self, uv: [f32; 2]) -> (f32, [f32; 2]) {
+        let r = self.c.render_size;
+        let last = [r[0].max(1.0) as i32 - 1, r[1].max(1.0) as i32 - 1];
+        let c = self.next_px(uv);
+        let near_at = |t: [i32; 2]| {
+            let d = self.next_depth.map_or(0.0, |img| img.load(t)[0]);
+            if d.is_nan() { 0.0 } else { self.near_next(d) }
+        };
+        let (mut bn, mut bt) = (near_at(c), c);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let t = [(c[0] + dx).clamp(0, last[0]), (c[1] + dy).clamp(0, last[1])];
+                let n = near_at(t);
+                if n > bn {
+                    bn = n;
+                    bt = t;
+                }
+            }
+        }
+        let l = self.next_motion.map_or([0.0; 4], |img| img.load(bt));
+        let s = self.c.motion_scale;
+        (bn, clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]])))
+    }
+
+    /// `mv_steady_land`: the landing moved onto N+1's nearest surface around it where that one lands x too.
+    /// Returns N+1's nearest of 3 x 3 at the landing kept.
+    fn steady_land(&self, x: [f32; 2], s: f32, found: &mut bool, q: &mut [f32; 2], m: &mut [f32; 2], n: &mut f32) -> f32 {
+        let at = if *found { *q } else { x };
+        let (mut dn, dm) = self.steady_dil(at);
+        if !*found || dn > *n * STEADY_NEARER + 1e-6 {
+            let q2 = [x[0] - s * dm[0], x[1] - s * dm[1]];
+            let (dn2, dm2) = self.steady_dil(q2);
+            if self.lands(x, q2, [s * dm2[0], s * dm2[1]]) && (!*found || dn2 > *n * STEADY_NEARER + 1e-6) {
+                *found = true;
+                *q = q2;
+                *m = dm2;
+                *n = dn2;
+                dn = dn2;
+            }
+        }
+        dn
+    }
+
+    /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
+    /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
+    /// have been revealed there.
+    fn steady_still(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
+        let pts = [was, [was[0] - 8.0 * px[0], was[1]], [was[0] + 8.0 * px[0], was[1]], [was[0], was[1] - 8.0 * px[1]], [was[0], was[1] + 8.0 * px[1]]];
+        if class_of(self.stash_at(was)[3]) & self.c.stencil_mask != 0 {
+            return false;
+        }
+        pts.iter().all(|&p| {
+            let st = self.stash_at(p);
+            let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+            (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+        })
+    }
+
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
         let o = self.c.out_size;
         let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
@@ -424,6 +494,11 @@ impl Inputs<'_> {
                 bm = m;
             }
         }
+        // (STEADY's DIL: onto N+1's nearest surface around the landing; dn N+1's nearest of 3 x 3 there.)
+        let mut dn = bn;
+        if self.c.has(flag::STEADY_DIL) {
+            dn = self.steady_land(x, s, &mut found, &mut bq, &mut bm, &mut bn);
+        }
         let n1 = if found { bn } else { far };
         if found {
             let src = [bq[0] + bm[0], bq[1] + bm[1]];
@@ -432,7 +507,11 @@ impl Inputs<'_> {
             }
             // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
-            let covered = self.near_stash(self.stash_at(src)[2]) > limit;
+            let mut covered = self.near_stash(self.stash_at(src)[2]) > bn.max(dn) * (1.0 + DEPTH_TOL) + 1e-6;
+            // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
+            if covered && self.c.has(flag::STEADY_STILL) && self.steady_still(src, bm) {
+                covered = false;
+            }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
             if !covered {
                 return (true, src, n1);
@@ -518,7 +597,9 @@ impl Inputs<'_> {
             if !found && class_of(w) & self.c.stencil_mask != 0 {
                 c = own;
             }
-            c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));
+            if !self.c.has(flag::STEADY_REACT) {
+                c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));
+            }
         }
         if self.c.has(flag::SHADOW)
             && let Some(f) = self.shadow
