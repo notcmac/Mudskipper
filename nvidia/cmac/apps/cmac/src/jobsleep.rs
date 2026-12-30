@@ -46,6 +46,7 @@
 mod events;
 pub(crate) mod phases;
 mod policy;
+pub(crate) mod standby;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -242,6 +243,15 @@ extern "system" fn sysdep_wake_workers(pool: usize, count: i32) {
 /// `+0x10`), `+0x10` its index, `+0x14` how many slots.
 unsafe fn wake_workers(pool: usize, count: i32) {
     // SAFETY: as this function's contract.
+    unsafe { wake_workers_first(pool, count, standby::ready()) }
+}
+
+/// [`wake_workers`], in the first pool those of the slots `ready` before the others ([`standby`]).
+///
+/// # Safety
+/// As [`wake_workers`].
+unsafe fn wake_workers_first(pool: usize, count: i32, ready: u64) {
+    // SAFETY: as this function's contract.
     unsafe {
         let n = ((pool + 0x14) as *const u32).read() as usize;
         if n == 0 {
@@ -256,15 +266,20 @@ unsafe fn wake_workers(pool: usize, count: i32) {
         if policy::exact_wake_enabled() && n <= 64 {
             use policy::QueueWake;
             let queue_wake = policy::queue_wake();
-            let main = queue_wake != QueueWake::Off && ((pool + 0x10) as *const u32).read_unaligned() == 0;
+            let first = standby::first_pool(pool);
+            let main = queue_wake != QueueWake::Off && first;
             let mut signals = 0;
+            // (`CMAC_JOB_STANDBY`: the same rule over the same slots, gone through in another order.)
+            let order = (first && ready != 0).then(|| standby::order(ready, n));
+            let at = |i: usize| order.as_ref().map_or(i, |order| usize::from(order[i]));
+            let word = |i| word(at(i));
             if let Some(stats) = policy::wake_exact_with_stats(
                 n,
                 count,
                 if main { queue_wake } else { QueueWake::Off },
                 false,
                 word,
-                |i| signals += u64::from(events::notify_claim(slot(i), word(i))),
+                |i| signals += u64::from(events::notify_claim(slot(at(i)), word(i))),
                 |limit| policy::published_prefix(pool, limit),
             ) {
                 if main && stats.sleepers > 0 {
@@ -326,6 +341,17 @@ unsafe fn worker_sleep(slot: usize) -> Park {
     // SAFETY: as this function's contract.
     unsafe {
         let awake = &*((slot + 0x10) as *const AtomicU32);
+        if standby::wanted() {
+            // (The look at the linked pool that every way to sleep takes, ahead of the longer stay.)
+            if policy::linked_recheck_enabled() && policy::linked_job_waiting(slot) {
+                awake.store(1, Ordering::SeqCst);
+                policy::note_linked_recheck_hit();
+                return Park::Linked;
+            }
+            if standby::claimed(slot, awake) {
+                return Park::Claimed;
+            }
+        }
         if events::mode() == WaitMode::Hybrid {
             if let Some(end) = events::park_if_registered(slot, awake) {
                 return end;

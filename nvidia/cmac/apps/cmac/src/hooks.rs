@@ -1872,7 +1872,9 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     cmac_hle::antilag::tick_start();
     cmac_hle::reflex::tick_begin();
     cmac_gpu::stagetimes::tick_began();
+    crate::jobsleep::standby::ticking(true);
     let result = original(state);
+    crate::jobsleep::standby::ticking(false);
     cmac_gpu::stagetimes::tick_ended();
     cmac_hle::reflex::tick_end();
     result

@@ -204,15 +204,23 @@ unsafe fn any_awake(pool: usize) -> bool {
 /// pool whose slots cannot be read (none yet) leaves the watch to whoever asks; a slot without a
 /// pool keeps none.
 pub(crate) unsafe fn keeps_watch(slot: usize) -> bool {
+    unsafe { keeps_watch_beside(slot, super::standby::ready()) }
+}
+
+/// The same with the first pool's workers of the slots `ready` on standby: they are called before
+/// every sleeper, so none of them can keep the watch.
+pub(crate) unsafe fn keeps_watch_beside(slot: usize, ready: u64) -> bool {
     let pool = unsafe { ((slot + SLOT_POOL) as *const usize).read_volatile() };
     if pool == 0 {
         return false;
     }
     let slots = unsafe { ((pool + POOL_SLOTS) as *const usize).read_volatile() };
     let n = unsafe { ((pool + POOL_WORKERS) as *const u32).read_volatile() } as usize;
+    let ready = if ready != 0 && unsafe { super::standby::first_pool(pool) } { ready } else { 0 };
     slots == 0
         || (0..n)
             .rev()
+            .filter(|&i| i >= 64 || ready >> i & 1 == 0)
             .map(|i| slots + i * SLOT_SIZE)
             .take_while(|&other| other > slot)
             .all(|other| unsafe { &*((other + SLOT_AWAKE) as *const AtomicU32) }.load(Ordering::SeqCst) != 0)
@@ -408,6 +416,7 @@ pub(crate) fn start() {
         queue_wake = ?queue_wake(),
         "job workers: wake rules (CMAC_SYSDEP_EXACT_WAKE, CMAC_SYSDEP_LINKED_RECHECK, CMAC_SYSDEP_QUEUE_WAKE)"
     );
+    super::standby::start();
 }
 
 #[cfg(test)]

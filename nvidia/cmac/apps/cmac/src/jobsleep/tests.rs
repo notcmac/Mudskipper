@@ -511,6 +511,70 @@ fn a_time_limit_that_finds_a_stranded_job_is_counted() {
     assert_eq!(own.pool.pop(0), Some(7));
 }
 
+/// `CMAC_JOB_STANDBY`: as many seats as asked for, only for workers of the first pool, each given
+/// back; and a wake takes the worker that has one, wherever its slot is.
+#[test]
+fn a_wake_takes_the_worker_on_standby_first() {
+    let (s, seats) = (Slots::new(4), standby::Seats::new());
+    let (pool, slot) = (s.pool.at(), s.slot(2));
+    // SAFETY: stand-ins with the title's layout, here and below.
+    let take = |i: usize, most| unsafe { seats.take(s.slot(i), most) };
+    assert!(take(0, 0).is_none());
+    let (one, two) = (take(1, 2).unwrap(), take(3, 2).unwrap());
+    assert!(take(0, 2).is_none(), "both seats are taken");
+    assert_eq!(seats.ready(), 0b1010);
+    drop((one, two));
+    assert_eq!(seats.ready(), 0);
+
+    // SAFETY: the word of a stand-in slot, which outlives the threads.
+    let word = |slot: usize| unsafe { &*((slot + 0x10) as *const AtomicU32) };
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| unsafe { seats.take(slot, 1) }.unwrap().look(word(slot), Duration::from_secs(20), || true));
+        let end = Instant::now() + Duration::from_secs(10);
+        while seats.ready() == 0 && Instant::now() < end {
+            std::thread::yield_now();
+        }
+        unsafe { wake_workers_first(pool, 1, seats.ready()) };
+        assert!(worker.join().unwrap(), "claimed while it looked");
+    });
+    assert_eq!((s.all(), seats.ready()), (vec![0, 0, 1, 0], 0));
+    // The next wake finds nobody on standby: from the first slot on, as ever.
+    unsafe { wake_workers_first(pool, 2, seats.ready()) };
+    assert_eq!(s.all(), [1, 0, 1, 0]);
+
+    // Nobody comes, or the tick is over: it goes on to its sleep with the word untouched.
+    assert!(!take(3, 1).unwrap().look(word(s.slot(3)), Duration::from_micros(200), || true));
+    assert!(!take(3, 1).unwrap().look(word(s.slot(3)), Duration::from_secs(20), || false));
+    assert_eq!((s.awake(3), seats.ready()), (0, 0));
+
+    // Another pool's worker gets no seat, and its pool's wakes keep their order.
+    unsafe { ((pool + 0x10) as *mut u32).write_volatile(1) };
+    assert!(take(3, 4).is_none());
+    unsafe { wake_workers_first(pool, 3, 0b1000) };
+    assert_eq!(s.all(), [1, 1, 1, 0]);
+}
+
+/// A worker on standby is called first, so the highest of the others keeps the watch.
+#[test]
+fn a_worker_on_standby_keeps_no_watch() {
+    let s = Slots::new(3);
+    // SAFETY: a stand-in with the title's layout.
+    let watch = |ready| -> Vec<bool> { (0..3).map(|i| unsafe { policy::keeps_watch_beside(s.slot(i), ready) }).collect() };
+    assert_eq!(watch(0), [false, false, true]);
+    assert_eq!(watch(0b100)[..2], [false, true]);
+    assert_eq!(watch(0b110)[..1], [true]);
+}
+
+/// Unset, there is no standby: no seat, and the wakes go as before.
+#[test]
+fn without_the_switch_nobody_stands_ready() {
+    assert!(std::env::var_os("CMAC_JOB_STANDBY").is_none(), "run with CMAC_JOB_STANDBY unset");
+    standby::ticking(true);
+    assert!(!standby::wanted());
+    assert_eq!(standby::ready(), 0);
+    standby::ticking(false);
+}
+
 /// sc-everything-04: with `CMAC_AMD_JOB_WATCH_MS` unset (and on every card but AMD's) the watch is
 /// today's 1 ms, so the off path sleeps as before.
 #[test]
