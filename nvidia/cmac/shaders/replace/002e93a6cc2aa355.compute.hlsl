@@ -72,6 +72,9 @@ groupshared uint _79[640];
 #endif
 
 #include "trace_shadow_rays.hlsli"
+// Departure from the console code (by DexterZoo, JaxeMaster/Jaxe#364): the atlas the lighting reads gets lit_byte of
+// the packed byte, and the history is read back through packed_byte.
+#include "shadow_atlas_byte.hlsli"
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -3815,6 +3818,7 @@ void comp_main()
                         uint _15947 = _15945 ? (1u + _15929) : _15929;
                         uint _15951 = (_15906 <= (_15945 ? (_15944 - _15906) : _15944)) ? (1u + _15947) : _15947;
                         uint _15961 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_108 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_15719 ^ 4u) + 4u) * (_15907 - (_15951 * _15906))) + (7u & _15803), (_15951 << 3u) + _15843), 0u)).x);
+                        _15961 = packed_byte(_15961);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _15966 = float((_15961 >> 2u) & 255u);
 #else // the console's layout
@@ -4110,6 +4114,7 @@ void comp_main()
                         uint _16695 = _16693 ? (1u + _16677) : _16677;
                         uint _16699 = (_16654 <= (_16693 ? (_16692 - _16654) : _16692)) ? (1u + _16695) : _16695;
                         uint _16709 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_108 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_16470 ^ 4u) + 4u) * (_16655 - (_16699 * _16654))) + (7u & _16558), (_16699 << 3u) + _16597), 0u)).x);
+                        _16709 = packed_byte(_16709);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                         float _16714 = float((_16709 >> 2u) & 255u);
 #else // the console's layout
@@ -4516,7 +4521,7 @@ void comp_main()
             float _17955 = asfloat((((3u < _17890) ? 3u : _17890) << 6u) | uint(mad(63.0f, sqrt((_17872 == 0.0f) ? 0.0f : _17880), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17877 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_17954, _17951)] = _17955.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17887 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_17954, _17951)] = _17955.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17887 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_17954, _17951)] = asfloat(lit_byte(asuint(_17955))).xxxx;
         }
         float _17976 = float(_17487);
         precise float _17978 = 0.0039215688593685626983642578125f * _17976;
@@ -4542,7 +4547,7 @@ void comp_main()
             float _18044 = asfloat((((3u < _17983) ? 3u : _17983) << 6u) | uint(mad(63.0f, sqrt((_17976 == 0.0f) ? 0.0f : _17978), 0.5f)));
 #endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17877 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_18043, _18040)] = _18044.xxxx;
-            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17887 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_18043, _18040)] = _18044.xxxx;
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_17887 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_18043, _18040)] = asfloat(lit_byte(asuint(_18044))).xxxx;
         }
     }
 }

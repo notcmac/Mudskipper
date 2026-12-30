@@ -106,6 +106,9 @@ groupshared uint _77[640];
 
 // view_shifts (t253 space1), table_cbv and spvTextureSize come with the include.
 #include "trace_shadow_rays.hlsli"
+// Departure from the console code (by DexterZoo, JaxeMaster/Jaxe#364): the atlas the lighting reads gets lit_byte of
+// the packed byte, and the history is read back through packed_byte.
+#include "shadow_atlas_byte.hlsli"
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -7706,6 +7709,7 @@ void comp_main()
                                 uint _31222 = _31220 ? (1u + _31216) : _31216;
                                 uint _31226 = (_31196 <= (_31220 ? (_31219 - _31196) : _31219)) ? (1u + _31222) : _31222;
                                 uint _31236 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_30982 ^ 4u) + 4u) * (_31175 - (_31226 * _31196))) + (7u & _31071), (_31226 << 3u) + _31110), 0u)).x);
+                                _31236 = packed_byte(_31236);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                                 float _31241 = float((_31236 >> 2u) & 255u);
 #else // the console's layout
@@ -8038,6 +8042,7 @@ void comp_main()
                                 uint _32091 = _32089 ? (1u + _32085) : _32085;
                                 uint _32095 = (_32065 <= (_32089 ? (_32088 - _32065) : _32088)) ? (1u + _32091) : _32091;
                                 uint _32105 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_31858 ^ 4u) + 4u) * (_32044 - (_32095 * _32065))) + (7u & _31946), (_32095 << 3u) + _31984), 0u)).x);
+                                _32105 = packed_byte(_32105);
 #ifdef CMAC_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
                                 float _32110 = float((_32105 >> 2u) & 255u);
 #else // the console's layout
@@ -8488,7 +8493,7 @@ void comp_main()
                     float _33751 = asfloat((((3u < _33678) ? 3u : _33678) << 6u) | uint(mad(63.0f, sqrt((_33660 == 0.0f) ? 0.0f : _33668), 0.5f)));
 #endif
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33665 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33750, _33747)] = _33751.xxxx;
-                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33750, _33747)] = _33751.xxxx;
+                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33750, _33747)] = asfloat(lit_byte(asuint(_33751))).xxxx;
                 }
                 float _33772 = float(_33229);
                 precise float _33774 = 0.0039215688593685626983642578125f * _33772;
@@ -8516,7 +8521,7 @@ void comp_main()
                     float _33848 = asfloat((((3u < _33779) ? 3u : _33779) << 6u) | uint(mad(63.0f, sqrt((_33772 == 0.0f) ? 0.0f : _33774), 0.5f)));
 #endif
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33665 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33847, _33844)] = _33848.xxxx;
-                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33847, _33844)] = _33848.xxxx;
+                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_33847, _33844)] = asfloat(lit_byte(asuint(_33848))).xxxx;
                 }
             }
             _35267 = _36554;

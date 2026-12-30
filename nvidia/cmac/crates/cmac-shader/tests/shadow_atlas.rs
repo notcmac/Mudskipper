@@ -183,3 +183,100 @@ fn replacements_keep_the_visibility_in_the_high_bits() {
         );
     }
 }
+
+/// `lit_byte` of `shaders/replace/shadow_atlas_byte.hlsli`.
+fn lit_byte(p: u32) -> u32 {
+    const ONE: u32 = 63 * 63;
+    let (q, k) = (p >> 2 & 63, p & 3);
+    let n = q * q * 255;
+    match k {
+        0 => 4 * ((n + ONE) / (4 * ONE)).min(63) + 1,
+        1 if n >= 7 * ONE => 8 * ((n + ONE) / (8 * ONE)).min(31) + 3,
+        _ if q == 63 => 255,
+        _ => 2 * ((n + ONE) / (2 * ONE)),
+    }
+}
+
+/// `packed_byte` of `shaders/replace/shadow_atlas_byte.hlsli`.
+fn packed_byte(b: u32) -> u32 {
+    let young = b & 1 != 0 && b != 255;
+    let k = match b {
+        _ if !young => 3,
+        _ if b & 3 == 1 => 0,
+        _ => 1,
+    };
+    let q = match b {
+        1 => 0,
+        _ if young && b >= 247 => 63,
+        _ => (63.0 * (b as f32 / 255.0).sqrt() + 0.5) as u32,
+    };
+    q << 2 | k
+}
+
+/// The atlas the lighting reads holds `byte / 255`, near enough that no tile edge
+/// shows, and the next frame's tracers get back the visibility and the class they
+/// tell apart (they count `min(3, 1 + class)` next, so 2 and 3 are one).
+#[test]
+fn the_lighting_byte_is_linear_and_keeps_the_history() {
+    for p in 0..256u32 {
+        let (q, class) = (p >> 2, p & 3);
+        let v = (q as f32 / 63.0).powi(2);
+        let b = lit_byte(p);
+        assert!(b < 256, "{p}: {b}");
+        let off = (b as f32 / 255.0 - v).abs();
+        assert!(off <= [0.008, 0.016, 0.004, 0.004][class as usize], "{p}: reads {off} off");
+        let again = packed_byte(b);
+        assert!(again < 256, "{p}: {again}");
+        let back = ((again >> 2) as f32 / 63.0).powi(2);
+        let off = (back - v).abs();
+        assert!(off <= [0.014, 0.032, 0.007, 0.007][class as usize], "{p}: comes back {off} off");
+        let class_back = match class {
+            0 => 0,
+            1 if v * 255.0 >= 7.0 => 1,
+            _ => 3,
+        };
+        assert_eq!(again & 3, class_back, "{p}");
+    }
+    // Full shadow reads as a tile of one value reads (0), class 0 one step above; full light as 1.
+    assert_eq!([0, 1, 2, 3].map(lit_byte), [1, 0, 0, 0]);
+    assert_eq!([252, 253, 254, 255].map(lit_byte), [253, 251, 255, 255]);
+}
+
+/// The seven replacements give the lighting's atlas `lit_byte` and read their history
+/// through `packed_byte`; the denoisers' atlas keeps the packed byte. All or none.
+#[test]
+fn replacements_give_the_lighting_its_own_byte() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    // (The last is the number that holds the address of table 1 in the tracer.)
+    for (hash, stores, reads, table) in [
+        ("96ccb14ef981fd85", 4, 8, "_118"),
+        ("0e64f14fae060d04", 4, 4, "_118"),
+        ("002e93a6cc2aa355", 2, 2, "_108"),
+        ("07c93bfb77fecebb", 1, 1, "_116"),
+        ("dbdbf36298727135", 2, 2, "_106"),
+        ("b1eb5db361c10621", 2, 0, "none"),
+        ("c07823591d4c66c0", 2, 0, "none"),
+    ] {
+        let text = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+        let at = |needle: &str| text.lines().position(|l| l == format!("#include \"{needle}\""));
+        let byte = at("shadow_atlas_byte.hlsli").unwrap_or_else(|| panic!("{hash}: no byte file"));
+        // The rev 9 build defines the layout in trace_shadow_rays.hlsli: the byte comes after it.
+        assert!(at("trace_shadow_rays.hlsli").is_none_or(|trace| trace < byte), "{hash}");
+        for lds in [false, true] {
+            let code = build_lines(&text, true, lds).join("\n");
+            assert_eq!(code.matches("lit_byte(").count(), stores, "{hash}, lds {lds}: stores");
+            assert_eq!(code.matches("packed_byte(").count(), reads, "{hash}, lds {lds}: reads");
+        }
+        // Each tracer reads its history at +0xe0 of table 1, and at no place but those above.
+        let history = format!("({table} + 224u) >> 5u");
+        assert_eq!(text.matches(&history).count(), reads, "{hash}: history reads");
+    }
+    // Both builds of the byte file: the packed one converts, the console's gives back its argument.
+    let byte = std::fs::read_to_string(dir.join("shadow_atlas_byte.hlsli")).unwrap();
+    let console = build_lines(&byte, false, false);
+    assert_eq!(console.iter().filter(|l| l.trim_start().starts_with("return")).count(), 2);
+    assert!(console.contains(&"    return p;") && console.contains(&"    return b;"));
+    let packed = build_lines(&byte, true, false).join("\n");
+    assert!(packed.contains("return q == 63u ? 255u : 2u * ((n + one) / (2u * one));"));
+    assert!(packed.contains("return (q << 2u) | k;"));
+}
