@@ -326,6 +326,10 @@ enum Command {
         /// Remove the "CMAC (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "isolate_dxcache", "dxcache_dir", "dxcache_mb", "allow_existing_profile", "exes"])]
         remove: bool,
+        /// For measuring: Resizable BAR for the game in the driver (`0x000F00BA`), in the
+        /// "CMAC (shader heap)" profile only; `default` takes it out again (requires Administrator).
+        #[arg(long, value_name = "on|off|default", conflicts_with_all = ["mb", "isolate_dxcache", "dxcache_dir", "dxcache_mb", "allow_existing_profile", "remove"])]
+        driver_bar: Option<nvprofile::DriverBar>,
         /// Extra executables to check by name or full path; write options install by basename.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
@@ -619,10 +623,13 @@ fn main() -> Result<()> {
             dxcache_mb,
             allow_existing_profile,
             remove,
+            driver_bar,
             exes,
         } => {
             if remove {
                 nvprofile::remove()
+            } else if let Some(want) = driver_bar {
+                nvprofile::driver_bar(want, &nvprofile::exe_names(Some(&nvprofile::own_name()), &exes))
             } else if mb.is_some()
                 || isolate_dxcache
                 || dxcache_dir.is_some()
@@ -714,6 +721,20 @@ mod tests {
             Cli::try_parse_from(["cmac", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
                 .is_ok()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nv_profile_driver_bar_takes_three_words_and_stands_alone() {
+        for word in ["on", "off", "default"] {
+            assert!(Cli::try_parse_from(["cmac", "nv-profile", "--driver-bar", word]).is_ok(), "{word}");
+        }
+        assert!(Cli::try_parse_from(["cmac", "nv-profile", "--driver-bar", "auto"]).is_err());
+        for extra in [vec!["--remove"], vec!["--mb", "2048"]] {
+            let mut argv = vec!["cmac", "nv-profile", "--driver-bar", "on"];
+            argv.extend(extra);
+            assert!(Cli::try_parse_from(argv).is_err());
+        }
     }
 
     #[cfg(windows)]
