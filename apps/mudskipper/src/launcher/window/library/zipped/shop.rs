@@ -16,9 +16,12 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
 
-use super::super::super::super::local_stamp;
-use super::super::{VISE_CORE, VISE_LIB, config, is64, move_all, own_mods, tidy, toggle, under, vise_ready, vise_state};
-use super::{Plan, Zipped, check_free, depth_of, file_of, folder_of, install, list, loads, plain, plan, program, read, reading, remove, runtime, set};
+use super::super::super::super::{local_stamp, settings_file};
+use super::super::{VISE_CORE, VISE_LIB, config, fresh, is64, move_all, own_mods, tidy, toggle, under, vise_ready, vise_state};
+use super::{
+    Plan, Zipped, check_free, depth_of, file_of, folder_of, install, list, loads, named, parked, plain, plan, program, read, reading, record_files, record_text, remove, runtime,
+    set,
+};
 
 /// Which folder a mod went to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,11 +176,6 @@ fn of_vise(place: &str, to: &Dirs) -> bool {
     dir.eq_ignore_ascii_case(&format!("{}/lib", to.scripts)) && VISE_LIB.iter().any(|name| name.eq_ignore_ascii_case(file))
 }
 
-/// Where VISE's file `rel` stands while it is off.
-fn parked(root: &Path, rel: &str) -> PathBuf {
-    under(&under(root, folder_of(rel).trim_end_matches('/')).join(".disabled"), file_of(rel))
-}
-
 /// Each of VISE's `files` that is off, on again; whether one was.
 fn wake(root: &Path, files: &[String]) -> Result<bool> {
     let moves: Vec<_> = files.iter().map(|rel| (parked(root, rel), under(root, rel))).filter(|(off, on)| off.is_file() && !on.exists()).collect();
@@ -200,9 +198,31 @@ fn find(at: &At, name: &str) -> Option<Zipped> {
     // (All of a VISE mod's files may be off: they stand elsewhere then.)
     found.or_else(|| {
         let record = at.home.join(super::RECORDS).join(format!("{name}.txt"));
-        let files: Vec<String> = fs::read_to_string(&record).ok()?.lines().skip(1).filter(|line| plain(line)).map(str::to_owned).collect();
+        let files = named(&record)?;
         files.iter().any(|rel| parked(&at.root, rel).is_file()).then(|| Zipped { name: name.to_owned(), record, files, on: false })
     })
+}
+
+/// The mod `plan` installs where it stands in VISE's folders already, switched off and in no
+/// record: launchers before 2026-12-30 lost the record of such a mod. Only where every file of it
+/// that is there is the same, byte for byte: anything else may be the player's own.
+fn lost(at: &At, plan: &Plan) -> Option<Zipped> {
+    let records = at.home.join(super::RECORDS);
+    let mut off = false;
+    for (rel, bytes) in &plan.files {
+        let (on, aside) = (under(&at.root, rel), parked(&at.root, rel));
+        off |= aside.is_file();
+        let other = |path: &Path| path.exists() && !fs::read(path).is_ok_and(|have| have == *bytes);
+        if other(&on) || other(&aside) || (on.exists() && aside.exists()) {
+            return None;
+        }
+    }
+    let ours = |files: Vec<String>| files.iter().any(|name| plan.files.iter().any(|(rel, _)| rel.eq_ignore_ascii_case(name)));
+    if !off || record_files(&records).iter().any(|record| named(record).is_none_or(ours)) {
+        return None;
+    }
+    let files = plan.files.iter().map(|(rel, _)| rel.clone()).collect();
+    Some(Zipped { name: plan.name.clone(), record: fresh(&records, &plan.name, ".txt"), files, on: false })
 }
 
 /// Takes `m` out; gives the folder its files are kept in.
@@ -220,7 +240,7 @@ fn back(at: &At, m: &Zipped, record: &str, aside: &Path) -> Result<()> {
         fs::create_dir_all(to.parent().context("no folder")?)?;
     }
     move_all(&moves)?;
-    fs::write(&m.record, record).with_context(|| format!("writing {}", m.record.display()))?;
+    settings_file::write(&m.record, record).with_context(|| format!("writing {}", m.record.display()))?;
     tidy(aside, m.files.iter().map(String::as_str));
     let _ = fs::remove_dir(aside);
     Ok(())
@@ -228,6 +248,9 @@ fn back(at: &At, m: &Zipped, record: &str, aside: &Path) -> Result<()> {
 
 /// The mod put in at `at` in the place of `old`, off where that was off.
 fn swap(at: &At, place: Place, plan: &Plan, old: Option<&Zipped>, to: &Dirs) -> Result<String> {
+    // (One that was [`lost`] is on afterwards: to the player this is a new install.)
+    let found = if old.is_none() && place == Place::Vise { lost(at, plan) } else { None };
+    let old = old.or(found.as_ref());
     if let Some((rel, _)) = plan.files.iter().find(|(rel, _)| place == Place::Vise && old.is_none_or(|m| !m.files.contains(rel)) && parked(&at.root, rel).exists()) {
         bail!("{}", tf("launcher.mods.zip.taken", &[&parked(&at.root, rel).display()]));
     }
@@ -236,7 +259,7 @@ fn swap(at: &At, place: Place, plan: &Plan, old: Option<&Zipped>, to: &Dirs) -> 
         return Ok(record.file_stem().unwrap_or_default().to_string_lossy().into_owned());
     };
     let was_off = if place == Place::Vise { old.files.iter().any(|rel| parked(&at.root, rel).is_file()) } else { !old.on };
-    let kept = fs::read_to_string(&old.record).unwrap_or_default();
+    let kept = if found.is_some() { record_text(plan) } else { fs::read_to_string(&old.record).unwrap_or_default() };
     let aside = out(at, old, place)?;
     let off = |files: &[String]| match place {
         Place::Vise => rest(&at.root, files, to),
@@ -244,7 +267,7 @@ fn swap(at: &At, place: Place, plan: &Plan, old: Option<&Zipped>, to: &Dirs) -> 
     };
     match install(plan, &at.home, &at.root) {
         Ok(record) => {
-            if was_off && let Some(m) = read(&record, &at.root) {
+            if was_off && found.is_none() && let Some(m) = read(&record, &at.root) {
                 off(&m.files)?;
             }
             Ok(record.file_stem().unwrap_or_default().to_string_lossy().into_owned())
@@ -441,6 +464,53 @@ mod tests {
         assert_eq!(fs::read(here.root.join("scripts/camp.luau")).unwrap(), b"one");
         assert_eq!(fs::read(here.root.join("scripts/mine.luau")).unwrap(), b"mine");
         assert_eq!(find(&here, &name).unwrap().files, old.files);
+    }
+
+    /// Another mod put in (and one updated) leaves the record of a mod that is wholly off, and one
+    /// that cannot be read.
+    #[test]
+    fn a_mod_that_is_off_keeps_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = place_in(dir.path());
+        let named = |title: &str, file: &str, bytes: &[u8]| sort(title, files(&[(file, bytes)]), &to()).unwrap().1;
+        let camp = swap(&here, Place::Vise, &named("Camp", "camp.luau", b"camp"), None, &to()).unwrap();
+        rest(&here.root, &["scripts/camp.luau".into()], &to()).unwrap();
+        let broken = here.home.join(super::super::RECORDS).join("broken.txt");
+        fs::write(&broken, b"head\nscripts/\xff.luau\n").unwrap();
+
+        let rain = swap(&here, Place::Vise, &named("Rain", "rain.luau", b"one"), None, &to()).unwrap();
+        let old = find(&here, &rain).unwrap();
+        swap(&here, Place::Vise, &named("Rain", "rain.luau", b"two"), Some(&old), &to()).unwrap();
+        assert!(broken.is_file());
+        let m = find(&here, &camp).expect("still known");
+        // So it can be updated, and taken out.
+        swap(&here, Place::Vise, &named("Camp", "camp.luau", b"new"), Some(&m), &to()).unwrap();
+        assert_eq!(fs::read(here.root.join("scripts/.disabled/camp.luau")).unwrap(), b"new");
+        out(&here, &find(&here, &camp).unwrap(), Place::Vise).unwrap();
+        assert!(!here.root.join("scripts/.disabled/camp.luau").exists());
+    }
+
+    /// A mod whose record an earlier launcher lost is taken up again where the same mod is
+    /// installed anew; a file that is not the same stays the player's.
+    #[test]
+    fn a_lost_record_is_found_again_only_for_the_same_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = place_in(dir.path());
+        let off = here.root.join("scripts/.disabled/camp.luau");
+        fs::create_dir_all(off.parent().unwrap()).unwrap();
+        fs::write(&off, b"mine").unwrap();
+        let (place, plan) = planned(&[("camp.luau", b"camp"), ("more.luau", b"more")]);
+        assert!(swap(&here, place, &plan, None, &to()).is_err());
+        assert_eq!(fs::read(&off).unwrap(), b"mine");
+
+        fs::write(&off, b"camp").unwrap();
+        let name = swap(&here, place, &plan, None, &to()).unwrap();
+        assert!(!off.exists() && find(&here, &name).unwrap().files.len() == 2);
+        assert_eq!(fs::read(here.root.join("scripts/camp.luau")).unwrap(), b"camp");
+        // One that has its record is another mod's, the same or not.
+        rest(&here.root, &["scripts/camp.luau".into(), "scripts/more.luau".into()], &to()).unwrap();
+        assert!(swap(&here, place, &plan, None, &to()).is_err() && off.is_file());
+        assert!(find(&here, &name).is_some());
     }
 
     #[test]
