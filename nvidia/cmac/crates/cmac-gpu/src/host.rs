@@ -26610,6 +26610,8 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
+        // (The picture of the first present, painted while the swap chain is made, 2026-12-30.)
+        crate::overlay::loading::prepare(height);
         let hwnd = match title_window() {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
@@ -28640,6 +28642,11 @@ fn report_key_switch(switched: Option<&fn(bool)>) {
 /// brings it back, and what the brush paints can show until the swap
 /// chain's next picture: SDR white over an HDR10 picture, most visible
 /// where the title presents slowly, as on its pause screen.
+///
+/// At the start (2026-12-30) a window large enough to be the game's gets the
+/// loading picture for its background in place of the black
+/// (`crate::overlay::loading::in_window`), until the title has shown a
+/// picture of its own.
 pub fn erase_background(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
     use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC};
     if message != WM_ERASEBKGND {
@@ -28648,13 +28655,19 @@ pub fn erase_background(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize
     let hdc = HDC(wparam as *mut std::ffi::c_void);
     let mut client = RECT::default();
     // SAFETY: the device context and window the system named for this
-    // message, on the window's thread; a stock brush, never deleted.
-    unsafe {
-        if hdc.is_invalid() || GetClientRect(HWND(hwnd), &mut client).is_err() {
-            return false;
-        }
-        FillRect(hdc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+    // message, on the window's thread.
+    if hdc.is_invalid() || unsafe { GetClientRect(HWND(hwnd), &mut client) }.is_err() {
+        return false;
     }
+    let black = || {
+        // SAFETY: as above; a stock brush, never deleted.
+        unsafe { FillRect(hdc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0)) };
+    };
+    let size = (client.right - client.left, client.bottom - client.top);
+    if size.0 >= MIN_FOREIGN_WINDOW.0 && size.1 >= MIN_FOREIGN_WINDOW.1 && crate::overlay::loading::in_window(hdc, size, &black) {
+        return true;
+    }
+    black();
     static SAID: AtomicU32 = AtomicU32::new(0);
     if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
         tracing::info!(
@@ -29179,6 +29192,39 @@ mod erase_tests {
         BLACK_BRUSH, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetPixel, GetStockObject, PatBlt, ReleaseDC, SelectObject, WHITENESS,
     };
+
+    /// A window as large as a game's is erased with the loading picture at the start (2026-12-30):
+    /// its ground is the picture's, not the black, and nothing white is left.
+    #[test]
+    fn a_window_of_a_games_size_gets_the_loading_picture_at_the_start() {
+        const W: i32 = 640;
+        const H: i32 = 360;
+        // SAFETY: the test's own window (never shown), a memory device
+        // context, all released before the test ends.
+        unsafe {
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, W, H, None, None, None, None).expect("a window");
+            let screen = GetDC(Some(hwnd));
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, W, H);
+            let old = SelectObject(dc, bitmap.into());
+            for _ in 0..2 {
+                assert!(PatBlt(dc, 0, 0, W, H, WHITENESS).as_bool());
+                assert!(erase_background(hwnd.0, WM_ERASEBKGND, dc.0 as usize));
+                let at = |x, y| GetPixel(dc, x, y).0.to_le_bytes();
+                for (x, y) in [(2, 2), (W - 3, 2), (2, H - 3), (W - 3, H - 3)] {
+                    let [r, g, b, _] = at(x, y);
+                    assert!(b > r && r > g && b < 60, "the picture's ground at {x}, {y}: {r} {g} {b}");
+                }
+                let bright = (0..H).step_by(2).flat_map(|y| (0..W).step_by(2).map(move |x| (x, y))).filter(|&(x, y)| at(x, y)[..3].iter().any(|&c| c > 180)).count();
+                assert!(bright > 300, "its logo and texts: {bright}");
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(Some(hwnd), screen);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
 
     #[test]
     fn erase_background_answers_only_its_message_and_fills_black() {

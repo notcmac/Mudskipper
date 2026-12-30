@@ -1,15 +1,21 @@
 //! The picture over the black screen before the world (2026-12-26), which stood
 //! for 5 to 10 seconds: a full screen background with the name and "Loading the world".
 //!
-//! It never shows while pipelines are prepared (their own
-//! panel tells how far they are), and it carries the launcher's logo ([`super::logo`]).
+//! It carries the launcher's logo ([`super::logo`]) in the launcher's theme.
 //!
-//! From then on the title's picture is looked at five times a second ([`look`]): the back buffer is
+//! The start (2026-12-30): from the moment the game's window opens until the title shows its first
+//! own picture ours stands there without a wait. Before the first present it is the window's own
+//! background ([`in_window`], painted by the processor), from the first present on the card draws
+//! the same picture on the same place. Before that day all of it was black: the title's first
+//! picture comes while the pipelines are prepared, and none of ours showed for as long as that took.
+//!
+//! The title's picture is looked at five times a second ([`look`]): the back buffer is
 //! copied into memory the processor reads, before anything of ours goes over it, and read once the
-//! list has run. Is it black for more than [`SHOWS_AFTER`], Mudskipper's own picture fades in over
-//! it: the logo, the name, "Loading the world" and a light that runs. As soon as the title shows
-//! anything, it fades out. A picture of the title's own (its intro, its menu, its loading pictures)
-//! is never covered: it is not black.
+//! list has run. As soon as the title shows anything, ours fades out. Is it black again later for
+//! more than [`SHOWS_AFTER`], ours fades in over it: the logo, the name, "Loading the world" and a
+//! light that runs. A picture of the title's own (its intro, its menu, its loading pictures)
+//! is never covered: it is not black. Nor does it come later while the panel of the pipelines that
+//! are prepared is on the screen: that one tells how far they are.
 //!
 //! The world behind the title's menu is not the player's yet: the picture goes black once more before
 //! they have the controls. So the watch ends ([`over`]) when the world has been there for a while after
@@ -20,13 +26,16 @@
 //! card cannot, or the back buffer has a format that is not read here, the screen stays as it was.
 //! `CMAC_LOADING_PICTURE=0` leaves it out.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed}};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, DIB_RGB_COLORS, HDC, SRCCOPY, SetStretchBltMode, StretchDIBits,
+};
 
 use super::painted::canvas::{self, Canvas, Face};
 use super::stage::{Ink, Kept, Part, Piece, Put, SHEETS, Shape, Staged};
@@ -56,6 +65,14 @@ const WITHOUT: Duration = Duration::from_secs(300);
 
 /// The watch is over for this run.
 static OVER: AtomicBool = AtomicBool::new(false);
+/// The title has shown a picture of its own in this run: the start is over ([`Cover::seen`]).
+static SEEN: AtomicBool = AtomicBool::new(false);
+/// A present was drawn: from then on the card's picture covers the window.
+static PRESENTED: AtomicBool = AtomicBool::new(false);
+/// Since when ours stands at the start, in the window or by a present, for the log.
+static STOOD: OnceLock<Instant> = OnceLock::new();
+/// What stands in the window before its first present ([`in_window`]).
+static STILL: Mutex<Option<Still>> = Mutex::new(None);
 
 /// AMD cards (2026-12-28, the to-do chain): the look's read of the copied picture runs on a thread of
 /// its own, not on the present. Benchmark s2 at 1440p -> 4K: the read of a 3840x2160 copy every
@@ -91,6 +108,8 @@ static ASIDE_READS: AtomicU32 = AtomicU32::new(0);
 /// AMD cards (2026-12-29, waste hunt item 2): the look counts on the card and reads back 8 bytes
 /// (`CMAC_AMD_LOADING_CARD_COUNT`, [`card_count`]).
 mod card_count;
+/// The picture painted by the processor, for the window before its first present (2026-12-30).
+mod still;
 
 /// The present's copy layer's rows around a look (`crate::cardzones::layer_mark`, with the AMD
 /// counters on, `CMAC_AMD_W0_COUNTERS` and `CMAC_CARD_TIMES`; waste hunt item 2's split): the turn
@@ -120,6 +139,9 @@ pub(crate) fn over() -> bool {
 /// Whether ours is wanted, and how much of it shows.
 #[derive(Default)]
 struct Cover {
+    /// The title has shown a picture of its own. Until then it is the start: ours stands from the
+    /// first present on, without a wait and without a fade from black.
+    seen: bool,
     black_since: Option<Instant>,
     shown: f32,
     last: Option<Instant>,
@@ -130,13 +152,28 @@ impl Cover {
         if black {
             self.black_since.get_or_insert(now);
         } else {
+            (self.black_since, self.seen) = (None, true);
+        }
+    }
+
+    /// Pipelines are being prepared (`preparing`): whether that keeps ours away. Only where their
+    /// own panel is on the screen (`panel`), and never at the start, where ours stands under it. The
+    /// black then counts from when they are done: it is no load that hangs.
+    fn held_back(&mut self, preparing: bool, panel: bool) -> bool {
+        let held = self.seen && preparing && panel;
+        if held {
             self.black_since = None;
         }
+        held
     }
 
     /// How solid ours is at a present at `now`: 0 is out of sight.
     fn step(&mut self, now: Instant) -> f32 {
         let past = self.last.replace(now).map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32()).min(0.1);
+        if !self.seen {
+            self.shown = 1.0;
+            return self.shown;
+        }
         let wanted = self.black_since.is_some_and(|since| now.saturating_duration_since(since) >= SHOWS_AFTER);
         self.shown = if wanted { (self.shown + past / COMES).min(1.0) } else { (self.shown - past / GOES).max(0.0) };
         self.shown
@@ -299,12 +336,12 @@ struct Watch {
     drawn: u64,
     /// Since when the title's start is over.
     started: Option<Instant>,
-    /// When ours came over the title's picture, for the line in the log.
-    came: Option<Instant>,
+    /// When ours came over the title's picture and whether that was the start, for the line in the log.
+    came: Option<(Instant, bool)>,
 }
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
-    cover: Cover { black_since: None, shown: 0.0, last: None },
+    cover: Cover { seen: false, black_since: None, shown: 0.0, last: None },
     ends: Ends { world: None, lit: None, loaded: false },
     copy: None,
     card: None,
@@ -327,6 +364,7 @@ pub(super) fn look(
     size: (u32, u32),
 ) -> (f32, Option<Kept>) {
     let now = Instant::now();
+    PRESENTED.store(true, Relaxed);
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
     let drawn = crate::draw::drawn();
     let draws = drawn.saturating_sub(std::mem::replace(&mut watch.drawn, drawn));
@@ -349,6 +387,10 @@ pub(super) fn look(
             return (0.0, None);
         };
         watch.cover.saw(share <= LIT_AT_MOST, now);
+        if watch.cover.seen && !SEEN.swap(true, Relaxed) {
+            // (The window's background is black again from here on, as before 2026-12-30.)
+            *STILL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         // The world: a lit picture of thousands of draws, the title's start over.
         let world = share > LIT_AT_MOST && draws >= WORLD_DRAWS && watch.started.is_some();
         let black = watch.cover.black_since;
@@ -369,22 +411,37 @@ pub(super) fn look(
         end(&mut watch, "its time is over");
         return (0.0, None);
     }
-    // Black while pipelines are prepared is no load that hangs: it counts from when they are done.
-    let preparing = crate::pipeline::bulk_building();
-    if preparing {
-        watch.cover.black_since = None;
-    }
+    let panel = super::SLOTS[super::Place::Top as usize].shown.load(Acquire);
+    let held_back = watch.cover.held_back(crate::pipeline::bulk_building(), panel);
     let shown = watch.cover.step(now);
-    if preparing && shown <= 0.0 && !watch.under_way {
+    if held_back && shown <= 0.0 && !watch.under_way {
         return (0.0, None);
     }
     if shown > 0.0 && watch.came.is_none() {
-        watch.came = Some(now);
-        tracing::info!("loading picture: the title's picture is black, ours comes over it (CMAC_LOADING_PICTURE=0: never)");
+        let start = !watch.cover.seen;
+        watch.came = Some((now, start));
+        if start {
+            let window = STOOD.get().is_some();
+            STOOD.get_or_init(|| now);
+            tracing::info!(from = "first present", window, panel, "loading picture: ours stands until the title shows its first own picture (window: it stood there before; CMAC_LOADING_PICTURE=0: never)");
+        } else {
+            tracing::info!(from = "later gap", panel, "loading picture: the title's picture is black, ours comes over it (CMAC_LOADING_PICTURE=0: never)");
+        }
     } else if shown <= 0.0
-        && let Some(came) = watch.came.take()
+        && let Some((came, start)) = watch.came.take()
     {
-        tracing::info!(seconds = format_args!("{:.1}", now.saturating_duration_since(came).as_secs_f32()), "loading picture: the title shows its own again");
+        let stood = |since: Instant| now.saturating_duration_since(since).as_secs_f32();
+        let seconds = stood(came);
+        if start {
+            let whole = STOOD.get().map_or(seconds, |&since| stood(since));
+            tracing::info!(
+                seconds = format_args!("{whole:.1}"),
+                since_first_present = format_args!("{seconds:.1}"),
+                "loading picture: the title's first own picture has replaced ours"
+            );
+        } else {
+            tracing::info!(seconds = format_args!("{seconds:.1}"), "loading picture: the title shows its own again");
+        }
     }
     let due = watch.looked.is_none_or(|last| now.saturating_duration_since(last) >= LOOKS_EVERY);
     if watch.under_way || !due {
@@ -433,6 +490,12 @@ pub(super) fn look(
         crate::cardzones::layer_mark(list, AFTER_ROW);
     }
     watch.under_way = watch.copy.is_some() || watch.card.is_some();
+    if !watch.under_way && !watch.cover.seen {
+        // (At the start ours stands until a look finds a picture of the title's: with no look it
+        // would cover that one too.)
+        end(&mut watch, "the picture cannot be copied");
+        return (0.0, None);
+    }
     // (The list keeps the buffer too: the watch may end while it runs.)
     let kept = watch.copy.as_ref().map(|c| Arc::new((Arc::clone(&c.token), c.buffer.clone())) as Kept);
     let kept = match (kept, watch.card.as_ref().map(card_count::CardCopy::kept)) {
@@ -548,6 +611,7 @@ fn end(watch: &mut Watch, why: &'static str) {
     }
     card_count::say(0, why);
     (watch.copy, watch.card, watch.under_way, watch.came, watch.aside) = (None, None, false, None, None);
+    *STILL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     super::stage::loading_over();
     tracing::info!(why, "loading picture: the watch is over for this run");
 }
@@ -628,9 +692,12 @@ fn parts(size: (u32, u32), sheet: (u32, u32), alpha: f32, t: f32) -> Vec<Part> {
 pub(super) struct Picture {
     alpha: AtomicU32,
     began: OnceLock<Instant>,
-    /// The sheet and the output's height it was painted for; painted on a thread of its own.
-    sheet: Mutex<(u32, Option<Arc<Sheet>>)>,
+    /// The sheet and the output's height it is painted for: whoever comes first paints it, whoever
+    /// needs it meanwhile waits for it.
+    sheet: Mutex<(u32, Cell)>,
 }
+
+type Cell = Option<Arc<OnceLock<Sheet>>>;
 
 static PICTURE: Picture = Picture { alpha: AtomicU32::new(0), began: OnceLock::new(), sheet: Mutex::new((0, None)) };
 
@@ -641,25 +708,105 @@ pub(super) fn picture(shown: f32) -> Option<&'static Picture> {
 }
 
 impl Picture {
-    fn sheet(&'static self, height: u32) -> Option<Arc<Sheet>> {
-        let mut held = self.sheet.lock().unwrap_or_else(|e| e.into_inner());
-        if held.0 != height {
-            *held = (height, None);
-            let _ = std::thread::Builder::new().name("cmac-loading-picture".into()).spawn(move || {
-                let sheet = Arc::new(paint(height, cmac_core::i18n::text("overlay.loading_world")));
-                let mut held = self.sheet.lock().unwrap_or_else(|e| e.into_inner());
-                if held.0 == height {
-                    held.1 = Some(sheet);
-                }
+    /// The sheet for an output `height` lines tall: at once with `wait`, else painted on a thread of
+    /// its own and none until that is done.
+    fn sheet(&self, height: u32, wait: bool) -> Cell {
+        let (cell, new) = {
+            let mut held = self.sheet.lock().unwrap_or_else(|e| e.into_inner());
+            let new = held.0 != height || held.1.is_none();
+            if new {
+                *held = (height, Some(Arc::default()));
+            }
+            (held.1.clone()?, new)
+        };
+        let fill = move |cell: &OnceLock<Sheet>| {
+            cell.get_or_init(|| {
+                super::wear_theme();
+                paint(height, cmac_core::i18n::text("overlay.loading_world"))
             });
+        };
+        if wait {
+            fill(&cell);
+        } else if new {
+            let cell = Arc::clone(&cell);
+            let _ = std::thread::Builder::new().name("cmac-loading-picture".into()).spawn(move || fill(&cell));
         }
-        held.1.clone()
+        cell.get().is_some().then_some(cell)
     }
+}
+
+/// The swap chain is about to be made for an output `height` lines tall: its picture is painted
+/// meanwhile, so that the first present finds it.
+pub(crate) fn prepare(height: u32) {
+    if !over() && !SEEN.load(Relaxed) {
+        PICTURE.sheet(height, false);
+    }
+}
+
+/// The picture as a window's bitmap has it: its size, and blue, green, red and an unused byte a
+/// pixel, rows top to bottom.
+struct Still(i32, i32, Vec<u8>);
+
+impl Still {
+    fn new((w, h): (i32, i32), sheet: &Sheet) -> Self {
+        let size = (w as u32, h as u32);
+        Self(w, h, still::painted(size, &parts(size, (sheet.0, sheet.1), 1.0, 0.0), sheet))
+    }
+
+    /// Puts it into a window `w` x `h` inside; false where Windows did not.
+    fn put(&self, hdc: HDC, (w, h): (i32, i32)) -> bool {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.0,
+                biHeight: -self.1,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the caller's live device context; the pixels are as many as the header says.
+        unsafe {
+            SetStretchBltMode(hdc, COLORONCOLOR);
+            StretchDIBits(hdc, 0, 0, w, h, 0, 0, self.0, self.1, Some(self.2.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY) > 0
+        }
+    }
+}
+
+/// The background of the game's window at the start (`WM_ERASEBKGND`, 2026-12-30): paints ours into
+/// `hdc`, a window `size` inside, as the first present will draw it. False where the background is
+/// black as before: once the title has shown a picture of its own, and with the watch over or off.
+/// `black` makes it black for as long as ours has to be painted first.
+pub(crate) fn in_window(hdc: HDC, size: (i32, i32), black: &dyn Fn()) -> bool {
+    if SEEN.load(Relaxed) || over() {
+        return false;
+    }
+    let mut held = STILL.lock().unwrap_or_else(|e| e.into_inner());
+    // (From the first present on the card's picture lies over it: the one there is does.)
+    if held.as_ref().is_none_or(|s| (s.0, s.1) != size) && !PRESENTED.load(Relaxed) {
+        black();
+        let from = Instant::now();
+        let Some(cell) = PICTURE.sheet(size.1 as u32, true) else { return false };
+        *held = cell.get().map(|sheet| Still::new(size, sheet));
+        STOOD.get_or_init(Instant::now);
+        tracing::info!(
+            from = "window",
+            width = size.0,
+            height = size.1,
+            painted_ms = from.elapsed().as_millis() as u64,
+            "loading picture: ours stands in the game's window before its first present"
+        );
+    }
+    held.as_ref().is_some_and(|s| s.put(hdc, size))
 }
 
 impl Staged for &'static Picture {
     fn step(&self, output: (u32, u32), fresh: [bool; SHEETS], put: Put) -> Option<Vec<Part>> {
-        let Some(sheet) = self.sheet(output.1) else { return Some(Vec::new()) };
+        // (At the start the present waits for it: ours stands in the window already, or nothing does.)
+        let Some(cell) = self.sheet(output.1, !SEEN.load(Relaxed)) else { return Some(Vec::new()) };
+        let Some(sheet) = cell.get() else { return Some(Vec::new()) };
         // (Painted for another height before: it is given whole then too, its size tells.)
         static GIVEN: AtomicU32 = AtomicU32::new(0);
         if fresh[0] || GIVEN.swap(output.1, Relaxed) != output.1 {
@@ -687,9 +834,56 @@ mod tests {
         shown
     }
 
+    /// The start is over: the title has shown a picture of its own.
+    fn later() -> Cover {
+        Cover { seen: true, ..Cover::default() }
+    }
+
+    /// From the first present on ours stands whole, whatever the pipelines do and with their panel or
+    /// without, until the title shows something: then it goes softly, and the gaps wait as before.
+    #[test]
+    fn at_the_start_ours_stands_from_the_first_present_until_the_titles_first_picture() {
+        for (preparing, panel) in [(false, false), (true, false), (true, true)] {
+            let (mut cover, mut now) = (Cover::default(), Instant::now());
+            assert!(!cover.held_back(preparing, panel));
+            assert_eq!(cover.step(now), 1.0, "at once: no wait, no fade from black");
+            for _ in 0..600 {
+                assert!(!cover.held_back(preparing, panel));
+                assert_eq!(run(&mut cover, &mut now, 10, true), 1.0);
+            }
+            let going = run(&mut cover, &mut now, 100, false);
+            assert!(going > 0.0 && going < 1.0, "it goes softly: {going}");
+            assert_eq!(run(&mut cover, &mut now, 500, false), 0.0, "the title's own is never covered");
+            assert_eq!(run(&mut cover, &mut now, 1100, true), 0.0, "a cut of the intro stays the title's");
+            assert!(run(&mut cover, &mut now, 1000, true) > 0.0, "a later gap is covered");
+        }
+    }
+
+    /// Later on the panel of the pipelines keeps ours away; where none is on the screen it does not.
+    #[test]
+    fn later_only_the_pipelines_panel_on_the_screen_keeps_ours_away() {
+        let (mut cover, mut now) = (later(), Instant::now());
+        let mut shown = |cover: &mut Cover, preparing: bool, panel: bool, ms: u64| {
+            let mut shown = 0.0;
+            for _ in 0..ms / 10 {
+                now += FRAME;
+                cover.saw(true, now);
+                cover.held_back(preparing, panel);
+                shown = cover.step(now);
+            }
+            shown
+        };
+        assert_eq!(shown(&mut cover, true, true, 5000), 0.0, "their panel tells how far they are");
+        assert_eq!(shown(&mut cover, false, false, 1100), 0.0, "black counts from when they are done");
+        assert_eq!(shown(&mut cover, false, false, 1000), 1.0);
+        let mut cover = later();
+        assert_eq!(shown(&mut cover, true, false, 1100), 0.0);
+        assert_eq!(shown(&mut cover, true, false, 1000), 1.0, "prepared with nothing to tell: no bare black");
+    }
+
     #[test]
     fn a_short_black_gap_is_left_alone_and_a_long_one_is_covered() {
-        let (mut cover, mut now) = (Cover::default(), Instant::now());
+        let (mut cover, mut now) = (later(), Instant::now());
         assert_eq!(run(&mut cover, &mut now, 1000, true), 0.0, "between two pictures of the intro");
         assert_eq!(run(&mut cover, &mut now, 500, false), 0.0);
         assert_eq!(run(&mut cover, &mut now, 1100, true), 0.0, "black counts from when it began");
@@ -720,7 +914,7 @@ mod tests {
     /// A long present (the title compiles) does not make ours jump.
     #[test]
     fn a_long_frame_moves_it_no_further_than_a_tenth_of_a_second() {
-        let (mut cover, start) = (Cover::default(), Instant::now());
+        let (mut cover, start) = (later(), Instant::now());
         cover.saw(true, start);
         assert_eq!(cover.step(start), 0.0);
         let shown = cover.step(start + Duration::from_secs(5));
@@ -796,6 +990,73 @@ mod tests {
                 assert!(piece.to[0] >= 0.0 && piece.to[1] >= 0.0 && piece.to[1] + (sheet.1 as f32) < track[1]);
             }
         }
+    }
+
+    /// The pipelines' panel lies over ours at the start: what stands on ours begins well under it
+    /// (their notice of eight rows ends at 205 of 1080 lines).
+    #[test]
+    fn the_start_picture_leaves_the_top_to_the_pipelines_panel() {
+        for size in [(1280, 720), (1920, 1080), (2560, 1440)] {
+            let (w, h, _) = paint(size.1, "Loading the world");
+            let made = parts(size, (w, h), 1.0, 0.0);
+            let Some(Part::Piece(piece)) = made.iter().find(|p| matches!(p, Part::Piece(_))) else { panic!("no sheet") };
+            assert!(piece.to[1] > size.1 as f32 * 0.27, "{size:?}: {}", piece.to[1]);
+        }
+    }
+
+    /// The window's picture as [`Still::new`] paints it for the start.
+    fn still_of(size: (i32, i32)) -> Still {
+        Still::new(size, &paint(size.1 as u32, "Loading the world"))
+    }
+
+    /// What stands in the window and what the first present draws are the same picture to the
+    /// pixel, so that nothing jumps where one takes over from the other.
+    #[test]
+    fn the_window_shows_what_the_first_present_draws() {
+        let Some(mut card) = super::super::stage::proof::Proof::new() else { return };
+        for size in [(1280u32, 720u32), (1000, 700)] {
+            let sheet = paint(size.1, "Loading the world");
+            let mine = Still::new((size.0 as i32, size.1 as i32), &sheet);
+            let made = parts(size, (sheet.0, sheet.1), 1.0, 0.0);
+            let black = vec![[0, 0, 0, 255]; (size.0 * size.1) as usize];
+            let drawn = card.parts(size, &black, &made, ((sheet.0, sheet.1), &sheet.2), (&[], 0.0)).expect("drawn");
+            let (mut most, mut apart) = (0, 0);
+            for (mine, card) in mine.2.chunks_exact(4).zip(&drawn) {
+                let off = (0..3).map(|c| mine[2 - c].abs_diff(card[c])).max().unwrap_or(0);
+                (most, apart) = (most.max(off), apart + usize::from(off > 2));
+            }
+            eprintln!("{size:?}: {most} of 255 apart at most, {apart} pixels by more than 2");
+            assert!(most <= 6 && apart * 1000 < drawn.len(), "{size:?}: {most} at most, {apart} pixels by more than 2");
+        }
+    }
+
+    /// The start's picture in the default theme and in Cyberpunk, as PNG files
+    /// (`loading-<theme>-<size>.png`) where `CMAC_PANEL_PICTURES` says. Ignored, because it changes
+    /// the look of the whole test process: run it alone
+    /// (`cargo test -p cmac-gpu the_start_in_pictures -- --ignored`).
+    #[test]
+    #[ignore = "changes the theme of the whole test process: run it alone"]
+    fn the_start_in_pictures() {
+        use mudskipper_menu::skins;
+        let dir = std::env::var_os("CMAC_PANEL_PICTURES");
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for id in ["dusk", "cyberpunk"] {
+            skins::wear(skins::ALL.iter().position(|s| s.id == id).expect("a theme"), None);
+            for (w, h) in [(2560, 1440), (1920, 1080)] {
+                let from = Instant::now();
+                let made = still_of((w, h));
+                eprintln!("{id} {w}x{h}: painted in {} ms", from.elapsed().as_millis());
+                assert_eq!(made.2.len(), (w * h * 4) as usize);
+                if let Some(dir) = &dir {
+                    let rgb: Vec<u8> = made.2.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+                    let png = super::super::pictures::png(w as u32, h as u32, &rgb);
+                    std::fs::write(std::path::Path::new(dir).join(format!("loading-{id}-{w}x{h}.png")), png).expect("written");
+                }
+                seen.push(made.2);
+            }
+        }
+        skins::wear(0, None);
+        assert!(seen[0] != seen[2] && seen[1] != seen[3], "each theme has colours of its own");
     }
 
     /// The sheet as a picture, written where `CMAC_PANEL_PICTURES` says (nothing without it).
