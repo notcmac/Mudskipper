@@ -122,7 +122,8 @@ WANT MORE FRAMES?  In this order
      blue faults on shorelines: keep it for a PC that runs nothing else.
   3. Ray tracing one step lower.
   4. Frame generation, for more frames on screen: DLSS on RTX 40 and 50, Mudskipper's own (GDFG)
-     on RTX 20 and 30. On Radeon: {{MUDVISION: what it does, on which cards}}.
+     on RTX 20 and 30. On Radeon: Mudskipper's own too, or Mud-Vision if you choose it under Frame
+     generator. Mud-Vision is experimental.
 
 WANT A BETTER PICTURE?
 ----------------------

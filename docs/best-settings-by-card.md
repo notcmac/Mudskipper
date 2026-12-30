@@ -28,7 +28,8 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
   on every xx50 and xx60, and Full on the others.
 - **Frame generation** is off in this list: it puts more frames on screen without making the game run
   faster. Turn it on after the rest feels right. DLSS on RTX 40 and 50, Mudskipper's own (GDFG) on
-  RTX 20 and 30. On Radeon: {{MUDVISION: what it does, on which cards}}.
+  RTX 20 and 30. On Radeon: Mudskipper's own too, or Mud-Vision if you choose it under Frame
+  generator. Mud-Vision is experimental.
 - 8 GB cards play as an Xbox Series S because as a Series X they gave 2 to 12 fps in 10 player reports.
 - Ray tracing stays at Low rather than Off from 10 GB up: with it off, shop windows lose their
   reflections and lit signs their glow.

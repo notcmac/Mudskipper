@@ -20,7 +20,7 @@ The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine w
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | The parts of Mudskipper and how they fit |
-| [Frame generation](../nvidia/cmac/docs/frame-generation.md) | How Mudskipper's own frame generation (on GeForce RTX) makes its frames from the game's motion vectors |
+| [Frame generation](../nvidia/cmac/docs/frame-generation.md) | How Mudskipper's own frame generation makes its frames from the game's motion vectors |
 | [The native path](../nvidia/cmac/docs/native-path.md) | How the engine takes over single steps of the game's drawing |
 
 ## Working on it
