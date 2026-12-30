@@ -840,6 +840,9 @@ const RUNTIME_ONLY_VODKA090_MEM: &[&str] = &[
     "CMAC_POOL_PACK",
     "CMAC_UHD_PACK",
     "CMAC_RESIDENCY_IDLE_LOW",
+    // (Ours, 2026-12-29: a pipeline made again after the driver ran out of memory, and the low cushion's smallest size.)
+    "CMAC_PIPELINE_OOM_RETRY",
+    "CMAC_LOW4G_CUSHION_192",
 ];
 /// No shader and no pipeline's description. Kept apart so the lists above merge as they are.
 const RUNTIME_ONLY_COPIES090: [&str; 8] = [

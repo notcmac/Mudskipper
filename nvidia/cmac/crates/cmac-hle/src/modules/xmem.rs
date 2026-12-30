@@ -394,9 +394,17 @@ const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
 /// `ADDRESS_32BIT` `XMemVirtualAlloc` (185 MiB descriptor heap) runs.
 static LOW4G_CUSHION: Mutex<Option<usize>> = Mutex::new(None);
 
-/// Reserves a 512 MiB virtual-only (`MEM_RESERVE`, zero commit) cushion below
-/// 4 GiB before the host D3D12 device is created. Released automatically if a
-/// 32-bit `XMemVirtualAlloc` needs the space.
+/// The sizes the cushion is tried at, in MiB, the largest first. The title
+/// asks for 185 MiB, at most on a 2 MiB boundary: with `small` 192 is tried
+/// too, which holds that where no run of 256 is free.
+fn low4g_cushion_sizes(small: bool) -> &'static [usize] {
+    if small { &[512, 384, 256, 192] } else { &[512, 384, 256] }
+}
+
+/// Reserves a virtual-only (`MEM_RESERVE`, zero commit) cushion below 4 GiB,
+/// of 512 MiB or what fits ([`low4g_cushion_sizes`]), before the host D3D12
+/// device is created. Released automatically if a 32-bit `XMemVirtualAlloc`
+/// needs the space. `CMAC_LOW4G_CUSHION_192=1` (off) adds the smallest size.
 pub fn reserve_low4g_cushion() {
     let mut slot = LOW4G_CUSHION.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_some() {
@@ -410,7 +418,8 @@ pub fn reserve_low4g_cushion() {
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
     parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
     parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
-    for mb in [512usize, 384, 256] {
+    let sizes = low4g_cushion_sizes(cmac_core::switch::on("CMAC_LOW4G_CUSHION_192"));
+    for &mb in sizes {
         // SAFETY: reserves virtual address space only (no commit).
         let at = unsafe {
             VirtualAlloc2(
@@ -433,6 +442,11 @@ pub fn reserve_low4g_cushion() {
             return;
         }
     }
+    // Said, so that a 32-bit allocation that fails later is read with it.
+    tracing::warn!(
+        tried_mb = ?sizes,
+        "xmem: no low-4GiB cushion: no free run of any of these sizes below 4 GiB (CMAC_LOW4G_CUSHION_192=1 tries 192 MiB too)"
+    );
 }
 
 fn release_low4g_cushion() -> bool {
@@ -2311,6 +2325,20 @@ mod tests {
             (Some("TRUE"), true),
         ] {
             assert_eq!(commit_pieces_asked(value), on, "{value:?}");
+        }
+    }
+
+    /// The low cushion's sizes: as before without the switch, one more behind
+    /// them with it, and each holds the title's 185 MiB on a 2 MiB boundary
+    /// wherever the run begins.
+    #[test]
+    fn the_low_cushion_has_one_smaller_size_only_when_asked() {
+        assert_eq!(low4g_cushion_sizes(false), [512, 384, 256]);
+        assert_eq!(low4g_cushion_sizes(true), [512, 384, 256, 192]);
+        assert!(low4g_cushion_sizes(true).iter().all(|&mb| mb >= 185 + 2));
+        assert!(low4g_cushion_sizes(true).is_sorted_by(|a, b| a > b), "the largest that fits is taken");
+        if std::env::var_os("CMAC_LOW4G_CUSHION_192").is_none() {
+            assert!(!cmac_core::switch::on("CMAC_LOW4G_CUSHION_192"), "off unless asked for");
         }
     }
 

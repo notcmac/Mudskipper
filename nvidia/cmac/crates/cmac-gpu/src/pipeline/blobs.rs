@@ -41,7 +41,7 @@
 //! - The list of the title's creations (`created`) is appended to by the
 //!   writer (at most every 20 s, from the sweep), and at the end.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
@@ -786,6 +786,194 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// a draw asked for meanwhile, and that is made after all, is not counted.
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
+// ---- Made again after the driver ran out of memory (`CMAC_PIPELINE_OOM_RETRY`, off) ----
+//
+// A pipeline the driver refuses for want of memory (`E_OUTOFMEMORY`) is kept as not made, and what
+// is drawn with it is missing until the next start (`super::make`). With the switch it is made again
+// a few times, on any card. NVIDIA's driver gives the same answer for programs it never takes, hence
+// the limits:
+// - on a pipeline worker only ([`oom_worker`]): the title's own thread never waits here (one that
+//   waits for the worker's pipeline waits that much longer, `super::make`);
+// - one series of tries a pipeline, [`OOM_SERIES`] series a run, and none begun for
+//   [`OOM_PAUSE_MS`] after one that failed;
+// - within a series the waits of [`OOM_WAITS_MS`], and no try begun later than [`OOM_SERIES_MS`]
+//   after the refusal, the driver's own time counted (a try under way cannot be cut short).
+// No refusal is hidden: the last one is returned, as without the switch, and the log names the
+// pipeline whether it was made in the end, was not, or was not tried again.
+
+/// The waits before each new try of a series, in milliseconds.
+const OOM_WAITS_MS: [u64; 3] = [50, 150, 300];
+/// No try begins later than this after a series' refusal, in milliseconds.
+const OOM_SERIES_MS: u64 = 1_000;
+/// No series begins for this long after one that failed, in milliseconds.
+const OOM_PAUSE_MS: u64 = 5_000;
+/// The series of a run at most.
+const OOM_SERIES: usize = 64;
+
+/// `CMAC_PIPELINE_OOM_RETRY=1` (off), read once.
+fn oom_retry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on("CMAC_PIPELINE_OOM_RETRY");
+        if on {
+            tracing::info!(
+                tries = OOM_WAITS_MS.len(),
+                series_a_run = OOM_SERIES,
+                "pipelines: one the driver runs out of memory for is made again on its worker (CMAC_PIPELINE_OOM_RETRY)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether this thread may wait to make a pipeline again: a pipeline worker ([`waits_for_room`]),
+/// and not a thread making one it waits for itself ([`in_play`]).
+fn oom_worker() -> bool {
+    WAITS_FOR_ROOM.get() && !IN_PLAY_NOW.get()
+}
+
+/// Why a pipeline refused for want of memory is not made again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OomLeft {
+    /// Not on a pipeline worker ([`oom_worker`]).
+    NotAWorker,
+    /// It had its series.
+    HadItsSeries,
+    /// A series failed less than [`OOM_PAUSE_MS`] ago.
+    Paused,
+    /// The run had its [`OOM_SERIES`].
+    RunSpent,
+}
+
+/// The series of a run.
+struct OomRetries {
+    /// The names ([`name`]) of the pipelines that had one.
+    had: BTreeSet<String>,
+    /// None begins before this moment (`crate::host::now_ms`).
+    not_before: u64,
+}
+
+static OOM_RETRIES: Mutex<OomRetries> = Mutex::new(OomRetries::new());
+
+impl OomRetries {
+    const fn new() -> OomRetries {
+        OomRetries { had: BTreeSet::new(), not_before: 0 }
+    }
+
+    /// Counts a series for the pipeline `name` begun at `now`, or says why it gets none.
+    fn begin(&mut self, name: &str, now: u64) -> Result<(), OomLeft> {
+        if self.had.contains(name) {
+            return Err(OomLeft::HadItsSeries);
+        }
+        if self.had.len() >= OOM_SERIES {
+            return Err(OomLeft::RunSpent);
+        }
+        if now < self.not_before {
+            return Err(OomLeft::Paused);
+        }
+        self.had.insert(name.to_owned());
+        Ok(())
+    }
+
+    /// A series ended at `now` with the driver still out of memory.
+    fn failed(&mut self, now: u64) {
+        self.not_before = self.not_before.max(now + OOM_PAUSE_MS);
+    }
+}
+
+/// Says that the pipeline `name` was refused for want of memory and is not made again: the first 16
+/// of each reason, then at each power of two. (One not made at all is also named by its maker.)
+fn oom_left(name: &str, why: OomLeft) {
+    static SAID: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    let nth = SAID[why as usize].fetch_add(1, Relaxed) + 1;
+    if nth <= 16 || nth.is_power_of_two() {
+        tracing::warn!(
+            pipeline = name,
+            why = ?why,
+            nth,
+            shaders = %label_now(),
+            "pipeline: the driver ran out of memory making it, not tried again here (CMAC_PIPELINE_OOM_RETRY)"
+        );
+    }
+}
+
+/// `make`, the creation of the pipeline `name`, tried again within the limits above where the driver
+/// ran out of memory: its last answer. `worker` is [`oom_worker`]; the clock, the relief and the wait
+/// are given for the tests.
+fn again_after_oom<T>(
+    retries: &Mutex<OomRetries>,
+    name: &str,
+    worker: bool,
+    make: impl Fn() -> windows::core::Result<T>,
+    now_ms: impl Fn() -> u64,
+    relieve: impl FnOnce(),
+    wait: impl Fn(u64),
+) -> windows::core::Result<T> {
+    let oom = |e: &windows::core::Error| e.code() == windows::Win32::Foundation::E_OUTOFMEMORY;
+    let mut last = match make() {
+        Err(e) if oom(&e) => e,
+        made => return made,
+    };
+    let began = now_ms();
+    let begun = if worker {
+        retries.lock().unwrap_or_else(|e| e.into_inner()).begin(name, began)
+    } else {
+        Err(OomLeft::NotAWorker)
+    };
+    if let Err(why) = begun {
+        oom_left(name, why);
+        return Err(last);
+    }
+    // Once a series: what it lets go sooner stays so for three seconds.
+    relieve();
+    let (mut tries, mut waited) = (0_u32, 0_u64);
+    for ms in OOM_WAITS_MS {
+        if now_ms().saturating_sub(began) + ms > OOM_SERIES_MS {
+            break;
+        }
+        wait(ms);
+        waited += ms;
+        tries += 1;
+        match make() {
+            Ok(made) => {
+                tracing::warn!(
+                    pipeline = name,
+                    took_ms = now_ms().saturating_sub(began),
+                    shaders = %label_now(),
+                    "pipeline: made after the driver ran out of memory (try {tries}, {waited} ms waited, CMAC_PIPELINE_OOM_RETRY)"
+                );
+                return Ok(made);
+            }
+            Err(e) => {
+                let again = oom(&e);
+                last = e;
+                if !again {
+                    break;
+                }
+            }
+        }
+    }
+    let ended = now_ms();
+    if oom(&last) {
+        retries.lock().unwrap_or_else(|e| e.into_inner()).failed(ended);
+    }
+    tracing::warn!(
+        error = %last,
+        pipeline = name,
+        took_ms = ended.saturating_sub(began),
+        shaders = %label_now(),
+        "pipeline: given up after the driver ran out of memory (tries {tries}, {waited} ms waited, CMAC_PIPELINE_OOM_RETRY)"
+    );
+    Err(last)
+}
+
+/// [`again_after_oom`] on this thread, for this run.
+fn oom_retried<T>(name: &str, make: impl Fn() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    again_after_oom(&OOM_RETRIES, name, oom_worker(), make, crate::host::now_ms, crate::host::relieve, |ms| {
+        std::thread::sleep(Duration::from_millis(ms));
+    })
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
@@ -796,15 +984,18 @@ pub(crate) fn pipeline(
 ) -> windows::core::Result<ID3D12PipelineState> {
     // NVIDIA: a static sampler not primed in this run; made without a blob
     // and none kept (`super::static_samplers`).
-    // Made again after the driver ran out of memory, on a small card with
-    // `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
+    // Made again after the driver ran out of memory, on any card with
+    // `CMAC_PIPELINE_OOM_RETRY=1` ([`oom_retried`]), else on a small card with
+    // `CMAC_SMALL_CARD=1` (`crate::smallcard::retried`): never both, their tries
+    // would multiply. Else as made.
     // A crash of the driver's compiler in the creation is caught where `CMAC_COMPILER_SEH` is
     // on (an AMD card): the creation then fails as a refusal does (`super::seh`).
     let create = |cached: Option<&[u8]>| {
-        crate::smallcard::retried(|| {
+        let once = || {
             let mode = if cached.is_some() { "load" } else { "make" };
             super::seh::guarded(name, kind, mode, label_now, || create(cached))
-        })
+        };
+        if oom_retry() { oom_retried(name, once) } else { crate::smallcard::retried(once) }
     };
     if super::static_samplers::skip_blob() {
         // 2026-12-15: distinguish unprimed samplers from failed disk writes.
@@ -1404,6 +1595,163 @@ fn say(at: &str) {
 pub(crate) fn report() {
     say("the diagnostics report");
     note_queue(crate::amd_speed::cache_async::BlobAt::Report);
+}
+
+#[cfg(test)]
+mod oom_retry_tests {
+    //! A pipeline made again after the driver ran out of memory: no driver, and a clock of its own.
+    use std::cell::{Cell, RefCell};
+
+    use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, S_OK};
+    use windows::core::HRESULT;
+
+    use super::*;
+
+    /// A run whose driver takes `takes` ms for each try.
+    struct Run {
+        retries: Mutex<OomRetries>,
+        now: Cell<u64>,
+        takes: u64,
+    }
+
+    /// What the making of one pipeline came to.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Came {
+        answer: HRESULT,
+        tries: u32,
+        waits: Vec<u64>,
+        relieved: u32,
+    }
+
+    impl Run {
+        fn new(takes: u64) -> Run {
+            Run { retries: Mutex::new(OomRetries::new()), now: Cell::new(0), takes }
+        }
+
+        /// Makes the pipeline `name`: `driver` answers each try by its number, from 1 on.
+        fn make(&self, name: &str, worker: bool, driver: impl Fn(u32) -> HRESULT) -> Came {
+            let (tries, relieved) = (Cell::new(0_u32), Cell::new(0_u32));
+            let waits = RefCell::new(Vec::new());
+            let made = again_after_oom(
+                &self.retries,
+                name,
+                worker,
+                || {
+                    self.now.set(self.now.get() + self.takes);
+                    tries.set(tries.get() + 1);
+                    driver(tries.get()).ok()
+                },
+                || self.now.get(),
+                || relieved.set(relieved.get() + 1),
+                |ms| {
+                    waits.borrow_mut().push(ms);
+                    self.now.set(self.now.get() + ms);
+                },
+            );
+            Came {
+                answer: made.map_or_else(|e| e.code(), |()| S_OK),
+                tries: tries.get(),
+                waits: waits.into_inner(),
+                relieved: relieved.get(),
+            }
+        }
+    }
+
+    /// The driver's answer: out of memory until the try `at`, which makes it.
+    fn made_at(at: u32) -> impl Fn(u32) -> HRESULT {
+        move |nth| if nth < at { E_OUTOFMEMORY } else { S_OK }
+    }
+
+    fn never(_: u32) -> HRESULT {
+        E_OUTOFMEMORY
+    }
+
+    /// One try, nothing waited or let go.
+    fn once(answer: HRESULT) -> Came {
+        Came { answer, tries: 1, waits: Vec::new(), relieved: 0 }
+    }
+
+    #[test]
+    fn off_unless_asked() {
+        if std::env::var_os("CMAC_PIPELINE_OOM_RETRY").is_none() {
+            assert!(!oom_retry());
+        }
+    }
+
+    #[test]
+    fn a_pipeline_is_made_again_until_the_driver_has_memory() {
+        let run = Run::new(1);
+        assert_eq!(run.make("at once", true, made_at(1)), once(S_OK));
+        let came = run.make("later", true, made_at(3));
+        assert_eq!(came, Came { answer: S_OK, tries: 3, waits: vec![50, 150], relieved: 1 });
+        // One that was made pauses nothing.
+        assert_eq!(run.make("next", true, made_at(2)).answer, S_OK);
+    }
+
+    #[test]
+    fn the_tries_end_and_the_refusal_comes_back() {
+        let run = Run::new(1);
+        let came = run.make("a", true, never);
+        assert_eq!(came, Came { answer: E_OUTOFMEMORY, tries: 4, waits: OOM_WAITS_MS.to_vec(), relieved: 1 });
+        assert!(OOM_WAITS_MS.iter().sum::<u64>() <= OOM_SERIES_MS);
+    }
+
+    /// The driver's own time counts: a slow compile is not begun again and again.
+    #[test]
+    fn no_try_begins_past_the_time_limit() {
+        let run = Run::new(900);
+        let came = run.make("slow", true, never);
+        assert_eq!(came, Came { answer: E_OUTOFMEMORY, tries: 2, waits: vec![50], relieved: 1 });
+    }
+
+    #[test]
+    fn only_out_of_memory_is_tried_again() {
+        let run = Run::new(1);
+        assert_eq!(run.make("a", true, |_| E_INVALIDARG), once(E_INVALIDARG));
+        // Another refusal ends the series, and is the one that comes back.
+        let came = run.make("a", true, |nth| if nth == 1 { E_OUTOFMEMORY } else { E_INVALIDARG });
+        assert_eq!(came, Came { answer: E_INVALIDARG, tries: 2, waits: vec![50], relieved: 1 });
+        // The driver was not out of memory at its end: the next series need not wait.
+        assert_eq!(run.make("b", true, made_at(2)).answer, S_OK);
+    }
+
+    #[test]
+    fn the_titles_thread_never_waits() {
+        let run = Run::new(1);
+        assert_eq!(run.make("a", false, never), once(E_OUTOFMEMORY));
+        // And used nothing up: a worker still makes it again.
+        assert_eq!(run.make("a", true, made_at(2)).answer, S_OK);
+
+        assert!(!oom_worker(), "a thread nobody marked");
+        std::thread::spawn(|| {
+            waits_for_room();
+            assert!(oom_worker());
+            IN_PLAY_NOW.set(true);
+            assert!(!oom_worker(), "making one it waits for itself");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn one_series_a_pipeline_and_a_pause_after_a_failed_one() {
+        let run = Run::new(1);
+        assert_eq!(run.make("a", true, never).tries, 4);
+        assert_eq!(run.make("b", true, never), once(E_OUTOFMEMORY), "paused");
+        run.now.set(run.now.get() + OOM_PAUSE_MS);
+        assert_eq!(run.make("a", true, never), once(E_OUTOFMEMORY), "had its series");
+        assert_eq!(run.make("b", true, made_at(2)).answer, S_OK, "the pause used nothing up");
+    }
+
+    #[test]
+    fn a_run_has_only_so_many_series() {
+        let run = Run::new(1);
+        for n in 0..OOM_SERIES {
+            assert_eq!(run.make(&format!("p{n}"), true, made_at(2)).answer, S_OK);
+        }
+        run.now.set(run.now.get() + OOM_PAUSE_MS);
+        assert_eq!(run.make("one more", true, made_at(2)), once(E_OUTOFMEMORY));
+    }
 }
 
 #[cfg(test)]
