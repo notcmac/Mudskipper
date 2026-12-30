@@ -26,7 +26,7 @@ When we compare two versions, we fly both on the same PC on the same day, in tur
 
 If we haven't measured it, we say so.
 
-## The numbers for 2.2.5
+## The numbers for 3.0.0
 
 {{TABLE: the final flights, each one, with settings}}
 
