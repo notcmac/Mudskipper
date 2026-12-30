@@ -41,6 +41,14 @@
 //   rear, stair steps at the render texel). With this bit a landed, revealed point takes the reveal search's N
 //   point, as an unclassed one does; one whose search found nothing within 32 pixels (a big window, a big truck)
 //   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1).
+// - GLASS (bit 27; t5 bound, else slide.rs drops the bit): the covered test compared N's stash, written after the
+//   glass is drawn, with N+1's phase-82 depth, copied before it: a car's window looked covered and took the reveal
+//   search (road pasted from 4 to 32 pixels away, or N's unmoved pixel: black, ragged blocks on moving cars' glass).
+//   N's own phase-82 depth (the copy made for N's own frame, held while its slot still holds N and done on the card;
+//   present.rs record_next) is like for like: a landing the stash calls covered that N's own depth does not, whose
+//   stash surface moved with the landed one (within a render texel), revealed nothing. The stash's 3 x 3 over a mover's
+//   trailing soft edge (another motion) stays covered, so no ghost of that edge (twin: comparing the raw depths alone
+//   left a 12 pixel ghost of a fast box's edge). (Fix plan slide 2, C5.)
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
@@ -48,6 +56,9 @@
 #define MV_FLAG_STEADY_SHARP (1u << 24)
 #define MV_FLAG_STEADY_MASKS (1u << 25)
 #define MV_FLAG_STEADY_REVEAL (1u << 26)
+#define MV_FLAG_STEADY_GLASS (1u << 27)
+// (slide.hlsl's MV_DEPTH_TOL, defined after this fragment.)
+#define MV_STEADY_GLASS_TOL 0.1
 // (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
 #define MV_STEADY_MASK_LEVEL (2.0 / 7.0)
 #define MV_STEADY_SHARP 1.0
@@ -131,6 +142,20 @@ void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout f
             n = dn2;
         }
     }
+}
+// N's own phase-82 nearness at uv (t5: copied as N+1's is, before the glass and the water; N's render grid).
+float mv_steady_own_near(float2 uv) {
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    float d = MvDepthN.Load(int3(clamp(int2(floor(saturate(uv) * render_size)), int2(0, 0), last), 0)).r;
+    return isnan(d) ? 0.0 : mv_near_next(d);
+}
+// GLASS: a landing N's stash calls covered at `was` that N's own phase-82 depth there does not (not nearer than the
+// landing's bn by the tolerance), where the stash's nearer surface moved with the landed one (bm, N+1's backward
+// motion) to within a render texel: drawn after phase 82 on the same mover (its glass), nothing N covered. A nearer
+// surface of another motion is the stash's 3 x 3 over a mover's edge (its soft edge left behind): covered, as before.
+bool mv_steady_glass(float2 was, float2 bm, float bn) {
+    float2 d = (mv_stash_at(was).xy + bm) * render_size;
+    return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < MV_STEADY_STILL_TEXELS;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.

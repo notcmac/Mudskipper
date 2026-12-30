@@ -10,7 +10,8 @@
 //! where its landing was revealed: no copy of a near thing's trailing band), `sharp` (the resample's softening
 //! given back, on the gap slides too; only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap
 //! frame, which has no sharpening, so the mode-0 slides are not sharpened either and every slide is as soft as
-//! before: [`with_edges`]).
+//! before: [`with_edges`]), `glass` (a covered landing judged against N's own phase-82 depth, copied before the glass
+//! as N+1's is, where its copy is still held and done: a moving car's window not revealed; else the stash's test).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -30,8 +31,11 @@ pub(crate) mod flag {
     pub const MASKS: u32 = 1 << 25;
     /// A classed point keeps N's own only where nothing landed (or its revealed landing found no N point around).
     pub const REVEAL: u32 = 1 << 26;
+    /// A covered landing is judged against N's own phase-82 depth (before the glass, as N+1's), where its copy is
+    /// still held and done (`present::record_next`; else the stash's test as before): glass is not revealed.
+    pub const GLASS: u32 = 1 << 27;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL;
+    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -41,8 +45,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 16] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal"];
-    const BITS: [u32; 16] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL];
+    const WORDS: [&str; 17] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass"];
+    const BITS: [u32; 17] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -103,6 +107,8 @@ mod tests {
         assert_eq!(parse(Some("masks"), true), flag::MASKS);
         assert_eq!(parse(Some("reveal"), true), flag::REVEAL);
         assert_ne!(flag::ALL & flag::REVEAL, 0, "reveal on by default");
+        assert_eq!(parse(Some("glass"), true), flag::GLASS);
+        assert_ne!(flag::ALL & flag::GLASS, 0, "glass on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -130,6 +136,10 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_SHARP (1u << 24)"));
         assert!(src.contains("#define MV_FLAG_STEADY_MASKS (1u << 25)"));
         assert!(src.contains("#define MV_FLAG_STEADY_REVEAL (1u << 26)"));
+        assert!(src.contains("#define MV_FLAG_STEADY_GLASS (1u << 27)"));
+        assert_eq!(flag::GLASS, 1 << 27);
+        // (GLASS's tolerance is slide.hlsl's covered test's.)
+        assert!(src.contains("#define MV_STEADY_GLASS_TOL 0.1") && include_str!("slide.hlsl").contains("#define MV_DEPTH_TOL 0.1"));
         // (No other flag of the slide shader is that high.)
         let common = include_str!("common.hlsl");
         assert!(!common.contains("<< 20") && !common.contains("1048576"));
@@ -160,12 +170,28 @@ mod tests {
         stash: Img,
         motion: Img,
         depth: Img,
+        /// N's own phase-82 depth (GLASS's t5); None: not held, the stash's test.
+        n_depth: Option<Img>,
     }
 
     impl Scene {
         fn slide(&self, a: f32, flags: u32) -> Img {
-            let i = Inputs { n: &self.n, fin: &self.n, stash: Some(&self.stash), next_motion: Some(&self.motion), next_depth: Some(&self.depth), c: consts(a, flags), ..Default::default() };
+            let i = Inputs {
+                n: &self.n,
+                fin: &self.n,
+                stash: Some(&self.stash),
+                next_motion: Some(&self.motion),
+                next_depth: Some(&self.depth),
+                n_depth: self.n_depth.as_ref(),
+                c: consts(a, flags),
+                ..Default::default()
+            };
             i.slide()
+        }
+        /// The scene with N's own depth given.
+        fn with_own(mut self, d: Img) -> Scene {
+            self.n_depth = Some(d);
+            self
         }
     }
 
@@ -179,6 +205,7 @@ mod tests {
             stash: Img::new(RW, RH, |_, y| [pan / RW as f32, 0.0, if (4..=6).contains(&y) { 0.5 } else { 0.01 }, 0.0]),
             motion: Img::fill(RW, RH, [-pan, 0.0, 0.0, 0.0]),
             depth: Img::new(RW, RH, |x, y| [if y == 5 && x % 2 == 0 { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]),
+            n_depth: None,
         }
     }
 
@@ -219,6 +246,7 @@ mod tests {
             stash: Img::new(RW, RH, |_, y| [1.0 / RW as f32, 0.0, if y >= 6 { 0.5 } else { 0.1 }, 0.0]),
             motion: Img::fill(RW, RH, [-1.0, 0.0, 0.0, 0.0]),
             depth: Img::new(RW, RH, |_, y| [if y >= 6 { if same { 0.5 } else { 0.2 } } else { 0.1 }, 0.0, 0.0, 0.0]),
+            n_depth: None,
         }
     }
 
@@ -264,7 +292,7 @@ mod tests {
         let on1 = |x: u32, y: u32| (10..16).contains(&x) && (2..10).contains(&y);
         let motion = Img::new(RW, RH, |x, y| if on1(x, y) { [-4.0, 0.0, 0.0, 0.0] } else { [0.0; 4] });
         let depth = Img::new(RW, RH, |x, y| [if on1(x, y) { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
-        BoxScene { scene: Scene { n, stash, motion, depth } }
+        BoxScene { scene: Scene { n, stash, motion, depth, n_depth: None } }
     }
     fn box_ideal(a: f32) -> Img {
         let shift = (8.0 * a).round() as i32;
@@ -463,7 +491,7 @@ mod tests {
         });
         let motion = Img::new(RW, RH, |tx, _| [-layers[raw(tx as i32, 1.0)].vel, 0.0, 0.0, 0.0]);
         let depth = Img::new(RW, RH, |tx, _| [layers[raw(tx as i32, 1.0)].near, 0.0, 0.0, 0.0]);
-        Scene { n, stash, motion, depth }
+        Scene { n, stash, motion, depth, n_depth: None }
     }
 
     /// Wrong pixels (|slide - truth| > 0.06) in picture columns `cols`, counting only those whose truth N shows
@@ -687,6 +715,171 @@ mod tests {
             assert_eq!(before, (24 - from) as usize, "a {a}: without REVEAL the copy, as before");
             // (The car itself still where it is.)
             assert!(((16.0 - 8.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "a {a}");
+        }
+    }
+
+    // ---- GLASS (fix plan slide 2, 2026-12-30, C5): N's own phase-82 depth (copied before the glass, as N+1's) for
+    // the covered test, where it is held.
+
+    /// N's own raw nearness of a layered scene at N (t = 0): no 3 x 3, as N+1's copy.
+    fn own_of(layers: &[Layer]) -> Img {
+        Img::new(RW, RH, |tx, _| {
+            let k = top(layers, (tx * 2 + 1) as f32, 0.0).map(|(k, _)| k).unwrap_or(0);
+            [layers[k].near, 0.0, 0.0, 0.0]
+        })
+    }
+
+    const BODY: [f32; 3] = [1.0, 0.1, 0.1];
+    const WINDOW: [f32; 3] = [0.1, 0.3, 0.8];
+
+    /// A red car (class 1) driving right 4 texels a frame over a textured road: its body picture x [8, 32) at N, a
+    /// side window [16, 24) in it. N's stash (after the glass) has the glass at the body's nearness (0.5); N+1's copy
+    /// and N's own (phase 82, before the glass) have what is behind it, 20 % farther (0.5 / 1.2).
+    fn glass_car() -> Scene {
+        let behind = 0.5 / 1.2;
+        let road_px = |x: f32| road(x);
+        let on_car = |x: f32, t: f32| (8.0 + 8.0 * t..32.0 + 8.0 * t).contains(&x);
+        let on_win = |x: f32, t: f32| (16.0 + 8.0 * t..24.0 + 8.0 * t).contains(&x);
+        let n = Img::new(W, H, |x, _| {
+            let c = x as f32 + 0.5;
+            let v = if on_win(c, 0.0) { WINDOW } else if on_car(c, 0.0) { BODY } else { [road_px(c); 3] };
+            [v[0], v[1], v[2], 1.0]
+        });
+        let raw = |tx: u32, t: f32, glass: bool| {
+            let c = (tx * 2 + 1) as f32;
+            if on_win(c, t) && !glass { behind } else if on_car(c, t) { 0.5 } else { 0.1 }
+        };
+        // (The stash: the nearest of 1 x 3 after the glass, with the car's motion and class on the car.)
+        let stash = Img::new(RW, RH, |tx, _| {
+            let near = (tx.saturating_sub(1)..=(tx + 1).min(RW - 1)).map(|t| raw(t, 0.0, true)).fold(0.0f32, f32::max);
+            if near >= 0.5 { [4.0 / RW as f32, 0.0, near, 8.0] } else { [0.0, 0.0, near, 0.0] }
+        });
+        let motion = Img::new(RW, RH, |tx, _| if on_car((tx * 2 + 1) as f32, 1.0) { [-4.0, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let depth = Img::new(RW, RH, |tx, _| [raw(tx, 1.0, false), 0.0, 0.0, 0.0]);
+        let own = Img::new(RW, RH, |tx, _| [raw(tx, 0.0, false), 0.0, 0.0, 0.0]);
+        Scene { n, stash, motion, depth, n_depth: Some(own) }
+    }
+
+    /// Window pixels at a (half a pixel or more inside it) that are not the window's colour: (wrong, counted).
+    fn window_wrong(s: &Img, a: f32) -> (usize, usize) {
+        let (from, to) = (16.0 + 8.0 * a, 24.0 + 8.0 * a);
+        let cols: Vec<u32> = (0..W).filter(|&x| x as f32 >= from && (x + 1) as f32 <= to).collect();
+        let bad = cols.iter().filter(|&&x| (0..3).any(|c| (s.at(x, 12)[c] - WINDOW[c]).abs() > 0.06)).count();
+        (bad, cols.len())
+    }
+
+    #[test]
+    fn a_moving_cars_window_stays_its_window() {
+        let s = glass_car();
+        let old = Scene { n_depth: None, ..glass_car() };
+        for a in [0.25f32, 0.5, 0.75] {
+            let reveal_on = flag::ALL & !flag::GLASS;
+            let reveal_off = reveal_on & !flag::REVEAL;
+            let (on, k) = window_wrong(&s.slide(a, BASE | reveal_on), a);
+            let (off, _) = window_wrong(&s.slide(a, BASE | reveal_off), a);
+            let all = s.slide(a, BASE | flag::ALL);
+            let (after, _) = window_wrong(&all, a);
+            // (GLASS without N's depth held: the stash's test, as before.)
+            let (unheld, _) = window_wrong(&old.slide(a, BASE | flag::ALL), a);
+            eprintln!("glass a {a}: window wrong without GLASS {on} (REVEAL on), {off} (REVEAL off); with it {after}, not held {unheld}; of {k}");
+            assert!(on >= k / 2 && off >= 1, "a {a}: the scene shows the holes ({on}, {off})");
+            assert_eq!(after, 0, "a {a}");
+            assert_eq!(unheld, on, "a {a}: not held is the stash's test");
+            // (The body around it as it is, and the road the car left behind it is the road.)
+            let body = |x: u32| (x as f32 >= 8.0 + 8.0 * a + 1.0 && (x + 1) as f32 <= 16.0 + 8.0 * a - 1.0) || (x as f32 >= 24.0 + 8.0 * a + 1.0 && (x + 1) as f32 <= 32.0 + 8.0 * a - 1.0);
+            assert!((0..W).filter(|&x| body(x)).all(|x| (0..3).all(|c| (all.at(x, 12)[c] - BODY[c]).abs() < 0.06)), "a {a}: the body");
+            // (Outside the window GLASS changes nothing here: the road behind is the reveal search's, as before.)
+            let without = s.slide(a, BASE | reveal_on);
+            assert!((0..W).filter(|&x| !((16.0 + 8.0 * a) as u32..(24.0 + 8.0 * a).ceil() as u32).contains(&x)).all(|x| all.at(x, 12) == without.at(x, 12)), "a {a}: only the window changes");
+        }
+    }
+
+    // GLASS against every scene above, with N's own depth as a phase-82 copy has it (raw, no 3 x 3): no worse than
+    // the stash's test on any of them.
+
+    #[test]
+    fn with_ns_own_depth_a_thin_wire_stays_whole() {
+        for pan in [0.0, 1.0] {
+            // (N's own copy has the wire in the other half of the columns, the same half, or every column.)
+            for phase in [0u32, 1, 2] {
+                let own = Img::new(RW, RH, |x, y| [if y == 5 && (phase == 2 || x % 2 == phase) { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
+                let s = wire(pan).with_own(own);
+                let a = s.slide(0.75, BASE | flag::ALL);
+                let lost = wire_lost(&a);
+                let dark = (4..W - 4).flat_map(|x| (0..H).map(move |y| (x, y))).filter(|&(x, y)| y != 11 && a.at(x, y)[0] < 0.85).count();
+                eprintln!("wire pan {pan} own phase {phase}: lost {lost}, dark {dark}");
+                assert_eq!(lost, 0, "pan {pan} phase {phase}");
+                assert_eq!(dark, 0, "pan {pan} phase {phase}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_ns_own_depth_water_moves_with_its_surface() {
+        let reference = water(true).slide(0.75, BASE | flag::SHARP);
+        // (N's own copy, before the water: the bottom, as N+1's.)
+        let own = water(false).depth.clone();
+        let w = water(false).with_own(own);
+        assert_eq!(differ(&w.slide(0.75, BASE | flag::ALL), &reference, 0..H, 0.02), 0);
+        // (And GLASS alone, without STILL, already: N's own depth says nothing was covered.)
+        let alone = differ(&w.slide(0.75, BASE | flag::SHARP | flag::GLASS), &reference, 12..H, 0.02);
+        eprintln!("water, GLASS alone: wrong {alone}");
+        assert_eq!(alone, 0);
+    }
+
+    #[test]
+    fn with_ns_own_depth_a_fast_box_leaves_no_ghost() {
+        let b = fast_box();
+        let own = Img::new(RW, RH, |x, y| [if (6..12).contains(&x) && (2..10).contains(&y) { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
+        let s = Scene { n_depth: Some(own), ..fast_box().scene };
+        for a in [0.5, 0.75] {
+            let ideal = box_ideal(a);
+            let old = differ(&b.scene.slide(a, BASE | flag::ALL), &ideal, 6..18, 0.1);
+            let all = s.slide(a, BASE | flag::ALL);
+            let new = differ(&all, &ideal, 6..18, 0.1);
+            let ghost = (6..18).flat_map(|y| (8..12).map(move |x| (x, y))).filter(|&(x, y)| all.at(x, y)[0] > 0.2).count();
+            eprintln!("fast box a {a}: wrong with the stash's test {old}, with N's own depth {new}; ghost {ghost}");
+            assert!(new <= old, "a {a}: {new} > {old}");
+            assert_eq!(ghost, 0, "a {a}");
+        }
+    }
+
+    #[test]
+    fn with_ns_own_depth_the_layered_scenes_hold() {
+        // (The departed car beside a still pole, the thick and thin poles under parallax, the road ahead of a fast
+        // car, the classed car's rear: wrong pixels with N's own depth no more than with the stash's test.)
+        let scenes: Vec<(&str, Vec<Layer>, bool)> = vec![
+            ("left pole", vec![Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car }, Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole }], false),
+            ("thick pole", vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((16.0, 24.0)), tex: pole }], false),
+            ("thin pole 16", vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((16.0, 18.0)), tex: pole }], false),
+            ("thin pole 17", vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((17.0, 19.0)), tex: pole }], false),
+            ("fast car", vec![Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.5, vel: 4.0, span: Some((8.0, 20.0)), tex: car }], false),
+            ("classed rear", vec![Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car }], true),
+        ];
+        for (name, layers, classed) in &scenes {
+            let mut old = layered(layers);
+            if *classed {
+                old.stash = Img::new(RW, RH, |x, y| {
+                    let mut v = old.stash.at(x, y);
+                    if v[2] == 0.3 {
+                        v[3] = 8.0;
+                    }
+                    v
+                });
+            }
+            let new = Scene { n: old.n.clone(), stash: old.stash.clone(), motion: old.motion.clone(), depth: old.depth.clone(), n_depth: Some(own_of(layers)) };
+            for a in [0.25f32, 0.5, 0.75] {
+                let (o, k) = wrong_seen(layers, &old.slide(a, BASE | flag::ALL), a, 6..W - 6);
+                let all = new.slide(a, BASE | flag::ALL);
+                let (n, _) = wrong_seen(layers, &all, a, 6..W - 6);
+                // (And the revealed pixels: every pixel against the truth at a.)
+                let truth = |x: u32| top(layers, x as f32 + 0.5, a).map_or(0.0, |t| t.1);
+                let off = |img: &Img| (6..W - 6).filter(|&x| (img.at(x, 12)[0] - truth(x)).abs() > 0.06).count();
+                let (ro, rn) = (off(&old.slide(a, BASE | flag::ALL)), off(&all));
+                eprintln!("{name} a {a}: seen wrong {o} -> {n} of {k}; all wrong {ro} -> {rn}");
+                assert!(n <= o, "{name} a {a}: seen {n} > {o}");
+                assert!(rn <= ro, "{name} a {a}: all {rn} > {ro}");
+            }
         }
     }
 }

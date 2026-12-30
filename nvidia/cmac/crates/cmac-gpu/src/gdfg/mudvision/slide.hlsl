@@ -16,7 +16,8 @@
 // Wherever N's final picture differs from its HUD-less picture over 3 x 3 by more than ui_tol, N's final point,
 // unmoved.
 // Mode 0 with `CMAC_AMD_MUDVISION_STEADY` (steady.hlsl): a thin surface of N+1's 3 x 3 landed on, a covered
-// landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened.
+// landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened; with N's own
+// phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass) not revealed.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -125,6 +126,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         float2 was = bq + bm;
         // (Covered in N: N's surface there nearer than this one.)
         bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
+        // (STEADY's GLASS: N's own depth from before the glass, like N+1's, says what N covered.)
+        if (covered && mv_has(MV_FLAG_STEADY_GLASS) && mv_steady_glass(was, bm, bn)) covered = false;
         // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
         if (covered && mv_has(MV_FLAG_STEADY_STILL) && mv_steady_still(was, bm)) covered = false;
         // (STEADY's MASKS: what the game's masks call reactive or transparent is never revealed.)

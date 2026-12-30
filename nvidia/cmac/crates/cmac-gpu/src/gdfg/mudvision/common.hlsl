@@ -5,7 +5,8 @@
 // t4 N+1 depth   t5 N depth (stash)      t6 UI plane (none in cmac)                t7-t8 N+1 shadow cascades (M3)
 // t9-t10 N shadow cascades (M3)          t11 N+1 albedo  t12 N+1 normal (M3 fill)   t13 reflection layer (M3)
 // t14-t15 spare                          u0 out (generated[k])   u1 spare
-// (t5 stays unbound: N's depth is the stash's third channel. t6-t15 are declared by the fragments that read them.)
+// (t5 is bound only with STEADY's GLASS, N's own phase-82 copy (steady.hlsl); else N's depth is the stash's third
+// channel. t6-t15 are declared by the fragments that read them.)
 // mode: 0 N+1 motion, 1 N motion (slide 1 gap), 2 N motion + camera override (slide 1 camera)
 // flags bits: 1 SHADOW 2 SHADOW_MASK 4 REFLECT 8 FILL 16 INPUT_CAM 32 depth inverted 64 HUD-less given
 //   (L12) 128 stash given (t2) 256 the stash's depth is log2 of nearness 512 the stash's depth is larger near

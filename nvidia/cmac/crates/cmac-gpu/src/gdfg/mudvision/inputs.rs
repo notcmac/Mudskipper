@@ -357,6 +357,9 @@ struct Slot {
     ready: Option<Sent>,
     /// `frame`'s copy took the surfaces too (not when only the surfaces changed and a remake is pending).
     surfaces_copied: bool,
+    /// The size the slides addressed this copy at when it was recorded (the last dispatch's [`used_size`]): N's own
+    /// depth (STEADY's GLASS, [`own_depth`]) is read only where N+1's is addressed alike.
+    render: Option<[u32; 2]>,
 }
 
 /// Our textures (ring of 2 slots, 3 with the picture ring, × {depth, motion} made like the title's (same size and format, so a whole-resource
@@ -377,7 +380,7 @@ pub(crate) struct Copies {
 }
 
 const SLOT_NONE: Slot =
-    Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false };
+    Slot { depth: None, motion: None, surfaces: Vec::new(), frame: None, ready: None, surfaces_copied: false, render: None };
 
 static COPIES: Mutex<Copies> = Mutex::new(Copies {
     slots: [SLOT_NONE, SLOT_NONE, SLOT_NONE],
@@ -557,6 +560,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         SURFACES_DROPPED.fetch_add(1, Relaxed);
     }
     let slots_used = copies.depth;
+    let render = details.and_then(|d| used_size(&d, copies.sizes[0], copies.sizes[1]));
     let slot = &mut copies.slots[slot_of(id, slots_used)];
     // A second phase-82 end of the same frame: the first copy is kept (slides of N may be reading this slot on the
     // present queue already; writing it again on the graphics queue would race them).
@@ -568,6 +572,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     };
     slot.frame = Some(id);
     slot.ready = None;
+    slot.render = render;
     slot.surfaces_copied = with_surfaces && slot.surfaces.len() == surfaces.len();
     let taken = if slot.surfaces_copied { slot.surfaces.len() } else { 0 };
     let ours: Vec<ID3D12Resource> =
@@ -656,6 +661,74 @@ pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
     })
 }
 
+/// N's own phase-82 depth for N's slides (STEADY's GLASS): the copy made like N+1's, before the glass and the water.
+pub(crate) struct OwnDepth {
+    pub depth: ID3D12Resource,
+    /// The size its copy was addressed at (`Slot::render`).
+    pub render: [u32; 2],
+    pub ready: Sent,
+}
+
+/// Why N's own depth was not read (the stash's covered test then, as before): [`OWN`]'s fields after `USED`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnRefused {
+    /// The slot holds another frame now, or none.
+    NotHeld = 1,
+    /// Its copy has not finished on the card (never waited for).
+    NotDone = 2,
+    /// The frame that writes the slot next may already be submitting ([`own_slot_safe`]).
+    Late = 3,
+    /// Addressed at another size than N+1's, or before any dispatch's details.
+    Size = 4,
+}
+
+/// N's own depth held, for N's slides: N's slides read N's slot only while the frame that writes it next (N + the
+/// slots in use) has not begun its submission (the last presented + 1 is the one submitting): the margin N+1's slot
+/// has under the same rule (its writer is one frame later than N's: `depth_wanted`'s note). Pure.
+fn own_slot_safe(n: FrameId, last: FrameId, depth: usize) -> bool {
+    last.0 + 1 < n.0 + depth.max(1) as u64
+}
+
+/// Frame `n`'s own phase-82 depth, while its slot still holds it, its group has signalled and the frame that writes the
+/// slot next has not begun ([`own_slot_safe`]). The caller checks it finished on the card and its size (`NotDone`,
+/// `Size`). Its texture lives as N+1's do: a remake retires the set behind the presenter's fence ([`forget_retired`]).
+pub(crate) fn own_depth(n: FrameId) -> Result<OwnDepth, OwnRefused> {
+    let last = super::frame::ring().last();
+    let copies = copies_lock();
+    let slot = &copies.slots[slot_of(n, copies.depth)];
+    if slot.frame != Some(n) || copies.made_for.is_none() {
+        return Err(OwnRefused::NotHeld);
+    }
+    let (Some(depth), Some(ready)) = (slot.depth.clone(), slot.ready) else { return Err(OwnRefused::NotDone) };
+    if !own_slot_safe(n, last, copies.depth) {
+        return Err(OwnRefused::Late);
+    }
+    let Some(render) = slot.render else { return Err(OwnRefused::Size) };
+    Ok(OwnDepth { depth, render, ready })
+}
+
+/// N's own depth for the slides since the start: [used, not held, not done, late, size].
+static OWN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const USED: usize = 0;
+/// The last window's [`OWN`], for 1008 aux 2's differences.
+static OWN_SAID: Mutex<[u64; 5]> = Mutex::new([0; 5]);
+
+/// One mode-0 slide with GLASS asked: N's own depth read (Ok) or why not.
+pub(crate) fn own_counted(r: Result<(), OwnRefused>) {
+    let at = match r {
+        Ok(()) => USED,
+        Err(why) => why as usize,
+    };
+    OWN[at].fetch_add(1, Relaxed);
+}
+
+/// 1008 aux 2's fields from the counts since the start and the last window's: used, not held, not done, late + size.
+/// Pure.
+fn own_fields(now: &[u64; 5], said: &[u64; 5]) -> [u64; 4] {
+    let d = |i: usize| now[i].saturating_sub(said[i]);
+    [d(USED), d(OwnRefused::NotHeld as usize), d(OwnRefused::NotDone as usize), d(OwnRefused::Late as usize) + d(OwnRefused::Size as usize)]
+}
+
 /// M3 fill (`fill::surfaces_for`): frame `id`'s copied G-buffer surfaces (albedo, normal) once ready. `id` is the
 /// frame whose G-buffer they are (N+1 for the slides after N), as for [`next_motion`]; the same list copied them, so
 /// [`NextMotion::ready`] covers them.
@@ -733,6 +806,17 @@ fn say_skips() {
         p
     };
     super::events::emit_note(super::events::TARGET, 1, p, "skips: again, sizes, surfaces_dropped, remake_wait");
+    // (aux 2, only with STEADY's GLASS: how often N's slides read N's own depth.)
+    if super::steady::flags() & super::steady::flag::GLASS != 0 {
+        let now: [u64; 5] = std::array::from_fn(|i| OWN[i].load(Relaxed));
+        let p = {
+            let mut said = OWN_SAID.lock().unwrap_or_else(|e| e.into_inner());
+            let p = own_fields(&now, &said);
+            *said = now;
+            p
+        };
+        super::events::emit_note(super::events::TARGET, 2, p, "own depth: used, not_held, not_done, late_or_size");
+    }
 }
 
 #[cfg(test)]
@@ -945,6 +1029,30 @@ mod tests {
         assert!(may_write(None, FrameId(5)));
         assert!(may_write(Some(FrameId(3)), FrameId(5)), "the slot's older frame is replaced");
         assert!(!may_write(Some(FrameId(5)), FrameId(5)), "a slide may be reading frame 5's copy");
+    }
+
+    #[test]
+    fn ns_own_slot_is_read_only_before_its_next_writer_submits() {
+        // (2 slots, no picture ring: N's slides before N+1's present; N+2 writes N's slot.)
+        assert!(own_slot_safe(FrameId(10), FrameId(10), 2));
+        assert!(!own_slot_safe(FrameId(10), FrameId(11), 2), "N+2 is submitting");
+        // (3 slots with the ring: N's slides may still go after N+2's present; N+3 writes N's slot.)
+        assert!(own_slot_safe(FrameId(10), FrameId(11), 3));
+        assert!(!own_slot_safe(FrameId(10), FrameId(12), 3), "N+3 is submitting");
+        // (The same margin N+1's slot has: its writer N+1+depth.)
+        for depth in [2usize, 3] {
+            for last in 10..16u64 {
+                assert_eq!(own_slot_safe(FrameId(11), FrameId(last + 1), depth), own_slot_safe(FrameId(10), FrameId(last), depth));
+            }
+        }
+    }
+
+    #[test]
+    fn own_fields_are_window_differences() {
+        let now = [5, 1, 2, 3, 4];
+        assert_eq!(own_fields(&now, &[0; 5]), [5, 1, 2, 7]);
+        assert_eq!(own_fields(&now, &now), [0; 4]);
+        assert!(own_depth(FrameId(3)).is_err(), "nothing held with the master off");
     }
 
     #[test]

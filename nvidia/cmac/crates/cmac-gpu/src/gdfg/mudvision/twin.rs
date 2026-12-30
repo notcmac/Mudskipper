@@ -48,6 +48,7 @@ pub(crate) mod flag {
     pub const STEADY_SHARP: u32 = crate::gdfg::mudvision::steady::flag::SHARP;
     pub const STEADY_MASKS: u32 = crate::gdfg::mudvision::steady::flag::MASKS;
     pub const STEADY_REVEAL: u32 = crate::gdfg::mudvision::steady::flag::REVEAL;
+    pub const STEADY_GLASS: u32 = crate::gdfg::mudvision::steady::flag::GLASS;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
@@ -273,6 +274,9 @@ pub(crate) struct Inputs<'a> {
     pub next_motion: Option<&'a Img>,
     /// t4: N+1's raw depth (r), render size.
     pub next_depth: Option<&'a Img>,
+    /// t5: N's own raw depth (r) copied at phase 82 as N+1's is (before the glass), render size; read with
+    /// STEADY_GLASS. None: unbound, and (as `slide::record` drops the bit then) GLASS does nothing.
+    pub n_depth: Option<&'a Img>,
     /// t13: N+1's reflection layer (`mv_reflect`), read when REFLECT is set; none reads 0 (no change).
     pub reflect: Option<&'a Img>,
     pub c: Consts,
@@ -498,6 +502,23 @@ impl Inputs<'_> {
         })
     }
 
+    /// `mv_steady_own_near`: N's own phase-82 nearness at uv (render grid, clamped).
+    pub fn steady_own_near(&self, uv: [f32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let u = sat2(uv);
+        let t = [((u[0] * r[0]).floor() as i32).clamp(0, r[0].max(1.0) as i32 - 1), ((u[1] * r[1]).floor() as i32).clamp(0, r[1].max(1.0) as i32 - 1)];
+        let d = self.n_depth.map_or(0.0, |img| img.load(t)[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `mv_steady_glass`: a landing the stash calls covered at `was` that N's own phase-82 depth does not.
+    fn steady_glass(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+    }
+
     /// `mv_steady_sharp`: c (the Catmull-Rom sample at uv) plus what it has over the bilinear one, within the 2 x 2
     /// texels of N around uv.
     pub fn steady_sharp(&self, uv: [f32; 2], c: [f32; 3]) -> [f32; 3] {
@@ -580,6 +601,10 @@ impl Inputs<'_> {
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
             let mut covered = self.near_stash(self.stash_at(src)[2]) > limit;
             // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
+            // (STEADY's GLASS: N's own depth from before the glass says what N covered.)
+            if covered && self.c.has(flag::STEADY_GLASS) && self.n_depth.is_some() && self.steady_glass(src, bm, bn) {
+                covered = false;
+            }
             if covered && self.c.has(flag::STEADY_STILL) && self.steady_still(src, bm) {
                 covered = false;
             }
@@ -743,6 +768,7 @@ impl Default for Inputs<'_> {
             stash: None,
             next_motion: None,
             next_depth: None,
+            n_depth: None,
             reflect: None,
             c: Consts::plain([1, 1], 0.5, 0, 0),
             fill: None,
@@ -1464,7 +1490,7 @@ mod tests {
                     a: case.a,
                     mode: case.mode,
                     cam_override: (case.mode == 2).then(cam),
-                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None },
+                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None, n_depth: None },
                 });
                 if case.stash {
                     let desc = st.tex.GetDesc();
