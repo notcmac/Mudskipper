@@ -1775,6 +1775,24 @@ fn record_next(
         None
     };
     let stash_tex = stash.as_ref().map(|s| s.tex.clone());
+    // (STEADY's GLASS: N's own phase-82 depth, only while its slot still holds N, the frame writing it next has not
+    // begun, its copy has finished on the card (never waited for) and it is addressed as N+1's; else the stash's
+    // covered test. Counted for 1008 aux 2.)
+    let own = if super::steady::flags() & super::steady::flag::GLASS != 0 {
+        let got = super::inputs::own_depth(c.n).and_then(|o| {
+            if !crate::host::host().is_some_and(|h| done_on_card(h, o.ready)) {
+                Err(super::inputs::OwnRefused::NotDone)
+            } else if o.render != next.render {
+                Err(super::inputs::OwnRefused::Size)
+            } else {
+                Ok(o)
+            }
+        });
+        super::inputs::own_counted(got.as_ref().map(|_| ()).map_err(|e| *e));
+        got.ok()
+    } else {
+        None
+    };
     let inputs = super::slide::SlideInputs {
         list,
         n_hudless: hudless,
@@ -1791,6 +1809,7 @@ fn record_next(
             reflect: None,
             rot,
             follow: follow.as_ref(),
+            n_depth: own.as_ref().map(|o| &o.depth),
         },
     };
     let made = super::slide::record(&inputs);

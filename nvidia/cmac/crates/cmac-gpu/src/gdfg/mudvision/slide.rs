@@ -60,6 +60,9 @@ pub(crate) struct Extra<'a> {
     /// N's follow field (shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`; `follow.hlsl`), in a
     /// shader's read; used only with N's stash.
     pub follow: Option<&'a ID3D12Resource>,
+    /// N's own phase-82 depth (STEADY's GLASS, t5), in a shader's read, addressed as N+1's (`render`); mode 0 only.
+    /// None: GLASS is dropped for this slide (the stash's covered test, as before).
+    pub n_depth: Option<&'a ID3D12Resource>,
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -568,7 +571,13 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     }
     // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before.)
     if i.mode == MODE_NEXT {
-        flags |= super::steady::flags();
+        let mut steady = super::steady::flags();
+        // (GLASS reads t5: only with N's own depth bound, else the bit is dropped and t5 stays null.)
+        match i.extra.n_depth.filter(|_| steady & super::steady::flag::GLASS != 0 && i.next.is_some()) {
+            Some(d) => srvs[5] = Some((d, size_of_tex(d).1.Format)),
+            None => steady &= !super::steady::flag::GLASS,
+        }
+        flags |= steady;
     }
     let consts = Consts {
         cam_override: i.cam_override.unwrap_or(UNIT),
@@ -1046,7 +1055,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());
