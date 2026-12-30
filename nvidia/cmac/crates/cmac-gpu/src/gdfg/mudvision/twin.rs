@@ -43,6 +43,7 @@ pub(crate) mod flag {
     pub const FOLLOW: u32 = 1024;
     /// `steady.hlsl`'s (`steady::flag`).
     pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
+    pub const STEADY_STEP: u32 = crate::gdfg::mudvision::steady::flag::STEP;
     pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
     pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
     pub const STEADY_SHARP: u32 = crate::gdfg::mudvision::steady::flag::SHARP;
@@ -525,11 +526,22 @@ impl Inputs<'_> {
             }
         }
     }
+    /// `mv_steady_v`: a stash point's motion (N-1 to N), with STEP in mode 0 scaled by the step ratio (cam_override's
+    /// first word); else as stashed.
+    fn steady_v(&self, st: [f32; 4]) -> [f32; 2] {
+        if self.c.has(flag::STEADY_STEP) && self.c.mode == 0 {
+            let k = self.c.cam_override[0][0];
+            [st[0] * k, st[1] * k]
+        } else {
+            [st[0], st[1]]
+        }
+    }
     /// `mv_steady_same_mover`: N's nearer surface at `was` classed, moved with the landed one (within a texel), and
     /// its nearness within STEADY_SAME_TOL of the landing's (bn).
     fn steady_same_mover(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
         let (r, st) = (self.c.render_size, self.stash_at(was));
-        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
         class_of(st[3]) & self.c.stencil_mask != 0
             && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
             && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
@@ -539,7 +551,8 @@ impl Inputs<'_> {
     /// more than a render texel and a quarter of bm, and nearer by STEADY_MOVER_NEARER.
     fn steady_behind(&self, t: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
         let (r, st) = (self.c.render_size, self.stash_at(t));
-        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
         let b = [bm[0] * r[0], bm[1] * r[1]];
         let lim = STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt());
         self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
@@ -557,7 +570,8 @@ impl Inputs<'_> {
         }
         pts.iter().all(|&p| {
             let st = self.stash_at(p);
-            let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+            let v = self.steady_v(st);
+            let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
             (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
         })
     }
@@ -575,7 +589,8 @@ impl Inputs<'_> {
     fn steady_glass(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
         let r = self.c.render_size;
         let st = self.stash_at(was);
-        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
         self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
     }
 
@@ -592,7 +607,8 @@ impl Inputs<'_> {
     fn steady_halo(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
         let r = self.c.render_size;
         let st = self.stash_at(was);
-        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
         let mt = [bm[0] * r[0], bm[1] * r[1]];
         let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * (mt[0] * mt[0] + mt[1] * mt[1]).sqrt());
         self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
@@ -1633,7 +1649,7 @@ mod tests {
                     a: case.a,
                     mode: case.mode,
                     cam_override: (case.mode == 2).then(cam),
-                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None, n_depth: None },
+                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None, n_depth: None, step: None },
                 });
                 if case.stash {
                     let desc = st.tex.GetDesc();

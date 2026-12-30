@@ -17,7 +17,8 @@
 //! through a tiny gap takes the nearest N texel at its depth: the road through the leaves), `behind` (a landing whose
 //! N surface is another mover only 1 % nearer is covered: no tyre smear behind a fast car), `across` (DIL's re-landing
 //! also within half a render texel of a thin surface N+1's texels missed along its run: a drop wire's soft picture
-//! lands on the wire, not the ground beside it).
+//! lands on the wire, not the ground beside it), `step` (the stash motion, N-1 to N, scaled by the camera step N -> N+1
+//! over N-1 -> N before every motion comparison: a receding car not shredded into bands at an uneven pace).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -29,6 +30,9 @@ pub(crate) const STEADY: &str = "CMAC_AMD_MUDVISION_STEADY";
 /// The shader's flag bits (`steady.hlsl`'s `MV_FLAG_STEADY_*`), high so they never meet the lanes' low bits.
 pub(crate) mod flag {
     pub const DIL: u32 = 1 << 20;
+    /// The stash motion (N-1 to N) scaled by the camera step N -> N+1 over N-1 -> N before it is compared with N+1's
+    /// (`step_ratio`): like with like at an uneven pace (a receding car not shredded at a repeat/jump).
+    pub const STEP: u32 = 1 << 21;
     pub const REACT: u32 = 1 << 22;
     pub const STILL: u32 = 1 << 23;
     pub const SHARP: u32 = 1 << 24;
@@ -55,7 +59,7 @@ pub(crate) mod flag {
     /// (under a texel wide: a drop wire's soft picture in N lands on the wire, not on the ground beside it).
     pub const ACROSS: u32 = 1 << 31;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS;
+    pub const ALL: u32 = DIL | STEP | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -65,8 +69,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 21] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across"];
-    const BITS: [u32; 21] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+    const WORDS: [&str; 22] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step"];
+    const BITS: [u32; 22] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -83,6 +87,44 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
 /// baseline of all the edge work (the plain gap path, shared with GDFG, is not touched).
 pub(crate) fn with_edges(bits: u32, edges: bool) -> u32 {
     if edges { bits } else { bits & !flag::SHARP }
+}
+
+/// STEP: a camera step's size, metres over this depth plus radians turned (a time hitch scales both parts alike, so
+/// the weighting moves the ratio little).
+pub(crate) const STEP_DEPTH_M: f32 = 10.0;
+/// STEP: steps with the larger below this (a camera standing still or creeping) say nothing: no ratio.
+pub(crate) const STEP_FLOOR: f32 = 0.001;
+/// STEP: a ratio within this factor of 1 is 1 (frame-time jitter: the slides as before, byte for byte).
+pub(crate) const STEP_EVEN: f32 = 1.2;
+/// STEP: the ratio held within 1 / this .. this (a step near nothing beside a whole one).
+pub(crate) const STEP_MOST: f32 = 16.0;
+
+/// STEP's ratio (pure): the camera's step N -> N+1 (`this` to `next`) over N-1 -> N (`last` to `this`), each as
+/// `super::camera::jump_between`'s (metres, degrees) weighted by [`STEP_DEPTH_M`]. None: the larger step under
+/// [`STEP_FLOOR`], the ratio within [`STEP_EVEN`] of 1, or not finite (the stash motion compared as it is).
+pub(crate) fn step_ratio(last: (f32, f32), this: (f32, f32)) -> Option<f32> {
+    let size = |j: (f32, f32)| j.0 / STEP_DEPTH_M + j.1.to_radians();
+    let (s0, s1) = (size(last), size(this));
+    if !(s0.is_finite() && s1.is_finite()) || s0.max(s1) < STEP_FLOOR {
+        return None;
+    }
+    let r = (s1 / s0.max(1e-9)).clamp(1.0 / STEP_MOST, STEP_MOST);
+    (r > STEP_EVEN || r < 1.0 / STEP_EVEN).then_some(r)
+}
+
+/// STEP's ratio for N's mode-0 slides: N-1's and N's cameras from the frame ring, N+1's as read
+/// (`camera::next_camera`). None: STEP off, or a camera unknown.
+pub(crate) fn step_of(n: super::frame::FrameId) -> Option<f32> {
+    if flags() & flag::STEP == 0 {
+        return None;
+    }
+    // (The ring's lock let go before the camera state's is taken.)
+    let (last, this) = {
+        let ring = super::frame::ring();
+        (ring.get(super::frame::FrameId(n.0.checked_sub(1)?))?.camera?, ring.get(n)?.camera?)
+    };
+    let next = super::camera::next_camera(n)?;
+    step_ratio(super::camera::jump_between(&last, &this), super::camera::jump_between(&this, &next))
 }
 
 static FLAGS: OnceLock<u32> = OnceLock::new();
@@ -137,6 +179,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::BEHIND, 0, "behind on by default");
         assert_eq!(parse(Some("across"), true), flag::ACROSS);
         assert_ne!(flag::ALL & flag::ACROSS, 0, "across on by default");
+        assert_eq!(parse(Some("step"), true), flag::STEP);
+        assert_ne!(flag::ALL & flag::STEP, 0, "step on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -159,6 +203,8 @@ mod tests {
     fn the_bits_match_the_shader() {
         let src = include_str!("steady.hlsl");
         assert!(src.contains("#define MV_FLAG_STEADY_DIL (1u << 20)"));
+        assert!(src.contains("#define MV_FLAG_STEADY_STEP (1u << 21)"));
+        assert_eq!(flag::STEP, 1 << 21);
         assert!(src.contains("#define MV_FLAG_STEADY_REACT (1u << 22)"));
         assert!(src.contains("#define MV_FLAG_STEADY_STILL (1u << 23)"));
         assert!(src.contains("#define MV_FLAG_STEADY_SHARP (1u << 24)"));
@@ -1423,5 +1469,122 @@ mod tests {
                 assert_eq!(kept, core.len(), "classed {classed} a {a}: the car itself");
             }
         }
+    }
+
+    // ---- STEP (the hitch quads of the 2026-12-30 flight, 120513 00599/00603/00607): the title's step N-1 -> N near
+    // nothing and N -> N+1 doubled, or the reverse. The stash motion (N-1 to N) and N+1's (N+1 to N) are over different
+    // frames and disagreed on every surface: BEHIND called a receding car's own pixels another mover, and the reveal
+    // search pasted the road into it in bands.
+
+    #[test]
+    fn step_ratio_is_the_camera_step_over_the_last() {
+        // (A hitch scales the distance and the turn alike.)
+        let r = step_ratio((0.1, 0.05), (1.0, 0.5)).expect("uneven");
+        assert!((r - 10.0).abs() < 1e-3, "{r}");
+        let r = step_ratio((1.0, 0.5), (0.1, 0.05)).expect("uneven");
+        assert!((r - 0.1).abs() < 1e-4, "{r}");
+        // (Even within 20 %, a still camera, a step from nothing (held), not finite: none or held.)
+        assert_eq!(step_ratio((1.0, 0.5), (1.1, 0.55)), None);
+        assert_eq!(step_ratio((0.0, 0.0), (0.001, 0.0)), None);
+        assert_eq!(step_ratio((0.0, 0.0), (1.0, 0.0)), Some(STEP_MOST));
+        assert_eq!(step_ratio((f32::NAN, 0.0), (1.0, 0.0)), None);
+        // (Turning alone.)
+        let r = step_ratio((0.0, 1.0), (0.0, 2.0)).expect("uneven");
+        assert!((r - 2.0).abs() < 1e-4, "{r}");
+    }
+
+    /// A receding car (nearness 0.105 at N, 0.103 at N+1: 2 % farther, inside the covered test's 10 %) on a road the
+    /// camera moves, at an uneven pace: the normal step is the car (-1, -1) and the road (+2, +1.5) render texels a
+    /// frame; N's stash holds `k0` of it (N-1 -> N) and N+1's motion `k1` of it (N -> N+1). On a 96 x 64 picture
+    /// (render 48 x 32), N's stash the nearest of its 3 x 3. Every core pixel of the car at a must stay the car, and the
+    /// road it uncovers the road. With STEP (the ratio k1 / k0 sent): the stash motion compared like with like.
+    #[test]
+    fn a_receding_car_at_an_uneven_pace_is_not_shredded() {
+        const PW: u32 = 96;
+        const PH: u32 = 64;
+        const QW: u32 = 48;
+        const QH: u32 = 32;
+        let (rn, cn0, cn1) = (0.1f32, 0.105f32, 0.103f32);
+        let (cv, rv) = ([-1.0f32, -1.0], [2.0f32, 1.5]);
+        let rear = ([40.0f32, 64.0], [24.0f32, 40.0]);
+        let no_step = flag::ALL & !flag::STEP;
+        let mut totals = [0usize; 3];
+        for (k0, k1) in [(0.2f32, 2.0f32), (2.0, 0.2), (1.0, 1.0)] {
+            // (Positions at t frames after N along N -> N+1's step.)
+            let in_car = |x: f32, y: f32, t: f32| {
+                let (u, v) = (x - 2.0 * k1 * cv[0] * t, y - 2.0 * k1 * cv[1] * t);
+                u >= rear.0[0] && u < rear.0[1] && v >= rear.1[0] && v < rear.1[1]
+            };
+            let road2 = |x: f32, y: f32, t: f32| {
+                let (u, v) = (x - 2.0 * k1 * rv[0] * t, y - 2.0 * k1 * rv[1] * t);
+                0.3 + 0.15 * (u * 1.3).sin() + 0.1 * (v * 0.9 + u * 0.4 + 1.0).sin()
+            };
+            let truth = |x: f32, y: f32, t: f32| if in_car(x, y, t) { 1.0 } else { road2(x, y, t) };
+            let raw = |tx: i32, ty: i32, t: f32| {
+                let (tx, ty) = (tx.clamp(0, QW as i32 - 1), ty.clamp(0, QH as i32 - 1));
+                in_car((tx * 2 + 1) as f32, (ty * 2 + 1) as f32, t)
+            };
+            let n = Img::new(PW, PH, |x, y| {
+                let v = truth(x as f32 + 0.5, y as f32 + 0.5, 0.0);
+                [v, v, v, 1.0]
+            });
+            let motion = Img::new(QW, QH, |tx, ty| {
+                let v = if raw(tx as i32, ty as i32, 1.0) { cv } else { rv };
+                [-k1 * v[0], -k1 * v[1], 0.0, 0.0]
+            });
+            let depth = Img::new(QW, QH, |tx, ty| [if raw(tx as i32, ty as i32, 1.0) { cn1 } else { rn }, 0.0, 0.0, 0.0]);
+            for classed in [false, true] {
+                let stash = Img::new(QW, QH, |tx, ty| {
+                    let near = (-1..=1).any(|dy| (-1..=1).any(|dx| raw(tx as i32 + dx, ty as i32 + dy, 0.0)));
+                    if near {
+                        [k0 * cv[0] / QW as f32, k0 * cv[1] / QH as f32, cn0, if classed { 8.0 } else { 0.0 }]
+                    } else {
+                        [k0 * rv[0] / QW as f32, k0 * rv[1] / QH as f32, rn, 0.0]
+                    }
+                });
+                let slide = |a: f32, flags: u32, ratio: f32| {
+                    let mut c = Consts::plain([PW, PH], a, 0, flags);
+                    c.render_size = [QW as f32, QH as f32];
+                    c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
+                    c.cam_override[0][0] = ratio;
+                    let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
+                    i.slide()
+                };
+                let pts = |f: &dyn Fn(f32, f32) -> bool| {
+                    (2..PH - 2).flat_map(|y| (2..PW - 2).map(move |x| (x, y))).filter(|&(x, y)| f(x as f32 + 0.5, y as f32 + 0.5)).collect::<Vec<_>>()
+                };
+                for a in [0.25f32, 0.5, 0.75] {
+                    let core = pts(&|x, y| (-3..=3).all(|d| in_car(x + d as f32, y, a) && in_car(x, y + d as f32, a)));
+                    // (The road a pixel or more clear of the car at a whose point at N, along the road's motion, was the car.)
+                    let clear = |x: f32, y: f32| (-1..=1).all(|d| !in_car(x + d as f32, y, a) && !in_car(x, y + d as f32, a));
+                    let uncovered = pts(&|x, y| clear(x, y) && in_car(x - 2.0 * k1 * rv[0] * a, y - 2.0 * k1 * rv[1] * a, 0.0));
+                    let lost = |img: &Img| core.iter().filter(|&&(x, y)| img.at(x, y)[0] < 0.95).count();
+                    let ghost = |img: &Img| uncovered.iter().filter(|&&(x, y)| img.at(x, y)[0] > 0.8).count();
+                    let before = slide(a, BASE | no_step, 1.0);
+                    let after = slide(a, BASE | flag::ALL, k1 / k0);
+                    let (lb, la, gb, ga) = (lost(&before), lost(&after), ghost(&before), ghost(&after));
+                    eprintln!(
+                        "uneven pace k0 {k0} k1 {k1} classed {classed} a {a}: car pixels lost {lb} -> {la} of {}; rear copied on the road {gb} -> {ga} of {}",
+                        core.len(),
+                        uncovered.len()
+                    );
+                    assert!(core.len() >= 100, "the scene has a car ({})", core.len());
+                    assert_eq!(la, 0, "k0 {k0} k1 {k1} classed {classed} a {a}: road pasted into the car");
+                    assert!(ga <= gb, "k0 {k0} k1 {k1} classed {classed} a {a}: a copy of the rear ({gb} -> {ga})");
+                    if k0 == k1 {
+                        // (An even pace: no ratio is sent (`step_ratio`), and a ratio of 1 changes nothing.)
+                        assert_eq!(before, after, "classed {classed} a {a}: an even pace as before");
+                        assert_eq!(lb, 0, "classed {classed} a {a}: the even pace was whole");
+                    } else {
+                        totals[0] += lb;
+                        totals[1] += la;
+                    }
+                    totals[2] += core.len();
+                }
+            }
+        }
+        eprintln!("uneven pace totals: car pixels lost {} -> {} (core pixels over every case {})", totals[0], totals[1], totals[2]);
+        // (The base shreds the car at the hitch quads: the test fails there.)
+        assert!(totals[0] >= 200, "the base loses the car at an uneven pace ({})", totals[0]);
     }
 }

@@ -64,6 +64,9 @@ pub(crate) struct Extra<'a> {
     /// Also read by HALO and GAPS. None: GLASS, HALO and GAPS are dropped for this slide (the stash's covered test
     /// and the reveal search, as before).
     pub n_depth: Option<&'a ID3D12Resource>,
+    /// STEADY's STEP: the camera step N -> N+1 over N-1 -> N (`steady::step_of`), mode 0 only; sent in cam_override's
+    /// first word (unused in mode 0). None: STEP dropped for this slide (the stash motion as it is).
+    pub step: Option<f32>,
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -512,6 +515,8 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         flags |= flag::HUDLESS;
     }
     let mut stash_share = [0.0; 2];
+    // (Mode 2's camera override; in mode 0 STEADY's STEP may send its ratio in the first word.)
+    let mut cam = i.cam_override;
     if let Some(st) = &i.n_stash {
         srvs[2] = Some((&st.tex, DXGI_FORMAT_R16G16B16A16_FLOAT));
         stash_share = st.share;
@@ -579,10 +584,19 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
             Some(d) => srvs[5] = Some((d, size_of_tex(d).1.Format)),
             None => steady &= !super::steady::flag::OWN_DEPTH,
         }
+        // (STEP: the ratio in cam_override's first word, unused in mode 0; none known, the bit dropped.)
+        match i.extra.step.filter(|r| steady & super::steady::flag::STEP != 0 && r.is_finite() && *r > 0.0) {
+            Some(r) => {
+                let mut m = UNIT;
+                m[0][0] = r;
+                cam = Some(m);
+            }
+            None => steady &= !super::steady::flag::STEP,
+        }
         flags |= steady;
     }
     let consts = Consts {
-        cam_override: i.cam_override.unwrap_or(UNIT),
+        cam_override: cam.unwrap_or(UNIT),
         shadow_n1,
         shadow_n,
         a,
@@ -1057,7 +1071,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());
