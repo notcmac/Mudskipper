@@ -7935,6 +7935,7 @@ impl State {
         // which the hooks after the dispatch read. With no sibling made in the run both are `pick`'s, as before.
         let picked = inline_bind::pick_dispatch(p, raw.is_some());
         let (p, hooks) = (picked.p, picked.hooks);
+        crate::vodka077::sun_zones_runs(p);
         if hooks.hair_resolve {
             self.note_hair_tables();
         }
@@ -11512,6 +11513,7 @@ impl State {
         // (2026-12-26, p02-s1, `CMAC_AMD_INDIRECT_SIBLINGS` on an AMD card: a forced sibling is bound
         // in `p`'s place; every hook below keeps reading `p`. Off, and on any other card: `p`.)
         let bound = if kind == DISPATCH { inline_bind::pick_indirect(stock, p, raw.is_some()) } else { p };
+        crate::vodka077::sun_zones_runs(bound);
         let flags = crate::indirect::PipelineFlags::of(p);
         if kind == DISPATCH && p.hair_resolve {
             self.note_hair_tables();

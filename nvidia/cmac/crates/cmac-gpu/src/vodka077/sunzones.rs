@@ -11,14 +11,19 @@
 //! flight with both forms by turns: `crate::pipeline::nvidia_turns`, the form `zones`.
 //!
 //! The words are put into the title's code before it is translated, so the translator, and with it the key of every other
-//! program, stays as it is.
+//! program, stays as it is. The container holds that code packed, so it is unpacked, changed and packed anew
+//! ([`with_code`]).
 //!
 //! Cache: PARTIAL. The program's own key takes in a mark while the switch is on ([`mark`]).
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 use larp_shader::emit as theirs;
 use larp_shader::{Container, FourCC, native_programs};
+use windows::core::Interface;
+
+use crate::pipeline::{Shader, host::HostPipeline};
 
 const SWITCH: &str = "CMAC_SUN_ZONE_SKIP";
 /// The program, and the length and the key of its code as the title stores it.
@@ -51,7 +56,7 @@ fn on() -> bool {
     *ON.get_or_init(|| {
         let on = cmac_core::switch::on(SWITCH);
         if on {
-            tracing::info!("{SWITCH}: the sun's soft shadows leave out tiles zone by zone");
+            tracing::info!("{SWITCH}: asked for, the sun's soft shadows are to leave out tiles zone by zone");
         }
         on
     })
@@ -76,6 +81,64 @@ fn only_place(whole: &[u8], part: &[u8]) -> Option<usize> {
     places.next().filter(|_| places.next().is_none())
 }
 
+/// Where a part's list of blobs stands: a mark, their number and a dword, then the kind, the place and the size of each
+/// (`larp_shader`'s `native.rs`).
+const LIST: usize = 0x18;
+/// The kind of blob that holds the title's code.
+const CODE: u32 = 0x0d;
+/// What stands before such a blob's packed bytes: a mark and a version, the packed and the unpacked size.
+const BLOB_HEAD: usize = 0x18;
+
+fn dword(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+/// `container` with what `change` makes of its unpacked code. The new blob stands at the end of its part, and the part's
+/// list names it in the old one's place. (The container's digest stays the old one: no translator reads it.)
+fn with_code(container: &[u8], change: impl FnOnce(&mut [u8]) -> Option<()>) -> Option<Vec<u8>> {
+    let parsed = Container::parse(container).ok()?;
+    let part = parsed.part(FourCC::DXIL)?;
+    let count = dword(part.data, LIST + 4)? as usize;
+    let mut entries = (0..count).map(|n| LIST + 12 + 12 * n).filter(|&at| dword(part.data, at) == Some(CODE));
+    let (Some(entry), None) = (entries.next(), entries.next()) else { return None };
+    let from = dword(part.data, entry + 4)? as usize;
+    let blob = part.data.get(from..from.checked_add(dword(part.data, entry + 8)? as usize)?)?;
+
+    let mut code = vec![0; dword(blob, 16)? as usize];
+    let mut unpack = zlib_rs::Inflate::new(true, 15);
+    unpack.decompress(blob.get(BLOB_HEAD..)?, &mut code, zlib_rs::InflateFlush::Finish).ok()?;
+    if unpack.total_out() != code.len() as u64 {
+        return None;
+    }
+    change(&mut code)?;
+    // (More room than code that does not pack at all needs.)
+    let mut packed = vec![0; code.len() + code.len() / 100 + 64];
+    let mut pack = zlib_rs::Deflate::new(9, true, 15);
+    if pack.compress(&code, &mut packed, zlib_rs::DeflateFlush::Finish).ok()? != zlib_rs::Status::StreamEnd {
+        return None;
+    }
+    packed.truncate(pack.total_out() as usize);
+
+    let mut new = blob[..BLOB_HEAD].to_vec();
+    new[8..16].copy_from_slice(&(packed.len() as u64).to_le_bytes());
+    new.extend(packed);
+    let size = new.len() as u32;
+    new.resize(new.len().next_multiple_of(4), 0);
+
+    let data = part.offset + 8;
+    let end = data + part.data.len();
+    let mut out = [&container[..end], &new, &container[end..]].concat();
+    let mut put = |at: usize, value: u32| out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    put(data + entry + 4, part.data.len() as u32);
+    put(data + entry + 8, size);
+    put(part.offset + 4, (part.data.len() + new.len()) as u32);
+    put(0x18, (parsed.size + new.len()) as u32);
+    for (n, other) in parsed.parts.iter().enumerate().filter(|(_, other)| other.offset > part.offset) {
+        put(0x20 + 4 * n, (other.offset + new.len()) as u32);
+    }
+    Some(out)
+}
+
 /// The title's program `container` with the change in its code. The translator knows its host (`super::ready`).
 pub(super) fn changed(container: &[u8]) -> Result<Vec<u8>, &'static str> {
     if !named(container) {
@@ -85,15 +148,26 @@ pub(super) fn changed(container: &[u8]) -> Result<Vec<u8>, &'static str> {
     if theirs::rules_for(container) != [0; 32] {
         return Err("the translator has a rule of its own for it");
     }
-    let parsed = Container::parse(container).map_err(|_| "it cannot be read")?;
-    let programs = parsed.part(FourCC::DXIL).and_then(|part| native_programs(part.data).ok());
-    let Some([program]) = programs.as_deref() else { return Err("its code cannot be read") };
+    let read = |container: &[u8]| {
+        let parsed = Container::parse(container).ok()?;
+        native_programs(parsed.part(FourCC::DXIL)?.data).ok()
+    };
+    let mut wanted = read(container).ok_or("its code cannot be read")?;
+    let [program] = wanted.as_mut_slice() else { return Err("it has not one program") };
     if program.code.len() != LEN || theirs::code_key(&program.code) != CODE_KEY {
         return Err("its code is not the one the change is for");
     }
-    let at = only_place(container, &program.code).ok_or("its code is not to be found in it")?;
-    let mut out = container.to_vec();
-    put_in(&mut out[at..at + LEN]);
+    let out = with_code(container, |code| {
+        let at = only_place(code, &program.code)?;
+        put_in(&mut code[at..at + LEN]);
+        Some(())
+    });
+    let out = out.ok_or("its code is not to be found in it")?;
+    put_in(&mut program.code);
+    // What the translator will read: the title's program with these words, and nothing else of it another.
+    if read(&out).as_ref() != Some(&wanted) {
+        return Err("the changed code does not read back");
+    }
     Ok(out)
 }
 
@@ -106,10 +180,11 @@ pub(super) fn in_place(container: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// What the key of the program of `container` takes in: only with the switch on, and for that one program.
+/// (2: the entries kept under 1 are the title's own program, the change never got into it.)
 pub(super) fn mark(container: &[u8]) -> Option<[u8; 32]> {
     (on() && named(container)).then(|| {
         let mut f = blake3::Hasher::new();
-        f.update(b"cmac: sun zones, 1");
+        f.update(b"cmac: sun zones, 2");
         for (from, words) in WORDS {
             f.update(&(from as u64).to_le_bytes());
             words.iter().for_each(|w| {
@@ -118,6 +193,48 @@ pub(super) fn mark(container: &[u8]) -> Option<[u8; 32]> {
         }
         *f.finalize().as_bytes()
     })
+}
+
+/// The pipeline of the program that was made last and not dispatched yet, and whether it is the changed program's.
+static MADE: AtomicUsize = AtomicUsize::new(0);
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// The publish hook (`make.rs`): nothing without the switch, and for any pipeline but the program's.
+pub(crate) fn made(p: &HostPipeline, shaders: &[Arc<Shader>]) {
+    let [shader] = shaders else { return };
+    if !on() || u64::from_str_radix(&shader.hash, 16) != Ok(PROGRAM) {
+        return;
+    }
+    let wanted = shader.with_container(|c| {
+        let changed = changed(c).ok()?;
+        super::translate(&changed, false, super::keeps_unpromoted(c), Default::default()).ok()
+    });
+    let wanted = wanted.flatten().map(|t| t.dxil);
+    CHANGED.store(wanted.is_some() && shader.dxil_bytes_for(false, false).map(|d| d.to_vec()) == wanted, Relaxed);
+    MADE.store(p.pso.as_raw() as usize, Relaxed);
+}
+
+/// A dispatch runs `p`: says once a pipeline which program the tiles are sorted by. One load of a flag otherwise.
+#[inline(always)]
+pub(crate) fn runs(p: &HostPipeline) {
+    let made = MADE.load(Relaxed);
+    if made != 0 && made == p.pso.as_raw() as usize {
+        say_runs();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn say_runs() {
+    if MADE.swap(0, Relaxed) == 0 {
+        return;
+    }
+    let frame = crate::queue::presented();
+    if CHANGED.load(Relaxed) {
+        tracing::info!(frame, "{SWITCH}: the changed program {PROGRAM:016x} is dispatched, tiles are left out zone by zone");
+    } else {
+        tracing::warn!(frame, "{SWITCH}: the title's own program {PROGRAM:016x} is dispatched, the switch does NOTHING in this run");
+    }
 }
 
 #[cfg(test)]
