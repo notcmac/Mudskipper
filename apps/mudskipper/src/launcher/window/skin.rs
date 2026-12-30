@@ -10,7 +10,7 @@
 //! Dusk's that it knows and keeps the alpha. Status colours (teal, amber,
 //! red) and white ink stay as they are on every skin, so what a
 //! colour means does not change with the look. The logo wears the skin's
-//! colours too ([`fish`], `fish.rs`).
+//! colours too ([`fish`], `mudskipper_menu::fish`).
 //! (In place of the four-accent `hub::tint` of 2026-12-17, which changed the
 //! accent alone and left the plum ground under it.)
 //!

@@ -504,11 +504,25 @@ pub fn look() -> u64 {
 
 /// Everything in the game is painted with skin `skin` and the accent `own` from now on.
 pub fn wear(skin: usize, own: Option<[u8; 3]>) {
-    let look = skin.min(ALL.len() - 1) as u64 | own.map_or(0, |c| (u64::from(whole(c)) + 1) << 8);
+    let look = number(skin, own);
     if look != self::look() {
         *TABLE.write().unwrap_or_else(|e| e.into_inner()) = table(skin, own);
         LOOK.store(look, Ordering::Release);
     }
+}
+
+/// [`fish`] on the look in use.
+pub fn worn_fish() -> Option<[u32; 3]> {
+    fish_of(look())
+}
+
+/// The number of a look ([`look`]): the skin, and over it the accent of the player's own.
+fn number(skin: usize, own: Option<[u8; 3]>) -> u64 {
+    skin.min(ALL.len() - 1) as u64 | own.map_or(0, |c| (u64::from(whole(c)) + 1) << 8)
+}
+
+fn fish_of(look: u64) -> Option<[u32; 3]> {
+    fish((look & 0xff) as usize, (look >> 8).checked_sub(1).map(|own| parts(own as u32)))
 }
 
 /// Reads the launcher's choice from its folder `home` and [`wear`]s it. A file that is missing or
@@ -544,6 +558,17 @@ mod tests {
 
     fn on(rgb: [u8; 3], skin: usize, own: Option<[u8; 3]>) -> [u8; 3] {
         IN_GAME.iter().position(|(c, _)| *c == rgb).map_or(rgb, |i| table(skin, own)[i])
+    }
+
+    /// The game's fish has the colours the launcher's has, whatever the skin and the accent.
+    #[test]
+    fn the_games_fish_is_the_launchers() {
+        for n in 0..ALL.len() {
+            for own in OWN {
+                assert_eq!(fish_of(number(n, own)), fish(n, own), "{} {own:?}", ALL[n].id);
+            }
+        }
+        assert_eq!(fish_of(0), None, "the default stays as it is painted");
     }
 
     /// With the launcher's default the game's menus and panels look exactly as before. An accent

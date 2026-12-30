@@ -65,8 +65,6 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
-/// The logo in the theme's colours.
-mod fish;
 /// The achievements' card on Home: what the NVIDIA engine has recorded, read
 /// only (2026-12-22).
 mod achievements;

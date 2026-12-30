@@ -1,13 +1,14 @@
 //! The mudskipper in the theme's colours. The logo is painted as a sunset: violet-blue at the
 //! back over hot pink to orange at the belly. On another theme each of its pixels keeps its place
 //! on that way, its own light and dark, and takes the colour the theme has there
-//! (`mudskipper_menu::skins::fish`: the back, the middle, the belly). The outline and the pupils
+//! ([`crate::skins::fish`]: the back, the middle, the belly). The outline and the pupils
 //! are too dark to have a colour and stay as they are; the rim round the outline takes the
 //! middle's colour at least, so that it glows in the accent.
 //!
-//! Worked out on the copy scaled to the size it is drawn at (`canvas::Scaled`), once a look.
+//! Worked out on the copy scaled to the size it is drawn at, once a look: the launcher's window
+//! (its `canvas::Scaled`) and the engine's loading picture (`overlay::logo`) both draw it.
 
-use mudskipper_menu::skins::parts;
+use crate::skins::parts;
 
 /// The sunset's own way by its hue: from this one, this far (degrees).
 const FROM: f32 = 235.0;
@@ -156,7 +157,7 @@ fn depth(pixels: &[u8], w: usize, h: usize, most: f32) -> Vec<f32> {
 
 /// The logo's `pixels` (`w` x `h`: premultiplied blue, green, red and alpha) painted in the
 /// theme's `ramp`: the back's colour, the middle's and the belly's. The alpha stays.
-pub(super) fn wear(pixels: &mut [u8], w: usize, h: usize, ramp: [u32; 3]) {
+pub fn wear(pixels: &mut [u8], w: usize, h: usize, ramp: [u32; 3]) {
     let way = way(ramp);
     let linear: [f32; 256] = std::array::from_fn(|v| to_linear(v as f32 / 255.0));
     // (Both by the square root of the light, where the dark end has its share of the steps:
@@ -195,7 +196,7 @@ pub(super) fn wear(pixels: &mut [u8], w: usize, h: usize, ramp: [u32; 3]) {
 
 #[cfg(test)]
 mod tests {
-    use mudskipper_menu::skins::{ALL, fish};
+    use crate::skins::{ALL, fish};
 
     use super::*;
 

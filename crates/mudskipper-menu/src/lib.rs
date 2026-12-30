@@ -23,6 +23,8 @@ pub mod badge;
 // both engines' file layers.
 pub mod addon_data;
 pub mod fields;
+// 2026-12-30: the logo in the launcher's skins, for its window and for cmac's loading picture.
+pub mod fish;
 pub mod hud;
 pub mod font;
 pub mod i18n;
