@@ -24,8 +24,8 @@ mod crash;
 /// "Copy diagnostics" and the last failure kept.
 mod diagnostics;
 mod doctor;
-/// What a page tells the side bar and the bottom bar (2026-12-10, the
-/// launcher rework).
+/// What a page tells the window's frame (2026-12-10, the launcher
+/// rework).
 mod health;
 mod cmac;
 /// The Marketplace: mods from the sources the player adds (2026-12-28).

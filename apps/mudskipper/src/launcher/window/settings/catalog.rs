@@ -1269,7 +1269,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 if scale >= 1.0 {
                     "Full resolution, with the upscaler's anti-aliasing.".to_owned()
                 } else {
-                    format!("Draws {:.0}% of the pixels, then upscales.", scale * scale * 100.0)
+                    mudskipper_core::i18n::format("launcher.fsr.draws", &[&format!("{:.0}", scale * scale * 100.0)])
                 }
             }
         }
