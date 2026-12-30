@@ -2066,6 +2066,7 @@
     "menu.choice.quadratic": "Quadratic",
     "menu.choice.low": "Low",
     "menu.choice.medium": "Medium",
+    "menu.choice.mud_vision.about": "Mud-Vision (AMD cards): frame extrapolation. The real frame is shown at once, and slides fill the gaps between frames.",
     "menu.choice.native": "Native",
     "menu.choice.natural": "Natural",
     "menu.choice.off": "Off",

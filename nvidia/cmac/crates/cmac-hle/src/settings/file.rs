@@ -187,7 +187,9 @@ pub(super) fn values(setting: &Setting) -> String {
         );
     }
     let mut out = String::from("default");
-    for c in setting.choices {
+    // (Mud-Vision, an AMD card's only, 2026-12-30: not in the comment, so another card's file
+    // says what it said before; the value is still read on an AMD card.)
+    for c in setting.choices.iter().filter(|c| !super::amd_only_choice(setting.target, c.text)) {
         out.push_str(", ");
         out.push_str(c.text);
     }

@@ -2030,6 +2030,7 @@
     "menu.choice.quadratic": "二次曲线",
     "menu.choice.low": "低",
     "menu.choice.medium": "中",
+    "menu.choice.mud_vision.about": "Mud-Vision（AMD 显卡）：帧外推。真实帧立即显示，平移帧填补帧间空隙。",
     "menu.choice.native": "原生",
     "menu.choice.natural": "自然",
     "menu.choice.off": "关",

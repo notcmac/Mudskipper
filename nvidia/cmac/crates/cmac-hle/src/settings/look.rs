@@ -1869,6 +1869,11 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             if opt.def.key.starts_with("neural_rendering_") && unused(s, opt) {
                 notes.push(t("look.res.needs_neural").to_owned());
             }
+            // Mud-Vision, the frame generator an AMD card is offered in GDFG's place (2026-12-30):
+            // what it is, on that card only (another card's help as before).
+            if opt.def.target == cmac_game::settings::Target::FrameGenerator && menu::Card::now().amd {
+                notes.push(format!("\t{}", t("menu.choice.mud_vision.about")));
+            }
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text])),
                 _ => {

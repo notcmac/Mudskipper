@@ -562,13 +562,15 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "A trial: shaders written by LARP More Better 0.8.1. The first start with it prepares every shader again and takes long. If something looks wrong, choose Standard.",
         values: &[("", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
     },
-    // 2026-12-29: Mud-Vision, GDFG's mode, as the frame generator on an AMD card only (`entries`);
-    // GDFG is the default. Handed to the engine only where GDFG generates (`cmac::cmac_env`).
+    // 2026-12-29: Mud-Vision, GDFG with its extrapolation, as the frame generator on an AMD card
+    // only (`entries`). Since 2026-12-30 it stands in GDFG's place (the user: (words left out)
+    //): the default, not set, is GDFG under F1's name for it, Default. Handed to the
+    // engine only where GDFG generates (`cmac::cmac_env`, as F1's `frame_generator = mud-vision`).
     KeyRow {
         key: MUD_VISION,
         label: "Frame generator",
-        help: "What makes the generated frames: GDFG, or GDFG's Mud-Vision mode. AMD cards.",
-        values: &[("", "GDFG"), ("1", "Mud-Vision")],
+        help: "Mud-Vision: frame extrapolation, so the real frame is shown at once and slides fill the gaps. AMD cards.",
+        values: &[("", "menu.value.default"), ("1", "Mud-Vision")],
     },
     KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
     // 2026-12-22: F1's twin. Not set is the engine's own count (half the processors, 8 at most); another port
@@ -1337,10 +1339,10 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         .to_owned(),
         // Mud-Vision (2026-12-29): what it does, or why it is off with these choices.
         Id::Key(MUD_VISION) if at == 1 && !c.mud_vision_main() => {
-            "Mud-Vision works only while GDFG makes the frames: turn on frame generation and an upscaler, not Intel XeSS.".to_owned()
+            "Mud-Vision works only while our frame generation makes the frames: turn on frame generation and an upscaler, not Intel XeSS.".to_owned()
         }
-        Id::Key(MUD_VISION) if at == 1 => "GDFG's Mud-Vision mode makes the generated frames. Experimental.".to_owned(),
-        Id::Key(MUD_VISION) => "GDFG makes the generated frames.".to_owned(),
+        Id::Key(MUD_VISION) if at == 1 => "Mud-Vision makes the generated frames: the real frame is shown at once and slides fill the gaps. Experimental.".to_owned(),
+        Id::Key(MUD_VISION) => "The usual frame generation of an AMD card. Choose Mud-Vision for frame extrapolation.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Why FSR 4 is not among the choices of an AMD card not made for it (2026-12-26).
@@ -1803,7 +1805,9 @@ mod tests {
         assert_eq!(heading(&Entry { id, group: Group::Upscaling, sub: None }), (1, "look.section.generation"));
         assert_eq!(custom_place(id).map(|p| p.1), Some("look.section.generation"));
         let (names, shown) = options(id, &c);
-        assert_eq!((names.iter().map(String::as_str).collect::<Vec<_>>(), shown), (vec!["GDFG", "Mud-Vision"], 0));
+        // (2026-12-30: Mud-Vision in GDFG's place; the default, GDFG, under F1's name for it.)
+        assert_eq!((names.len(), names[1].as_str(), shown), (2, "Mud-Vision", 0));
+        assert!(!names.iter().any(|n| n.contains("GDFG") || n.starts_with("menu.")), "{names:?}");
         assert!(!c.extra.contains(MUD_VISION) && !defaults(&c).extra.contains(MUD_VISION), "GDFG stays the default");
         assert_eq!(default_of(id, &defaults(&c)), 0);
         let mut mv = c.clone();
@@ -1811,7 +1815,7 @@ mod tests {
         assert!(mv.extra.contains(&format!("{MUD_VISION}=1")) && mv.mud_vision_main(), "{}", mv.extra);
         assert_eq!(options(id, &mv).1, 1);
         assert!(why(id, &mv).is_some_and(|w| w.contains("Mud-Vision")));
-        assert!(why(id, &Choices { framegen: false, ..mv.clone() }).is_some_and(|w| w.contains("only while GDFG")));
+        assert!(why(id, &Choices { framegen: false, ..mv.clone() }).is_some_and(|w| w.contains("only while our frame generation")));
         set(id, 0, &mut mv);
         assert!(!mv.extra.contains(MUD_VISION) && !mv.mud_vision_chosen(), "{}", mv.extra);
         assert!(!label(id).starts_with("look.") && !help(id).is_empty());
