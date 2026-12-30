@@ -24,9 +24,9 @@
 //   the pond's canopy): one bright or dark pixel of it in the leaves (the slide-2 leaf speckles of the 12-30 build,
 //   most where BEHIND calls a back leaf under a swaying front leaf covered). The road the search finds behind a car,
 //   a pole or a tyre is at the landed road's depth and still taken. Unclassed points are as before (src the point).
-// - STEP (bit 21; was unused: landings judged within a render texel, tried in the twin, took a mover's inside for the
-//   pixel just past its leading edge at a = 0.75): the stash motion is N-1 to N, bm N+1 to N: motions over two
-//   different frames. At an uneven pace (the title's step N-1 -> N near nothing and N -> N+1 doubled, or the
+// - STEP (bit 19, the first free bit below DIL; bits 11-19 are not used by common.hlsl or follow.hlsl): the stash
+//   motion is N-1 to N, bm N+1 to N: motions over two different frames. At an uneven pace
+//   (the title's step N-1 -> N near nothing and N -> N+1 doubled, or the
 //   reverse: the flip books' repeat/jump quads) they disagree on every surface, so BEHIND called a receding car's
 //   own pixels another mover (covered: the reveal search pasted road into it in bands) and GLASS, HALO, STILL and
 //   REVEAL never matched (a guardrail torn). With this bit the stash motion is scaled by the camera's step N -> N+1
@@ -98,8 +98,8 @@
 //   and dashed on the slides made with N+1's motion, whole on the real frames. A surface whole along its run (a pole,
 //   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (review 2's halo).
 
+#define MV_FLAG_STEADY_STEP (1u << 19)
 #define MV_FLAG_STEADY_DIL (1u << 20)
-#define MV_FLAG_STEADY_STEP (1u << 21)
 #define MV_FLAG_STEADY_SURFACE (1u << 21)
 #define MV_FLAG_STEADY_REACT (1u << 22)
 #define MV_FLAG_STEADY_STILL (1u << 23)

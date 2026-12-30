@@ -32,7 +32,8 @@ pub(crate) mod flag {
     pub const DIL: u32 = 1 << 20;
     /// The stash motion (N-1 to N) scaled by the camera step N -> N+1 over N-1 -> N before it is compared with N+1's
     /// (`step_ratio`): like with like at an uneven pace (a receding car not shredded at a repeat/jump).
-    pub const STEP: u32 = 1 << 21;
+    /// Bit 19: below DIL, as bits 11-19 are free of the lanes' (`slide::flag`, 1 to 1024) and SURFACE has 21.
+    pub const STEP: u32 = 1 << 19;
     /// With REVEAL: a classed point takes the reveal search's N point only where N's own phase-82 depth there is the
     /// landed surface's (within 10 %); else N's own point, as before REVEAL (leaves: the search lands on the sky,
     /// a billboard, the far hills beyond the bush, a speckle in the canopy).
@@ -209,8 +210,8 @@ mod tests {
     fn the_bits_match_the_shader() {
         let src = include_str!("steady.hlsl");
         assert!(src.contains("#define MV_FLAG_STEADY_DIL (1u << 20)"));
-        assert!(src.contains("#define MV_FLAG_STEADY_STEP (1u << 21)"));
-        assert_eq!(flag::STEP, 1 << 21);
+        assert!(src.contains("#define MV_FLAG_STEADY_STEP (1u << 19)"));
+        assert_eq!(flag::STEP, 1 << 19);
         assert!(src.contains("#define MV_FLAG_STEADY_REACT (1u << 22)"));
         assert!(src.contains("#define MV_FLAG_STEADY_STILL (1u << 23)"));
         assert!(src.contains("#define MV_FLAG_STEADY_SHARP (1u << 24)"));
@@ -225,6 +226,10 @@ mod tests {
         assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE);
         assert!(src.contains("#define MV_FLAG_STEADY_SURFACE (1u << 21)"));
         assert_eq!(flag::SURFACE, 1 << 21);
+        // (Every steady bit its own, and none among the lanes' bits 0-10.)
+        let bits = [flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
+        assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
         assert!(src.contains("#define MV_STEADY_HALO_SHARE 0.15") && src.contains("#define MV_STEADY_GAPS_TEXELS 3") && src.contains("#define MV_STEADY_GAPS_MIN 0.5"));
         assert!(src.contains("#define MV_FLAG_STEADY_BEHIND (1u << 30)"));
