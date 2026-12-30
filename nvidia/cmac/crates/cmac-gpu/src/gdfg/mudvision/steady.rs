@@ -1341,4 +1341,87 @@ mod tests {
         assert!(na_all <= nb_all, "the road beside the wire: {nb_all} -> {na_all}");
         assert!(fa_all * 100 <= fb_all * 101, "the road past the wire: {fb_all} -> {fa_all}");
     }
+
+    // ---- The car-rear ghost (2026-12-30 flight, a far car driving away): its rear only ~5 % nearer than the road
+    // along the ray, inside the covered test's 10 %, so the road it uncovers read as seen and took N's car there.
+
+    /// A far car driving away up the road, its rear 5 % nearer than the road under it (nearness 0.105 against 0.1),
+    /// moving (-10, -10) 4K pixels a frame over a road the camera moves (+5, +3.5) (the flight's numbers; render
+    /// texels at 2x: (-5, -5) and (+2.5, +1.75)). On a 96 x 64 picture (render 48 x 32), N's stash the nearest of
+    /// its 3 x 3 in both axes. The road the car uncovers by a lands; N there had the car's rear, nearer by less
+    /// than 10 %: without BEHIND it read as seen and the slide kept a copy of the rear on the road. With BEHIND
+    /// (another mover, 5 % nearer): covered, the road. Classed and not.
+    #[test]
+    fn a_far_car_driving_away_leaves_no_copy_of_its_rear() {
+        const PW: u32 = 96;
+        const PH: u32 = 64;
+        const QW: u32 = 48;
+        const QH: u32 = 32;
+        let (rn, cn) = (0.1f32, 0.105f32);
+        // (Texels a frame: the car, the road.)
+        let (cv, rv) = ([-5.0f32, -5.0], [2.5f32, 1.75]);
+        // (The car's rear at N, picture pixels: x, y ranges.)
+        let rear = ([48.0f32, 64.0], [32.0f32, 48.0]);
+        let in_car = |x: f32, y: f32, t: f32| {
+            let (u, v) = (x - 2.0 * cv[0] * t, y - 2.0 * cv[1] * t);
+            u >= rear.0[0] && u < rear.0[1] && v >= rear.1[0] && v < rear.1[1]
+        };
+        let road2 = |x: f32, y: f32, t: f32| {
+            let (u, v) = (x - 2.0 * rv[0] * t, y - 2.0 * rv[1] * t);
+            0.3 + 0.15 * (u * 1.3).sin() + 0.1 * (v * 0.9 + u * 0.4 + 1.0).sin()
+        };
+        let truth = |x: f32, y: f32, t: f32| if in_car(x, y, t) { 1.0 } else { road2(x, y, t) };
+        let raw = |tx: i32, ty: i32, t: f32| {
+            let (tx, ty) = (tx.clamp(0, QW as i32 - 1), ty.clamp(0, QH as i32 - 1));
+            in_car((tx * 2 + 1) as f32, (ty * 2 + 1) as f32, t)
+        };
+        let n = Img::new(PW, PH, |x, y| {
+            let v = truth(x as f32 + 0.5, y as f32 + 0.5, 0.0);
+            [v, v, v, 1.0]
+        });
+        let motion = Img::new(QW, QH, |tx, ty| {
+            let v = if raw(tx as i32, ty as i32, 1.0) { cv } else { rv };
+            [-v[0], -v[1], 0.0, 0.0]
+        });
+        let depth = Img::new(QW, QH, |tx, ty| [if raw(tx as i32, ty as i32, 1.0) { cn } else { rn }, 0.0, 0.0, 0.0]);
+        for classed in [false, true] {
+            let stash = Img::new(QW, QH, |tx, ty| {
+                let near = (-1..=1).any(|dy| (-1..=1).any(|dx| raw(tx as i32 + dx, ty as i32 + dy, 0.0)));
+                if near {
+                    [cv[0] / QW as f32, cv[1] / QH as f32, cn, if classed { 8.0 } else { 0.0 }]
+                } else {
+                    [rv[0] / QW as f32, rv[1] / QH as f32, rn, 0.0]
+                }
+            });
+            let slide = |a: f32, flags: u32| {
+                let mut c = Consts::plain([PW, PH], a, 0, flags);
+                c.render_size = [QW as f32, QH as f32];
+                c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
+                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
+                i.slide()
+            };
+            for a in [0.5f32, 0.75] {
+                // (The road the car uncovered by a: road at a, its point at N (along the road's motion) the car's,
+                // 2 pixels in from the picture's edge; and the car's own pixels at a, 3 in from its edge.)
+                let pts = |f: &dyn Fn(f32, f32) -> bool| {
+                    (2..PH - 2).flat_map(|y| (2..PW - 2).map(move |x| (x, y))).filter(|&(x, y)| f(x as f32 + 0.5, y as f32 + 0.5)).collect::<Vec<_>>()
+                };
+                let uncovered = pts(&|x, y| !in_car(x, y, a) && in_car(x - 2.0 * rv[0] * a, y - 2.0 * rv[1] * a, 0.0));
+                let core = pts(&|x, y| (-3..=3).all(|d| in_car(x + d as f32, y, a) && in_car(x, y + d as f32, a)));
+                let ghost = |img: &Img| uncovered.iter().filter(|&&(x, y)| img.at(x, y)[0] > 0.8).count();
+                let all = slide(a, BASE | flag::ALL);
+                let (before, after) = (ghost(&slide(a, BASE | (flag::ALL & !flag::BEHIND))), ghost(&all));
+                let kept = core.iter().filter(|&&(x, y)| all.at(x, y)[0] > 0.95).count();
+                eprintln!(
+                    "far car classed {classed} a {a}: rear copied on the road without BEHIND {before}, with it {after} of {}; car kept {kept} of {}",
+                    uncovered.len(),
+                    core.len()
+                );
+                assert!(uncovered.len() >= 40, "a {a}: the scene uncovers road ({})", uncovered.len());
+                assert!(before * 2 >= uncovered.len(), "classed {classed} a {a}: the ghost without BEHIND ({before} of {})", uncovered.len());
+                assert_eq!(after, 0, "classed {classed} a {a}: a copy of the rear with BEHIND");
+                assert_eq!(kept, core.len(), "classed {classed} a {a}: the car itself");
+            }
+        }
+    }
 }
