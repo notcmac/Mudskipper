@@ -183,6 +183,7 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("amd_speed/shader_replace/ei_micro/classes.rs", 4, Kind::Test),
     ("amd_speed/shader_replace/narrow_probe.rs", 2, Kind::Test),
     ("pipeline/blobs/hardware_test.rs", 2, Kind::Test),
+    ("shader_replace/picture_tests.rs", 3, Kind::Test),
     ("tune/check/hardware_test.rs", 5, Kind::Test),
     ("tune/check/draws.rs", 2, Kind::Comment),
 ];
