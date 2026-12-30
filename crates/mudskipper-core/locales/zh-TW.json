@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "Adaptive Engine 將載入過的資料保存在硬碟上並提前載入：設定頁面最上方。",
     "launcher.custom.quality": "畫質",
     "launcher.pop.renew.go": "使用新設定",
+    "launcher.pop.renew.best": "畫面現在比「畫質」高一級：光照、霧、水面、頭髮和鏡子更精細，但會多用顯示卡效能，而且幀生成已關閉。要使用新設定，還是保留目前的設定？",
     "launcher.pop.renew.faster": "現在對顯示卡的要求略低，速度更快。要使用新設定，還是保留目前的設定？",
     "launcher.pop.renew.finer": "畫面現在更清晰，高速 RTX 顯示卡的反射效果也更好，但會多用一點顯示卡效能。要使用新設定，還是保留目前的設定？",
     "launcher.pop.renew.sharper": "畫面現在更清晰，但會多用一點顯示卡效能。要使用新設定，還是保留目前的設定？",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "畫質",
     "launcher.preset.potato.for": "適合低階電腦和 4 GB 顯示卡",
     "launcher.preset.ultra": "最佳畫面",
-    "launcher.preset.ultra.for": "適合最快的顯示卡",
+    "launcher.preset.ultra.for": "光照、水面和細節更精細",
     "launcher.settings.advanced": "顯示全部",
     "launcher.cost.memory": "占用顯示記憶體",
     "launcher.cost.little": "幾乎不影響幀率",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "全部關閉或調至最低，幀生成最高 4x",
     "launcher.preset.ultra.about": "PS5 Pro（More Better）",
     "launcher.setup.preset.potato": "全部關閉或調至最低，幀生成最高 4x（使用 DLSS 幀生成的 RTX 40 顯示卡為 2x）：在低階電腦上獲得最多幀數。",
-    "launcher.setup.preset.ultra": "PS5 Pro 的等級，還有更多。需要強大的顯示卡。"
+    "launcher.setup.preset.ultra": "在「畫質」的基礎上，光照、霧、水面、頭髮和鏡子更精細；顯示記憶體超過 10 GB 的顯示卡還會顯示更多遠處細節。需要強大的顯示卡。"
   }
 }

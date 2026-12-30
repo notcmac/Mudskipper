@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "Adaptive Engine trzyma doczytane dane na dysku i wczytuje z wyprzedzeniem: Ustawienia, na samej górze.",
     "launcher.custom.quality": "Jakość grafiki",
     "launcher.pop.renew.go": "Użyj nowych",
+    "launcher.pop.renew.best": "Obraz jest teraz o stopień lepszy niż w presecie Jakość: lepsze światło, mgła, woda, włosy i lustra. Bardziej obciąża to kartę, a generowanie klatek jest wyłączone. Chcesz nowych ustawień czy zachować obecne?",
     "launcher.pop.renew.faster": "Teraz mniej obciąża kartę, co działa szybciej. Chcesz nowych ustawień czy zachować obecne?",
     "launcher.pop.renew.finer": "Obraz jest teraz ostrzejszy, a szybkie karty RTX mają lepsze odbicia. Trochę bardziej obciąża to kartę. Chcesz nowych ustawień czy zachować obecne?",
     "launcher.pop.renew.sharper": "Obraz jest teraz ostrzejszy. Trochę bardziej obciąża to kartę. Chcesz nowych ustawień czy zachować obecne?",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "Obraz",
     "launcher.preset.potato.for": "Dla słabych PC i kart 4 GB",
     "launcher.preset.ultra": "Najlepszy obraz",
-    "launcher.preset.ultra.for": "Dla najszybszych kart",
+    "launcher.preset.ultra.for": "Lepsze światło, woda i detale",
     "launcher.settings.advanced": "Pokaż wszystko",
     "launcher.cost.memory": "Zużywa pamięć karty",
     "launcher.cost.little": "Prawie nie zmienia FPS",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "Wszystko wyłączone lub na minimum, generowanie klatek do 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Wszystko wyłączone lub na minimum, z generowaniem klatek do 4x (2x na kartach RTX 40 z generowaniem klatek DLSS): najwięcej klatek na słabym PC.",
-    "launcher.setup.preset.ultra": "Poziomy PS5 Pro i więcej. Wymaga mocnej karty graficznej."
+    "launcher.setup.preset.ultra": "Jakość z lepszym światłem, mgłą, wodą, włosami i lustrami oraz większą liczbą szczegółów w oddali na kartach z ponad 10 GB pamięci. Wymaga mocnej karty graficznej."
   }
 }

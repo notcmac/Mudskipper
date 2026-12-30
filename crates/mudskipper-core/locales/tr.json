@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "Adaptive Engine yüklenen verileri diskinde tutar ve önceden yükler: Ayarlar, en üstte.",
     "launcher.custom.quality": "Grafik kalitesi",
     "launcher.pop.renew.go": "Yenilerini kullan",
+    "launcher.pop.renew.best": "Görüntü artık Kalite'den bir adım önde: daha ince ışık, sis, su, saç ve aynalar. Kartını daha fazla yorar ve kare üretimi kapalıdır. Yeni ayarları mı istersin, yoksa şu anki ayarların kalsın mı?",
     "launcher.pop.renew.faster": "Artık ekran kartını biraz daha az yoruyor, bu daha hızlı. Yeni ayarları mı istersin, yoksa şu anki ayarların kalsın mı?",
     "launcher.pop.renew.finer": "Görüntü artık daha keskin; hızlı RTX kartlarda yansımalar da daha iyi. Kartını biraz daha fazla yorar. Yeni ayarları mı istersin, yoksa şu anki ayarların kalsın mı?",
     "launcher.pop.renew.sharper": "Görüntü artık daha keskin. Kartını biraz daha fazla yorar. Yeni ayarları mı istersin, yoksa şu anki ayarların kalsın mı?",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "Görüntü",
     "launcher.preset.potato.for": "Zayıf PC'ler ve 4 GB kartlar için",
     "launcher.preset.ultra": "En iyi görüntü",
-    "launcher.preset.ultra.for": "En hızlı kartlar için",
+    "launcher.preset.ultra.for": "Daha ince ışık, su ve ayrıntı",
     "launcher.settings.advanced": "Tümünü göster",
     "launcher.cost.memory": "Ekran kartı belleği kullanır",
     "launcher.cost.little": "FPS'ini neredeyse değiştirmez",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "Her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar (DLSS kare üretimli RTX 40 kartlarda 2x): zayıf bir bilgisayarda en fazla kare.",
-    "launcher.setup.preset.ultra": "PS5 Pro'nun seviyeleri ve fazlası. Güçlü bir ekran kartı ister."
+    "launcher.setup.preset.ultra": "Kalite'ye ek olarak daha ince ışık, sis, su, saç ve aynalar; 10 GB'tan fazla belleği olan kartlarda uzakta daha çok ayrıntı. Güçlü bir ekran kartı ister."
   }
 }

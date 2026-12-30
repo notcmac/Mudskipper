@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "Adaptive Engine guarda en tu disco los datos cargados y carga por adelantado: Ajustes, arriba del todo.",
     "launcher.custom.quality": "Calidad gráfica",
     "launcher.pop.renew.go": "Usar los nuevos",
+    "launcher.pop.renew.best": "Ahora la imagen está un paso por encima de Calidad: luz, niebla, agua, pelo y espejos más finos. Exige más a tu tarjeta, y la generación de fotogramas está desactivada. ¿Quieres los ajustes nuevos o mantener los que tienes?",
     "launcher.pop.renew.faster": "Ahora exige un poco menos a tu tarjeta, lo que es más rápido. ¿Quieres los ajustes nuevos o mantener los que tienes?",
     "launcher.pop.renew.finer": "Ahora la imagen es más nítida y las tarjetas RTX rápidas tienen mejores reflejos. Exige un poco más a tu tarjeta. ¿Quieres los ajustes nuevos o mantener los que tienes?",
     "launcher.pop.renew.sharper": "Ahora la imagen es más nítida. Exige un poco más a tu tarjeta. ¿Quieres los ajustes nuevos o mantener los que tienes?",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "Imagen",
     "launcher.preset.potato.for": "Para PC modestos y tarjetas de 4 GB",
     "launcher.preset.ultra": "Mejor imagen",
-    "launcher.preset.ultra.for": "Para las tarjetas más rápidas",
+    "launcher.preset.ultra.for": "Luz, agua y detalles más finos",
     "launcher.settings.advanced": "Mostrar todo",
     "launcher.cost.memory": "Usa memoria de vídeo",
     "launcher.cost.little": "Apenas cambia tus FPS",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "Todo desactivado o al mínimo, generación de fotogramas hasta 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Todo desactivado o al mínimo, con generación de fotogramas hasta 4x (2x en tarjetas RTX 40 con generación de fotogramas DLSS): el máximo de fotogramas en un PC poco potente.",
-    "launcher.setup.preset.ultra": "Los niveles de la PS5 Pro y más. Necesita una tarjeta gráfica potente."
+    "launcher.setup.preset.ultra": "Calidad con luz, niebla, agua, pelo y espejos más finos, y más detalle a lo lejos en tarjetas con más de 10 GB. Necesita una tarjeta gráfica potente."
   }
 }

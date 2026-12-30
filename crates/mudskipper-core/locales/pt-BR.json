@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "O Adaptive Engine guarda no disco os dados carregados e carrega com antecedência: Configurações, no topo.",
     "launcher.custom.quality": "Qualidade gráfica",
     "launcher.pop.renew.go": "Usar as novas",
+    "launcher.pop.renew.best": "A imagem agora está um passo acima de Qualidade: luz, névoa, água, cabelo e espelhos mais finos. Isso exige mais da sua placa, e a geração de quadros fica desligada. Quer as novas configurações ou manter as suas?",
     "launcher.pop.renew.faster": "Agora exige um pouco menos da sua placa, o que é mais rápido. Quer as novas configurações ou manter as suas?",
     "launcher.pop.renew.finer": "A imagem agora é mais nítida, e placas RTX rápidas têm reflexos melhores. Isso exige um pouco mais da sua placa. Quer as novas configurações ou manter as suas?",
     "launcher.pop.renew.sharper": "A imagem agora é mais nítida. Isso exige um pouco mais da sua placa. Quer as novas configurações ou manter as suas?",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "Imagem",
     "launcher.preset.potato.for": "Para PCs fracos e placas de 4 GB",
     "launcher.preset.ultra": "Melhor imagem",
-    "launcher.preset.ultra.for": "Para as placas mais rápidas",
+    "launcher.preset.ultra.for": "Luz, água e detalhes mais finos",
     "launcher.settings.advanced": "Mostrar tudo",
     "launcher.cost.memory": "Usa memória de vídeo",
     "launcher.cost.little": "Quase não muda o seu FPS",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "Tudo desligado ou no mínimo, geração de quadros até 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Tudo desligado ou no mínimo, com a geração de quadros até 4x (2x em placas RTX 40 com a geração de quadros DLSS): o máximo de quadros num PC fraco.",
-    "launcher.setup.preset.ultra": "Os níveis do PS5 Pro e mais. Precisa de uma placa de vídeo forte."
+    "launcher.setup.preset.ultra": "Qualidade com luz, névoa, água, cabelo e espelhos mais finos, e mais detalhe ao longe em placas com mais de 10 GB. Precisa de uma placa de vídeo forte."
   }
 }
