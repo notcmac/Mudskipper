@@ -2047,6 +2047,7 @@
     "menu.choice.quadratic": "Quadrática",
     "menu.choice.low": "Baixo",
     "menu.choice.medium": "Médio",
+    "menu.choice.mud_vision.about": "Mud-Vision (placas AMD): extrapolação de quadros. O quadro real aparece na hora e quadros deslocados preenchem as lacunas.",
     "menu.choice.native": "Nativo",
     "menu.choice.natural": "Natural",
     "menu.choice.off": "Desativado",

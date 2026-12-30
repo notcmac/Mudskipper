@@ -386,6 +386,8 @@ pub use host::{
 };
 // The F1 menu's VSync row.
 pub use host::set_vsync;
+// The F1 menu's Mud-Vision choice, live (AMD only, 2026-12-30).
+pub use host::ask_mud_vision;
 // What ends the run when the shown window is gone or our own window is closed (`cmac-hle` lifecycle's title
 // ending).
 pub use host::on_window_gone;

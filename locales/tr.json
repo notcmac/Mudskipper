@@ -2047,6 +2047,7 @@
     "menu.choice.quadratic": "Karesel",
     "menu.choice.low": "Düşük",
     "menu.choice.medium": "Orta",
+    "menu.choice.mud_vision.about": "Mud-Vision (AMD kartlar): kare ekstrapolasyonu. Gerçek kare hemen gösterilir, kaydırılmış kareler aradaki boşlukları doldurur.",
     "menu.choice.native": "yerel",
     "menu.choice.natural": "Doğal",
     "menu.choice.off": "Kapalı",

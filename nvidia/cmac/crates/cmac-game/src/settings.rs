@@ -943,7 +943,12 @@ pub const SETTINGS: &[Setting] = &[
         label: "Frame generator",
         about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (the default where it can), GDFG, Mudskipper's own (any card, up to 4x; the default elsewhere), MVFG, the layer's own (any card, up to 4x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("gdfg", 5.0)],
+        // Mud-Vision (2026-12-30, AMD only): GDFG's generator with its extrapolation on. The menu
+        // offers it in GDFG's place on an AMD card and on no other (`cmac-hle` `menu::hidden_choice`);
+        // the layer asks GDFG (5) for it there and the default on any other card. The about
+        // above is every card's (NVIDIA's file and menu as they were); Mud-Vision's own is
+        // `menu.choice.mud_vision.about`, shown on an AMD card only.
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("gdfg", 5.0), c("mud-vision", 6.0)],
         when: When::Now,
         env: Some("CMAC_FRAME_GENERATOR"),
     },

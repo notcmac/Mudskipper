@@ -2047,6 +2047,7 @@
     "menu.choice.quadratic": "Cuadrática",
     "menu.choice.low": "Bajo",
     "menu.choice.medium": "Medio",
+    "menu.choice.mud_vision.about": "Mud-Vision (tarjetas AMD): extrapolación de fotogramas. El fotograma real se muestra al instante y fotogramas desplazados llenan los huecos.",
     "menu.choice.native": "Nativo",
     "menu.choice.natural": "Natural",
     "menu.choice.off": "No",

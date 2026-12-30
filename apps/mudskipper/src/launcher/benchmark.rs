@@ -202,10 +202,28 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
 /// frame that is shown, and would give the generated ones as the game's own.
 const NO_GENERATION: &str = "CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off";
 
+/// Test-only (2026-12-29, Mud-Vision testing): `MUD_BENCH_KEEP_FG=1` typed in Extra keeps the
+/// frame generation chosen in a scene flight. The tool then counts every frame shown, the
+/// generated ones too: such a result's `how` ends in [`SHOWN_SUFFIX`], it says so wherever it
+/// is shown, and it is never compared with a flight of the game's own frames ([`Entry::like`]).
+const KEEP_GENERATION: &str = "MUD_BENCH_KEEP_FG";
+/// The end of a flight's `how` where every frame shown was counted ([`KEEP_GENERATION`]).
+const SHOWN_SUFFIX: &str = " +shown";
+
+/// Whether the choices `c` keep frame generation on in a scene flight ([`KEEP_GENERATION`]):
+/// the last of the switch typed, `1`, `on`, `true` or `yes`.
+fn keeps_generation(c: &Choices) -> bool {
+    c.extra
+        .split([';', '\n'])
+        .filter_map(|p| p.split_once('='))
+        .rfind(|(k, _)| k.trim().eq_ignore_ascii_case(KEEP_GENERATION))
+        .is_some_and(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 /// [`settings`] as they are measured by `how`.
 pub(super) fn settings_of(c: &Choices, variant: &Variant, how: How) -> Vec<(&'static str, String)> {
     let mut all = settings(c, variant);
-    if let How::Track(_) | How::Long(..) = how {
+    if matches!(how, How::Track(_) | How::Long(..)) && !keeps_generation(c) {
         all[FRAME_GENERATION].1 = t("launcher.value.off").to_owned();
     }
     // (Where there is one engine only, nobody is told which.)
@@ -311,12 +329,23 @@ impl Entry {
         self.how == other.how && self.track == other.track
     }
 
+    /// Whether its figures count every frame shown, generated ones too: a scene flight with
+    /// frame generation kept ([`KEEP_GENERATION`]).
+    pub(super) fn every_frame_shown(&self) -> bool {
+        self.how.ends_with(SHOWN_SUFFIX)
+    }
+
     /// Whether frames were generated in it.
     pub(super) fn generated(&self) -> bool {
         self.mean().is_some_and(|m| m.shown > m.fps * 1.02)
     }
 
     pub(super) fn how_text(&self) -> String {
+        // (A flight that counted every frame shown says so beside its track.)
+        if let Some(how) = self.how.strip_suffix(SHOWN_SUFFIX) {
+            let plain = Entry { how: how.to_owned(), ..Entry::default() };
+            return format!("{} \u{b7} {}", plain.how_text(), t("launcher.bench.shown"));
+        }
         // ("Tune my PC"'s run, 2026-12-23: kept, never compared with a measuring one.)
         if let Some(track) = self.how.strip_prefix(TUNE_PREFIX) {
             return tf("launcher.bench.tune_run", &[&tool::track_name(track)]);
@@ -601,7 +630,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
             series: stamp.clone(),
             variant: n,
             when: words(&super::local_stamp(std::time::SystemTime::now())),
-            how: how_name(plan, tuning(c)),
+            how: how_name(plan, tuning(c)) + if !matches!(plan.how, How::Here) && keeps_generation(c) { SHOWN_SUFFIX } else { "" },
             version: env!("CARGO_PKG_VERSION").to_owned(),
             card: card.clone(),
             settings: settings_of(c, variant, plan.how).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
@@ -609,7 +638,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         };
         write(&dir, &entry)?;
         let mut choices = applied(c, variant, plan.uncapped);
-        if let How::Track(_) | How::Long(..) = plan.how {
+        if matches!(plan.how, How::Track(_) | How::Long(..)) && !keeps_generation(c) {
             choices.extra = with_switches(&choices.extra, NO_GENERATION);
         }
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
@@ -738,7 +767,9 @@ pub(super) fn as_text(all: &[Entry]) -> String {
         if e.status == Status::Disturbed {
             text.push_str(&format!("  {}: {}\n", e.status.text(), e.note));
         }
-        text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.drawn"), m.fps));
+        // (A flight with frame generation kept counted every frame shown: not the game's own.)
+        let counted = if e.every_frame_shown() { t("launcher.bench.shown") } else { t("launcher.bench.drawn") };
+        text.push_str(&format!("  {counted}: {:.1} FPS\n", m.fps));
         if m.low > 0.0 {
             text.push_str(&format!("  {}: {:.1} FPS\n", t("launcher.bench.low"), m.low));
         }
@@ -833,6 +864,34 @@ mod tests {
         assert_eq!(how(How::Long(0, 40)), t("launcher.value.off"));
         let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0, 0], true).extra, NO_GENERATION);
         assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
+    }
+
+    /// 2026-12-29 (test-only): `MUD_BENCH_KEEP_FG=1` keeps frame generation in a flight, and its
+    /// result says it counted every frame shown; without it nothing changes.
+    #[test]
+    fn a_flight_keeps_frame_generation_only_when_asked_and_says_what_it_counted() {
+        let variant = [0, 0, 0, 3, 0, 0, 0, 0];
+        let fg = |extra: &str| {
+            let c = Choices { framegen: true, extra: extra.into(), ..Choices::default() };
+            (keeps_generation(&c), settings_of(&c, &variant, How::Track(0))[FRAME_GENERATION].1.clone())
+        };
+        assert_eq!(fg(""), (false, t("launcher.value.off").to_owned()));
+        assert_eq!(fg("MUD_BENCH_KEEP_FG=0"), (false, t("launcher.value.off").to_owned()));
+        assert_eq!(fg("CMAC_REFLEX=on; mud_bench_keep_fg = 1"), (true, "3x".to_owned()));
+        assert_eq!(fg("MUD_BENCH_KEEP_FG=1; MUD_BENCH_KEEP_FG=off"), (false, t("launcher.value.off").to_owned()));
+        // Off by default: the timed test is untouched either way.
+        let here = Choices { framegen: true, extra: "MUD_BENCH_KEEP_FG=1".into(), ..Choices::default() };
+        assert_eq!(settings_of(&here, &variant, How::Here), settings_of(&Choices { extra: String::new(), ..here.clone() }, &variant, How::Here));
+
+        // Its result counts every frame shown, says so, and is never compared with a plain one.
+        let plain = Entry { how: tool::TRACKS[0].into(), runs: vec![Figures { run: 1, fps: 60.0, ..Figures::default() }], status: Status::Complete, ..Entry::default() };
+        let kept = Entry { how: format!("{}{SHOWN_SUFFIX}", tool::TRACKS[0]), ..plain.clone() };
+        assert!(kept.every_frame_shown() && !plain.every_frame_shown() && !kept.like(&plain));
+        assert_eq!(kept.how_text(), format!("{} \u{b7} {}", plain.how_text(), t("launcher.bench.shown")));
+        assert_eq!(Entry::read(&kept.id, &kept.said()), kept);
+        let (kept_text, plain_text) = (as_text(&[kept]), as_text(&[plain]));
+        assert!(kept_text.contains(&format!("{}: 60.0 FPS", t("launcher.bench.shown"))) && !kept_text.contains(&format!("{}: 60.0", t("launcher.bench.drawn"))), "{kept_text}");
+        assert!(plain_text.contains(&format!("{}: 60.0 FPS", t("launcher.bench.drawn"))), "{plain_text}");
     }
 
     /// 2026-12-27: a variant names the engine; where only one can play, no result speaks of it.

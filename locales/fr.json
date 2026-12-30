@@ -2047,6 +2047,7 @@
     "menu.choice.quadratic": "Quadratique",
     "menu.choice.low": "Bas",
     "menu.choice.medium": "Moyen",
+    "menu.choice.mud_vision.about": "Mud-Vision (cartes AMD) : extrapolation d'images. L'image réelle s'affiche tout de suite, et des images glissées comblent les vides.",
     "menu.choice.native": "Natif",
     "menu.choice.natural": "Naturel",
     "menu.choice.off": "Désactivé",

@@ -36,7 +36,7 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::core::{GUID, HRESULT, Interface};
@@ -176,12 +176,19 @@ fn wanted() -> bool {
 ///   for (`slfg::live() && dlssfg::asked_count() != 0`), since that backend
 ///   generates at each present without a count of ours.
 fn fg_enabled() -> bool {
-    // (GDFG with its marks asked for keeps Anti-Lag 2 on, as the AMD engine did: [`gdfg_keeps_on`].)
-    (crate::dlssfg::generated_each() != 0 && !gdfg_keeps_on())
+    // (GDFG with its marks asked for keeps Anti-Lag 2 on, as the AMD engine did: [`gdfg_keeps_on`].
+    // Mud-Vision keeps it on too: [`mudvision_keeps_on`], false whenever Mud-Vision is off.)
+    fg_holds(crate::dlssfg::generated_each() != 0, gdfg_keeps_on() || mudvision_keeps_on())
         || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
         // Intel's XeSS frame generation swap chain presents and paces with its own latency
         // library.
         || crate::xefg::presents()
+}
+
+/// dlssfg's own generation (GDFG or NGX) holds Anti-Lag 2 off (pure): it generates and nothing keeps
+/// Anti-Lag 2 on beside it (GDFG's marks, or Mud-Vision).
+fn fg_holds(generating: bool, kept_on: bool) -> bool {
+    generating && !kept_on
 }
 
 /// The driver's interface, or why there is none; looked for at the first
@@ -246,6 +253,10 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
 /// the last mode it was given stands. Turning the option off (the menu) is
 /// given at the next tick, once, and then nothing.
 pub fn tick_start() {
+    // Mud-Vision's tick times and 1017 window: one atomic load while Mud-Vision is off.
+    if crate::gdfg::mudvision::on() {
+        mudvision_tick();
+    }
     let wanted = wanted();
     // Off, and the driver is not on (never told, or already told off):
     // nothing to load or take back. This is all a tick costs without the
@@ -356,7 +367,8 @@ pub(crate) fn gdfg_marks_window() -> Option<[u64; 4]> {
 /// Sends the mark `flags`, counted as `kind`, where Anti-Lag 2 runs now (the driver last given
 /// [`MODE_ON`]). A refusal is counted and said once (a driver without the header's version 2 data).
 fn mark(flags: u32, kind: usize) {
-    if !gdfg_keeps_on() {
+    // Under Mud-Vision its own marks are given ([`mudvision_mark`]): never both for one present.
+    if !gdfg_keeps_on() || crate::gdfg::mudvision::on() {
         return;
     }
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -384,6 +396,302 @@ pub(crate) fn gdfg_end_of_rendering() {
 /// One of our presents is about to be made: of a generated picture (`true`) or the title's own.
 pub(crate) fn gdfg_frame_type(generated: bool) {
     mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 }, if generated { MARK_GENERATED } else { MARK_REAL });
+}
+
+// ---- Mud-Vision (lane L18, interfaces §1.13): Anti-Lag 2 beside the AMD-only slides ----
+//
+// Under Mud-Vision (`gdfg::mudvision::on()`, AMD only, off by default) Anti-Lag 2 does not yield to frame
+// generation: Mud-Vision adds no hold of the title's frame. `CMAC_AMD_MUDVISION_ANTILAG` picks the variant:
+// - `plain` (default): no frame generation marks at all;
+// - `marks`: `MarkEndOfFrameRendering` at N's present ([`mudvision_end_of_rendering`]) and
+//   `SetFrameGenFrameType` before each of our presents, slides as interpolated ([`mudvision_frame_type`]).
+// Every 5 s the black box's `mudvision_antilag` (1017). GDFG's own rule and its 873 `gdfg_marks` are unchanged;
+// with Mud-Vision off nothing here runs (each entry is one atomic load).
+
+use crate::gdfg::mudvision::switches::AntiLag as MvAntiLag;
+
+/// Whether Mud-Vision keeps Anti-Lag 2 on (pure): in both variants, whenever it runs.
+fn mudvision_keeps_on_for(on: bool, _variant: MvAntiLag) -> bool {
+    on
+}
+
+/// Whether Mud-Vision gives the driver frame generation marks (pure): the `marks` variant only.
+fn mudvision_marks_for(on: bool, variant: MvAntiLag) -> bool {
+    on && variant == MvAntiLag::Marks
+}
+
+/// Mud-Vision runs: Anti-Lag 2 does not yield to it (both variants).
+fn mudvision_keeps_on() -> bool {
+    let on = crate::gdfg::mudvision::on();
+    on && mudvision_keeps_on_for(on, crate::gdfg::mudvision::config().antilag)
+}
+
+/// Mud-Vision runs with `CMAC_AMD_MUDVISION_ANTILAG=marks`.
+fn mudvision_marks() -> bool {
+    let on = crate::gdfg::mudvision::on();
+    on && mudvision_marks_for(on, crate::gdfg::mudvision::config().antilag)
+}
+
+/// Mud-Vision's marks since the last 1017 window: frame ends, slides' types, real frames' types, refused
+/// (indexed as [`MARKS`]).
+static MV_MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Ticks under Mud-Vision since the last window: all of them, and those begun with the driver on.
+static MV_TICKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The last two tick starts' QPC under Mud-Vision (0: none yet): the earlier, the later.
+static MV_TICK_QPC: TickPair = TickPair::new();
+
+/// Two tick times written by one thread (the update thread) and read whole by another (the present side):
+/// a sequence lock. The writer makes the count odd, writes both, makes it even; a reader takes the pair only
+/// when the count was even and unchanged around its reads, so it never sees the later time of one tick with the
+/// earlier of another (review 4: a torn pair spans two tick intervals).
+struct TickPair {
+    seq: AtomicU64,
+    times: [AtomicI64; 2],
+}
+
+impl TickPair {
+    const fn new() -> Self {
+        Self { seq: AtomicU64::new(0), times: [AtomicI64::new(0), AtomicI64::new(0)] }
+    }
+
+    /// The one writer: `now` becomes the later time, the later one before it the earlier.
+    fn push(&self, now: i64) {
+        use std::sync::atomic::{Ordering::Release, fence};
+        let s = self.seq.load(Relaxed);
+        self.seq.store(s.wrapping_add(1), Relaxed);
+        fence(Release);
+        let before = self.times[1].load(Relaxed);
+        self.times[0].store(before, Relaxed);
+        self.times[1].store(now, Relaxed);
+        self.seq.store(s.wrapping_add(2), Release);
+    }
+
+    /// Both times of one write (earlier, later); None while a write is under way after a few tries.
+    fn read(&self) -> Option<(i64, i64)> {
+        use std::sync::atomic::{Ordering::Acquire, fence};
+        for _ in 0..8 {
+            let s1 = self.seq.load(Acquire);
+            if s1 % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let pair = (self.times[0].load(Relaxed), self.times[1].load(Relaxed));
+            fence(Acquire);
+            if self.seq.load(Relaxed) == s1 {
+                return Some(pair);
+            }
+        }
+        None
+    }
+}
+/// The last 1017 window's end, ms since [`since_start_ms`]'s start (0: none yet).
+static MV_WINDOW_AT: AtomicU64 = AtomicU64::new(0);
+
+/// As [`mark`], for Mud-Vision: sent only where Anti-Lag 2 runs now and the `marks` variant is asked.
+fn mudvision_mark(flags: u32, kind: usize) {
+    if !mudvision_marks() {
+        return;
+    }
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if GIVEN.load(Relaxed) != MODE_ON {
+        return;
+    }
+    let Some(api) = api(false) else { return };
+    let mut data = ApiDataV2::new(flags);
+    let hr = timed(true, || api.update_raw((&raw mut data).cast()));
+    // S_OK and S_FALSE are both success.
+    if hr.0 == 0 || hr.0 == 1 {
+        MV_MARKS[kind].fetch_add(1, Relaxed);
+    } else {
+        MV_MARKS[MARK_REFUSED].fetch_add(1, Relaxed);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(?hr, flags, "Anti-Lag 2: the driver refused a frame generation mark (Mud-Vision; said once)")
+        });
+    }
+}
+
+/// N is submitted and about to be presented under Mud-Vision. `marks`: `MarkEndOfFrameRendering`; `plain`:
+/// nothing.
+pub(crate) fn mudvision_end_of_rendering() {
+    mudvision_mark(SIGNAL_END_OF_FRAME, MARK_END);
+}
+
+/// One of Mud-Vision's presents is about to be made: a slide (`true`, marked interpolated) or the title's own
+/// frame. `marks`: `SetFrameGenFrameType`; `plain`: nothing.
+pub(crate) fn mudvision_frame_type(slide: bool) {
+    let (flags, kind) = if slide {
+        (SIGNAL_FG_FRAME_TYPE | IS_INTERPOLATED, MARK_GENERATED)
+    } else {
+        (SIGNAL_FG_FRAME_TYPE, MARK_REAL)
+    };
+    mudvision_mark(flags, kind);
+}
+
+/// The last two tick starts' QPC times (earlier, later) while Mud-Vision runs; `None` until two were seen.
+/// The sim step's tick source (`mudvision::simstep`). Nothing is stored while Mud-Vision is off.
+pub(crate) fn tick_times() -> Option<(i64, i64)> {
+    let (earlier, later) = MV_TICK_QPC.read()?;
+    tick_pair(earlier, later)
+}
+
+/// Both stored and in order (pure).
+fn tick_pair(earlier: i64, later: i64) -> Option<(i64, i64)> {
+    (earlier > 0 && later >= earlier).then_some((earlier, later))
+}
+
+fn qpc() -> i64 {
+    let mut count = 0;
+    // SAFETY: a valid out pointer.
+    unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut count) };
+    count
+}
+
+/// A tick's start under Mud-Vision (the update thread): its QPC, the tick counts, the 1017 window when due.
+fn mudvision_tick() {
+    let now = qpc();
+    MV_TICK_QPC.push(now);
+    MV_TICKS[0].fetch_add(1, Relaxed);
+    if GIVEN.load(Relaxed) == MODE_ON {
+        MV_TICKS[1].fetch_add(1, Relaxed);
+    }
+    let ms = since_start_ms();
+    let at = MV_WINDOW_AT.load(Relaxed);
+    if at == 0 {
+        let _ = MV_WINDOW_AT.compare_exchange(0, ms, Relaxed, Relaxed);
+        return;
+    }
+    if ms.saturating_sub(at) < WINDOW_MS || MV_WINDOW_AT.compare_exchange(at, ms, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let marks = MV_MARKS.each_ref().map(|m| m.swap(0, Relaxed));
+    let ticks = MV_TICKS.each_ref().map(|t| t.swap(0, Relaxed));
+    let variant = crate::gdfg::mudvision::config().antilag;
+    let (aux, p) = mudvision_window(variant, marks, ticks);
+    tracing::debug!(
+        ?variant,
+        ends = marks[MARK_END],
+        slides = marks[MARK_GENERATED],
+        real = marks[MARK_REAL],
+        refused = marks[MARK_REFUSED],
+        frames_on = ticks[1],
+        frames = ticks[0],
+        "Mud-Vision Anti-Lag 2 window"
+    );
+    crate::gdfg::mudvision::events::emit(crate::gdfg::mudvision::events::ANTILAG, aux, p);
+}
+
+/// 1017's aux and words (pure): aux the variant (0 plain, 1 marks); marks sent, refused, frames begun with
+/// Anti-Lag 2 on, frames.
+fn mudvision_window(variant: MvAntiLag, marks: [u64; 4], ticks: [u64; 2]) -> (u16, [u64; 4]) {
+    let aux = u16::from(variant == MvAntiLag::Marks);
+    let sent = marks[MARK_END] + marks[MARK_GENERATED] + marks[MARK_REAL];
+    (aux, [sent, marks[MARK_REFUSED], ticks[1], ticks[0]])
+}
+
+#[cfg(test)]
+mod mudvision_tests {
+    use super::MvAntiLag::{Marks, Plain};
+    use super::{TickPair, fg_holds, mudvision_keeps_on_for, mudvision_marks_for, mudvision_window, should_run, tick_pair};
+
+    /// `should_run(wanted, fg_holds(generating, gdfg_keeps || mv_keeps))` over every case.
+    fn runs(wanted: bool, generating: bool, gdfg_keeps: bool, mv_on: bool, variant: super::MvAntiLag) -> bool {
+        should_run(wanted, fg_holds(generating, gdfg_keeps || mudvision_keeps_on_for(mv_on, variant)))
+    }
+
+    #[test]
+    fn should_run_table_keeps_gdfgs_rule_with_mud_vision_off() {
+        // Mud-Vision off: exactly today's rule, `wanted && !(generating && !gdfg_keeps)`, either variant.
+        for variant in [Plain, Marks] {
+            for wanted in [false, true] {
+                for generating in [false, true] {
+                    for gdfg_keeps in [false, true] {
+                        let today = wanted && !(generating && !gdfg_keeps);
+                        assert_eq!(runs(wanted, generating, gdfg_keeps, false, variant), today);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mud_vision_keeps_anti_lag_on_in_both_variants_only_when_asked() {
+        for variant in [Plain, Marks] {
+            for gdfg_keeps in [false, true] {
+                assert!(runs(true, true, gdfg_keeps, true, variant));
+                assert!(runs(true, false, gdfg_keeps, true, variant));
+                // Never on unless the option is asked for.
+                assert!(!runs(false, true, gdfg_keeps, true, variant));
+            }
+        }
+    }
+
+    #[test]
+    fn marks_only_in_the_marks_variant() {
+        assert!(mudvision_marks_for(true, Marks));
+        assert!(!mudvision_marks_for(true, Plain));
+        assert!(!mudvision_marks_for(false, Marks));
+        assert!(!mudvision_marks_for(false, Plain));
+    }
+
+    #[test]
+    fn tick_times_need_two_ordered_ticks() {
+        assert_eq!(tick_pair(0, 0), None);
+        assert_eq!(tick_pair(0, 100), None);
+        assert_eq!(tick_pair(100, 90), None);
+        assert_eq!(tick_pair(100, 250), Some((100, 250)));
+    }
+
+    /// Review 4: the pair is read whole, never the later time of one write with the earlier of another.
+    #[test]
+    fn tick_pair_is_never_torn() {
+        let pair = TickPair::new();
+        assert_eq!(pair.read(), Some((0, 0)));
+        pair.push(100);
+        pair.push(117);
+        assert_eq!(pair.read(), Some((100, 117)));
+        // A writer pushing evenly spaced ticks while a reader reads: every pair read is one step apart.
+        static SHARED: TickPair = TickPair::new();
+        SHARED.push(1_000);
+        SHARED.push(1_010);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut t = 1_010i64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    t += 10;
+                    SHARED.push(t);
+                }
+            })
+        };
+        let mut read = 0;
+        for _ in 0..200_000 {
+            if let Some((a, b)) = SHARED.read()
+                && a > 0
+            {
+                assert_eq!(b - a, 10, "a torn pair: ({a}, {b})");
+                read += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(read > 0);
+    }
+
+    #[test]
+    fn the_1017_window_packs_variant_marks_and_frames() {
+        assert_eq!(mudvision_window(Plain, [0; 4], [300, 300]), (0, [0, 0, 300, 300]));
+        assert_eq!(mudvision_window(Marks, [10, 20, 10, 2], [10, 9]), (1, [40, 2, 9, 10]));
+    }
+
+    #[test]
+    fn mud_vision_is_off_by_default() {
+        // The skeleton and every non-AMD card: nothing kept on, no marks, no tick stored.
+        assert!(!super::mudvision_keeps_on());
+        assert!(!super::mudvision_marks());
+        assert_eq!(super::tick_times(), None);
+    }
 }
 
 // ---- Lane idle2-pacing (2026-12-23, idle-2 plan item 10): the driver's Update time ----

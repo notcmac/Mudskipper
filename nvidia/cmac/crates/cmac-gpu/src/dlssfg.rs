@@ -100,6 +100,8 @@ use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
+use crate::gdfg::mudvision;
+pub(crate) use crate::gdfg::mudvision::{PresentingMv, SlideSources};
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
@@ -1417,6 +1419,9 @@ struct Inputs {
     /// is on (0 otherwise), and its activation then ([`peek_for_nr`]).
     serial: u64,
     nr_epoch: u64,
+    /// Mud-Vision's copies of the game's reactive and transparency masks (`mudvision::masks`; the STEADY switch's
+    /// `masks` part), for its stash alone.
+    masks: Option<Arc<mudvision::masks::MaskCopies>>,
 }
 
 /// 2026-12-20. The pool of input copy pairs: a pair no list, pending input or present
@@ -1615,6 +1620,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // copies. Reflex 2 Frame Warp reads them too. Read before what is wanted: a change after
     // it makes this recording stale.
     let epoch = INPUT_EPOCH.load(Acquire);
+    // (Mud-Vision's mask copies of this dispatch, if made: taken first, so none is left for a later one.)
+    let masks = mudvision::masks::take();
     // (The test scripts' view line, `CMAC_VIEW_PROBE`; 2026-12-22.)
     crate::testtools::dispatched(d.fov, d.render);
     if !wants_inputs() {
@@ -1624,6 +1631,12 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
         return;
     };
+    // (Mud-Vision: the upscaler's depth and motion against what its G-buffer-end copy takes.)
+    if mudvision::on() {
+        mudvision::inputs::at_dispatch(depth, vectors, d.render);
+        // (The motion scale, depth inversion and the upscaler's depth, for the slides' N+1 motion.)
+        mudvision::inputs::dispatch_details(d);
+    }
     let Some(copies) = input_copies(epoch, depth, vectors) else { return };
     // (Speed plan sc-gpu-08, CMAC_AMD_TERMINAL_KEEP on AMD: these inputs are copied inside title
     // lists, so their terminal entries stay widened. Only marks; frame generation is unchanged.)
@@ -1680,6 +1693,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         consumed: TITLE_FRAME_INPUTS.get().map_or_else(crate::framewarp::snapshot_consumed, |kept| kept.consumed),
         serial,
         nr_epoch,
+        masks,
     };
     // Frame Warp learns the camera's motion from each dispatch's view: none across a cut.
     let warp = crate::framewarp::active().then(|| {
@@ -2202,6 +2216,153 @@ enum Shown {
     Kept,
     /// A gap frame of GDFG's ([`gdfg_side`]): never waits to be shown, never counted as generated.
     Gap,
+    /// Mud-Vision's slide `k` of the title's last frame (`crate::gdfg::mudvision`): shown from
+    /// `Pictures::generated[k]`, written there first by the slide staged for it ([`stage_slide`]).
+    /// Never made while Mud-Vision is off.
+    Slide(u8),
+}
+
+/// Which of our pictures `shown` is shown from, of `generated` generated ones (`None`: there is
+/// none, a slide past the frame's count). The gap frame's is GDFG's own ([`gdfg_side`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Kept,
+    Generated(usize),
+    Gap,
+}
+
+fn source_of(shown: Shown, generated: usize) -> Option<Source> {
+    match shown {
+        Shown::Kept => Some(Source::Kept),
+        Shown::Generated(i) => Some(Source::Generated(i)),
+        Shown::Gap => Some(Source::Gap),
+        Shown::Slide(k) => (usize::from(k) < generated).then_some(Source::Generated(usize::from(k))),
+    }
+}
+
+/// How many generated pictures a frame's [`Pictures`] hold: the menu's count, or under Mud-Vision
+/// its slide cap (`mudvision::switches::slide_cap`; interfaces R4), the slides being written there.
+fn picture_count(mudvision: bool, each: u32, slide_cap: u8) -> usize {
+    if mudvision { usize::from(slide_cap) } else { each as usize }
+}
+
+/// What Mud-Vision keeps of the title's last frame N for its slides ([`SlideSources`]).
+#[derive(Default)]
+struct MvFrameN {
+    /// Our copy of N's picture without the interface (GDFG's, `gdfg_side::Side::hudless_copy`), in the
+    /// state of a shader's read outside the pixel stage between uses.
+    hudless: Option<ID3D12Resource>,
+    /// N's stash of the game's motion (`crate::gdfg::with_stash`); 0: none.
+    stash_game: u64,
+    /// The title laid planes over N's picture.
+    has_ui_plane: bool,
+    /// Our fence's value behind the list that made N's pictures (the picture ring's presents wait for it).
+    made: u64,
+}
+
+/// The card grid's picture ring (`mudvision::present::ring_on`): an earlier frame's pictures, kept while its
+/// slides are still to be sent ([`Presenting::mv_ring`]).
+struct MvSet {
+    /// The frame (`mudvision::frame::FrameId`).
+    n: u64,
+    pictures: Arc<Pictures>,
+    mv_n: MvFrameN,
+    /// Its HUD-less copy as `gdfg_side` keeps it (taken from there and put back when the set is used again).
+    hudless: Option<(ID3D12Resource, (u64, u32, i32))>,
+}
+
+/// Mud-Vision's picture ring: our lists on the graphics queue signal a fence of their own (2026-12-29, the
+/// SLIDECAP flight's hang). With the ring a present of N's slide waits only for the list that made N's pictures,
+/// so it can run before N+1's picture list on the graphics queue, sent before it. On one fence that list's later
+/// signal took the value back down: a list waiting for a value already passed then waited for good (the graphics
+/// queue for the slide's value, the slide after for the picture list: a cycle on the card, no timeout), and a list
+/// whose value read as passed was taken again while it still ran. Split, each fence only rises (each queue runs in
+/// order) and what has run is read from both ([`split_done`]). Made only with the ring; GDFG and the other
+/// generators never make one.
+struct MvSplit {
+    /// The graphics queue's lists' fence.
+    gfx: ID3D12Fence,
+    /// Our fence's value when the split began: every list up to it signalled the one fence, in order.
+    from: u64,
+    /// The first graphics list of the split (it waited for everything before it) and the last one.
+    first_gfx: u64,
+    last_gfx: u64,
+    /// Lists sent since the split began and not yet seen run: value, on the graphics queue.
+    inflight: VecDeque<(u64, bool)>,
+}
+
+/// What a present of ours waits for with the split ([`MvSplit`]) (pure; tested): `ring_made` the value behind the
+/// list that made the frame's pictures (the picture ring's present), else the last graphics list when the list
+/// before was one; on the graphics queue's fence. Values from before the split are covered by its first list.
+fn split_present_wait(ring_made: Option<u64>, last_was_graphics: bool, from: u64, first_gfx: u64, last_gfx: u64) -> Option<u64> {
+    let v = match ring_made {
+        Some(made) => {
+            if made > from {
+                made
+            } else {
+                first_gfx
+            }
+        }
+        None if last_was_graphics => last_gfx,
+        None => 0,
+    };
+    (v != 0).then_some(v)
+}
+
+/// The value up to which every list of ours has run, with the split (pure; tested): `main` and `gfx` the two fences'
+/// completed values (`u64::MAX`: the device is gone), `inflight` the lists sent since the split (value, on the graphics
+/// queue; the split's start counts as a list on the main fence), `sent` the last value sent.
+fn split_done(main: u64, gfx: u64, inflight: &VecDeque<(u64, bool)>, sent: u64) -> u64 {
+    if main == u64::MAX || gfx == u64::MAX {
+        return u64::MAX;
+    }
+    inflight
+        .iter()
+        .find(|&&(v, on_gfx)| (if on_gfx { gfx } else { main }) < v)
+        .map_or(sent, |&(v, _)| v - 1)
+}
+
+/// The stash numbers Mud-Vision gives N's motion: apart from GDFG's own (counted up from 1 in
+/// `crate::gdfg`), so a stash of one is never taken for the other's after a switch between them.
+pub(crate) const MV_STASH_BASE: u64 = 1 << 48;
+static MV_STASH: AtomicU64 = AtomicU64::new(0);
+
+fn next_mv_stash() -> u64 {
+    MV_STASH_BASE + MV_STASH.fetch_add(1, Relaxed) + 1
+}
+
+/// The states a staged slide ([`stage_slide`]) finds our pictures in while it records: N's kept
+/// picture and our HUD-less copy as they rest; the slide's picture (`SlideSources::out`) open to
+/// unordered access, which it leaves it in.
+pub(crate) const SLIDE_KEPT_STATE: D3D12_RESOURCE_STATES = PICTURE_REST;
+pub(crate) const SLIDE_HUDLESS_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+pub(crate) const SLIDE_OUT_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+/// Records a slide into `SlideSources::out` on the list that then shows it; false: not made (N's own
+/// picture is shown in its place).
+pub(crate) type SlideRecord = Box<dyn FnOnce(&ID3D12GraphicsCommandList, &SlideSources<'_>) -> bool>;
+
+/// What the next [`PresentingMv::show_slide`] on this thread does first (Mud-Vision's `present.rs`
+/// stages it right before the call, on the pacer's thread): `record` the slide in the list that shows
+/// it (the present queue's, or the graphics queue's), and/or wait on the card for `after` (a value
+/// whose `Signal` call has returned, e.g. the compute queue's behind a slide made there) before it.
+#[derive(Default)]
+pub(crate) struct SlideStage {
+    pub record: Option<SlideRecord>,
+    pub after: Option<(ID3D12Fence, u64)>,
+}
+
+thread_local! {
+    static SLIDE_STAGE: std::cell::RefCell<Option<SlideStage>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Stages what the next slide shown on this thread records (or waits for). Replaces one not used.
+pub(crate) fn stage_slide(stage: SlideStage) {
+    SLIDE_STAGE.with(|s| *s.borrow_mut() = Some(stage));
+}
+
+fn take_slide_stage() -> Option<SlideStage> {
+    SLIDE_STAGE.with(|s| s.borrow_mut().take())
 }
 
 /// A late pacer cannot display pictures at deadlines already passed.
@@ -2564,6 +2725,24 @@ struct Presenting {
     pair_open: bool,
     /// GDFG's side ([`gdfg_side`]): untouched with any other generator.
     gdfg: gdfg_side::Side,
+    /// Mud-Vision's side (`mudvision::present`) and what it keeps of the title's last frame: inert
+    /// while Mud-Vision is off.
+    mv: mudvision::present::Side,
+    mv_n: MvFrameN,
+    /// The picture ring (`mudvision::present::ring_on`, empty otherwise): earlier frames' pictures, oldest first;
+    /// `mv_cur` the frame [`Presenting::pictures`] are (0: none named, the ring off); `mv_show` the frame the pacer's
+    /// next present is of; `mv_after` the value the present queue waits for before the list that shows it.
+    mv_ring: VecDeque<MvSet>,
+    mv_cur: u64,
+    mv_show: Option<u64>,
+    mv_after: Option<u64>,
+    /// Mud-Vision was on at the last title present: when it turns off (memory, a failure, another
+    /// generator) what it learned is let go once ([`Presenting::mv_follow`]).
+    mv_was_on: bool,
+    /// The picture ring asked for the split ([`MvSplit`]); it begins at the next list on the graphics queue and
+    /// stays for this side's life.
+    mv_split_wanted: bool,
+    mv_split: Option<MvSplit>,
 }
 
 static MIDFRAME_LISTS: AtomicUsize = AtomicUsize::new(0);
@@ -2575,11 +2754,18 @@ static MIDFRAME_TARGET: AtomicUsize = AtomicUsize::new(0);
 /// single graphics queue, and off on native Windows).
 fn midframe_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("CMAC_FG_MIDFRAME").ok().as_deref().map(str::trim) {
+    let on = *ON.get_or_init(|| match std::env::var("CMAC_FG_MIDFRAME").ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
         _ => crate::host::on_wine(),
-    })
+    });
+    midframe_beside_mudvision(on, mudvision::on())
+}
+
+/// Never under Mud-Vision: its graphics-queue mid-frame path is its own mode
+/// (`CMAC_AMD_MUDVISION_QUEUE=graphics`).
+fn midframe_beside_mudvision(on: bool, mudvision: bool) -> bool {
+    on && !mudvision
 }
 
 /// [`Presenting::midframe`]'s rule: the pacing for one queue only where the
@@ -2742,6 +2928,12 @@ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
 /// Told when [`Presenting::waiting`] gains a picture.
 static WAITING: Condvar = Condvar::new();
 
+/// Mud-Vision's picture ring: a card grid gate went, so the pacer may send its next present now
+/// (`mudvision::cardgrid`'s thread).
+pub(crate) fn wake_pacer() {
+    WAITING.notify_one();
+}
+
 impl Presenting {
     fn new(
         host: &Host,
@@ -2778,7 +2970,114 @@ impl Presenting {
             cadence: Cadence::default(),
             pair_open: false,
             gdfg: gdfg_side::Side::default(),
+            mv: Default::default(),
+            mv_n: MvFrameN::default(),
+            mv_ring: VecDeque::new(),
+            mv_cur: 0,
+            mv_show: None,
+            mv_after: None,
+            mv_was_on: false,
+            mv_split_wanted: false,
+            mv_split: None,
         })
+    }
+
+    /// Mud-Vision (on only): the frames it knows of start anew (a resize, a remade chain, a
+    /// generator change); its slides not yet shown are let go.
+    /// Runs whenever the master switch is set (AMD only), on or not now: what was learned while it was on
+    /// (the title's motion and depth, our copies) is let go even after it turned off (review 18). With
+    /// the master off, nothing.
+    fn mv_reset(&mut self) {
+        if !mudvision::config().master {
+            return;
+        }
+        self.mv.reset();
+        self.mv_n = MvFrameN::default();
+        self.mv_ring_clear();
+        let _ = take_slide_stage();
+        mudvision::frame::ring().reset();
+        // (What the lanes hold per frame goes with the ring: N+1 copies, reflection layers, a capture.)
+        mudvision::inputs::reset();
+        mudvision::reflect::reset();
+        mudvision::capture::reset();
+        // (The copies just retired, and any before, are let go once our lists sent so far have run: they are
+        // not dropped later while Mud-Vision stays off.)
+        if let Some(retired) = mudvision::inputs::forget_retired() {
+            self.retire(retired);
+        }
+    }
+
+    /// At each title present: Mud-Vision on then off since the last lets go of what it learned and
+    /// copied (review 18). Never true with the master off.
+    fn mv_follow(&mut self) {
+        let on = mudvision::on();
+        if std::mem::replace(&mut self.mv_was_on, on) && !on {
+            self.mv_reset();
+        }
+        // (While on: the retired copy sets whose copies in the title's lists have finished, behind our lists now.)
+        if on && let Some(retired) = mudvision::inputs::forget_retired() {
+            self.retire(retired);
+        }
+    }
+
+    /// The picture ring let go: its sets once our lists sent so far have run; the current pictures stay the
+    /// latest frame's, as without the ring.
+    fn mv_ring_clear(&mut self) {
+        self.mv_cur = 0;
+        self.mv_show = None;
+        self.mv_after = None;
+        if !self.mv_ring.is_empty() {
+            let sets = std::mem::take(&mut self.mv_ring);
+            self.retire(Box::new(sets));
+        }
+    }
+
+    /// The title presents frame `n` under Mud-Vision, before its pictures are made (`pictures_for`): with the ring on,
+    /// the last frame's pictures go into the ring and the oldest set (frame n − 3) is made again for `n` (its
+    /// slides not yet sent are let go first, `mudvision::present::ring_reused`); off, the ring is let go.
+    fn mv_rotate(&mut self, n: u64) {
+        if !mudvision::present::ring_on() {
+            if self.mv_cur != 0 || !self.mv_ring.is_empty() {
+                self.mv_ring_clear();
+            }
+            return;
+        }
+        // (Our graphics lists on a fence of their own from the next one on: [`MvSplit`].)
+        self.mv_split_wanted = true;
+        if n == 0 || n == self.mv_cur {
+            return;
+        }
+        if self.mv_cur != 0
+            && let Some(pictures) = self.pictures.take()
+        {
+            let hudless = self.gdfg.swap_hudless_copy(None);
+            self.mv_ring.push_back(MvSet { n: self.mv_cur, pictures, mv_n: std::mem::take(&mut self.mv_n), hudless });
+        }
+        self.mv_cur = n;
+        self.mv_n = MvFrameN::default();
+        while self.mv_ring.len() >= mudvision::present::RING_DEPTH {
+            let Some(old) = self.mv_ring.pop_front() else { break };
+            mudvision::present::ring_reused(mudvision::frame::FrameId(old.n));
+            // (Its lists sent so far are behind our fence's last value: the list that makes `n`'s pictures waits for
+            // them, `present_queue::wait_before`.)
+            if let Some(spare) = self.pictures.replace(old.pictures) {
+                self.retire(Box::new(spare));
+            }
+            if let Some(spare) = self.gdfg.swap_hudless_copy(old.hudless) {
+                self.retire(Box::new(spare));
+            }
+        }
+    }
+
+    /// The pictures and what Mud-Vision keeps of frame `of` (None: the latest, as without the ring); None when the
+    /// ring no longer holds that frame.
+    fn mv_set(&self, of: Option<u64>) -> Option<(&Arc<Pictures>, &MvFrameN)> {
+        match of {
+            Some(n) if self.mv_cur != 0 && n != self.mv_cur => {
+                self.mv_ring.iter().find(|s| s.n == n).map(|s| (&s.pictures, &s.mv_n))
+            }
+            _ => Some((self.pictures.as_ref()?, &self.mv_n)),
+        }
     }
 
     /// With the card's time summed (`crate::cardzones::times`): every list
@@ -2789,8 +3088,8 @@ impl Presenting {
         if !crate::cardzones::summed() {
             return;
         }
-        // SAFETY: our fence.
-        let finished = unsafe { self.fence.GetCompletedValue() };
+        // (Our fence's completed value; with Mud-Vision's split, read from both fences.)
+        let finished = self.observe();
         for place in ran_in_order(self.lists.iter().map(|l| l.sent), finished) {
             self.lists[place].zones.landed();
         }
@@ -2819,7 +3118,49 @@ impl Presenting {
     ) -> bool {
         use crate::present_queue::{On, Ran};
         let on = if turn.is_some() { On::Present } else { On::Graphics };
-        let after = crate::present_queue::wait_before(self.own.is_some(), self.last_on, on, self.sent);
+        // (Mud-Vision's picture ring: a present of an earlier frame's pictures waits for the list that made them
+        // only; the next list that makes pictures still waits for every one of ours sent, as before. Else None.)
+        let ring_made = self.mv_after.take();
+        let after = match ring_made {
+            Some(made) if turn.is_some() => (made != 0).then_some(made),
+            _ => crate::present_queue::wait_before(self.own.is_some(), self.last_on, on, self.sent),
+        };
+        // Mud-Vision's split ([`MvSplit`]): it begins at the first list on the graphics queue after the ring asked
+        // for it; that list waits for every one of ours before it. (No fence for it: the ring goes off.)
+        if self.mv_split_wanted && self.mv_split.is_none() && turn.is_none() && self.own.is_some() {
+            // SAFETY: plain object creation.
+            match unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) } {
+                Ok(gfx) => {
+                    let mut inflight = VecDeque::new();
+                    if self.sent != 0 {
+                        inflight.push_back((self.sent, false));
+                    }
+                    self.mv_split = Some(MvSplit { gfx, from: self.sent, first_gfx: 0, last_gfx: 0, inflight });
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "mud-vision: no fence for the picture ring's graphics lists; the ring goes off");
+                    self.mv_split_wanted = false;
+                    mudvision::present::gate_broken();
+                }
+            }
+        }
+        // With the split: (what the queue waits for first, on which fence; the fence signalled behind the list).
+        let split = self.mv_split.as_ref().map(|s| {
+            if turn.is_none() {
+                // (On the graphics queue: the presents sent before it, on the main fence, which only they signal;
+                // the split's first graphics list waits for every list before it.)
+                let wait = if s.first_gfx == 0 { (self.sent != 0).then_some(self.sent) } else { after };
+                (wait.map(|v| (self.fence.clone(), v)), s.gfx.clone())
+            } else if s.first_gfx == 0 {
+                // (No graphics list of the split yet: what came before it is on the main fence, in order.)
+                ((s.from != 0).then(|| (self.fence.clone(), s.from)), self.fence.clone())
+            } else {
+                let ring = ring_made.filter(|&m| m != 0);
+                let last_was_graphics = self.last_on == Some(On::Graphics);
+                let wait = split_present_wait(ring, last_was_graphics, s.from, s.first_gfx, s.last_gfx);
+                (wait.map(|v| (s.gfx.clone(), v)), self.fence.clone())
+            }
+        });
         let finished = self.reap();
         // (Behind the fence's reading: the list taken below has landed.)
         self.land();
@@ -2879,6 +3220,22 @@ impl Presenting {
                 let Some(next) = next_signal(self.sent) else {
                     crate::host::fail(format_args!("frame generation: fence values exhausted at {}", self.sent));
                 };
+                if let Some((wait, signal)) = &split {
+                    // Mud-Vision's split ([`MvSplit`]): each queue's lists on their own fence.
+                    return match turn {
+                        None => {
+                            if let Some((fence, v)) = wait {
+                                host.graphics_waits_for(fence, *v)?;
+                            }
+                            match &back {
+                                Some(back) => host.run_own_after(&own.list, signal, next, back.after())?,
+                                None => host.run_own(&own.list, signal, next)?,
+                            }
+                            Ok(Ran::Sent)
+                        }
+                        Some(turn) => Ok(turn.run_waiting(&own.list, wait.as_ref().map(|(f, v)| (f, *v)), signal, next)),
+                    };
+                }
                 match turn {
                     None => {
                         if let Some(after) = after {
@@ -2894,11 +3251,27 @@ impl Presenting {
                 }
             })()
         };
+        // (Mud-Vision's GLASS: the copies of N's own depth a slide recorded in this list binds, held until the list
+        // has run, behind its own signal; never waited for. None with the master off or GLASS off.)
+        let leases = mudvision::inputs::take_leases();
         match ran.unwrap_or_else(Ran::Unsent) {
             Ran::Sent => {
                 self.sent += 1;
                 own.sent = self.sent;
+                if let Some(leases) = leases {
+                    self.retire(leases);
+                }
                 self.last_on = Some(on);
+                if let Some(s) = self.mv_split.as_mut() {
+                    let on_gfx = turn.is_none();
+                    s.inflight.push_back((self.sent, on_gfx));
+                    if on_gfx {
+                        if s.first_gfx == 0 {
+                            s.first_gfx = self.sent;
+                        }
+                        s.last_gfx = self.sent;
+                    }
+                }
                 if let Some(back) = back {
                     self.retire(back.into_held());
                 }
@@ -2928,6 +3301,9 @@ impl Presenting {
                     let OwnList { allocator, list, .. } = self.lists.swap_remove(index);
                     if let Some(queue) = self.own.as_deref() {
                         queue.keeps(allocator, list);
+                        if let Some(leases) = leases {
+                            queue.keeps_read(leases);
+                        }
                         if let Some(pictures) = self.pictures.clone() {
                             queue.keeps_read(Box::new(pictures));
                         }
@@ -2940,7 +3316,24 @@ impl Presenting {
 
     fn observe(&self) -> u64 {
         // SAFETY: a live fence of this owner.
-        unsafe { self.fence.GetCompletedValue() }
+        let main = unsafe { self.fence.GetCompletedValue() };
+        match &self.mv_split {
+            // (Mud-Vision's split: up to where every list of ours has run, on either fence.)
+            // SAFETY: the split's live fence.
+            Some(s) => split_done(main, unsafe { s.gfx.GetCompletedValue() }, &s.inflight, self.sent),
+            None => main,
+        }
+    }
+
+    /// Mud-Vision's split: the lists seen run are let go of (the split's own book, [`MvSplit::inflight`]).
+    fn split_prune(&mut self) {
+        let Some(s) = self.mv_split.as_mut() else { return };
+        // SAFETY: live fences of this owner.
+        let (main, gfx) = unsafe { (self.fence.GetCompletedValue(), s.gfx.GetCompletedValue()) };
+        if main == u64::MAX || gfx == u64::MAX {
+            return;
+        }
+        s.inflight.retain(|&(v, on_gfx)| (if on_gfx { gfx } else { main }) < v);
     }
 
     /// Whether this side paces its presents for a single queue
@@ -2958,6 +3351,7 @@ impl Presenting {
     /// finished.
     fn reap(&mut self) -> u64 {
         let value = self.observe();
+        self.split_prune();
         let Some(done) = completion(value) else {
             crate::host::fail_hr(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED, format_args!("frame generation: device removed, sent {}, observed {value}", self.sent));
         };
@@ -2973,15 +3367,30 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) -> Option<(Instant, i32)> {
-        let Some(pictures) = self.pictures.clone() else { return None };
+        self.show_of(host, shown, None)
+    }
+
+    /// [`Presenting::show`] of frame `of`'s pictures (Mud-Vision's picture ring, [`Presenting::mv_set`]; None: the
+    /// latest, as always without the ring); nothing shown when the ring no longer holds that frame.
+    fn show_of(&mut self, host: &Host, shown: Shown, of: Option<u64>) -> Option<(Instant, i32)> {
+        // (Mud-Vision's slide: what was staged for it, taken whether or not it is shown.)
+        let slide = match shown {
+            Shown::Slide(k) => Some((k, take_slide_stage().unwrap_or_default())),
+            _ => None,
+        };
+        let Some((pictures, mv_n)) = self.mv_set(of) else { return None };
+        let pictures = pictures.clone();
+        let (mv_hudless, mv_stash, mv_ui, mv_made) = (mv_n.hudless.clone(), mv_n.stash_game, mv_n.has_ui_plane, mv_n.made);
+        // (The ring's present waits for the list that made these pictures only: [`Presenting::run`].)
+        let ring_after = (of.is_some() && self.mv_cur != 0).then_some(mv_made);
         let gap = match shown {
             Shown::Gap => Some(self.gdfg.gap_texture()?),
             _ => None,
         };
-        let source = match shown {
-            Shown::Kept => &pictures.kept,
-            Shown::Generated(i) => &pictures.generated[i],
-            Shown::Gap => gap.as_ref()?,
+        let source = match source_of(shown, pictures.generated.len())? {
+            Source::Kept => &pictures.kept,
+            Source::Generated(i) => &pictures.generated[i],
+            Source::Gap => gap.as_ref()?,
         };
         // On a queue of its own (`crate::present_queue`, 2026-12-22): one
         // present at a time there, from before the buffer is chosen until the
@@ -2990,6 +3399,70 @@ impl Presenting {
         // way (`Host::present`). None on the graphics queue, as before.
         let own = self.own.clone();
         let turn = own.as_deref().map(crate::present_queue::PresentQueue::present);
+        // A slide made on another queue: waited for on the card first (on the present queue by
+        // `PresentQueue::wait_other`'s order rule).
+        let mut slide_record = None;
+        let mut slide_sources = None;
+        // (A slide another queue was asked to make and said not made: N's own picture in its place.)
+        let mut slide_not_made = false;
+        if let Some((k, stage)) = slide {
+            if let Some((fence, value)) = &stage.after {
+                let waited = match turn.as_ref() {
+                    Some(t) => t.wait_other(fence, *value),
+                    None => host.graphics_waits_for(fence, *value),
+                };
+                if waited.is_err() {
+                    return None;
+                }
+            }
+            slide_record = stage.record;
+            slide_sources = Some((k, mv_hudless.clone(), mv_stash, mv_ui));
+            // Mud-Vision QUEUE=graphics (under the master; `queue::slide_queue`): the slide is made on our own
+            // graphics-queue ring, behind the present queue's last show (it may still read `generated[k]`), and
+            // the present queue waits for it inside this turn. QUEUE=present (the default), or no present queue:
+            // recorded in the show list below as before. (QUEUE=compute falls back inline: `compute_ok` false.)
+            use crate::gdfg::mudvision::{queue as mvq, switches::SlideQueue};
+            if let Some(t) = turn.as_ref()
+                && slide_record.is_some()
+                && mvq::slide_queue(mudvision::config()) != SlideQueue::Present
+            {
+                let out = &pictures.generated[usize::from(k)];
+                let sources = SlideSources {
+                    kept: &pictures.kept,
+                    hudless: mv_hudless.as_ref(),
+                    out,
+                    out_index: k,
+                    size: [pictures.made_for.0, pictures.made_for.1],
+                    format: DXGI_FORMAT(pictures.made_for.2),
+                    has_ui_plane: mv_ui,
+                    stash_game: mv_stash,
+                };
+                let last_show = mudvision::frame::Sent { queue: usize::MAX, value: self.sent };
+                let after_last = [(&self.fence, last_show)];
+                let after: &[_] = if self.sent == 0 { &[] } else { &after_last };
+                let mut pending = slide_record.take();
+                let ran = mvq::run_slide(host, after, false, |list, _queue| {
+                    let Some(record) = pending.take() else { return false };
+                    // SAFETY: an open DIRECT list of ours; the slide's picture of ours, at rest.
+                    unsafe { list.ResourceBarrier(&[transition(out, PICTURE_REST, SLIDE_OUT_STATE)]) };
+                    let made = record(list, &sources);
+                    // SAFETY: as above.
+                    unsafe { list.ResourceBarrier(&[transition(out, SLIDE_OUT_STATE, PICTURE_REST)]) };
+                    made
+                });
+                match ran {
+                    mvq::SlideRun::Sent { fence, value } => {
+                        if t.wait_other(&fence, value.value).is_err() {
+                            return None;
+                        }
+                    }
+                    mvq::SlideRun::NotMade => slide_not_made = true,
+                    // (Not taken by the other queue: recorded in the show list as before.)
+                    mvq::SlideRun::Inline => slide_record = pending,
+                }
+            }
+        }
+        let source = if slide_not_made { &pictures.kept } else { source };
         // SAFETY: our swap chain.
         let back = unsafe {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
@@ -3003,7 +3476,37 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // (Mud-Vision's slide: whether it was made; one not made shows N's own picture and is neither
+        // counted nor marked as generated.)
+        let mut slide_made = !slide_not_made;
+        self.mv_after = ring_after;
         let ran = self.run(host, CARD_SHOWN, turn.as_ref(), |list, _| {
+            // Mud-Vision's slide: recorded into its picture first, in this list; where it is not
+            // made, N's own picture is shown in its place.
+            let mut source = source;
+            if let (Some(record), Some((k, hudless, stash_game, has_ui_plane))) = (slide_record, &slide_sources) {
+                let out = &pictures.generated[usize::from(*k)];
+                let made = [pictures.made_for.0, pictures.made_for.1];
+                let sources = SlideSources {
+                    kept: &pictures.kept,
+                    hudless: hudless.as_ref(),
+                    out,
+                    out_index: *k,
+                    size: made,
+                    format: DXGI_FORMAT(pictures.made_for.2),
+                    has_ui_plane: *has_ui_plane,
+                    stash_game: *stash_game,
+                };
+                // SAFETY: an open list of ours; the slide's picture of ours, at rest.
+                unsafe { list.ResourceBarrier(&[transition(out, PICTURE_REST, SLIDE_OUT_STATE)]) };
+                let made = record(list, &sources);
+                // SAFETY: as above; the slide leaves its picture open to unordered access.
+                unsafe { list.ResourceBarrier(&[transition(out, SLIDE_OUT_STATE, PICTURE_REST)]) };
+                if !made {
+                    source = &pictures.kept;
+                    slide_made = false;
+                }
+            }
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
@@ -3035,6 +3538,7 @@ impl Presenting {
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
+            mudvision::slidecap::record(&host.device, list, &back, shown == Shown::Kept, matches!(shown, Shown::Slide(_)), slide_made);
         });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not). Where it may
@@ -3047,6 +3551,14 @@ impl Presenting {
         }
         let kept = matches!(shown, Shown::Kept);
         if !ran {
+            // (Mud-Vision's slide recorder, AMD only: a copy recorded in this list is kept as the panel is, never
+            // dropped while the list may still run. None unless it holds one: one atomic load.)
+            if let Some(copy) = mudvision::slidecap::unsent() {
+                match own.as_deref() {
+                    Some(queue) if queue.keeps_any() => queue.keeps_read(copy),
+                    _ => self.retire(copy),
+                }
+            }
             if kept {
                 UNDELIVERED.fetch_add(1, Relaxed);
                 self.pair_open = false;
@@ -3055,13 +3567,21 @@ impl Presenting {
         }
         // (A gap frame is neither the title's nor generated: never counted
         // as frame generation, `gdfg_side`.)
-        let generated = matches!(shown, Shown::Generated(_));
-        let gdfg = running() == Some(Generator::Gdfg);
+        // (Mud-Vision's slide is a generated picture in the counts.)
+        let slide = matches!(shown, Shown::Slide(_)) && slide_made;
+        let generated = matches!(shown, Shown::Generated(_)) || slide;
+        // (Under Mud-Vision, GDFG's own Anti-Lag 2 frame types and pacing lines are not its:
+        // Anti-Lag 2's side of it is `antilag`'s, lane L18.)
+        let gdfg = running() == Some(Generator::Gdfg) && !mudvision::on();
         if gdfg && shown != Shown::Gap {
             crate::antilag::gdfg_frame_type(generated);
+        } else if mudvision::on() && matches!(shown, Shown::Kept | Shown::Slide(_)) {
+            // (Its marks variant only; plain sends nothing.)
+            crate::antilag::mudvision_frame_type(slide);
         }
         let entered = Instant::now();
         let hr = self.present(host, generated, turn);
+        mudvision::slidecap::presented(&self.fence, self.sent, entered, hr);
         if kept {
             if hr != 0 {
                 UNDELIVERED.fetch_add(1, Relaxed);
@@ -3142,6 +3662,11 @@ impl Presenting {
         // with it; the title's present never waits for its picture's time,
         // as in the AMD engine, `gdfg_side`.)
         self.gdfg.gate = None;
+        // (Mud-Vision: the last frame's slides not yet shown are let go; those sent stay.)
+        if mudvision::on() {
+            self.mv.catch_up();
+            let _ = take_slide_stage();
+        }
         let paced = generated_each() == 1 && self.cadence.interval.is_some() && !gdfg_side::Side::paces();
         let waiting = std::mem::take(&mut self.waiting);
         let mut caught_up = false;
@@ -3160,7 +3685,8 @@ impl Presenting {
                     let _ = self.show(host, Shown::Kept);
                     caught_up = true;
                 }
-                Shown::Gap => {}
+                // (Mud-Vision's slides are shown by its own pacing, never queued here.)
+                Shown::Gap | Shown::Slide(_) => {}
             }
         }
         caught_up
@@ -3258,6 +3784,64 @@ impl Presenting {
             self.retire(Box::new(old));
         }
         Some(made)
+    }
+}
+
+/// Mud-Vision's view of the presenting side (`mudvision::present`, interfaces §1.9).
+impl PresentingMv for Presenting {
+    fn presentation_mode(&self) -> u8 {
+        use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS_MEDIA, IDXGISwapChainMedia};
+        let Ok(media) = self.swap_chain.cast::<IDXGISwapChainMedia>() else { return 0 };
+        let mut stats = DXGI_FRAME_STATISTICS_MEDIA::default();
+        // SAFETY: our swap chain's media interface and a stats struct of ours.
+        match unsafe { media.GetFrameStatisticsMedia(&mut stats) } {
+            Ok(()) => u8::try_from(stats.CompositionMode.0 + 1).unwrap_or(0),
+            Err(_) => 0,
+        }
+    }
+
+
+    /// N's pictures; `out` is the first slide's (`show_slide` hands each slide its own).
+    fn sources(&self) -> Option<SlideSources<'_>> {
+        let (pictures, mv_n) = self.mv_set(self.mv_show)?;
+        Some(SlideSources {
+            kept: &pictures.kept,
+            hudless: mv_n.hudless.as_ref(),
+            out: pictures.generated.first()?,
+            out_index: 0,
+            size: [pictures.made_for.0, pictures.made_for.1],
+            format: DXGI_FORMAT(pictures.made_for.2),
+            has_ui_plane: mv_n.has_ui_plane,
+            stash_game: mv_n.stash_game,
+        })
+    }
+
+    fn use_frame(&mut self, n: Option<mudvision::frame::FrameId>) {
+        self.mv_show = n.map(|n| n.0);
+    }
+
+    fn show_slide(&mut self, host: &Host, k: u8) -> Option<(Instant, i32)> {
+        self.show_of(host, Shown::Slide(k), self.mv_show)
+    }
+
+    fn show_kept(&mut self, host: &Host) -> Option<(Instant, i32)> {
+        self.show_of(host, Shown::Kept, self.mv_show)
+    }
+
+    fn our_fence(&self) -> (&ID3D12Fence, u64) {
+        (&self.fence, self.sent)
+    }
+
+    fn present_queue(&self) -> Option<&crate::present_queue::PresentQueue> {
+        self.own.as_deref()
+    }
+
+    fn window(&self) -> ([u32; 2], DXGI_FORMAT) {
+        self.window
+    }
+
+    fn focused(&self) -> bool {
+        focused_window(&self.swap_chain)
     }
 }
 
@@ -3984,6 +4568,7 @@ fn switch(
             p.earlier = None;
             p.failures = 0;
             p.reset_cadence();
+            p.mv_reset();
             STOPPED.store(false, Relaxed);
         }
         None => {
@@ -4063,7 +4648,12 @@ pub(crate) fn present(
         clean_idle_inputs();
         return false;
     }
+    // (Mud-Vision: how long the title waits here behind the pacer's Present calls, 1023 aux 1. Off: as before.)
+    let lock_asked = mudvision::on().then(Instant::now);
     let mut presenting = held(&PRESENTING);
+    if let Some(lock_asked) = lock_asked {
+        mudvision::present::title_waited(lock_asked.elapsed());
+    }
     let _zone = cmac_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, (swap_chain, present_queue), (window, format), target);
     if each == 0 {
@@ -4071,6 +4661,7 @@ pub(crate) fn present(
     }
     let generator = target.0;
     let Some(p) = presenting.as_mut() else { return false };
+    p.mv_follow();
     if p.swap_chain != *swap_chain {
         p.swap_chain = swap_chain.clone();
         // Its queue goes with the swap chain (`crate::present_queue`,
@@ -4082,6 +4673,7 @@ pub(crate) fn present(
             p.last_on = Some(crate::present_queue::On::Elsewhere);
         }
         p.reset_cadence();
+        p.mv_reset();
     }
     // (A frame that steps aside below records no list of ours.)
     p.land();
@@ -4091,6 +4683,9 @@ pub(crate) fn present(
     // key, the pacing's lines, and how far a gap frame shown since the last
     // picture carried it on.
     let gdfg = generator == Generator::Gdfg;
+    // Mud-Vision, a mode of GDFG (`crate::gdfg::mudvision`): N is not interpolated; its picture is
+    // kept and shown as soon as it is copied, and the slides after it are its pacing's.
+    let mv = gdfg && mudvision::on();
     let gap_ahead = if gdfg {
         crate::antilag::gdfg_end_of_rendering();
         gdfg_side::poll_shot_key();
@@ -4103,7 +4698,8 @@ pub(crate) fn present(
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
     // 2x: the cadence; none for 3x and 4x.
-    let cadence = (each == 1).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
+    // (Not under Mud-Vision: its own pacing.)
+    let cadence = (each == 1 && !mv).then(|| p.cadence.arrive(now, focused_window(swap_chain)));
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
         // After a hitch the earlier frame is no neighbour of this one (2026-12-21; the
@@ -4197,7 +4793,12 @@ pub(crate) fn present(
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
-    let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
+    let count = picture_count(mv, each, if mv { mudvision::switches::slide_cap(asked()) } else { 0 });
+    // (Mud-Vision's picture ring: N's pictures are the oldest set's, made again; off, as before.)
+    if mv {
+        p.mv_rotate(mudvision::frame::ring().last().0);
+    }
+    let Some(pictures) = p.pictures_for(size, format, count, over) else {
         rest(generator, "no textures for the generated frames");
         return aside(p, failed);
     };
@@ -4218,13 +4819,16 @@ pub(crate) fn present(
     // in-between frames are made on the lane after this list. (Not where the
     // presents have a queue of their own: the lane's pictures are put back by
     // a list of the graphics queue, and the next one may be the presents'.)
-    let lane = gdfg && p.own.is_none() && gdfg_side::lane_ready(host);
-    let hudless_copy = if gdfg && (lane || gdfg_side::gaps_on()) {
+    // (Mud-Vision: no lane, nothing interpolated; the copy is its slides' N.)
+    let lane = gdfg && !mv && p.own.is_none() && gdfg_side::lane_ready(host);
+    let hudless_copy = if gdfg && (lane || gdfg_side::gaps_on() || mv) {
         hudless.as_ref().and_then(|h| p.gdfg.hudless_copy(h, size))
     } else {
         None
     };
     let mut deferred = false;
+    // (Mud-Vision: N's stash of the game's motion, for slide 1; 0: none.)
+    let mut mv_stash = 0;
     // The pictures are made on the graphics queue, with or without a queue for the presents.
     let ran = p.run(host, CARD_KEPT, None, |list, zones| {
         if feature.is_none() {
@@ -4262,7 +4866,10 @@ pub(crate) fn present(
                     .iter()
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
-                list.ResourceBarrier(&to_write);
+                // (None under Mud-Vision with no slide asked for.)
+                if !to_write.is_empty() {
+                    list.ResourceBarrier(&to_write);
+                }
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
                 if let Some(hudless) = &hudless {
@@ -4371,6 +4978,26 @@ pub(crate) fn present(
                         };
                         failure = context.generate(list, &frame).err();
                     }
+                    // Mud-Vision: nothing interpolated; N's motion is stashed for its slide 1
+                    // (`crate::gdfg::with_stash`), numbered apart from GDFG's own.
+                    Of::Gdfg(_) if mv => {
+                        const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                        let game = next_mv_stash();
+                        let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                            list,
+                            frame: game,
+                            motion: (&inputs.copies.vectors, READ),
+                            depth: (&inputs.copies.depth, READ),
+                            render: inputs.render,
+                            grid: inputs.vectors_size,
+                            scale: inputs.vectors_scale,
+                            inverted: inputs.depth_inverted,
+                            reactive: inputs.masks.as_ref().and_then(|m| m.reactive.as_ref()).map(|r| (r, mudvision::masks::REST)),
+                            transparency: inputs.masks.as_ref().and_then(|m| m.transparency.as_ref()).map(|t| (t, mudvision::masks::REST)),
+                            camera: inputs.gdfg_camera,
+                        });
+                        mv_stash = if stashed { game } else { 0 };
+                    }
                     // (On the lane: made there after this list.)
                     Of::Gdfg(_) if to_lane => {}
                     Of::Gdfg(context) => {
@@ -4399,7 +5026,7 @@ pub(crate) fn present(
                     .collect();
                 // (On the lane: the lane's pictures stay as it takes them,
                 // put back by our next list, `gdfg_side::LaneBack`.)
-                if !to_lane {
+                if !to_lane && !to_show.is_empty() {
                     list.ResourceBarrier(&to_show);
                 }
                 if let Some(hudless) = &hudless {
@@ -4415,8 +5042,9 @@ pub(crate) fn present(
             }
         }
     });
-    // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_copy.clone())));
+    // What the list names, until it has run. (Mud-Vision's mask copies too: its stash reads them in this list,
+    // and `mudvision::masks` reuses a set only once nobody else holds it.)
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_copy.clone(), inputs.masks.clone())));
     // GDFG on its compute lane (`gdfg_side`): the in-between frames made
     // there, behind this list's copy, while the title's next frame is drawn;
     // where the lane takes nothing, on the graphics queue after all.
@@ -4439,7 +5067,7 @@ pub(crate) fn present(
             depth_inverted: inputs.depth_inverted,
             reset,
         };
-        let keep = Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone()));
+        let keep = Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone(), inputs.masks.clone()));
         match gdfg_side::to_lane(p, host, context, &frame, keep) {
             Some((result, fence, value)) => {
                 failure = result.err();
@@ -4462,7 +5090,7 @@ pub(crate) fn present(
                     made_here = Err("a list of ours did not run".to_owned());
                 }
                 failure = made_here.err();
-                p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone())));
+                p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone(), inputs.masks.clone())));
             }
         }
     }
@@ -4530,6 +5158,24 @@ pub(crate) fn present(
     p.anew = false;
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
+    // Mud-Vision: N's own picture shown by its side's pacer turn (`mudvision::present::tick`, which
+    // shows it at once, after the waitable wait), never held back and never queued here as well; its
+    // slides are planned from there. (N was counted in its frame ring at the title's present,
+    // `mudvision::present::title_presented`.)
+    if mv {
+        // (With the split, the last list on the graphics queue, on its own fence: [`MvSplit`].)
+        let made = p.mv_split.as_ref().map_or(p.sent, |s| s.last_gfx);
+        p.mv_n = MvFrameN { hudless: hudless_copy.clone(), stash_game: mv_stash, has_ui_plane: !over.is_empty(), made };
+        p.anchor = None;
+        // (Anti-Lag 2's end of N's rendering, its marks variant only.)
+        crate::antilag::mudvision_end_of_rendering();
+        let mut side = std::mem::take(&mut p.mv);
+        side.at_title_present(host, p);
+        p.mv = side;
+        drop(presenting);
+        WAITING.notify_one();
+        return true;
+    }
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     if gdfg {
         p.gdfg.generated_for();
@@ -4686,6 +5332,7 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
         p.anchor = None;
         p.anew = true;
         p.earlier = None;
+        p.mv_reset();
         if !may_change(p) {
             *held(&PRESENTING) = old;
             let _ = for_streamline(false);
@@ -4724,6 +5371,7 @@ fn before_resize() -> bool {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
+    p.mv_reset();
     may_change(p)
 }
 
@@ -4763,6 +5411,12 @@ fn midframe_safety_deadline(since: Instant, took: Duration, step: Duration) -> I
     since + took + step
 }
 
+/// The pacer's sleep under Mud-Vision: `wait` (its side's), cut short to when the next picture that
+/// waits (`next`) is due.
+fn sooner(wait: Duration, next: Option<Instant>, now: Instant) -> Duration {
+    next.map_or(wait, |at| wait.min(at.saturating_duration_since(now)))
+}
+
 /// The thread that shows the pictures that wait, each at its time.
 fn pacer() {
     crate::host::frame_thread();
@@ -4775,9 +5429,34 @@ fn pacer() {
                 p.mid.drain_completed(&p.fence);
             }
         }
+        // Mud-Vision's side (`mudvision::present`): the title's own picture as soon as it is due,
+        // then the slides, each recorded and shown at its time; the pacer sleeps until the sooner
+        // of the two.
+        let mv = mudvision::on();
+        if mv && let Some(p) = presenting.as_mut() {
+            if let Some((shown, skipped)) = take_due(&mut p.waiting, Instant::now()) {
+                if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
+                let _zone = cmac_tracy::zone!("frame generation: show a waiting picture");
+                p.show(host, shown);
+            }
+            if let Some(wait) = mudvision::present::tick(p, host) {
+                // (Its spin to a record point and the frame-latency wait are made without this lock, so
+                // the title's present never waits behind them: reviews 25/32.)
+                if mudvision::present::wants_outside() {
+                    drop(presenting);
+                    mudvision::present::wait_outside();
+                    presenting = held(&PRESENTING);
+                    continue;
+                }
+                let wait = sooner(wait, p.waiting.front().map(|&(at, _)| at), Instant::now());
+                presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
+                continue;
+            }
+        }
         // GDFG's side (`gdfg_side`): a frame's pictures timed once the card
         // has made them, and a gap frame where the title's next is late.
-        if let Some(wait) = presenting.as_mut().and_then(|p| gdfg_side::tick(p, host)) {
+        // (Not under Mud-Vision, which paces on its own.)
+        if let Some(wait) = presenting.as_mut().filter(|_| !mv).and_then(|p| gdfg_side::tick(p, host)) {
             presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
             continue;
         }
@@ -6044,5 +6723,229 @@ mod fence_tests {
             assert_eq!(start_worker(&slot, || result.map_err(str::to_owned)), result);
             assert_eq!(start_worker(&slot, || panic!()), result);
         }
+    }
+}
+/// Mud-Vision's hooks (lane L15): with it off nothing differs; a slide is shown from its picture.
+#[cfg(test)]
+mod mudvision_hooks {
+    use super::*;
+
+    #[test]
+    fn a_slide_is_shown_from_its_generated_picture() {
+        assert_eq!(source_of(Shown::Slide(0), 3), Some(Source::Generated(0)));
+        assert_eq!(source_of(Shown::Slide(2), 3), Some(Source::Generated(2)));
+        // (Past the frame's count, or none made: nothing to show.)
+        assert_eq!(source_of(Shown::Slide(3), 3), None);
+        assert_eq!(source_of(Shown::Slide(0), 0), None);
+    }
+
+    #[test]
+    fn the_other_pictures_are_shown_from_where_they_were() {
+        assert_eq!(source_of(Shown::Kept, 0), Some(Source::Kept));
+        assert_eq!(source_of(Shown::Generated(1), 2), Some(Source::Generated(1)));
+        assert_eq!(source_of(Shown::Gap, 0), Some(Source::Gap));
+    }
+
+    #[test]
+    fn the_picture_count_is_the_menus_unless_mud_vision_is_on() {
+        for each in 1..=MOST_GENERATED {
+            assert_eq!(picture_count(false, each, 0), each as usize);
+            assert_eq!(picture_count(false, each, 4), each as usize);
+        }
+        assert_eq!(picture_count(true, 3, 1), 1);
+        assert_eq!(picture_count(true, 1, 3), 3);
+        assert_eq!(picture_count(true, 2, 0), 0);
+    }
+
+    #[test]
+    fn mid_frame_pacing_is_unchanged_off_and_never_under_mud_vision() {
+        assert!(midframe_beside_mudvision(true, false));
+        assert!(!midframe_beside_mudvision(false, false));
+        assert!(!midframe_beside_mudvision(true, true));
+        assert!(!midframe_beside_mudvision(false, true));
+    }
+
+    #[test]
+    fn a_late_pacer_may_skip_a_slide_but_never_the_titles_picture() {
+        let now = Instant::now();
+        let early = now - Duration::from_millis(2);
+        let mut waiting: VecDeque<_> = [(early, Shown::Slide(0)), (early, Shown::Kept)].into();
+        assert_eq!(take_due(&mut waiting, now).map(|(s, n)| (s == Shown::Kept, n)), Some((true, 1)));
+        let mut waiting: VecDeque<_> = [(early, Shown::Kept), (early, Shown::Slide(1))].into();
+        assert_eq!(take_due(&mut waiting, now).map(|(s, n)| (s == Shown::Kept, n)), Some((true, 0)));
+    }
+
+    #[test]
+    fn the_pacer_wakes_for_the_sooner_of_its_side_and_the_next_picture() {
+        let now = Instant::now();
+        let wait = Duration::from_millis(5);
+        assert_eq!(sooner(wait, None, now), wait);
+        assert_eq!(sooner(wait, Some(now + Duration::from_millis(2)), now), Duration::from_millis(2));
+        assert_eq!(sooner(wait, Some(now + Duration::from_millis(9)), now), wait);
+        assert_eq!(sooner(wait, Some(now - Duration::from_millis(1)), now), Duration::ZERO);
+    }
+
+    #[test]
+    fn mud_visions_stashes_are_numbered_apart_from_gdfgs() {
+        let a = next_mv_stash();
+        let b = next_mv_stash();
+        assert!(a > MV_STASH_BASE && b > a);
+    }
+
+    #[test]
+    fn a_staged_slide_is_taken_once_on_its_own_thread() {
+        let _ = take_slide_stage();
+        stage_slide(SlideStage { record: Some(Box::new(|_, _| true)), after: None });
+        // (Another thread sees nothing staged.)
+        assert!(std::thread::spawn(|| take_slide_stage().is_none()).join().unwrap());
+        let stage = take_slide_stage().expect("staged");
+        assert!(stage.record.is_some() && stage.after.is_none());
+        assert!(take_slide_stage().is_none());
+    }
+
+    #[test]
+    fn with_mud_vision_off_mid_frame_pacing_keeps_its_own_rule() {
+        // (Every AMD-less run, and the master switch off: the switches read off.)
+        if !mudvision::on() {
+            assert!(midframe_beside_mudvision(true, mudvision::on()));
+        }
+    }
+}
+
+/// Mud-Vision's picture ring on two queues and our fence(s) (2026-12-29 night: the SLIDECAP flight's hang).
+#[cfg(test)]
+mod mv_split_tests {
+    use super::{split_done, split_present_wait};
+    use crate::present_queue::{On, wait_before};
+    use std::collections::VecDeque;
+
+    /// One of our lists as the model sends it: its queue, when sent, its card time, the frame whose pictures a
+    /// present of the ring shows (`made`: the value behind the list that made them).
+    struct Sent {
+        on: On,
+        at: f64,
+        cost: f64,
+        ring_made: Option<u64>,
+    }
+
+    /// What the card did with each list: (its wait's fence (0 main, 1 graphics), value), the fence it signals, when
+    /// it ran (none: never).
+    struct Ran {
+        wait: Option<(usize, u64)>,
+        signal: usize,
+        done: Option<f64>,
+        /// It started before the list that made its pictures had run (it read them half made).
+        early: bool,
+    }
+
+    /// Flies `lists` (values 1, 2, … in order) on two in-order queues, with one fence (`split` false: as 2eeaac2b) or
+    /// the split. A fence's value is the last signal it got (D3D12: a lower signal takes it down); a wait goes once
+    /// the fence reads at least its value.
+    fn fly(lists: &[Sent], split: bool) -> Vec<Ran> {
+        let (mut last_on, mut first_gfx, mut last_gfx) = (None, 0u64, 0u64);
+        let mut ran: Vec<Ran> = Vec::new();
+        for (i, l) in lists.iter().enumerate() {
+            let sent = i as u64;
+            let (wait, signal) = if !split {
+                let after = match l.ring_made {
+                    Some(m) if l.on == On::Present => (m != 0).then_some(m),
+                    _ => wait_before(true, last_on, l.on, sent),
+                };
+                (after.map(|v| (0, v)), 0)
+            } else if l.on == On::Graphics {
+                let w = if first_gfx == 0 { (sent != 0).then_some(sent) } else { wait_before(true, last_on, l.on, sent) };
+                (w.map(|v| (0, v)), 1)
+            } else {
+                let w = split_present_wait(l.ring_made.filter(|&m| m != 0), last_on == Some(On::Graphics), 0, first_gfx, last_gfx);
+                (w.map(|v| (1, v)), 0)
+            };
+            if split && l.on == On::Graphics {
+                if first_gfx == 0 {
+                    first_gfx = sent + 1;
+                }
+                last_gfx = sent + 1;
+            }
+            last_on = Some(l.on);
+            ran.push(Ran { wait, signal, done: None, early: false });
+        }
+        let mut fence = [0u64; 2];
+        let mut busy = [0.0f64; 2];
+        let mut next = [0usize; 2];
+        let queue_of = |on: On| usize::from(on == On::Graphics);
+        let order: [Vec<usize>; 2] = [0, 1].map(|q| (0..lists.len()).filter(|&i| queue_of(lists[i].on) == q).collect());
+        let (mut now, dt) = (0.0f64, 0.25);
+        let mut started: Vec<Option<f64>> = vec![None; lists.len()];
+        while now < 500.0 {
+            for q in 0..2 {
+                let Some(&i) = order[q].get(next[q]) else { continue };
+                if let Some(s) = started[i] {
+                    if now >= s + lists[i].cost {
+                        ran[i].done = Some(now);
+                        fence[ran[i].signal] = i as u64 + 1;
+                        next[q] += 1;
+                        busy[q] = now;
+                    }
+                    continue;
+                }
+                let waited = ran[i].wait.is_none_or(|(f, v)| fence[f] >= v);
+                if now >= lists[i].at && now >= busy[q] && waited {
+                    started[i] = Some(now);
+                    if let Some(m) = lists[i].ring_made.filter(|&m| m != 0) {
+                        ran[i].early = ran[(m - 1) as usize].done.is_none_or(|d| d > now);
+                    }
+                }
+            }
+            now += dt;
+        }
+        ran
+    }
+
+    /// Frame M's picture list on the graphics queue (behind the title's frame: slow), then the last slide of the frame
+    /// before, M's own picture and a slide (the ring's: each waits only for M's picture list), then M+1's picture list
+    /// and M+1's own picture.
+    fn the_hang() -> Vec<Sent> {
+        let g = |at: f64, cost: f64| Sent { on: On::Graphics, at, cost, ring_made: None };
+        let p = |at: f64, made: u64| Sent { on: On::Present, at, cost: 0.5, ring_made: Some(made) };
+        vec![g(0.0, 20.0), p(1.0, 0), p(2.0, 1), p(3.0, 1), g(5.0, 20.0), p(6.0, 5)]
+    }
+
+    #[test]
+    fn one_fence_hangs_the_card_and_the_split_does_not() {
+        // One fence: the slides ran before M's picture list (they read its pictures half made) and took the fence
+        // to 4; M's picture list then took it back to 1, so M+1's picture list waits for 4 for good and M+1's own
+        // picture waits for that list: the card stops (the 23:35 hang: "card wait: not ended after 10 s").
+        let one = fly(&the_hang(), false);
+        assert!(one[2].early && one[3].early, "the ring's presents ran before their pictures were made");
+        assert!(one[4].done.is_none() && one[5].done.is_none(), "one fence: the card should stop");
+        // Split: everything runs, nothing reads pictures before they are made.
+        let two = fly(&the_hang(), true);
+        assert!(two.iter().all(|r| r.done.is_some()), "split: every list runs");
+        assert!(two.iter().all(|r| !r.early), "split: no picture read before it is made");
+        // (The graphics queue's lists signal the second fence, the presents the first.)
+        assert_eq!(two.iter().map(|r| r.signal).collect::<Vec<_>>(), vec![1, 0, 0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn split_done_is_where_every_list_has_run() {
+        let inflight: VecDeque<(u64, bool)> = [(10, false), (11, true), (12, false), (13, false), (14, true)].into();
+        // Presents up to 13 ran, the graphics list 11 not yet: done up to 10.
+        assert_eq!(split_done(13, 0, &inflight, 14), 10);
+        // 11 ran too: up to 13 (14 on the graphics queue still to run).
+        assert_eq!(split_done(13, 11, &inflight, 14), 13);
+        assert_eq!(split_done(13, 14, &inflight, 14), 14);
+        // A removed device reads as such on either fence.
+        assert_eq!(split_done(u64::MAX, 14, &inflight, 14), u64::MAX);
+        assert_eq!(split_done(13, u64::MAX, &inflight, 14), u64::MAX);
+        assert_eq!(split_done(3, 3, &VecDeque::new(), 9), 9);
+    }
+
+    #[test]
+    fn split_present_waits() {
+        // The ring's present: the list that made its pictures; one made before the split: the split's first list.
+        assert_eq!(split_present_wait(Some(12), false, 10, 11, 14), Some(12));
+        assert_eq!(split_present_wait(Some(8), false, 10, 11, 14), Some(11));
+        // Another present: the last graphics list when the list before was one, else nothing.
+        assert_eq!(split_present_wait(None, true, 10, 11, 14), Some(14));
+        assert_eq!(split_present_wait(None, false, 10, 11, 14), None);
     }
 }

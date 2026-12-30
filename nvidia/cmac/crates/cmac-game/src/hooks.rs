@@ -692,6 +692,21 @@ pub struct SpeedRule {
     pub radius_at: usize,
 }
 
+/// The title's game timer: the timer record that stops while the player
+/// pauses (its frame step is scaled by the pause, unlike the others'). The
+/// title's per-frame timer update gives each of its timer records the real
+/// time since the last frame, and the record keeps the step it took: f32
+/// seconds at `step_seconds_at`, the same in milliseconds 4 bytes on. Read
+/// after each in-game tick for Mud-Vision's sim step (`apps/cmac`
+/// `hooks.rs` `game_step_read`, cmac-gpu `gdfg/mudvision/simstep.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct GameTimer {
+    /// Offset in the image of the timer record (writable data).
+    pub record: usize,
+    /// Offset in the record of its last step, f32 seconds (4-aligned).
+    pub step_seconds_at: usize,
+}
+
 /// The title's settings manager, through which the layer's settings
 /// (`crate::settings`) reach it: at every apply of a settings block, and
 /// for a change made while the game runs, by the route the title's own
@@ -1443,6 +1458,8 @@ pub struct Hooks {
     /// and builds the frame's draws. The loading screen does not come
     /// through it.
     pub ingame_tick: Option<Function>,
+    /// The game timer whose step Mud-Vision reads after each in-game tick.
+    pub game_timer: Option<GameTimer>,
     /// `frame_post_frame_token(token)`: the render thread, at the start of
     /// each of its frames (`frame_new_gpu_frame_q`, its one caller), posts
     /// the frame's token item to the submit thread. `token` is 0 for a
@@ -1754,6 +1771,10 @@ const HOOKS: &[Hooks] = &[Hooks {
     render_phases_create: Some(Function { rva: 0x1D8_7EF0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] }),
     // `push rsi`, `sub rsp, 30h`; `mov rsi, rcx` and a call follow.
     ingame_tick: Some(Function { rva: 0x81_2620, entry: &[0x56, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] }),
+    // The record the per-frame timer update steps with the user-pause byte's scale (the
+    // others get a fixed scale); its step function stores the step's seconds at +0xC and
+    // milliseconds at +0x10 (read in the image, 2026-12-29).
+    game_timer: Some(GameTimer { record: 0xA94_3788, step_seconds_at: 0xC }),
     // `sub rsp, 58h`, `mov rax, cs:g_frame_index`.
     post_frame_token: Some(Function {
         rva: 0x248_44D0,
@@ -2486,6 +2507,19 @@ pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The game timer's step: an aligned f32 in the image's writable data (past
+    /// its code and read-only data, which end before 0x67E_2000), only for the
+    /// build whose hash has it.
+    #[test]
+    fn game_timer_step_is_aligned_data_of_the_retail_build() {
+        const RETAIL: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+        let t = hooks(RETAIL).and_then(|h| h.game_timer).expect("the build's game timer");
+        let at = t.record + t.step_seconds_at;
+        assert_eq!(at % 4, 0);
+        assert!(at >= 0x67E_2000);
+        assert!(hooks("00").is_none());
+    }
 
     /// The three phone photo readers' calls: each a direct call of the one initializer,
     /// and only the build's whole hash has them.

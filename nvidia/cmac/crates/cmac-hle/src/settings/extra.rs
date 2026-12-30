@@ -927,6 +927,11 @@ pub fn set_by_menu(var: &'static str) {
     SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).push(var);
 }
 
+/// Whether `var` was set from the menu's file or a group at the start ([`set_by_menu`]), not typed.
+pub(super) fn is_set_by_menu(var: &str) -> bool {
+    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|v| *v == var)
+}
+
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];

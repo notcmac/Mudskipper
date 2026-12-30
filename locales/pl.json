@@ -2047,6 +2047,7 @@
     "menu.choice.quadratic": "Kwadratowa",
     "menu.choice.low": "Niska",
     "menu.choice.medium": "Średnia",
+    "menu.choice.mud_vision.about": "Mud-Vision (karty AMD): ekstrapolacja klatek. Prawdziwa klatka jest pokazywana od razu, a przesunięte klatki wypełniają luki.",
     "menu.choice.native": "Natywna",
     "menu.choice.natural": "Naturalny",
     "menu.choice.off": "Wył.",

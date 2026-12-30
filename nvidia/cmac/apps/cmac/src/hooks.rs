@@ -1877,8 +1877,45 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     let result = original(state);
     crate::jobsleep::standby::ticking(false);
     cmac_gpu::stagetimes::tick_ended();
+    game_step_read();
     cmac_hle::reflex::tick_end();
     result
+}
+
+/// Mud-Vision's sim-step source (cmac-gpu `gdfg/mudvision/simstep.rs`; AMD only, behind
+/// `CMAC_AMD_MUDVISION_SIMSTEP=hook`). Reached by symbol because that module is private to cmac-gpu.
+mod mudvision_simstep {
+    unsafe extern "C" {
+        #[link_name = "cmac_mudvision_simstep_wanted"]
+        pub(super) safe fn wanted() -> bool;
+        #[link_name = "cmac_mudvision_simstep_seconds"]
+        pub(super) safe fn seconds(step: f32);
+    }
+}
+
+/// The address of the game timer's step (f32 seconds), set by [`reflex`] once the in-game tick is
+/// detoured on a build whose table has the timer; 0 otherwise (Mud-Vision then uses the tick gap).
+static GAME_STEP_AT: AtomicUsize = AtomicUsize::new(0);
+
+/// Where the game timer's step is, for a table entry at `base`: none without the entry or the tick's
+/// detour, or for an address that is not an aligned f32.
+fn game_step_at(timer: Option<cmac_game::hooks::GameTimer>, base: usize, tick_hooked: bool) -> Option<usize> {
+    let t = timer.filter(|_| tick_hooked && base != 0)?;
+    let at = base.checked_add(t.record)?.checked_add(t.step_seconds_at)?;
+    (at % std::mem::align_of::<f32>() == 0).then_some(at)
+}
+
+/// After the in-game tick: the step the game timer took, to Mud-Vision's sim step, while it asks for it.
+/// One load and Mud-Vision's one atomic load while it is off.
+#[inline]
+fn game_step_read() {
+    let at = GAME_STEP_AT.load(Ordering::Acquire);
+    if at != 0 && mudvision_simstep::wanted() {
+        // SAFETY: the table's timer record for this exact image (its hash), mapped at the base
+        // `reflex` was given; an aligned f32 the title's timer update writes whole.
+        let step = unsafe { (at as *const f32).read_volatile() };
+        mudvision_simstep::seconds(step);
+    }
 }
 
 /// `frame_post_frame_token` as it was.
@@ -1947,6 +1984,43 @@ pub fn reflex(blake3_hex: &str, base: usize) {
             }
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {without}", f.rva),
         }
+    }
+    let tick_hooked = INGAME_TICK.load(Ordering::Acquire) != 0;
+    if let Some(at) = game_step_at(hooks.and_then(|h| h.game_timer), base, tick_hooked) {
+        GAME_STEP_AT.store(at, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod game_step_tests {
+    use super::game_step_at;
+    use cmac_game::hooks::GameTimer;
+
+    const T: GameTimer = GameTimer { record: 0x1000, step_seconds_at: 0xC };
+
+    /// The step's address only with the entry, the tick's detour and an aligned f32.
+    #[test]
+    fn found_only_with_the_entry_and_the_tick() {
+        assert_eq!(game_step_at(Some(T), 0x1_4000_0000, true), Some(0x1_4000_100C));
+        assert_eq!(game_step_at(None, 0x1_4000_0000, true), None, "no entry for this build");
+        assert_eq!(game_step_at(Some(T), 0x1_4000_0000, false), None, "the tick not detoured");
+        assert_eq!(game_step_at(Some(T), 0, true), None);
+        assert_eq!(game_step_at(Some(GameTimer { step_seconds_at: 0xD, ..T }), 0x1_4000_0000, true), None, "unaligned");
+        assert_eq!(game_step_at(Some(T), usize::MAX, true), None, "out of the address space");
+    }
+
+    /// The retail table's timer gives an address.
+    #[test]
+    fn the_retail_build_has_it() {
+        let t = cmac_game::hooks::hooks(super::RETAIL_BUILD).and_then(|h| h.game_timer);
+        assert!(game_step_at(t, 0x1_4000_0000, true).is_some());
+    }
+
+    /// Off (the tests' card is never Mud-Vision's): the tick reads nothing.
+    #[test]
+    fn not_wanted_while_off() {
+        assert!(!super::mudvision_simstep::wanted());
+        super::game_step_read();
     }
 }
 

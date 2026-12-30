@@ -233,6 +233,9 @@ pub(crate) struct PresentQueue {
     quarantined: AtomicBool,
     /// The title's plain present on this queue ([`PresentQueue::staging`]).
     plain: Mutex<Plain>,
+    /// Mud-Vision's queue start probe ([`PresentQueue::probe`]); made at its
+    /// first call, so a queue never probed holds nothing more than before.
+    probe: Mutex<Option<Probe>>,
 }
 
 impl Drop for PresentQueue {
@@ -344,6 +347,7 @@ fn create_queue_objects(device: &ID3D12Device) -> windows::core::Result<PresentQ
             event: event.0 as usize,
             quarantined: AtomicBool::new(false),
             plain: Mutex::new(Plain::default()),
+            probe: Mutex::new(None),
         })
     }
 }
@@ -576,12 +580,284 @@ impl PresentQueue {
     }
 }
 
+/// What a GPU wait for `value` of a fence comes to under the order rule (the
+/// module's comment): a value is waited for only once its `Signal` call has
+/// returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitRule {
+    /// Nothing to wait for: value 0, or the fence has reached it already.
+    Skip,
+    /// The wait is sent.
+    Wait,
+    /// Never sent: the fence is one of this queue's own and `value` was not
+    /// signalled yet (the queue would wait for itself), or the fence reads a
+    /// removed device.
+    Refuse,
+}
+
+/// The order rule for a wait on this queue. `completed` is the fence's
+/// completed value; `own_sent` is the last value whose signal was sent when
+/// the fence is one of this queue's own, `None` for another owner's fence
+/// (whose caller hands only a sent value: `mudvision::frame::Sent`).
+pub(crate) fn wait_rule(value: u64, completed: u64, own_sent: Option<u64>) -> WaitRule {
+    if completed == u64::MAX {
+        return WaitRule::Refuse;
+    }
+    if own_sent.is_some_and(|sent| value > sent) {
+        return WaitRule::Refuse;
+    }
+    if value == 0 || completed >= value { WaitRule::Skip } else { WaitRule::Wait }
+}
+
+/// Mud-Vision's queue start probe (`gdfg::mudvision::probe`, M0): two
+/// textures of ours, a 4K-sized copy between them, the lists that run it and
+/// a fence behind each.
+struct Probe {
+    from: ID3D12Resource,
+    to: ID3D12Resource,
+    fence: ID3D12Fence,
+    sent: Signals,
+    lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
+}
+
+/// The size of the probe's copy: a 4K picture of 8-bit colour.
+const PROBE_SIZE: (u64, u32) = (3840, 2160);
+
+impl Probe {
+    fn new(device: &ID3D12Device) -> windows::core::Result<Probe> {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: PROBE_SIZE.0,
+            Height: PROBE_SIZE.1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        // Each texture rests in the state the copy needs, so the probe's list
+        // has no barrier at all.
+        let texture = |state| -> windows::core::Result<ID3D12Resource> {
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation of a texture.
+            unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)? };
+            let made = made.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+            let bytes = crate::hostmem::committed_sized(crate::hostmem::Pool::FrameGen, &heap, &made);
+            crate::gdfg::mudvision::memory::made(bytes.unwrap_or(0));
+            Ok(made)
+        };
+        let from = texture(D3D12_RESOURCE_STATE_COPY_SOURCE)?;
+        let to = texture(D3D12_RESOURCE_STATE_COPY_DEST)?;
+        // SAFETY: plain creation of a fence.
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        Ok(Probe { from, to, fence, sent: Signals::default(), lists: Vec::new() })
+    }
+}
+
+/// Mud-Vision's calls (`crate::gdfg::mudvision`, AMD only, every one behind
+/// its switches). With Mud-Vision off none is ever called, so this queue
+/// behaves as before.
+impl PresentQueue {
+    /// A probe list (a 4K-sized copy between two of our textures, bracketed
+    /// by timestamps) behind a GPU wait for `after`; no back buffer touched;
+    /// not counted as a present. Off: never called.
+    ///
+    /// Writes timestamp `at` before the copy and `at + 1` after it into
+    /// `stamps` (the caller's heap, resolved by the caller once
+    /// [`PresentQueue::probe_ran`] says the probe has run). `after` must be a
+    /// value whose `Signal` call has returned (a `mudvision::frame::Sent`).
+    /// The probe holds no present's turn: it runs between this queue's lists
+    /// in the order it is sent. With `resolve`, the two stamps are resolved
+    /// into it at byte `at * 8` in the same list (the probe's own read-back,
+    /// L04). False: nothing was sent.
+    ///
+    /// Only under Mud-Vision's master (`mudvision::probe::effective`): its
+    /// wait holds back every present sent after it, which only the slides,
+    /// which wait for the same value, can afford (review 2026-12-29).
+    pub(crate) fn probe(
+        &self,
+        device: &ID3D12Device,
+        after: (&ID3D12Fence, u64),
+        stamps: &ID3D12QueryHeap,
+        at: u32,
+        resolve: Option<&ID3D12Resource>,
+    ) -> bool {
+        if self.is_quarantined() || !crate::gdfg::mudvision::on() {
+            return false;
+        }
+        let mut slot = self.probe.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            match Probe::new(device) {
+                Ok(made) => *slot = Some(made),
+                Err(e) => {
+                    once!(warn, error = %e, "mud-vision: no textures for the present queue's probe (said once)");
+                    return false;
+                }
+            }
+        }
+        let Some(probe) = slot.as_mut() else { return false };
+        // SAFETY: our fence.
+        let done = unsafe { probe.fence.GetCompletedValue() };
+        if done == u64::MAX {
+            return false;
+        }
+        let new = || {
+            // SAFETY: plain creation of an allocator and a list.
+            let made = unsafe {
+                (|| -> windows::core::Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)> {
+                    let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                    let list: ID3D12GraphicsCommandList =
+                        device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                    list.Close()?;
+                    Ok((allocator, list, 0))
+                })()
+            };
+            made.inspect_err(|e| once!(warn, error = %e, "mud-vision: no list for the present queue's probe (said once)")).ok()
+        };
+        let Some(index) = free_or_new(&mut probe.lists, done, |l| &mut l.2, new) else {
+            return false;
+        };
+        let (from, to) = (probe.from.clone(), probe.to.clone());
+        let (allocator, list, _) = &mut probe.lists[index];
+        // SAFETY: the list's last run has finished; both textures rest in
+        // the states the copy needs. Cast before anything is sent.
+        let prepared: windows::core::Result<ID3D12CommandList> = unsafe {
+            (|| {
+                allocator.Reset()?;
+                list.Reset(&*allocator, None)?;
+                list.EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at);
+                list.CopyResource(&to, &from);
+                list.EndQuery(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at + 1);
+                if let Some(back) = resolve {
+                    list.ResolveQueryData(stamps, D3D12_QUERY_TYPE_TIMESTAMP, at, 2, back, u64::from(at) * 8);
+                }
+                list.Close()?;
+                list.cast()
+            })()
+        };
+        let cmd = match prepared {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                once!(warn, error = %e, "mud-vision: the present queue's probe could not be recorded (said once)");
+                settle(&mut probe.lists, index, Tried::Unsent, |l| &mut l.2);
+                return false;
+            }
+        };
+        // The probe's own fence is checked here: its lock is held.
+        let own_sent = if after.0.as_raw() == probe.fence.as_raw() { Some(probe.sent.sent()) } else { self.fixed_sent(after.0) };
+        if self.wait_by_rule(after.0, after.1, own_sent).is_err() {
+            settle(&mut probe.lists, index, Tried::Unsent, |l| &mut l.2);
+            return false;
+        }
+        // SAFETY: a closed list on our queue.
+        unsafe { self.queue.ExecuteCommandLists(&[Some(cmd)]) };
+        // SAFETY: our queue and fence.
+        match probe.sent.signal(|value| unsafe { self.queue.Signal(&probe.fence, value) }) {
+            Ok(value) => {
+                settle(&mut probe.lists, index, Tried::Sent(value), |l| &mut l.2);
+                true
+            }
+            Err(e) => {
+                // It runs with no signal behind it: its list is kept until a
+                // proven idle, as a present's would be.
+                once!(warn, error = %e, "mud-vision: no signal behind the present queue's probe (said once)");
+                let (allocator, list, _) = probe.lists.swap_remove(index);
+                self.keeps(allocator, list);
+                true
+            }
+        }
+    }
+
+    /// Whether every probe sent so far has run (its timestamps can be
+    /// resolved). True when none was sent.
+    pub(crate) fn probe_ran(&self) -> bool {
+        let slot = self.probe.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(probe) = slot.as_ref() else { return true };
+        // SAFETY: our fence.
+        let done = unsafe { probe.fence.GetCompletedValue() };
+        done != u64::MAX && done >= probe.sent.sent()
+    }
+
+    /// The present queue waits on the GPU for `value` of `fence` (a signal
+    /// already sent) before what is sent to it next: Mud-Vision's slide
+    /// lists wait for `mv_ready` and the compute queue this way.
+    ///
+    /// The order rule ([`wait_rule`]): nothing is sent for value 0 or a value
+    /// reached already; a wait for one of this queue's own fences at a value
+    /// not yet signalled, or on a removed device, is refused (an error, and
+    /// nothing is sent).
+    pub(crate) fn wait_other(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        let own_sent = self.own_sent(fence);
+        self.wait_by_rule(fence, value, own_sent)
+    }
+
+    /// [`PresentQueue::wait_other`] with `own_sent` known.
+    fn wait_by_rule(&self, fence: &ID3D12Fence, value: u64, own_sent: Option<u64>) -> windows::core::Result<()> {
+        // SAFETY: a live fence.
+        let completed = unsafe { fence.GetCompletedValue() };
+        match wait_rule(value, completed, own_sent) {
+            WaitRule::Skip => Ok(()),
+            // SAFETY: our queue; the value's signal was sent (the rule above,
+            // and the caller's `Sent` for another owner's fence).
+            WaitRule::Wait => unsafe { self.queue.Wait(fence, value) },
+            WaitRule::Refuse => {
+                once!(
+                    warn,
+                    value,
+                    completed,
+                    ?own_sent,
+                    "mud-vision: a wait on the present queue was refused (a value not signalled yet, or a removed device; said once)"
+                );
+                Err(windows::Win32::Foundation::E_INVALIDARG.into())
+            }
+        }
+    }
+
+    /// The last value sent of `fence` when it is one of this queue's own.
+    fn own_sent(&self, fence: &ID3D12Fence) -> Option<u64> {
+        self.fixed_sent(fence).or_else(|| {
+            let slot = self.probe.lock().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref().filter(|p| p.fence.as_raw() == fence.as_raw()).map(|p| p.sent.sent())
+        })
+    }
+
+    /// As [`PresentQueue::own_sent`] for the fences made with the queue (not the probe's).
+    fn fixed_sent(&self, fence: &ID3D12Fence) -> Option<u64> {
+        let raw = fence.as_raw();
+        if raw == self.behind.as_raw() {
+            Some(self.behind_sent.sent())
+        } else if raw == self.after.as_raw() {
+            Some(self.after_sent.sent())
+        } else if raw == self.idle.as_raw() {
+            Some(self.idle_sent.load(Relaxed))
+        } else {
+            None
+        }
+    }
+
+    /// The queue's timestamp frequency in Hz (stamps on this queue).
+    pub(crate) fn timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: our live queue.
+        unsafe { self.queue.GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+    }
+}
+
 pub(crate) struct Present<'a> {
     queue: &'a PresentQueue,
     turn: PresentTurn<'a>,
 }
 
 impl Present<'_> {
+    /// Inside this present's turn, before its list: the queue waits on the
+    /// GPU for `value` of `fence` (a signal already sent), Mud-Vision's
+    /// slide made on another queue (`mudvision::queue::run_slide`, QUEUE=
+    /// compute|graphics). The order rule of [`PresentQueue::wait_other`].
+    pub(crate) fn wait_other(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        self.queue.wait_other(fence, value)
+    }
+
     /// Sends this queue the list that copies `staging` into `buffer`, the
     /// swap chain's current one, behind a wait for everything sent to
     /// `graphics` so far (the list that drew `staging` among it). False if
@@ -675,6 +951,29 @@ impl Present<'_> {
         unsafe {
             if let Some(after) = after
                 && let Err(e) = queue.Wait(fence, after)
+            {
+                return Ran::Unsent(e);
+            }
+            queue.ExecuteCommandLists(&[Some(cmd)]);
+            match queue.Signal(fence, next) {
+                Ok(()) => Ran::Sent,
+                Err(e) => Ran::Unsignalled(e),
+            }
+        }
+    }
+
+    /// [`Present::run`] with the wait on another fence than the one signalled (Mud-Vision's picture ring, whose
+    /// lists on the graphics queue signal a fence of their own: `dlssfg::MvSplit`).
+    pub(crate) fn run_waiting(&self, list: &ID3D12GraphicsCommandList, wait: Option<(&ID3D12Fence, u64)>, fence: &ID3D12Fence, next: u64) -> Ran {
+        let queue = &self.queue.queue;
+        let cmd: ID3D12CommandList = match list.cast() {
+            Ok(cmd) => cmd,
+            Err(e) => return Ran::Unsent(e),
+        };
+        // SAFETY: our queue, the caller's fences and closed list; the waited value's signal was sent.
+        unsafe {
+            if let Some((on, value)) = wait
+                && let Err(e) = queue.Wait(on, value)
             {
                 return Ran::Unsent(e);
             }
@@ -821,6 +1120,39 @@ mod tests {
         values.dedup();
         assert_eq!(values.len(), given.len(), "two lists were given one value");
         assert_eq!(presents.sent(), 400);
+    }
+
+    /// Mud-Vision's waits on this queue keep the order rule: a value is
+    /// waited for only once its signal was sent.
+    #[test]
+    fn a_wait_on_the_present_queue_is_only_for_a_value_already_sent() {
+        // Another owner's fence (a host queue's `Sent`): waited for until reached.
+        assert_eq!(wait_rule(5, 4, None), WaitRule::Wait);
+        assert_eq!(wait_rule(5, 5, None), WaitRule::Skip);
+        assert_eq!(wait_rule(5, 9, None), WaitRule::Skip);
+        assert_eq!(wait_rule(0, 0, None), WaitRule::Skip);
+        // One of this queue's own: never for a value not signalled yet (the
+        // queue would wait for itself), whatever the fence reads.
+        assert_eq!(wait_rule(3, 1, Some(2)), WaitRule::Refuse);
+        assert_eq!(wait_rule(3, 0, Some(0)), WaitRule::Refuse);
+        assert_eq!(wait_rule(2, 1, Some(2)), WaitRule::Wait);
+        assert_eq!(wait_rule(2, 2, Some(2)), WaitRule::Skip);
+        assert_eq!(wait_rule(0, 0, Some(0)), WaitRule::Skip);
+        // A removed device's fence is never waited on, nor taken as reached.
+        assert_eq!(wait_rule(5, u64::MAX, None), WaitRule::Refuse);
+        assert_eq!(wait_rule(0, u64::MAX, Some(0)), WaitRule::Refuse);
+    }
+
+    /// The `Signals` a probe counts with: a value whose signal failed is
+    /// never one `wait_rule` lets through on the probe's own fence.
+    #[test]
+    fn a_probe_value_whose_signal_failed_is_refused_as_a_wait() {
+        use windows::Win32::Foundation::E_FAIL;
+        let sent = Signals::default();
+        assert_eq!(sent.signal(|_| Ok(())).ok(), Some(1));
+        assert!(sent.signal(|_| Err(E_FAIL.into())).is_err());
+        assert_eq!(wait_rule(2, 1, Some(sent.sent())), WaitRule::Refuse);
+        assert_eq!(wait_rule(1, 0, Some(sent.sent())), WaitRule::Wait);
     }
 
     #[test]
@@ -1366,6 +1698,41 @@ mod tests {
                 assert!(row.chunks_exact(4).all(|texel| texel == [255, 0, 255, 255]), "the picture shown in row {y} is not the first frame's");
             }
             readback.Unmap(0, None);
+        }
+    }
+
+    /// Mud-Vision's probe on the present queue: held behind a wait for the
+    /// graphics queue's value, timestamps in order, `probe_ran` once it ran;
+    /// `wait_other` refuses a value of the queue's own fence not yet sent.
+    #[test]
+    #[ignore = "needs a card: a D3D12 hardware adapter (a probe on the present queue behind a graphics wait); not run while the game runs"]
+    fn d3d12_the_probe_waits_for_the_graphics_value_and_stamps_in_order_on_hardware() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        // SAFETY: every object lives through the fenced work below.
+        unsafe {
+            let mut made: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut made).expect("D3D12 device");
+            let device = made.expect("device");
+            let pq = create_queue_objects(&device).expect("present queue");
+            assert!(pq.timestamp_frequency().is_some());
+            assert!(pq.probe_ran(), "no probe sent: nothing to wait for");
+            let gate: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("gate");
+            let heap: ID3D12QueryHeap = {
+                let mut h: Option<ID3D12QueryHeap> = None;
+                device
+                    .CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut h)
+                    .expect("query heap");
+                h.expect("heap")
+            };
+            // Refused: the queue's own fence at a value never signalled.
+            assert!(pq.wait_other(&pq.after, 1).is_err());
+            assert!(pq.probe(&device, (&gate, 1), &heap, 0, None));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!pq.probe_ran(), "the probe ran before the value it waits for");
+            gate.Signal(1).expect("let the probe go");
+            assert_eq!(pq.idle(), DrainOutcome::Drained);
+            assert!(pq.probe_ran());
+            device.GetDeviceRemovedReason().expect("the device is well");
         }
     }
 

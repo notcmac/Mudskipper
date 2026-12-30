@@ -100,7 +100,7 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 - **First setup** takes a new player through nine short steps: the game, the PC, a graphics preset for the card, Steam.
 - **Home** starts the game, turns on the extras you own, looks for updates and opens the console.
 - **Settings** by topic, each explained beside the list, with search, presets and profiles you can save, rename and delete, and a meter for how much video memory the game gets. Only the settings your card uses are shown.
-- **Benchmark** flies a fixed route through the city by itself, or measures where you play, and compares your settings. The flight uses [VIrage](https://github.com/VIrage-bench/VIrage), downloaded when you ask for it.
+- **Benchmark** flies a fixed route through the city by itself, or measures where you play, and compares your settings. The flight uses [VIrage](https://github.com/VIrage-bench/VIrage), downloaded when you ask for it. A flight turns frame generation off so that only the game's own frames are counted; for testing, `MUD_BENCH_KEEP_FG=1` in Extra keeps it on, and that result is labelled "Shown with frame generation" because it counts every frame shown.
 - **Achievements**: what you have, what is left and how far along you are.
 - **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
 - **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game. Install a mod from its ZIP file after a look at what is in it, then switch or remove it as a whole; removed files are kept, not deleted. An older VISE is updated in a click, and put back in another. (`MUD_MOD_INSTALLER=0` turns the installer and the VISE update off.)

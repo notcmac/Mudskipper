@@ -451,6 +451,12 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
             // (FSR's frame generation is offered on no card since 2026-12-22;
             // reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
             "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
+            // Mud-Vision in GDFG's place on an AMD card (2026-12-30, the user: (words left out)
+            //): Mud-Vision there and on no other card; GDFG on every other
+            // card as before, and on an AMD card only where the file or a variable set it (it
+            // still runs: `CMAC_FRAME_GENERATOR=gdfg`, an older file's `gdfg`).
+            "mud-vision" => !card.amd,
+            "gdfg" => matches!(def.target, Target::FrameGenerator) && card.amd,
             _ => false,
         });
     index != set && (native_on_s || other_makers)
@@ -466,6 +472,8 @@ pub(super) struct Card {
     pub(super) dlss_upscales: bool,
     /// DLSS frame generation can generate here.
     pub(super) dlss_generates: bool,
+    /// An AMD card (vendor 0x1002; 2026-12-30, Mud-Vision's choice).
+    pub(super) amd: bool,
 }
 
 impl Card {
@@ -476,6 +484,7 @@ impl Card {
             nvidia,
             dlss_upscales: nvidia && cmac_gpu::dlss::dlss_can_upscale(),
             dlss_generates: nvidia && cmac_gpu::dlssfg::dlss_generates(),
+            amd: !nvidia && cmac_gpu::amd_speed::amd(),
         }
     }
 }
@@ -518,7 +527,7 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     // Series X: every choice. Series S: all but native.
     // (An NVIDIA card where DLSS cannot answer yet offers every maker's
     // choice: 2026-12-11.)
-    let card = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
+    let card = Card { nvidia: true, dlss_upscales: false, dlss_generates: false, amd: false };
     assert_eq!(offered_of(def, 0, false, card), all);
     let on_s = offered_of(def, 0, true, card);
     assert_eq!(on_s.len(), all.len() - 1);
@@ -550,10 +559,11 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
         let d = def(key);
         offered_of(d, 0, false, card).iter().any(|&i| pick(i).and_then(|c| d.choices.get(c)).is_some_and(|c| c.text == word))
     };
-    let rtx_50 = Card { nvidia: true, dlss_upscales: true, dlss_generates: true };
-    let rtx_30 = Card { nvidia: true, dlss_upscales: true, dlss_generates: false };
-    let gtx = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
-    let other = Card { nvidia: false, dlss_upscales: false, dlss_generates: false };
+    let rtx_50 = Card { nvidia: true, dlss_upscales: true, dlss_generates: true, amd: false };
+    let rtx_30 = Card { nvidia: true, dlss_upscales: true, dlss_generates: false, amd: false };
+    let gtx = Card { nvidia: true, dlss_upscales: false, dlss_generates: false, amd: false };
+    let other = Card { nvidia: false, dlss_upscales: false, dlss_generates: false, amd: false };
+    let amd = Card { nvidia: false, dlss_upscales: false, dlss_generates: false, amd: true };
     for key in ["upscaler", "frame_generator"] {
         // DLSS on an NVIDIA card only.
         assert!(has(key, rtx_50, "dlss") && has(key, gtx, "dlss"), "{key}");
@@ -562,12 +572,31 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
         assert!(!has(key, rtx_50, "fsr"), "{key}");
     }
     // FSR upscales on an AMD and a GTX card; its frame generation is offered on none (2026-12-22),
-    // GDFG on every card.
-    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr"));
-    for card in [rtx_50, rtx_30, gtx, other] {
+    // GDFG on every card but AMD's, where Mud-Vision takes its place (2026-12-30).
+    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr") && has("upscaler", amd, "fsr"));
+    for card in [rtx_50, rtx_30, gtx, other, amd] {
         assert!(!has("frame_generator", card, "fsr"), "{card:?}");
-        assert!(has("frame_generator", card, "gdfg"), "{card:?}");
+        assert_eq!(has("frame_generator", card, "gdfg"), !card.amd, "{card:?}");
+        assert_eq!(has("frame_generator", card, "mud-vision"), card.amd, "{card:?}");
     }
+    // Every other card's frame generator row as it was before Mud-Vision, word for word; AMD's
+    // with Mud-Vision in GDFG's place.
+    let words = |card: Card| {
+        let d = def("frame_generator");
+        offered_of(d, 0, false, card).iter().map(|&i| pick(i).map_or("default", |c| d.choices[c].text)).collect::<Vec<_>>()
+    };
+    for card in [rtx_50, rtx_30, gtx] {
+        assert_eq!(words(card), ["default", "dlss", "mvfg", "ditto", "gdfg"], "{card:?}");
+    }
+    assert_eq!(words(other), ["default", "mvfg", "ditto", "gdfg"]);
+    assert_eq!(words(amd), ["default", "mvfg", "ditto", "mud-vision"]);
+    // An AMD card's file or variable that says gdfg: shown (and run) until another is chosen.
+    let fg = def("frame_generator");
+    let gdfg = index(fg.choices.iter().position(|c| c.text == "gdfg"));
+    assert!(offered_of(fg, gdfg, false, amd).contains(&gdfg));
+    // The upscaler's choices are the same on an AMD card as on another maker's.
+    let up = def("upscaler");
+    assert_eq!(offered_of(up, 0, false, amd), offered_of(up, 0, false, other));
     // An RTX 20 or 30 card: DLSS upscales.
     assert!(!has("upscaler", rtx_30, "fsr"));
     // A frame generator of FSR set in the file stays shown until another is chosen.
@@ -1366,6 +1395,10 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // Mud-Vision chosen or left (2026-12-30, AMD only): its frame generation and its switch.
+    if def.target == Target::FrameGenerator {
+        super::mud_vision_changed(s, was_pick, to, def);
+    }
     // A graphics preset changes the levels it covers, each as the menu
     // would (default: the console's own levels).
     if def.target == Target::GraphicsPreset {
