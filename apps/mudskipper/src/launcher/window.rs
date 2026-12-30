@@ -2885,22 +2885,42 @@ fn lit_after_a_crash(ui: &mut kit::Ui, at: kit::Rect) {
 ///
 /// `pid` is the game's process: the fish's glow follows its music for its
 /// first minutes (2026-12-12, `super::music`).
+///
+/// Its window comes about ten seconds later. Until then "Starting the game" and
+/// its bar stay, and the launcher with them (2026-12-30: with "Minimise while
+/// playing" it was gone at once, and nothing said that a game was coming).
 pub(super) fn playing(window: HWND, pid: u32) {
     PLAYING.store(true, Ordering::Release);
     CRASHED.store(false, Ordering::Release);
     ENDED_NOW.store(false, Ordering::Release);
-    // 2026-12-17. Opt in only. A worker posts the request on the UI thread.
-    if profiles::MINIMISE.load(Ordering::Acquire) {
-        // SAFETY: this is the launcher's own top-level window.
-        unsafe { PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0); }
-    }
+    let target = window as usize;
+    std::thread::spawn(move || {
+        // (Ended without a window: the job's end takes the bar down and says how.)
+        if super::stop::window_comes(pid) {
+            game_shows(target as HWND);
+        }
+    });
     super::music::listen(pid);
     // (2026-12-08: the launcher no longer closes with the game; see
     // `closes_with_the_game`.)
     // (2026-12-22. A box that asked about the preparing has nothing left to ask.)
     // SAFETY: a message to our window (gone: not delivered).
     unsafe { PostMessageW(window, ask::WAKE, 1, 0) };
+}
+
+/// The game's window is there: the bar of its start goes, and with "Minimise
+/// while playing" the launcher steps aside.
+fn game_shows(window: HWND) {
+    progress(window, None);
     status(window, t("launcher.pop.status.running"));
+    // 2026-12-17. Opt in only. A worker posts the request on the UI thread.
+    // SAFETY: this is the launcher's own top-level window. (One that was closed
+    // meanwhile is only hidden, and stays so.)
+    unsafe {
+        if profiles::MINIMISE.load(Ordering::Acquire) && IsWindowVisible(window) != 0 {
+            PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        }
+    }
 }
 
 /// Whether the launcher closes when a run of `job` ends with `code`, the
