@@ -45,8 +45,6 @@ const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOUR
 const WINDOW: Duration = Duration::from_secs(5);
 /// Motion targets kept as proven (a title may ping-pong two).
 const PROVEN: usize = 4;
-/// Texture sets kept after a remake, until no list can still name them.
-const RETIRED: usize = 4;
 
 /// The title resources slides read, learned per run.
 #[allow(dead_code)] // (A snapshot for diagnostics: `depth` and `surfaces` are not read yet.)
@@ -402,6 +400,15 @@ fn own_slots(depth: usize) -> usize {
 /// submission failed or never came): past every frame the title's lists can be behind the submit thread.
 const UNSIGNALLED_FRAMES: u64 = 16;
 
+/// An N+1 copy set a remake or reset replaced, kept until every copy recorded into it (in the title's lists) has
+/// finished on the card ([`own_ring_free`], as an own ring), then handed to `Presenting::retire` for our lists that
+/// may still read it ([`forget_retired`]).
+struct RetiredSet {
+    slots: [Slot; MOST_SLOTS],
+    /// [`Copies::frames`] when it was retired.
+    at: u64,
+}
+
 /// An own ring a remake or reset replaced, kept until every copy recorded into it (in the title's lists, on the
 /// graphics queue, not behind our fence) has finished on the card ([`own_ring_free`]).
 struct RetiredOwn {
@@ -424,7 +431,7 @@ pub(crate) struct Copies {
     /// The texture sizes the slots were made at: motion, depth (whole textures; the used part is [`used_size`]).
     sizes: [[u32; 2]; 2],
     /// Sets replaced by a remake, kept until no list can still name them.
-    retired: Vec<[Slot; MOST_SLOTS]>,
+    retired: Vec<RetiredSet>,
     /// The own-depth ring (STEADY's GLASS only; else empty), and the rings a remake replaced.
     own: Vec<OwnSlot>,
     retired_own: Vec<RetiredOwn>,
@@ -469,21 +476,44 @@ impl Copies {
         }
     }
 
+    /// The N+1 set replaced, retired (nothing was copied into a never-made set).
+    fn retire_set(&mut self) {
+        let old = std::mem::take(&mut self.slots);
+        if old.iter().any(|s| s.motion.is_some()) {
+            self.retired.push(RetiredSet { slots: old, at: self.frames });
+        }
+    }
+
+    /// The retired N+1 sets whose copies have all finished on the card (or were never signalled for
+    /// [`UNSIGNALLED_FRAMES`]), taken out; the rest kept. Polled, never waited for.
+    fn take_settled_sets(&mut self) -> Vec<[Slot; MOST_SLOTS]> {
+        self.take_settled_with(&done_on_card)
+    }
+
+    /// [`Copies::take_settled_sets`] with `done` saying whether a group signal has been reached.
+    fn take_settled_with(&mut self, done: &dyn Fn(Sent) -> bool) -> Vec<[Slot; MOST_SLOTS]> {
+        if self.retired.is_empty() {
+            return Vec::new();
+        }
+        let frames = self.frames;
+        let (free, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired).into_iter().partition(|r| {
+            let slots: Vec<_> = r.slots.iter().map(|s| (s.frame, s.ready)).collect();
+            own_ring_free(&slots, r.at, frames, done)
+        });
+        self.retired = kept;
+        free.into_iter().map(|r| r.slots).collect()
+    }
+
     /// Retired own rings whose copies have all finished on the card (each slot's group signal, on its own queue's
     /// fence) are let go; one with a copy never signalled after [`UNSIGNALLED_FRAMES`] too.
     fn settle_own(&mut self) {
         if self.retired_own.is_empty() {
             return;
         }
-        let host = crate::host::host();
-        let done = |s: Sent| {
-            // SAFETY: a host queue's live fence.
-            host.is_some_and(|h| unsafe { h.queue_fence(s.queue).GetCompletedValue() } >= s.value)
-        };
         let frames = self.frames;
         self.retired_own.retain(|r| {
             let slots: Vec<_> = r.slots.iter().map(|o| (o.frame, o.ready)).collect();
-            !own_ring_free(&slots, r.at, frames, &done)
+            !own_ring_free(&slots, r.at, frames, &done_on_card)
         });
     }
 
@@ -501,13 +531,7 @@ impl Copies {
     }
 
     fn remake_slots(&mut self, key: &Key, descs: [&D3D12_RESOURCE_DESC; 2], surfaces: &[D3D12_RESOURCE_DESC]) -> bool {
-        let old = std::mem::take(&mut self.slots);
-        if old.iter().any(|s| s.motion.is_some()) {
-            if self.retired.len() >= RETIRED {
-                self.retired.remove(0);
-            }
-            self.retired.push(old);
-        }
+        self.retire_set();
         self.retire_own();
         self.made_for = None;
         let like = |desc: &D3D12_RESOURCE_DESC| {
@@ -799,6 +823,12 @@ fn own_pick(slots: &[(Option<FrameId>, bool)], id: FrameId, late: u64) -> Option
         .map(|(i, _)| i)
 }
 
+/// A group signal reached on its own queue's fence (no host: never).
+fn done_on_card(s: Sent) -> bool {
+    // SAFETY: a host queue's live fence.
+    crate::host::host().is_some_and(|h| unsafe { h.queue_fence(s.queue).GetCompletedValue() } >= s.value)
+}
+
 /// A retired own ring may be let go (pure; `slots`: each one's frame and group signal): every copy recorded into it has
 /// finished on the card (`done`), or a copy never signalled was recorded `UNSIGNALLED_FRAMES` or more frames ago
 /// (`at`: when it was retired, `now`: the frames since the start).
@@ -911,13 +941,7 @@ pub(crate) fn reset() {
         *l = Learned { window_from, ..LEARNED_NONE };
     }
     let mut c = copies_lock();
-    let old = std::mem::take(&mut c.slots);
-    if old.iter().any(|s| s.motion.is_some()) {
-        if c.retired.len() >= RETIRED {
-            c.retired.remove(0);
-        }
-        c.retired.push(old);
-    }
+    c.retire_set();
     c.retire_own();
     c.made_for = None;
     c.pending = None;
@@ -927,15 +951,18 @@ pub(crate) fn reset() {
 /// The copy sets [`reset`] and remakes retired, taken out to be let go once no list of ours can still name them
 /// (the caller holds them behind its fence: `dlssfg`'s `mv_reset` / `mv_follow` through `Presenting::retire`).
 /// None when nothing is retired. Without it the retired sets were only dropped by a later reset while on.
-/// (Retired own rings are not handed out: copies into them ran in the title's lists, which our fence does not cover;
-/// they are let go here once those copies have finished on the card, `Copies::settle_own`.)
+/// Copies into them ran in the title's lists, which our fence does not cover: only the sets whose copies have finished
+/// on the card are handed out ([`Copies::take_settled_sets`]); the rest wait for a later call (`mv_follow` asks at
+/// every title present while on). Retired own rings are never handed out: they are let go here once their copies have
+/// finished (`Copies::settle_own`), slides' leases keeping their textures behind our lists.
 pub(crate) fn forget_retired() -> Option<Box<dyn std::any::Any + Send>> {
     let mut c = copies_lock();
     c.settle_own();
-    if c.retired.is_empty() {
+    let free = c.take_settled_sets();
+    if free.is_empty() {
         return None;
     }
-    Some(Box::new(std::mem::take(&mut c.retired)))
+    Some(Box::new(free))
 }
 
 /// Whether frame `id`'s copy may be written into a slot holding `held`: not when it already holds `id` (a slide
@@ -1264,6 +1291,51 @@ mod tests {
         // (A copy recorded and never signalled: kept, then let go after the frames bound.)
         assert!(!own_ring_free(&[(Some(FrameId(2)), None)], 10, 10 + UNSIGNALLED_FRAMES - 1, &done));
         assert!(own_ring_free(&[(Some(FrameId(2)), None)], 10, 10 + UNSIGNALLED_FRAMES, &done));
+    }
+
+    #[test]
+    fn a_retired_n1_set_waits_for_its_copies_then_goes_behind_our_lists() {
+        // (Off: nothing retired, nothing handed out.)
+        assert!(forget_retired().is_none());
+        let mut c = Copies {
+            slots: Default::default(),
+            depth: 2,
+            made_for: None,
+            pending: None,
+            failed_for: None,
+            sizes: [[0, 0]; 2],
+            retired: Vec::new(),
+            own: Vec::new(),
+            retired_own: Vec::new(),
+            frames: 10,
+        };
+        // (A set never made is not retired.)
+        c.retire_set();
+        assert!(c.retired.is_empty());
+        // (Sets with a copy never signalled: kept until the frames bound, however many are retired: no set is dropped
+        // at once past a count.)
+        let never = |_: Sent| false;
+        for k in 0..6 {
+            c.retired.push(RetiredSet { slots: [Slot { frame: Some(FrameId(k)), ..SLOT_NONE }, SLOT_NONE, SLOT_NONE], at: 10 });
+        }
+        assert!(c.take_settled_with(&never).is_empty());
+        assert_eq!(c.retired.len(), 6);
+        c.frames = 10 + UNSIGNALLED_FRAMES - 1;
+        assert!(c.take_settled_with(&never).is_empty());
+        c.frames = 10 + UNSIGNALLED_FRAMES;
+        assert_eq!(c.take_settled_with(&never).len(), 6);
+        assert!(c.retired.is_empty());
+        // (A set whose copy was signalled waits for the card, not the frames; once reached it goes.)
+        c.retired.push(RetiredSet {
+            slots: [Slot { frame: Some(FrameId(30)), ready: Some(Sent { queue: 0, value: 7 }), ..SLOT_NONE }, SLOT_NONE, SLOT_NONE],
+            at: c.frames,
+        });
+        c.frames += 100;
+        assert!(c.take_settled_with(&|s: Sent| s.value < 7).is_empty(), "signalled copies wait for the fence, not the frames");
+        assert_eq!(c.take_settled_with(&|s: Sent| s.value <= 7).len(), 1);
+        // (Empty slots, nothing copied: free at once.)
+        c.retired = vec![RetiredSet { slots: Default::default(), at: c.frames }];
+        assert_eq!(c.take_settled_with(&never).len(), 1);
     }
 
     #[test]

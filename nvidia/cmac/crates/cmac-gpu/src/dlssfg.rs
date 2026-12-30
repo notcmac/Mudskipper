@@ -2942,6 +2942,10 @@ impl Presenting {
         if std::mem::replace(&mut self.mv_was_on, on) && !on {
             self.mv_reset();
         }
+        // (While on: the retired copy sets whose copies in the title's lists have finished, behind our lists now.)
+        if on && let Some(retired) = mudvision::inputs::forget_retired() {
+            self.retire(retired);
+        }
     }
 
     /// The picture ring let go: its sets once our lists sent so far have run; the current pictures stay the
