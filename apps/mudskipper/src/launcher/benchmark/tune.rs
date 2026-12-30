@@ -9,7 +9,8 @@
 //! took for each program (`CMAC_CARD_TIMES_FILE`). A program goes over only where
 //! it was faster in both rounds, and stays over only where it still is once the
 //! picked ones fly together. The list is kept only where the frame rate itself,
-//! without the timing, is better than what the player has now.
+//! without the timing, is better than what the player has now by more than two
+//! equal flights differ ([`KEPT`]).
 //!
 //! Nothing is sent anywhere, and no setting of the player's is changed: the list
 //! is a file of its own beside the engine's cache ([`saved`]).
@@ -42,8 +43,10 @@ const EDGE: f64 = 0.01;
 /// The engine writes a report every few seconds; the flight is the last of them.
 const REPORTS: u32 = 11;
 /// The least gain in frame rate a list is kept for, and what settles it without another pair.
-const KEPT: f64 = 1.005;
-const CLEAR: f64 = 1.01;
+/// (Two equal flights on one PC differ by about 1 %, 53.5 and 52.8 FPS on 2026-12-30: less than
+/// this can be luck.)
+const KEPT: f64 = 1.015;
+const CLEAR: f64 = 1.03;
 
 // ---- what the card took ---------------------------------------------------
 
@@ -598,10 +601,13 @@ mod tests {
     fn the_frame_rate_decides() {
         assert_eq!(better(&[50.0, 50.2], &[53.0, 53.1]), Some(true));
         assert_eq!(better(&[50.0, 50.2], &[49.0, 49.8]), Some(false));
-        // Too close: another pair is flown, and half a percent settles it.
-        assert_eq!(better(&[50.0, 50.0], &[50.3, 50.3]), None);
-        assert_eq!(better(&[50.0; 3], &[50.3; 3]), Some(true));
-        assert_eq!(better(&[50.0; 3], &[50.1; 3]), Some(false));
+        // Too close: another pair is flown, and one and a half percent settles it.
+        assert_eq!(better(&[50.0, 50.0], &[51.0, 51.0]), None);
+        assert_eq!(better(&[50.0; 3], &[50.8; 3]), Some(true));
+        assert_eq!(better(&[50.0; 3], &[50.7; 3]), Some(false));
+        // Two equal flights as they differed on one PC: never a gain.
+        assert_eq!(better(&[52.8, 52.8], &[53.5, 53.5]), None);
+        assert_eq!(better(&[52.8; 3], &[53.5; 3]), Some(false));
     }
 
     #[test]

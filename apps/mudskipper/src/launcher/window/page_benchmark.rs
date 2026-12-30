@@ -364,7 +364,7 @@ fn tool_line() -> Line {
 /// here, and its button.
 fn tuning(on: bool) -> Vec<Line> {
     let go = Control::Button(t("launcher.tune.go").to_owned(), Icon::Stopwatch, false, TUNE);
-    let mut about = tf("launcher.tune.text", &[&tune::minutes(TUNED_OVER)]);
+    let mut about = format!("{}\n{}", tf("launcher.tune.text", &[&tune::minutes(TUNED_OVER)]), t("launcher.tune.who"));
     if NO_GAIN.load(Ordering::Acquire) {
         about.push_str(&format!("\n{}", t("launcher.tune.no_gain")));
     }
@@ -377,12 +377,12 @@ fn tuning(on: bool) -> Vec<Line> {
     all
 }
 
-/// About how long it takes (min): said in Settings too, by "Tune my PC".
+/// About how long it takes (min): said in Settings too, by the same button there.
 pub(super) fn tuning_minutes() -> u32 {
     tune::minutes(TUNED_OVER)
 }
 
-/// Asks, and tunes. (Settings' "Tune my PC" on an RTX card is this too, 2026-12-24.)
+/// Asks, and tunes. (Settings' "Tune my card" on an RTX card is this too, 2026-12-24.)
 pub(super) fn begin_tuning(window: HWND, c: &Choices) {
     if let Some(why) = blocked(c) {
         return ask::toast(window, Tone::Warn, why);

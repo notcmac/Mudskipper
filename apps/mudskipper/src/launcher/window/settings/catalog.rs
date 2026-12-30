@@ -25,7 +25,8 @@ use super::{Kind, kind_of};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(in super::super) enum Group {
     /// "Adaptive Engine" (2026-12-23, the learning plan's A5): the master toggle of the learning
-    /// library and the self-tuning shaders, and "Tune my PC" beside it; first on the page.
+    /// library and the self-tuning shaders, and "Tune my card" beside it; first on the page. On
+    /// a Radeon card alone.
     Adaptive,
     Upscaling,
     Display,
@@ -78,7 +79,7 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
         return (10 + Sub::ALL.iter().position(|&s| s == sub).unwrap_or(0) as u8, sub.name());
     }
     match e.group {
-        // ("Adaptive Engine" and "Tune my PC", first on the Advanced tab, 2026-12-23.)
+        // ("Adaptive Engine" and "Tune my card", first on the Advanced tab, 2026-12-23.)
         Group::Adaptive => (0, "launcher.adaptive.label"),
         Group::Upscaling => match e.id {
             Id::Row(What::Fsr | What::FsrVersion | What::Sharpen | What::Int8) | Id::Key("CMAC_SHARPENER") => (0, "look.section.upscaler"),
@@ -290,7 +291,8 @@ pub(in super::super) enum Mine {
     /// "Adaptive Engine" (2026-12-23): `CMAC_ADAPTIVE` in Extra where it differs from the card's
     /// own (on on Radeon, off elsewhere; `cmac::test_build::adaptive_on`).
     Adaptive,
-    /// "Tune my PC" (a button; `cmac::learning`): the Benchmark track twice with the tuning on.
+    /// "Tune my card" (a button; `cmac::learning`): the Benchmark track twice with the tuning on,
+    /// or the Benchmark page's search ([`tuned_by_search`]).
     TuneNow,
     /// The learning library's size (`CMAC_DSTORAGE_CACHE_GB`, the load cache's row until then).
     LibrarySize,
@@ -306,7 +308,7 @@ pub(in super::super) enum Mine {
 const LIBRARY_GB: [&str; 6] = ["", "8", "20", "80", "160", "256"];
 
 /// The learning rows of Settings > Advanced, in order (`cmac::test_build::LEARNING`, the size and
-/// the resets between them; "Tune my PC" stands beside "Adaptive Engine").
+/// the resets between them; "Tune my card" stands beside "Adaptive Engine").
 const LEARNING_ROWS: [Id; 8] = [
     Id::Start("library"),
     Id::Start("library_prefetch"),
@@ -614,15 +616,18 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     let mut all = Vec::new();
     let mut add = |group: Group, ids: &[Id]| all.extend(ids.iter().map(|&id| Entry { id, group, sub: None }));
     use Id::{Key, Row};
-    // "Adaptive Engine" and "Tune my PC" (2026-12-23, the learning plan's A5): first on the page.
+    // "Adaptive Engine" and "Tune my card" (2026-12-23, the learning plan's A5): first on the page.
     // (The four rows of whole groups of new engine work are gone since 2.2.2.)
+    // (The Adaptive Engine on a Radeon card alone, 2026-12-30: it works on what the translator of
+    // those cards makes, and its parts are held off on any other. Typed in Extra it is kept.)
     if cmac {
-        add(Group::Adaptive, &[Id::Mine(Mine::Adaptive)]);
-        // ("Tune my PC" where there is something to tune, 2026-12-24: the engine's own session on
+        // ("Tune my card" where there is something to tune, 2026-12-24: the engine's own session on
         // Radeon, whose knobs do nothing on another maker's card, and the Benchmark page's search
         // on an RTX card, [`tuned_by_search`].)
-        if amd || rtx {
-            add(Group::Adaptive, &[Id::Mine(Mine::TuneNow)]);
+        if amd {
+            add(Group::Adaptive, &[Id::Mine(Mine::Adaptive), Id::Mine(Mine::TuneNow)]);
+        } else if rtx {
+            add(Group::Advanced, &[Id::Mine(Mine::TuneNow)]);
         }
     }
     // Upscaling and frame generation.
@@ -808,16 +813,10 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
         add(Group::Advanced, &[Row(What::Safe), Row(What::Prepare), Row(What::CompileFirst), Row(What::Shaders), Row(What::Warm), Row(What::WarmAll)]);
     }
     add(Group::Advanced, &[Row(What::Overrides)]);
-    // The learning library and the self-tuning shaders (2026-12-23, the learning plan's A5): on
-    // an AMD card normal settings under their heading; on any other under one that says they
-    // are off until tested there.
-    if cmac {
-        let sub = match c.maker {
-            Maker::Amd => Sub::Learning,
-            Maker::NvidiaRtx => Sub::Testing,
-            Maker::Other => Sub::TestingOther,
-        };
-        all.extend(LEARNING_ROWS.iter().map(|&id| Entry { id, group: Group::Advanced, sub: Some(sub) }));
+    // The learning library and the self-tuning shaders (2026-12-23, the learning plan's A5): the
+    // Adaptive Engine's parts, on a Radeon card as its switch is.
+    if cmac && amd {
+        all.extend(LEARNING_ROWS.iter().map(|&id| Entry { id, group: Group::Advanced, sub: Some(Sub::Learning) }));
     }
     // Experimental: the title's untested settings, cmac's alone; before them the single new
     // pieces of the engine (2026-12-22).
@@ -875,7 +874,8 @@ pub(in super::super) fn label(id: Id) -> &'static str {
         Id::Mine(Mine::PackSave) => t("launcher.pack.save.label"),
         Id::Mine(Mine::PackUse) => t("launcher.pack.use.label"),
         Id::Mine(Mine::Adaptive) => t("launcher.adaptive.label"),
-        Id::Mine(Mine::TuneNow) => t("launcher.tune.now.label"),
+        // (The Benchmark page's name for it: on an RTX card both start the same search.)
+        Id::Mine(Mine::TuneNow) => t("launcher.tune.go"),
         Id::Mine(Mine::LibrarySize) => t("launcher.library.size.label"),
         Id::Mine(Mine::LibraryReset) => t("launcher.library.reset.label"),
         Id::Mine(Mine::TuneReset) => t("launcher.tune.reset.label"),
@@ -1060,7 +1060,7 @@ pub(in super::super) fn library_on(c: &Choices) -> bool {
     test_build::row("library").is_some_and(|row| row.values[test_build::at_for(&c.extra, row, c.maker)].0 == "1")
 }
 
-/// Whether "Tune my PC" is the Benchmark page's search for this card's shaders
+/// Whether "Tune my card" is the Benchmark page's search for this card's shaders
 /// (`launcher::benchmark::tune`, 2026-12-24) and not the engine's own session: on an RTX card.
 pub(in super::super) fn tuned_by_search(c: &Choices) -> bool {
     c.maker == Maker::NvidiaRtx
@@ -1441,16 +1441,12 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
 fn learning_why(id: Id, c: &Choices, at: usize) -> Option<String> {
     use launcher::cmac::learning;
     use mudskipper_core::i18n::format as tf;
-    let adaptive = test_build::adaptive_on(&c.extra, Some(c.maker));
     if id == Id::Mine(Mine::Adaptive) {
-        return Some(t(match (adaptive, c.maker == Maker::Amd) {
-            (_, false) if !adaptive => "launcher.adaptive.testing",
-            (true, _) => "launcher.adaptive.on_why",
-            (false, _) => "launcher.adaptive.off_why",
-        }).to_owned());
+        let on = test_build::adaptive_on(&c.extra, Some(c.maker));
+        return Some(t(if on { "launcher.adaptive.on_why" } else { "launcher.adaptive.off_why" }).to_owned());
     }
     if id == Id::Mine(Mine::TuneNow) && tuned_by_search(c) {
-        return Some(tf("launcher.tune.now.why", &[&super::super::page_benchmark::tuning_minutes()]));
+        return Some(format!("{} {}", tf("launcher.tune.now.why", &[&super::super::page_benchmark::tuning_minutes()]), t("launcher.tune.who")));
     }
     if test_build::adaptive_off_by_hand(&c.extra) {
         return Some(t("launcher.learning.adaptive_off").to_owned());
@@ -1657,10 +1653,16 @@ mod tests {
                     }
                 }
             }
-            // Every group has something on every card, but Experimental, which is cmac's alone.
+            // Every group has something on every card, but Experimental, which is cmac's alone,
+            // and the Adaptive Engine, a Radeon card's.
             for g in Group::ALL {
                 let some = all.iter().any(|e| e.group == g);
-                assert_eq!(some, g != Group::Experimental || cmac, "{maker:?}: {g:?}");
+                let there = match g {
+                    Group::Experimental => cmac,
+                    Group::Adaptive => maker == Maker::Amd,
+                    _ => true,
+                };
+                assert_eq!(some, there, "{maker:?}: {g:?}");
             }
         }
     }
@@ -1849,7 +1851,8 @@ mod tests {
             }
             let all = entries(&c, true);
             for r in ROWS {
-                let wanted = usize::from(maker == Maker::NvidiaRtx || !matches!(r.key, "sl_hudless" | "rt_nvapi_native"));
+                // (The learning rows are a Radeon card's alone.)
+                let wanted = usize::from(!learning_row(r.key) && (maker == Maker::NvidiaRtx || !matches!(r.key, "sl_hudless" | "rt_nvapi_native")));
                 assert_eq!(all.iter().filter(|e| e.id == Id::Start(r.key)).count(), wanted, "{maker:?}: {}", r.key);
                 assert!(!c.extra.contains(r.key), "{}", r.key);
             }
@@ -2291,19 +2294,23 @@ mod tests {
         }
     }
 
-    /// "Adaptive Engine" and "Tune my PC" (2026-12-23, the learning plan's A5): first on the
-    /// page where cmac plays, on by itself on Radeon and off on every other card; a choice is
-    /// kept only where it differs from the card's own; Reset brings the card's own back.
+    /// "Adaptive Engine" and "Tune my card" (2026-12-23, the learning plan's A5): first on the
+    /// page where cmac plays, the engine's switch on a Radeon card alone and on by itself there;
+    /// a choice is kept only where it differs from the card's own; Reset brings the card's own
+    /// back. On any other card one typed in Extra is kept and works as typed.
     #[test]
     fn the_adaptive_engine_stands_first_and_follows_the_card() {
         let adaptive = Id::Mine(Mine::Adaptive);
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
             let c = Choices { maker, ..Choices::default() };
             assert!(!entries(&c, false).iter().any(|e| e.group == Group::Adaptive), "{maker:?}");
-            let ids: Vec<Id> = entries(&c, true).iter().filter(|e| e.group == Group::Adaptive).map(|e| e.id).collect();
             let tune = Id::Mine(Mine::TuneNow);
+            let ids: Vec<Id> = entries(&c, true).iter().map(|e| e.id).filter(|id| [adaptive, tune].contains(id)).collect();
             // (Another maker's card has nothing to tune: no button that does nothing, 2026-12-24.)
-            assert_eq!(ids, if maker == Maker::Other { vec![adaptive] } else { vec![adaptive, tune] }, "{maker:?}");
+            assert_eq!(ids, match maker { Maker::Amd => vec![adaptive, tune], Maker::NvidiaRtx => vec![tune], Maker::Other => vec![] }, "{maker:?}");
+            let typed = Choices { extra: "CMAC_ADAPTIVE=1;CMAC_LIBRARY=1".into(), ..c.clone() };
+            assert_eq!(entries(&typed, true).len(), entries(&c, true).len(), "{maker:?}");
+            assert!(test_build::adaptive_on(&typed.extra, Some(maker)) && library_on(&typed), "{maker:?}: as typed");
             let own = usize::from(maker == Maker::Amd);
             assert_eq!((options(adaptive, &c).1, default_of(adaptive, &defaults(&c))), (own, own), "{maker:?}");
             assert!(has_value(adaptive) && matches!(kind(Id::Mine(Mine::TuneNow)), Kind::Button));
@@ -2321,6 +2328,13 @@ mod tests {
             assert!(!label(adaptive).is_empty() && !help(adaptive).is_empty() && why(adaptive, &c).is_some());
         }
         assert_eq!(Group::ALL[0], Group::Adaptive);
+        // One name for the search, here and on the Benchmark page, and what it is said to do: how
+        // long it takes and for which cards. No promise of frame rate from the Adaptive Engine.
+        assert_eq!(label(Id::Mine(Mine::TuneNow)), "Tune my card");
+        let said = why(Id::Mine(Mine::TuneNow), &Choices { maker: Maker::NvidiaRtx, ..Choices::default() }).unwrap();
+        assert!(said.contains("48 minutes") && said.contains("RTX 20, 30 and 40") && said.contains("RTX 50"), "{said}");
+        let about = help(adaptive);
+        assert!(about.contains("on your drive") && about.contains("size") && !about.to_lowercase().contains("fps"), "{about}");
     }
 
     /// The engine that plays (2026-12-26): first on the game's tab, on an RTX card alone, CMAC
@@ -2345,20 +2359,22 @@ mod tests {
         assert!(!c.native_engine, "Reset brings CMAC back");
     }
 
-    /// The learning rows (2026-12-23): in Advanced under the card's heading, once each, in
-    /// order; the load cache's size row became the library's; off on another card than AMD's
-    /// until turned on (or the toggle is), and Reset of Advanced takes a choice away again.
+    /// The learning rows (2026-12-23): in Advanced under their heading on a Radeon card, once
+    /// each, in order, and on no other card (2026-12-30); the load cache's size row became the
+    /// library's; off on another card than AMD's until turned on, and Reset of Advanced takes a
+    /// choice away again.
     #[test]
     fn the_learning_rows_stand_in_advanced_and_rest_off_until_tested() {
-        for (maker, sub) in [(Maker::Amd, Sub::Learning), (Maker::NvidiaRtx, Sub::Testing), (Maker::Other, Sub::TestingOther)] {
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
             let c = Choices { maker, ..Choices::default() };
             assert!(!entries(&c, false).iter().any(|e| LEARNING_ROWS.contains(&e.id)), "{maker:?}");
             let all = entries(&c, true);
             let ours: Vec<&Entry> = all.iter().filter(|e| LEARNING_ROWS.contains(&e.id)).collect();
-            assert_eq!(ours.iter().map(|e| e.id).collect::<Vec<_>>(), LEARNING_ROWS, "{maker:?}");
-            assert!(ours.iter().all(|e| e.group == Group::Advanced && e.sub == Some(sub)), "{maker:?}");
+            let shown: &[Id] = if maker == Maker::Amd { &LEARNING_ROWS } else { &[] };
+            assert_eq!(ours.iter().map(|e| e.id).collect::<Vec<_>>(), shown, "{maker:?}");
+            assert!(ours.iter().all(|e| e.group == Group::Advanced && e.sub == Some(Sub::Learning)), "{maker:?}");
             assert!(!all.iter().any(|e| e.id == Id::Key("CMAC_DSTORAGE_CACHE_GB")) && key_row("CMAC_DSTORAGE_CACHE_GB").is_none());
-            assert!(!sub.name().is_empty() && !Sub::ALL.contains(&sub));
+            assert!(!Sub::Learning.name().is_empty() && !Sub::ALL.contains(&Sub::Learning));
             // Off until tested: every card here (AMD until its gates, the others until a tester).
             // (AMD: a row whose gate passed rests on, its line gone from NOT_YET_ON_AMD.)
             for key in test_build::LEARNING.into_iter().filter(|k| maker != Maker::Amd || test_build::NOT_YET_ON_AMD.contains(k)) {
@@ -2366,18 +2382,21 @@ mod tests {
                 assert_eq!((options(id, &c).1, default_of(id, &defaults(&c))), (0, 0), "{maker:?}: {key}");
             }
         }
-        let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_KEEP=1".into(), ..Choices::default() };
-        let mut changed = c.clone();
+        let rtx = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let mut changed = rtx.clone();
         set(Id::Start("library"), 1, &mut changed);
-        assert_eq!(options(Id::Start("library"), &changed).1, 1);
-        assert!(library_on(&changed) && !library_on(&c));
+        assert!(library_on(&changed) && !library_on(&rtx));
+        let all_on = Choices { extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..rtx };
+        assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 > 0), "the toggle on is all of it");
+        let c = Choices { maker: Maker::Amd, extra: "MUD_KEEP=1".into(), ..Choices::default() };
+        let mut changed = c.clone();
+        set(Id::Start("const_learn"), 1, &mut changed);
+        assert_eq!(options(Id::Start("const_learn"), &changed).1, 1);
         // (Advanced's Reset is Advanced's view's, where its rows show, 2026-12-24.)
         super::super::advanced_as(true);
         super::super::reset(&mut changed, Some(Group::Advanced)).unwrap();
         super::super::advanced_as(false);
-        assert!(!changed.extra.contains("library"), "{}", changed.extra);
-        let all_on = Choices { extra: test_build::set_adaptive("", Some(Maker::NvidiaRtx), true), ..c.clone() };
-        assert!(test_build::LEARNING.iter().all(|k| options(Id::Start(k), &all_on).1 > 0), "the toggle on is all of it");
+        assert_eq!(options(Id::Start("const_learn"), &changed).1, 0, "{}", changed.extra);
         let found = |q: &str| entries(&c, true).iter().filter(|e| matches(&haystack(e, &c), &terms(q))).map(|e| e.id).collect::<Vec<_>>();
         assert!(found("library").contains(&Id::Start("library")) && found("tune").contains(&Id::Mine(Mine::TuneNow)) && found("trim").contains(&Id::Start("lds_auto_trim")));
     }

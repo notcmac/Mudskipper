@@ -17,10 +17,6 @@ pub(crate) enum Sub {
     /// Settings > Advanced's learning rows on an AMD card (2026-12-23, the learning plan's A5;
     /// not of Experimental, so not in [`Sub::ALL`]).
     Learning,
-    /// The same rows on an NVIDIA RTX card: off until tested there.
-    Testing,
-    /// The same rows on any other card: off until tested there.
-    TestingOther,
 }
 
 impl Sub {
@@ -35,8 +31,6 @@ impl Sub {
             Sub::Detail => "Detail and streaming",
             Sub::World => "World, vehicles and people",
             Sub::Learning => mudskipper_core::i18n::text("launcher.learning.section"),
-            Sub::Testing => mudskipper_core::i18n::text("launcher.learning.section_nv"),
-            Sub::TestingOther => mudskipper_core::i18n::text("launcher.learning.section_other"),
         }
     }
 }

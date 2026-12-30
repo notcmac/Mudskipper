@@ -64,7 +64,7 @@ pub(super) enum Action {
     /// such a file read into it (`cmac::cachepack`).
     PackSave,
     PackUse,
-    /// 2026-12-23, "Tune my PC" beside "Adaptive Engine" ([`tune_now`]), and Settings >
+    /// 2026-12-23, "Tune my card" beside "Adaptive Engine" ([`tune_now`]), and Settings >
     /// Advanced's two learning resets (`cmac::learning`).
     TuneNow,
     LibraryReset,
@@ -2301,7 +2301,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     Ok(())
 }
 
-/// "Tune my PC" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
+/// "Tune my card" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
 /// twice, unattended, with the engine's tuning in its session mode (`CMAC_TUNE=session`). Not
 /// while the game or a job runs; without the scene tool the page's own install is offered,
 /// and nothing is fetched without that press. Its results are kept apart from measuring runs
@@ -2318,7 +2318,7 @@ fn tune_now(window: HWND, c: &Choices) {
         return;
     }
     if !tool::view().installed {
-        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.now.label")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
+        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.go")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
         if get {
             tool::install(window);
         }

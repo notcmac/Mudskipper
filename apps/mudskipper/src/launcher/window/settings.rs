@@ -111,7 +111,7 @@ fn groups_of(tab: Tab) -> &'static [Group] {
         Tab::Controller => &[Group::Controller],
         Tab::Game => &[Group::Game],
         Tab::Launcher => &[Group::Launcher],
-        // ("Adaptive Engine" and "Tune my PC" first on the tab, 2026-12-23.)
+        // ("Adaptive Engine" and "Tune my card" first on the tab, 2026-12-23.)
         Tab::Advanced => &[Group::Adaptive, Group::Advanced, Group::Experimental],
 
     }
@@ -1351,7 +1351,7 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Id::Mine(Mine::PackSave) => Button::secondary(t("launcher.pack.save.button")),
         Id::Mine(Mine::PackUse) => Button::secondary(t("launcher.pack.use.button")),
         // (The learning library and the self-tuning shaders, 2026-12-23: `cmac::learning`.)
-        Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.now.button")),
+        Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.go")),
         Id::Mine(Mine::LibraryReset) => Button::secondary(t("launcher.library.reset.button")),
         Id::Mine(Mine::TuneReset) => Button::secondary(t("launcher.tune.reset.button")),
         _ => Button::secondary("Make shortcut"),
@@ -1830,8 +1830,10 @@ mod tests {
                 assert!(main.contains(&id), "{maker:?}: {id:?}");
             }
             // The expert ones with every setting alone.
+            // (The Adaptive Engine on a Radeon card alone.)
             for group in [Group::Adaptive, Group::Advanced, Group::Experimental] {
-                assert!(all.iter().any(|e| e.group == group && !main.contains(&e.id)), "{maker:?} {group:?}");
+                let there = group != Group::Adaptive || maker == Maker::Amd;
+                assert_eq!(all.iter().any(|e| e.group == group && !main.contains(&e.id)), there, "{maker:?} {group:?}");
             }
             // Each main setting stands under the group whose tab holds its section.
             for e in entries_in(View::Main, &c) {
