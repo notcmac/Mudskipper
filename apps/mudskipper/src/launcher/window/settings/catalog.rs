@@ -126,7 +126,9 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
         },
         Group::Advanced => match e.id {
             Id::Mine(Mine::Mode | Mine::Lazy | Mine::PackSave | Mine::PackUse) | Id::Row(What::CompileFirst) => (0, "launcher.heading.before"),
-            Id::Key("CMAC_KEPT_MIPS_MB" | "CMAC_DSTORAGE_CACHE_GB") | Id::Start("stream_budget" | "card_budget") => (1, "look.section.memory"),
+            Id::Key("CMAC_KEPT_MIPS_MB" | "CMAC_DSTORAGE_CACHE_GB") | Id::Start("stream_budget" | "card_budget") | Id::Mine(Mine::LibrarySize | Mine::LibraryReset) => {
+                (1, "look.section.memory")
+            }
             Id::Ini(_) => (3, "look.section.image"),
             Id::Key("CMAC_CRASH_DUMP" | "CMAC_D3D12_DRED") | Id::Row(What::Log) => (4, "launcher.heading.diagnostics"),
             Id::Row(What::Overrides) => (5, "launcher.heading.overrides"),
@@ -319,6 +321,9 @@ const LEARNING_ROWS: [Id; 8] = [
     Id::Start("const_learn"),
     Id::Start("lds_auto_trim"),
 ];
+
+/// The rows of [`LEARNING_ROWS`] every card has, elsewhere than on a Radeon card under Memory.
+const LIBRARY_ROWS: [Id; 2] = [Id::Mine(Mine::LibrarySize), Id::Mine(Mine::LibraryReset)];
 
 /// Whether `key` is a learning row (shown by the card of the choices, not of this PC).
 fn learning_row(key: &str) -> bool {
@@ -817,6 +822,9 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // Adaptive Engine's parts, on a Radeon card as its switch is.
     if cmac && amd {
         all.extend(LEARNING_ROWS.iter().map(|&id| Entry { id, group: Group::Advanced, sub: Some(Sub::Learning) }));
+    } else if cmac {
+        // (On any other card these two alone: the size holds for the load cache too.)
+        all.extend(LIBRARY_ROWS.iter().map(|&id| Entry { id, group: Group::Advanced, sub: None }));
     }
     // Experimental: the title's untested settings, cmac's alone; before them the single new
     // pieces of the engine (2026-12-22).
@@ -1069,7 +1077,9 @@ pub(in super::super) fn tuned_by_search(c: &Choices) -> bool {
 /// Whether a learning row can be changed: not while "Adaptive Engine" is turned off (greyed).
 /// (Its default off on another card than AMD's greys nothing: a tester turns single rows on.)
 pub(in super::super) fn learning_usable(id: Id, c: &Choices) -> bool {
-    let learning = LEARNING_ROWS.contains(&id) || id == Id::Mine(Mine::TuneNow) && !tuned_by_search(c);
+    // (The library's two are no part of the Adaptive Engine where there is no switch for it.)
+    let own = c.maker != Maker::Amd && LIBRARY_ROWS.contains(&id);
+    let learning = LEARNING_ROWS.contains(&id) && !own || id == Id::Mine(Mine::TuneNow) && !tuned_by_search(c);
     !learning || !test_build::adaptive_off_by_hand(&c.extra)
 }
 
@@ -2360,9 +2370,9 @@ mod tests {
     }
 
     /// The learning rows (2026-12-23): in Advanced under their heading on a Radeon card, once
-    /// each, in order, and on no other card (2026-12-30); the load cache's size row became the
-    /// library's; off on another card than AMD's until turned on, and Reset of Advanced takes a
-    /// choice away again.
+    /// each, in order; on any other card the library's size and its reset alone, under Memory; the
+    /// load cache's size row became the library's; off on another card than AMD's until turned on,
+    /// and Reset of Advanced takes a choice away again.
     #[test]
     fn the_learning_rows_stand_in_advanced_and_rest_off_until_tested() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
@@ -2370,9 +2380,13 @@ mod tests {
             assert!(!entries(&c, false).iter().any(|e| LEARNING_ROWS.contains(&e.id)), "{maker:?}");
             let all = entries(&c, true);
             let ours: Vec<&Entry> = all.iter().filter(|e| LEARNING_ROWS.contains(&e.id)).collect();
-            let shown: &[Id] = if maker == Maker::Amd { &LEARNING_ROWS } else { &[] };
+            let shown: &[Id] = if maker == Maker::Amd { &LEARNING_ROWS } else { &LIBRARY_ROWS };
             assert_eq!(ours.iter().map(|e| e.id).collect::<Vec<_>>(), shown, "{maker:?}");
-            assert!(ours.iter().all(|e| e.group == Group::Advanced && e.sub == Some(Sub::Learning)), "{maker:?}");
+            let sub = (maker == Maker::Amd).then_some(Sub::Learning);
+            assert!(ours.iter().all(|e| e.group == Group::Advanced && e.sub == sub), "{maker:?}");
+            assert!(maker == Maker::Amd || ours.iter().all(|e| heading(e) == (1, "look.section.memory")), "{maker:?}");
+            let off = Choices { extra: "CMAC_ADAPTIVE=0".into(), ..c.clone() };
+            assert!(LIBRARY_ROWS.iter().all(|&id| learning_usable(id, &off) != (maker == Maker::Amd)), "{maker:?}");
             assert!(!all.iter().any(|e| e.id == Id::Key("CMAC_DSTORAGE_CACHE_GB")) && key_row("CMAC_DSTORAGE_CACHE_GB").is_none());
             assert!(!Sub::Learning.name().is_empty() && !Sub::ALL.contains(&Sub::Learning));
             // Off until tested: every card here (AMD until its gates, the others until a tester).
