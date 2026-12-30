@@ -1306,8 +1306,10 @@ pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
 
 /// `mudskipper benchmark` (2026-12-23): the Benchmark page's scene flight with
 /// the choices as they are, from the command line; its figures printed. With `minutes` the track
-/// is flown over and over in one game for that long (2026-12-29).
-pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str, engine: Option<&str>, minutes: Option<u32>) -> Result<()> {
+/// is flown over and over in one game for that long (2026-12-29); `with_mods` has the player's
+/// mods on (2026-12-30).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bool, extra: &str, engine: Option<&str>, minutes: Option<u32>, with_mods: bool) -> Result<()> {
     use benchmark::{How, Plan, tool};
     let (at, mut c) = flown_here(track)?;
     match engine {
@@ -1321,7 +1323,11 @@ pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bo
     }
     c.extra = benchmark::with_switches(&c.extra, extra);
     let how = minutes.map_or(How::Track(at), |asked| How::Long(at, asked));
-    let plan = Plan { how, repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new() };
+    let mods = if with_mods { Some(window::library::mods_on(&c)?) } else { None };
+    if let Some(n) = mods {
+        println!("with the mods that are switched on: {n} (VISE's plugins and scripts counted)");
+    }
+    let plan = Plan { how, repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new(), mods };
     match minutes {
         None => println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at)),
         Some(asked) => println!("{}: {} times in one game, about {} min", tool::track_name(tool::TRACKS[at]), tool::rounds(at, asked), tool::long_minutes(at, asked)),

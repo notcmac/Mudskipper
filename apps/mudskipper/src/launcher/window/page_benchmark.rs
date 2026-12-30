@@ -101,6 +101,7 @@ impl Page {
             warm: self.warm,
             uncapped: self.uncapped,
             variants: self.variants.clone(),
+            mods: None,
         }
     }
 

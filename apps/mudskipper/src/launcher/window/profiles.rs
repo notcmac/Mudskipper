@@ -2321,6 +2321,7 @@ fn tune_now(window: HWND, c: &Choices) {
         warm: false,
         uncapped: true,
         variants: Vec::new(),
+        mods: None,
     };
     tracing::info!("learning: Tune my PC, {minutes} min on track {}", learning::TUNE_TRACK);
     learning::forget();
