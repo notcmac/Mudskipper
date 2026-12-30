@@ -1067,7 +1067,7 @@
     "launcher.rows.detail": "Détails et streaming",
     "launcher.rows.dlss_preset.help": "Le modèle avec lequel DLSS reconstruit l'image. Dans le doute, laissez sur Auto.",
     "launcher.rows.draw_scale.help": "Jusqu'où les objets et l'herbe gardent leurs détails. Sous 100 %, le jeu cache aussi plus de petits objets.",
-    "launcher.rows.first_person.help": "La vue de votre personnage, à pied et en véhicule. F7 change de vue en jeu. Seulement avec la version 1.0.2.1 du jeu.",
+    "launcher.rows.first_person.help": "La vue de votre personnage, à pied et en véhicule. Seulement avec la version 1.0.2.1 du jeu.",
     "launcher.rows.kept_textures.help": "Mémoire vidéo gardée pour les niveaux de texture déjà chargés.",
     "launcher.rows.kept_textures.label": "Niveaux de texture gardés",
     "launcher.rows.progress.help": "Cache la barre de chargement des shaders à l'écran.",
