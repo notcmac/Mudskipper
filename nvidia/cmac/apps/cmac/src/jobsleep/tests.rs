@@ -591,6 +591,77 @@ fn a_worker_knows_its_place_in_the_first_pool() {
     assert!(!raise::on());
 }
 
+/// The way from the title's wait to a raised thread, `CMAC_JOB_RAISE=2` set, in a process of its own: of
+/// threads that wait as the title's do, the first pool's first two go up and back, its third and one of
+/// another pool stay as they are.
+#[test]
+fn a_worker_that_waits_makes_itself_known_and_is_raised() {
+    use std::os::windows::io::AsRawHandle;
+
+    const CHILD: &str = "CMAC_TEST_JOB_RAISE_WAIT";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .env("CMAC_JOB_RAISE", "2")
+            .env("CMAC_CORES", "free")
+            .env("CMAC_TITLE_PRIORITY_MAX", "off");
+        for unset in ["CMAC_JOB_RAISE_LEVEL", "CMAC_THREAD_ROLES", "CMAC_JOB_PRIO"] {
+            child.env_remove(unset);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    if std::thread::available_parallelism().map_or(0, |n| n.get()) <= 8 {
+        return; // (No raise on such a PC.)
+    }
+    raise::start(true);
+    assert!(raise::on());
+    // Never freed: the threads look at them until this process ends.
+    let (first, other): (&Slots, &Slots) = (Box::leak(Box::new(Slots::new(3))), Box::leak(Box::new(Slots::new(1))));
+    // SAFETY: a stand-in with the title's layout, here and below.
+    unsafe { ((other.pool.at() + 0x10) as *mut u32).write_volatile(1) };
+    let threads = [first.slot(0), first.slot(1), first.slot(2), other.slot(0)].map(|slot| {
+        // As the title's loop: its awake word cleared, then the wait.
+        std::thread::spawn(move || {
+            loop {
+                unsafe { &*((slot + 0x10) as *const AtomicU32) }.store(0, SeqCst);
+                sysdep_worker_wait(slot);
+            }
+        })
+    });
+    let levels = || {
+        threads.each_ref().map(|thread: &std::thread::JoinHandle<()>| {
+            // SAFETY: a live thread's handle.
+            unsafe { windows_sys::Win32::System::Threading::GetThreadPriority(thread.as_raw_handle()) }
+        })
+    };
+    // Frames of 2.5 ms, for all of which the render thread stands.
+    let frame = || {
+        raise::tick_asked();
+        raise::tick_began();
+        raise::recording(true);
+        raise::recording(false);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_micros(2_500) {
+            std::hint::spin_loop();
+        }
+        raise::flipped();
+    };
+    let frames = (0..1_000).take_while(|_| levels()[1] == 0).inspect(|_| frame()).count();
+    assert_eq!(levels(), [1, 1, 0, 0], "after {frames} frames");
+    std::thread::sleep(Duration::from_nanos(cmac_gpu::stagetimes::APART + 20_000_000));
+    raise::flipped();
+    assert_eq!(levels(), [0; 4]);
+}
+
 /// sc-everything-04: with `CMAC_AMD_JOB_WATCH_MS` unset (and on every card but AMD's) the watch is
 /// today's 1 ms, so the off path sleeps as before.
 #[test]

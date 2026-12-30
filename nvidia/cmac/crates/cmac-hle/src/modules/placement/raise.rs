@@ -11,10 +11,10 @@
 //! - the render thread is done with its recording and stands before the flip;
 //! - the title's threads have more than [`FEW`] processors, looked at again and again: the
 //!   process's mask can change from outside;
-//! - the frames did get shorter. The render thread also stands before the flip where the title's wait
-//!   for the present before last holds it, behind the translation or the submit thread, which a raise
-//!   only slows down; that wait is timed nowhere. So each raise is a trial ([`Trial`]), and one that
-//!   passed is looked at again now and then, with the workers down for a second.
+//! - the frames did get shorter, the long ones not much longer. The render thread also stands before the
+//!   flip where the title's wait for the present before last holds it, behind the translation or the
+//!   submit thread, which a raise only slows down; that wait is timed nowhere. So each raise is a trial
+//!   ([`Trial`]), and one that passed is looked at again now and then, with the workers down for a second.
 //!
 //! The raise takes away its own evidence, as the tick gets shorter and the recording longer. So it
 //! takes a render thread that stands long, and is given up only for one that does not stand at all;
@@ -59,17 +59,24 @@ const BACK: [u32; 2] = [12, 24];
 /// Frames until the next raise after one that did not last, twice as many each time, from the first
 /// to the second.
 const REST: [u32; 2] = [128, 4096];
-/// A raise of so many frames lasted.
-const LASTED: u32 = 1024;
-/// Frame times are compared by the mean of the last so many frames, the longest eighth of them left
-/// out (hitches), and so many after a change count for nothing.
+/// The frames with a raise and without it are compared by so many of each; so many after a change count
+/// for nothing.
 const PROOF: usize = 64;
 const SETTLE: u32 = 16;
-/// Shorter: by more than one in so many (2 %). In two flights through the city without a raise half of
-/// such means, 16 frames apart, were within 1.5 % of each other and nine in ten within 4 %; 13 to 20 of
-/// 100 were 2 % shorter by themselves, and 98 against a flight with the workers raised. With the frames
-/// before and behind a look set against those in it, 7 and 99.
+/// Shorter: their mean time by more than one in so many (2 %). In two flights through the city without a
+/// raise such means, 16 frames apart, were 2 % shorter by themselves in 14 to 19 of 100, and in 91 to 94
+/// against a flight with the workers raised. With the frames before and behind a look set against those
+/// in it, 8 to 9 and 95 to 96.
 const SHORTER: u64 = 50;
+/// And the longest eighth of them longer by no more than one in so many (8 %). By itself it was in 2 to 3
+/// of 100, and in 9 to 21 with the workers raised, where a few more frames are long; a limit of 5 % would
+/// have it 8 to 14 and 18 to 31. Long frames rarer than one in [`PROOF`] escape it.
+const LONGER: u64 = 12;
+/// A frame of more than so many medians is a hitch of another cause (loading, a file): nothing is
+/// compared with it. None of those flights, with the workers raised or not, had one.
+const FAR: u32 = 4;
+/// Frames that may go by without a comparison for that, after the first it was due at.
+const UNPROVED: u32 = 256;
 /// Frames until a raise that proved itself is looked at again, twice as many each time, from the first
 /// to the second.
 const AGAIN: [u32; 2] = [1024, 8192];
@@ -92,8 +99,10 @@ enum Why {
     Held,
     /// The tick waits for the render thread.
     Render,
-    /// The frames got no shorter by it.
+    /// The frames got no shorter by it, or the long ones longer, or there were none to compare.
     NoShorter,
+    Longer,
+    Hitches,
     /// Down and up again to compare.
     Look,
     /// Too few processors.
@@ -109,6 +118,8 @@ impl Why {
             Why::Held => "our wait, the card or a cap holds the frames back",
             Why::Render => "the tick waits for the render thread",
             Why::NoShorter => "it made the frames no shorter",
+            Why::Longer => "it made the long frames longer",
+            Why::Hitches => "too many hitches to tell what it does",
             Why::Look => "a look at the frames without it",
             Why::Processors => "too few processors",
             Why::Pause => "the ticks stopped",
@@ -126,8 +137,8 @@ struct Change {
 }
 
 /// Since the last line: the frames and those raised; those that spoke for it, for neither and against
-/// it by reason; those that had to go by before the next raise; the changes, and how many of them for
-/// raises that made the frames no shorter.
+/// it by reason; those that had to go by before the next raise; the changes, and the raises that failed
+/// their trial.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counts {
     frames: u32,
@@ -138,21 +149,28 @@ struct Counts {
     render: u32,
     rested: u32,
     changes: u32,
-    no_shorter: u32,
+    failed: u32,
 }
 
-/// How far a raise has proved itself, by mean frame times in microseconds ([`Rule::typical`]).
+/// The mean time of some frames, and that of the longest eighth of them, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Times {
+    mean: u64,
+    long: u64,
+}
+
+/// How far a raise has proved itself, by the frames' times without it and with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trial {
     /// No raise.
     None,
     /// Raised, to be set against the frames before it.
-    First { before: u64 },
+    First { before: Times },
     Proved,
     /// A look: the workers are down, and up again. Taken from both sides, a scene that gets steadily
     /// heavier or lighter does not count.
-    Down { before: u64 },
-    Up { before: u64, without: u64 },
+    Down { before: Times },
+    Up { before: Times, without: Times },
 }
 
 /// When the workers are raised. Times in nanoseconds, 0: not yet.
@@ -177,9 +195,8 @@ struct Rule {
     step: u32,
     again: u32,
     /// What the last trial compared: the frames without the raise, and with it.
-    compared: Option<[u64; 2]>,
-    /// Frames since the raise, to go until the next, and to go after one that does not last.
-    lasted: u32,
+    compared: Option<[Times; 2]>,
+    /// Frames to go until the next raise, and to go after one that does not last.
     rest: u32,
     longer: u32,
     processors: u32,
@@ -203,7 +220,6 @@ impl Rule {
         step: 0,
         again: 0,
         compared: None,
-        lasted: 0,
         rest: 0,
         longer: REST[0],
         processors: 0,
@@ -217,7 +233,7 @@ impl Rule {
             render: 0,
             rested: 0,
             changes: 0,
-            no_shorter: 0,
+            failed: 0,
         },
         said: 0,
     };
@@ -258,7 +274,6 @@ impl Rule {
         }
         self.looked = (self.looked + 1) % LOOK;
         if self.trial != Trial::None {
-            self.lasted = self.lasted.saturating_add(1);
             self.step += 1;
             if self.processors <= FEW {
                 return Some(self.end(Why::Processors));
@@ -275,47 +290,68 @@ impl Rule {
             && self.processors > FEW
             && self.fors.count_ones() >= UP[0]
             && self.against.count_ones() <= UP[1];
-        up.then(|| {
-            self.lasted = 0;
-            self.goes_on(Trial::First { before: self.typical() });
-            self.turn(true, Why::Tick)
-        })
+        if !up {
+            return None;
+        }
+        let before = self.last_times()?;
+        self.goes_on(Trial::First { before });
+        Some(self.turn(true, Why::Tick))
     }
 
-    /// The mean time of the last [`PROOF`] frames, in microseconds, without the longest eighth.
-    fn typical(&self) -> u64 {
+    /// Those of the last [`PROOF`] frames; `None` with a hitch among them.
+    fn last_times(&self) -> Option<Times> {
         let mut times = self.times;
         let times = &mut times[..self.seen.min(PROOF)];
         times.sort_unstable();
-        let most = &times[..times.len() - times.len() / 8];
-        most.iter().map(|&time| u64::from(time)).sum::<u64>() / most.len().max(1) as u64
+        let (&most, median) = (times.last()?, times[times.len() / 2]);
+        if most > FAR * median {
+            return None;
+        }
+        let mean = |times: &[u32]| times.iter().map(|&time| u64::from(time)).sum::<u64>() / times.len() as u64;
+        Some(Times { mean: mean(times), long: mean(&times[times.len() - times.len().div_ceil(8)..]) })
     }
 
     /// The trial's next step, once its frames are there.
     fn proof(&mut self) -> Option<Change> {
-        const FRAMES: u32 = SETTLE + PROOF as u32;
+        let due = if self.trial == Trial::Proved { self.again } else { SETTLE + PROOF as u32 };
+        if self.step < due {
+            return None;
+        }
+        let Some(now) = self.last_times() else {
+            // (The next frames, until the hitch is none of the last.)
+            return (self.step >= due + UNPROVED).then(|| self.end(Why::Hitches));
+        };
         match self.trial {
-            Trial::First { before } if self.step == FRAMES => self.verdict(before, self.typical(), AGAIN[0]),
-            Trial::Proved if self.step == self.again => {
-                self.goes_on(Trial::Down { before: self.typical() });
+            Trial::None => None,
+            Trial::First { before } => self.verdict(before, now, AGAIN[0]),
+            Trial::Proved => {
+                self.goes_on(Trial::Down { before: now });
                 Some(self.turn(false, Why::Look))
             }
-            Trial::Down { before } if self.step == FRAMES => {
-                self.goes_on(Trial::Up { before, without: self.typical() });
+            Trial::Down { before } => {
+                self.goes_on(Trial::Up { before, without: now });
                 Some(self.turn(true, Why::Look))
             }
-            Trial::Up { before, without } if self.step == FRAMES => {
-                self.verdict(without, (before + self.typical()) / 2, (2 * self.again).min(AGAIN[1]))
+            Trial::Up { before, without } => {
+                let with = Times { mean: (before.mean + now.mean) / 2, long: (before.long + now.long) / 2 };
+                let end = self.verdict(without, with, (2 * self.again).min(AGAIN[1]));
+                if end.is_none() {
+                    // (Only a look that it passed says that a raise is worth another soon.)
+                    self.longer = REST[0];
+                }
+                end
             }
-            _ => None,
         }
     }
 
     /// `without` the raise and `with` it: given up, or looked at again after so many frames.
-    fn verdict(&mut self, without: u64, with: u64, again: u32) -> Option<Change> {
+    fn verdict(&mut self, without: Times, with: Times, again: u32) -> Option<Change> {
         self.compared = Some([without, with]);
-        if with + without / SHORTER >= without {
+        if with.mean + without.mean / SHORTER >= without.mean {
             return Some(self.end(Why::NoShorter));
+        }
+        if with.long > without.long + without.long / LONGER {
+            return Some(self.end(Why::Longer));
         }
         self.again = again;
         self.goes_on(Trial::Proved);
@@ -356,12 +392,12 @@ impl Rule {
 
     /// The raise ends. A pause and the processors say nothing of the next one.
     fn end(&mut self, why: Why) -> Change {
-        if matches!(why, Why::Held | Why::Render | Why::NoShorter) {
-            let lasted = self.lasted >= LASTED && why != Why::NoShorter;
-            self.rest = if lasted { REST[0] } else { self.longer };
+        let failed = matches!(why, Why::NoShorter | Why::Longer | Why::Hitches);
+        if failed || matches!(why, Why::Held | Why::Render) {
+            self.rest = self.longer;
             self.longer = (2 * self.rest).min(REST[1]);
         }
-        self.counts.no_shorter += u32::from(why == Why::NoShorter);
+        self.counts.failed += u32::from(failed);
         (self.fors, self.against, self.seen) = (0, 0, 0);
         self.goes_on(Trial::None);
         self.turn(false, why)
@@ -602,19 +638,21 @@ fn judge(plan: Plan) {
     }
     if let Some(c) = counts {
         let known = lock(&WORKERS).all.len();
-        // (The last trial: a frame's mean time without the raise and with it.)
-        let [without_us, with_us] = compared.map_or([None; 2], |both| both.map(Some));
+        // (The last trial: the frames' mean time without the raise and with it, and the long ones'.)
+        let [without, with] = compared.map_or([None; 2], |both| both.map(Some));
         tracing::info!(
-            without_us,
-            with_us,
-            "job workers ({SWITCH}): raised in {} of {} frames, {} changes, {} raises made the frames no shorter; for \
-             a raise {} frames, neither for nor against {}, against it our wait, the card or a cap in {} and the \
-             render thread in {}; {} frames had to go by after a raise given up; {known} workers known, \
-             {processors} processors",
+            without_us = without.map(|t| t.mean),
+            with_us = with.map(|t| t.mean),
+            long_without_us = without.map(|t| t.long),
+            long_with_us = with.map(|t| t.long),
+            "job workers ({SWITCH}): raised in {} of {} frames, {} changes, {} raises failed their trial; for a raise \
+             {} frames, neither for nor against {}, against it our wait, the card or a cap in {} and the render \
+             thread in {}; {} frames had to go by after a raise given up; {known} workers known, {processors} \
+             processors",
             c.raised,
             c.frames,
             c.changes,
-            c.no_shorter,
+            c.failed,
             c.fors,
             c.between,
             c.held,

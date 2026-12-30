@@ -165,7 +165,7 @@ fn up_while_the_frame_waits_for_the_tick() {
     assert_eq!(changes.len(), 9);
     let counts = title.rule.due(1).or_else(|| title.rule.due(SAY + 1)).unwrap();
     assert_eq!((counts.frames, counts.raised, counts.changes), (19_999, 19_999 - at - 4 * step, 9));
-    assert_eq!((counts.held, counts.rested, counts.no_shorter), (0, 0, 0));
+    assert_eq!((counts.held, counts.rested, counts.failed), (0, 0, 0));
     assert!(counts.render > 2_000, "one frame of eight spoke against it: {counts:?}");
     assert_eq!(counts.fors + counts.between + counts.held + counts.render, counts.frames);
 }
@@ -282,12 +282,54 @@ fn a_raise_that_makes_the_frames_no_shorter_is_given_up() {
         let (mut title, mut never) = (Title::new(), Title::new());
         let changes = title.run_behind(40_000, 16, behind);
         ever_longer(&changes, Why::NoShorter);
-        assert_eq!(title.rule.counts.no_shorter as usize, changes.len() / 2);
+        assert_eq!(title.rule.counts.failed as usize, changes.len() / 2);
         assert!(title.rule.counts.rested > 30_000 && title.rule.counts.raised < 1_200, "{:?}", title.rule.counts);
-        assert!(title.rule.compared.is_some_and(|[without, with]| with + without / SHORTER >= without));
+        assert!(title.rule.compared.is_some_and(|[without, with]| with.mean + without.mean / SHORTER >= without.mean));
         assert_eq!(never.run_behind(40_000, 8, behind), []);
         assert!(title.at < never.at + never.at / 200, "{} and {} ms", title.at / MS, never.at / MS);
     }
+}
+
+/// Most frames get shorter with the raise and every eighth much longer: 30 ms, and the mean is longer;
+/// or 17, and the mean is shorter all the same, but not the lows. Both are given up.
+#[test]
+fn a_raise_that_makes_the_long_frames_longer_is_given_up() {
+    for (most, eighth, why) in [(11_500, 29_000, Why::NoShorter), (10_500, 16_000, Why::Longer)] {
+        let load = |raised: bool, i: u32| match raised {
+            false => (0, 12_600 + uneven(i) / 8, 6_000),
+            true if i.is_multiple_of(8) => (0, eighth, 6_000),
+            true => (0, most + uneven(i) / 8, 6_000),
+        };
+        let mut title = Title::new();
+        let changes = title.run(40_000, 16, load);
+        ever_longer(&changes, why);
+        assert_eq!(changes[1].0 - changes[0].0, SETTLE + PROOF as u32);
+        assert!(title.rule.counts.raised < 1_200, "{:?}", title.rule.counts);
+    }
+}
+
+/// A hitch of another cause (loading, a file) puts the verdict off until it is none of the last frames;
+/// hitches that come again and again with the raise end it all the same.
+#[test]
+fn a_hitch_is_no_verdict_but_many_are() {
+    let load = |hitch: &dyn Fn(bool, u32) -> bool, raised, i: u32| match hitch(raised, i) {
+        true => (0, 200_000, 6_000),
+        false => (0, if raised { 11_600 } else { 12_600 }, 6_000),
+    };
+    let mut title = Title::new();
+    let changes = title.run(130, 16, |raised, i| load(&|_, i| i == 100, raised, i));
+    let [(up, true, Why::Tick)] = changes[..] else { panic!("{changes:?}") };
+    assert!(up + SETTLE + PROOF as u32 <= 130 && matches!(title.rule.trial, Trial::First { .. }));
+    assert_eq!(title.run(60, 16, |raised, i| load(&|_, _| false, raised, i)), []);
+    assert_eq!(title.rule.trial, Trial::Proved);
+
+    let mut title = Title::new();
+    let changes = title.run(40_000, 16, |raised, i| load(&|raised, i| raised && i.is_multiple_of(40), raised, i));
+    ever_longer(&changes, Why::Hitches);
+    assert!(changes[1].0 - changes[0].0 <= SETTLE + PROOF as u32 + UNPROVED, "{changes:?}");
+    // Before the raise: none while there is one among the frames it is to be set against.
+    let mut title = Title::new();
+    assert_eq!(title.run(5_000, 16, |raised, i| load(&|_, i| i.is_multiple_of(40), raised, i)), []);
 }
 
 /// A scene that gets 12 % heavier and lighter again every 900 frames. A raise that takes 8 % off a
@@ -310,34 +352,44 @@ fn a_moving_scene_does_not_fool_the_trial_for_long() {
     assert!(worse.raised < 3_000 && worse.changes < 60, "{worse:?}");
 }
 
-/// The mean leaves out hitches, and what was before a pause.
+/// Every one of the last 64 counts, and none from before a pause; not one with a hitch among them.
 #[test]
-fn the_typical_frame() {
+fn the_times_of_the_last_frames() {
     let mut rule = Rule::NEW;
-    assert_eq!(rule.typical(), 0);
+    assert_eq!(rule.last_times(), None);
     let mut at = 1;
-    for i in 0..100 {
-        rule.asked(at, 0, || 16);
-        at += if i % 16 == 0 { 200 } else { 12 } * MS;
-    }
-    assert_eq!(rule.typical(), 12_000);
-    at += APART;
-    for _ in 0..4 {
-        rule.asked(at, 0, || 16);
-        at += 20 * MS;
-    }
-    assert_eq!((rule.seen, rule.typical()), (3, 20_000));
+    rule.asked(at, 0, || 16);
+    let mut frames = |rule: &mut Rule, n: u64, time: &dyn Fn(u64) -> u64| {
+        for i in 0..n {
+            at += time(i) * MS;
+            rule.asked(at, 0, || 16);
+        }
+    };
+    frames(&mut rule, 160, &|i| if i % 8 == 3 { 28 } else { 12 });
+    assert_eq!(rule.last_times(), Some(Times { mean: 14_000, long: 28_000 }));
+    frames(&mut rule, 160, &|i| if i % 64 == 3 { 48 } else { 12 });
+    assert_eq!(rule.last_times(), Some(Times { mean: 12_562, long: 16_500 }));
+    frames(&mut rule, 160, &|i| if i % 64 == 3 { 49 } else { 12 });
+    assert_eq!(rule.last_times(), None);
+    frames(&mut rule, 1, &|_| 600);
+    frames(&mut rule, 4, &|_| 20);
+    assert_eq!((rule.seen, rule.last_times()), (4, Some(Times { mean: 20_000, long: 20_000 })));
 }
 
-/// A raise that lasted takes the longer rest back.
+/// A raise that passed a look takes the longer rest back; one that ends before that, however long it
+/// was up, does not.
 #[test]
-fn after_a_raise_that_lasted_the_rest_is_short_again() {
-    let mut title = Title::new();
-    title.rule.longer = REST[1];
-    title.run(100 + LASTED, 16, processor_bound);
-    title.run(24, 16, card_bound);
-    assert!(!title.rule.raised);
-    assert!(title.rule.rest <= REST[0] && title.rule.longer == 2 * REST[0]);
+fn after_a_raise_that_passed_a_look_the_rest_is_short_again() {
+    for (frames, short) in [(200, false), (1_120, false), (1_200, false), (1_400, true)] {
+        let mut title = Title::new();
+        title.rule.longer = REST[1];
+        title.run(frames, 16, processor_bound);
+        assert_ne!(title.rule.trial, Trial::None);
+        title.run(24, 16, card_bound);
+        assert_eq!((title.rule.trial, title.rule.raised), (Trial::None, false), "{frames}");
+        assert_eq!(title.rule.rest <= REST[0], short, "{frames}: {}", title.rule.rest);
+        assert_eq!(title.rule.longer, if short { 2 * REST[0] } else { REST[1] });
+    }
 }
 
 /// Every other frame another chain, or 40 of each in turn: no raise. 300 of each in turn: one at most
@@ -667,7 +719,7 @@ fn the_switch_moves_real_threads() {
     let back = |of: &str, frames: u32, wait: u64| {
         let frames = (0..frames).take_while(|_| workers[1].level() != 0).inspect(|_| frame(wait)).count();
         assert_eq!(levels(), [-1, 0, 0], "{of}: after {frames} frames; {:?}", *lock(&RULE));
-        assert_eq!(lock(&RULE).counts.no_shorter, 0, "{of}");
+        assert_eq!(lock(&RULE).counts.failed, 0, "{of}");
     };
 
     raise("the first");
