@@ -87,6 +87,7 @@ Many single fixes come from pull requests on larp's forge. Their authors are nam
 | **mimalloc** 3 by Microsoft | MIT | built from the `libmimalloc-sys` crate's copy (`Cargo.lock`): the CMAC Engine's allocator for Rust's blocks (and Mudskipper's retired AMD engine's, 2026-12-13 to 2026-12-22) |
 | **SDL** 3 | zlib | packed with the CMAC Engine for PlayStation controllers |
 | **DirectX Agility SDK** by Microsoft | Microsoft's licence for it | packed with the CMAC Engine |
+| **Visual C++ runtime** (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) by Microsoft | Microsoft's licence for Visual Studio's redistributable files | packed in the release's `mudskipper.exe` from Visual Studio's own folder (Microsoft's unmodified files), used only where Windows lacks them; not in this repository |
 | **Intel XeSS** 3.0.2 (XeSS frame generation: `libxess.dll`, `libxess_fg.dll`, `libxell.dll`) by Intel | Intel Simplified Software License | packed in the release's `mudskipper.exe` from an `xess` folder (Intel's unmodified files and its `LICENSE.txt`, which is unpacked with them); not in this repository |
 | The Rust crates named in `Cargo.lock` | each crate's own (mostly MIT or Apache-2.0) | built in |
 

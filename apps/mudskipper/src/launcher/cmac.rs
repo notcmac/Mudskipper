@@ -144,7 +144,13 @@ pub(super) fn find(here: &Path) -> Result<Cmac, String> {
     }
     match super::home().and_then(|home| pack::unpacked(&home)) {
         Ok(Some(exe)) => match complete(exe) {
-            Ok(cmac) => return Ok(cmac),
+            Ok(cmac) => {
+                // (Our own folder alone: a named or a built engine keeps its files as they are.)
+                if let Some(Err(e)) = cmac.exe.parent().map(pack::vcrt_beside) {
+                    tracing::warn!(error = %format!("{e:#}"), "Microsoft's Visual C++ runtime beside the engine");
+                }
+                return Ok(cmac);
+            }
             Err(why) => looked.push(why),
         },
         Ok(None) => looked.push("no CMAC files built into this program".to_owned()),

@@ -6,5 +6,7 @@ xtask = "run --quiet --package xtask --"
 # this one, so flags set here would reach the engine's workspace (`nvidia/cmac`) too. A
 # program built so does not start on a CPU without AVX2. A plain `cargo build --release`
 # stays x86-64 (and builds everything again after one of these: other flags).
-build-release = ["build", "--locked", "--release", "-p", "mudskipper", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3']"]
-build-diag = ["build", "--locked", "--profile", "diag", "-p", "mudskipper", "--features", "diagnostics", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3']"]
+# `crt-static`: Microsoft's C runtime inside the exe (the `cc` crate's C parts follow it),
+# so that it starts on a Windows without the Visual C++ runtime (VCRUNTIME140.dll).
+build-release = ["build", "--locked", "--release", "-p", "mudskipper", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3', '-C', 'target-feature=+crt-static']"]
+build-diag = ["build", "--locked", "--profile", "diag", "-p", "mudskipper", "--features", "diagnostics", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3', '-C', 'target-feature=+crt-static']"]

@@ -51,7 +51,7 @@ fn boxes() -> Vec<Sample> {
     let (found, _) = doctor::before_play(&c, card);
     let users = [("Discord.exe".to_owned(), 5 << 30), ("chrome.exe".to_owned(), 1 << 30)];
     let shared: Vec<_> = doctor::sharing(&c, card, &users).into_iter().collect();
-    let full = doctor::system(32 << 30, Some("C:\\pagefile.sys 32768 32768"), &[('C', 9 << 30)]);
+    let full = doctor::system(32 << 30, Some("C:\\pagefile.sys 32768 32768"), &[('C', 4 << 30)]);
     assert!(found.len() >= 3 && shared.len() == 1 && doctor::blocking(&full), "{found:?} {shared:?} {full:?}");
     let known = crash::cause_of(0x887A_0006, LOG, Maker::NvidiaRtx).expect("a cause for a hung card");
     let named = doctor::explain("unhandled exception 0x80000003 at +0x2237178", None).expect("a stop that is known");

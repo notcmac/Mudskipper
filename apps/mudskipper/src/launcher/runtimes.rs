@@ -35,7 +35,9 @@
 //! - **Microsoft Visual C++ runtime** in Windows: both engines bind the
 //!   game's own imports of it to System32's (`*-hle` `host.rs`), and AMD's
 //!   and NVIDIA's files import `msvcp140.dll`, `vcruntime140.dll` and
-//!   `vcruntime140_1.dll`.
+//!   `vcruntime140_1.dll`. Where Windows lacks one, this program's own copies go
+//!   beside `cmac.exe` (`cmac::pack::vcrt_beside`): loaded with it, they answer
+//!   for System32's too.
 //!
 //! Not on the list, as nothing loads them: DirectStorage (both engines
 //! answer the game's storage calls themselves), `dxil.dll` (a developer's
@@ -67,7 +69,7 @@ const FSR_RELEASE: &str = "2.4.0";
 const CORE: &str = "D3D12Core.dll";
 const SDL: &str = "SDL3.dll";
 /// The Visual C++ runtime's files the engines and AMD's and NVIDIA's files use.
-const VC: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+pub(super) const VC: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
 /// A row of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,7 +463,7 @@ fn dlss_dir(c: &Choices) -> Option<PathBuf> {
 }
 
 /// Windows' System32.
-fn system32() -> PathBuf {
+pub(super) fn system32() -> PathBuf {
     let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| r"C:\Windows".into());
     Path::new(&windows).join("System32")
 }
@@ -490,6 +492,11 @@ fn gather(c: &Choices) -> Facts {
         Maker::Amd => in_folder(&system32(), &["amdxc64.dll"], 3),
         Maker::Other => Found::default(),
     };
+    let mut vc = in_folder(&system32(), &VC, 2);
+    // The packed engine gets this program's copies where Windows lacks them.
+    if !vc.there && engine.inside && super::cmac::pack::carries_vcrt() {
+        (vc.inside, vc.there, vc.missing) = (true, true, Vec::new());
+    }
     Facts {
         maker: c.maker,
         dlss_chosen: c.uses_dlss(),
@@ -501,7 +508,7 @@ fn gather(c: &Choices) -> Facts {
         sdl,
         // (A driver's version says nothing of Reflex or Anti-Lag 2.)
         driver: Found { version: None, ..driver },
-        vc: in_folder(&system32(), &VC, 2),
+        vc,
         engine,
     }
 }
