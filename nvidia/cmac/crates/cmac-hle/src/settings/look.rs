@@ -1480,6 +1480,12 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
+/// The default upscaler's or frame generator's name: GDFG for the generator on an AMD card (`amd`),
+/// which has no DLSS and is offered no other of its own.
+fn default_maker_name(target: cmac_game::settings::Target, amd: bool) -> &'static str {
+    if amd && target == cmac_game::settings::Target::FrameGenerator { "GDFG" } else { "DLSS / FSR" }
+}
+
 /// The value an option stands for at its default, named as a game's menu
 /// names it, not "game (2)" (2026-12-09): the game's own value by its choice's name ("High"), the engine's
 /// by its own ("DLSS or FSR"); "Game's choice" until the game's is known.
@@ -1487,7 +1493,7 @@ fn default_name(opt: &super::Opt) -> String {
     // 2026-12-18: the compact F1 value and its checked option must show
     // both fallback technologies on a single line.
     if matches!(opt.def.target, cmac_game::settings::Target::Upscaler | cmac_game::settings::Target::FrameGenerator) {
-        return "DLSS / FSR".to_owned();
+        return default_maker_name(opt.def.target, menu::Card::now().amd).to_owned();
     }
     if opt.def.target.layer_default().is_none()
         && !super::taa_skipped(opt.def.key)
@@ -1856,7 +1862,8 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text])),
                 _ => {
-                    let when = opt.when(s.live);
+                    // (GDFG generates at once, but Mud-Vision only in a run that began with it.)
+                    let when = if super::mud_vision_waits(opt) { When::Start("Mud-Vision is set up at the start") } else { opt.when(s.live) };
                     let soon = matches!(when, When::Now | When::Reset);
                     let running = if opt.wanted != opt.running && !soon {
                         cmac_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
@@ -2703,6 +2710,17 @@ pub(super) mod tests {
             assert_ne!(t(key), key, "{key} has no text");
         }
         assert_eq!(cmac_core::i18n::format("look.group.count", &[&"12"]), "12 settings");
+    }
+
+    /// The default frame generator is GDFG on an AMD card; the upscaler's name and every other
+    /// card's stay.
+    #[test]
+    fn the_default_frame_generator_is_gdfg_on_an_amd_card() {
+        use cmac_game::settings::Target;
+        assert_eq!(default_maker_name(Target::FrameGenerator, true), "GDFG");
+        for (target, amd) in [(Target::FrameGenerator, false), (Target::Upscaler, true), (Target::Upscaler, false)] {
+            assert_eq!(default_maker_name(target, amd), "DLSS / FSR", "{target:?}, AMD {amd}");
+        }
     }
 
     /// Only start rows changed at once are left out of the restart question.

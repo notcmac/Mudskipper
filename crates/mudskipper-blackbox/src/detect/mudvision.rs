@@ -238,7 +238,7 @@ pub fn cost(view: &View<'_>) -> Vec<Verdict> {
 
 /// Whether Mud-Vision was on at `us`: as the last state report before it said; before the first
 /// report, as the first one says (the engine says its state at its decision, before the first
-/// present, and at each change; review: the first seconds were counted as off).
+/// present, and at each change), so the first seconds are not counted as off.
 fn on_at(states: &[&EventRec], us: u64) -> bool {
     let at = states.iter().filter(|e| e.us <= us).max_by_key(|e| e.us);
     at.or_else(|| states.iter().min_by_key(|e| e.us)).is_some_and(|e| e.p[0] & MODE_ON != 0)
@@ -617,7 +617,7 @@ mod tests {
         View { frames: &[], events: e, history: &[], source: Source::None, online: false }
     }
 
-    /// Mode bits as the memory lane writes them: on, compute queue, cap 2, full.
+    /// Mode bits as the engine writes them: on, compute queue, cap 2, full.
     const MODE: u64 = 1 | (1 << 1) | (2 << 3);
 
     #[test]
@@ -670,7 +670,7 @@ mod tests {
         let v = blocking(&view(&e));
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("1 presents blocked off"), "{}", v[0].title);
-        // (Before the first report: as the first report says. Review fix: on from the start.)
+        // (Before the first report: as the first report says, on from the start.)
         let e = [ev(1, EventKind::PresentBlock, 4, [9_000, 0, 4, 0]), ev(2, EventKind::MudvisionState, 0, [MODE, 2, 90, 600]), pacer];
         assert_eq!(blocking(&view(&e))[0].severity, Severity::Warning);
         let off = ev(2, EventKind::MudvisionState, 2, [MODE & !MODE_ON, 2, 90, 600]);

@@ -451,10 +451,10 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
             // (FSR's frame generation is offered on no card since 2026-12-22;
             // reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
             "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
-            // Mud-Vision in GDFG's place on an AMD card (2026-12-30, the user: (words left out)
-            //): Mud-Vision there and on no other card; GDFG on every other
-            // card as before, and on an AMD card only where the file or a variable set it (it
-            // still runs: `CMAC_FRAME_GENERATOR=gdfg`, an older file's `gdfg`).
+            // Mud-Vision in GDFG's place on an AMD card (2026-12-30; GDFG is the default
+            // there): Mud-Vision there and on no other card; GDFG on every other card as before,
+            // and on an AMD card only where the file or a variable set it (it still runs:
+            // `CMAC_FRAME_GENERATOR=gdfg`, an older file's `gdfg`).
             "mud-vision" => !card.amd,
             "gdfg" => matches!(def.target, Target::FrameGenerator) && card.amd,
             _ => false,
