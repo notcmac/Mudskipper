@@ -44,6 +44,7 @@ pub(crate) mod flag {
     /// `steady.hlsl`'s (`steady::flag`).
     pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
     pub const STEADY_STEP: u32 = crate::gdfg::mudvision::steady::flag::STEP;
+    pub const STEADY_STAY: u32 = crate::gdfg::mudvision::steady::flag::STAY;
     pub const STEADY_SURFACE: u32 = crate::gdfg::mudvision::steady::flag::SURFACE;
     pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
     pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
@@ -560,6 +561,19 @@ impl Inputs<'_> {
         self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
     }
 
+    /// `mv_steady_stay`: N+1's nearest of the 3 x 3 around the landing bq nearer than it (bn) by the tolerance, N's
+    /// own surface at `was` by N's own phase-82 nearness (within the tolerance), and moving with the landed one (bm) within
+    /// max(a texel, STEADY_HALO_SHARE of bm).
+    fn steady_stay(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let (dn, dm, _) = self.steady_dil(bq);
+        let ns = self.steady_own_near(was);
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * (mt[0] * mt[0] + mt[1] * mt[1]).sqrt());
+        let d = [(dm[0] - bm[0]) * r[0], (dm[1] - bm[1]) * r[1]];
+        dn > bn * (1.0 + DEPTH_TOL) + 1e-6 && (dn - ns).abs() <= ns * DEPTH_TOL + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
+    }
+
     /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
     /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
     /// have been revealed there.
@@ -765,6 +779,10 @@ impl Inputs<'_> {
             }
             // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
             if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm, bn) {
+                covered = false;
+            }
+            // (STEADY's STAY: N's nearer surface still beside the landing in N+1, moving with it: it uncovered nothing.)
+            if covered && self.c.has(flag::STEADY_STAY) && self.n_depth.is_some() && self.steady_stay(bq, bm, bn, src) {
                 covered = false;
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));

@@ -97,7 +97,16 @@
 //   texels. Without it that footprint landed on the ground beside the wire: near drop wires and their shadows beaded
 //   and dashed on the slides made with N+1's motion, whole on the real frames. A surface whole along its run (a pole,
 //   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (review 2's halo).
+// - STAY (bit 18; t5 as GLASS): a covered landing whose N surface (N's own phase-82 depth at `was`) is still beside
+//   it in N+1 (N+1's nearest of the 3 x 3 around the landing that near within MV_STEADY_GLASS_TOL, nearer than the
+//   landing) and moves there with the landed one (N+1's motions, within HALO's tolerance) uncovered nothing: N there is taken. A leaf's or a car
+//   roof's edge texel that N's jitter put on the leaf and N+1's on the sky behind (still, or panned) was called
+//   covered, and HALO (N's own depth on the leaf too), STILL (classed), REVEAL's same mover (another depth) and GAPS
+//   (not moving, or no gap) let it through: the reveal search took the sky 4 to 32 pixels away, and REVEAL then kept
+//   it on a classed point (bright dots along treetops and car roofs on slide 2, even with the view still). A car
+//   starting off (N's stash motion still the road's) moves in N+1 unlike the road it uncovers: still revealed.
 
+#define MV_FLAG_STEADY_STAY (1u << 18)
 #define MV_FLAG_STEADY_STEP (1u << 19)
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_SURFACE (1u << 21)
@@ -330,6 +339,19 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float4 st = mv_stash_at(t);
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
     return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
+}
+// STAY: N+1's nearest of the 3 x 3 around the landing bq is nearer than the landing (bn) by MV_STEADY_GLASS_TOL, is
+// N's own surface at `was` by N's own phase-82 nearness (within MV_STEADY_GLASS_TOL; not the stash's, the nearest of
+// its 3 x 3, which can be a pole beside where a car was), and moves with the landed one (bm) within max(a render texel,
+// MV_STEADY_HALO_SHARE of bm): N+1's motions both, like with like.
+bool mv_steady_stay(float2 bq, float2 bm, float bn, float2 was) {
+    float2 dm;
+    int2 dt;
+    float dn = mv_steady_dil(bq, dm, dt);
+    float ns = mv_steady_own_near(was);
+    float tol = max(MV_STEADY_STILL_TEXELS, MV_STEADY_HALO_SHARE * length(bm * render_size));
+    return dn > bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && abs(dn - ns) <= ns * MV_STEADY_GLASS_TOL + 1e-6
+        && length((dm - bm) * render_size) < tol;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.

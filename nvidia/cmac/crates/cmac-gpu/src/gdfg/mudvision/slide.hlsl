@@ -142,6 +142,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         if (covered && mv_has(MV_FLAG_STEADY_MASKS) && mv_level_of(mv_stash_at(was).w) >= MV_STEADY_MASK_LEVEL - 1e-4) covered = false;
         // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
         if (covered && mv_has(MV_FLAG_STEADY_REVEAL) && mv_steady_same_mover(was, bm, bn)) covered = false;
+        // (STEADY's STAY: N's nearer surface still beside the landing in N+1, moving with it: it uncovered nothing.)
+        if (covered && mv_has(MV_FLAG_STEADY_STAY) && mv_steady_stay(bq, bm, bn, was)) covered = false;
         if (!covered) {
             src = was;
             seen = true;
