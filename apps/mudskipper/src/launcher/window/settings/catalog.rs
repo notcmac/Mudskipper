@@ -369,22 +369,22 @@ const LIGHTBAR: [&str; 6] = ["look.lightbar.blue", "look.lightbar.red", "look.li
 
 /// Every `NAME=value` setting.
 pub(in super::super) const KEYS: &[KeyRow] = &[
-    KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "Waits for the screen so the picture never tears.", values: OFF_ON },
-    KeyRow { key: "CMAC_ULTRAWIDE", label: "Ultrawide", help: "Widens the picture for 21:9 and wider screens.", values: OFF_ON },
+    KeyRow { key: "CMAC_VSYNC", label: "look.start.vsync.label", help: "look.start.vsync.about", values: OFF_ON },
+    KeyRow { key: "CMAC_ULTRAWIDE", label: "look.start.ultrawide.label", help: "launcher.rows.ultrawide.help", values: OFF_ON },
     // 2026-12-22: the black bars of cutscenes and the idle camera left out (cmac's
     // `hooks::letterbox`).
-    KeyRow { key: "CMAC_NO_LETTERBOX", label: "look.start.no_letterbox.label", help: "Removes the black bars at the top and bottom of cutscenes and the idle camera.", values: OFF_ON },
+    KeyRow { key: "CMAC_NO_LETTERBOX", label: "look.start.no_letterbox.label", help: "look.start.no_letterbox.about", values: OFF_ON },
     // (Its 16x filtering and hair shadows are start rows, as all of `cmac::test_build`.)
     KeyRow {
         key: "CMAC_UNFOCUSED_FPS",
         label: "look.start.background_fps.label",
-        help: "Limits the frame rate while another window is in front, so the PC stays cooler and quieter.",
+        help: "look.start.background_fps.about",
         values: &[("", "launcher.value.off"), ("15", "15"), ("30", "30"), ("60", "60"), ("120", "120")],
     },
     KeyRow {
         key: "CMAC_FG_CAMERA",
         label: "look.start.fg_camera.label",
-        help: "What DLSS frame generation is told about the camera: its real position and direction, or only the lens.",
+        help: "look.start.fg_camera.about",
         values: &[("", "look.fg_camera.real"), ("projection", "look.fg_camera.projection")],
     },
     KeyRow {
@@ -396,8 +396,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         key: "CMAC_DRAW_SCALE",
-        label: "Draw distance",
-        help: "How far objects and grass keep their detail. Below 100% the game also hides more small objects.",
+        label: "setting.draw_scale.label",
+        help: "launcher.rows.draw_scale.help",
         values: &[
             ("0.2", "20%"),
             ("0.3", "30%"),
@@ -412,14 +412,14 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
             ("1.5", "150%"),
         ],
     },
-    KeyRow { key: "CMAC_CROWD_DENSITY", label: "Crowd density", help: "Fewer people take load off the processor in busy areas.", values: DENSITY },
-    KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "Traffic density", help: "Fewer moving and parked cars take load off the processor in busy areas.", values: DENSITY },
-    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "Blurs fast movement.", values: ON_OFF },
-    KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "Softens what is out of focus.", values: ON_OFF },
-    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "Aim and speed vignette", help: "Darkens the corners while you aim or drive fast.", values: ON_OFF },
+    KeyRow { key: "CMAC_CROWD_DENSITY", label: "setting.crowd_density.label", help: "launcher.rows.crowd.help", values: DENSITY },
+    KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "setting.traffic_density.label", help: "launcher.rows.traffic.help", values: DENSITY },
+    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "setting.motion_blur.about", values: ON_OFF },
+    KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "setting.depth_of_field.about", values: ON_OFF },
+    KeyRow { key: "CMAC_AIM_VIGNETTE", label: "setting.aim_vignette.label", help: "setting.aim_vignette.about", values: ON_OFF },
     // 2026-12-19, another port's Effects rows (cmac's switches since 2026-12-10).
-    KeyRow { key: "CMAC_DARK_EDGES", label: "Dark screen edges", help: "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on.", values: ON_OFF },
-    KeyRow { key: "CMAC_HEAT_HAZE", label: "Heat haze", help: "Shimmer above hot roads and engines.", values: ON_OFF },
+    KeyRow { key: "CMAC_DARK_EDGES", label: "setting.dark_edges.label", help: "setting.dark_edges.about", values: ON_OFF },
+    KeyRow { key: "CMAC_HEAT_HAZE", label: "setting.heat_haze.label", help: "setting.heat_haze.about", values: ON_OFF },
     // 2026-12-22: the game's own ray tracing tuned (cmac's `cmac_hle::rtguards`). Not set
     // is Off or the source's default, nothing changed. In no preset: what they cost is not
     // measured here.
@@ -432,51 +432,51 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_RT_GI_ULTRA",
         label: "look.start.rt_gi_ultra.label",
-        help: "Higher-quality ray-traced indirect light, the bounce lighting in shade and interiors. Set the game's Global illumination to ultra as well. Costs frame rate and video memory, so it suits high-end cards.",
+        help: "look.short.rt_gi_ultra",
         values: OFF_ON,
     },
     KeyRow {
         key: "CMAC_RT_EXPERIMENTAL",
         label: "look.start.rt_experimental.label",
-        help: "Reflections search 32 steps instead of 24 at high global illumination, and Ultra ray-traced lighting is on with it. Experimental. It costs frame rate.",
+        help: "look.start.rt_experimental.about",
         values: OFF_ON,
     },
     KeyRow {
         key: "CMAC_RT_Q3_PROBES",
         label: "look.start.rt_q3_probes.label",
-        help: "For Ultra ray-traced lighting: 32 is the usual choice, 16 and 8 (the game's own) measure light more often and cost much more frame rate.",
+        help: "look.start.rt_q3_probes.about",
         values: &[("", "32"), ("16", "16"), ("8", "8")],
     },
     KeyRow {
         key: "CMAC_RT_PROBE_ATLAS_32",
         label: "look.start.rt_probe_atlas_32.label",
-        help: "Finer stored light for the two rows above. Warning: it breaks mirror reflections indoors, which turn bright pink and blue.",
+        help: "look.start.rt_probe_atlas_32.about",
         values: OFF_ON,
     },
     KeyRow {
         key: "CMAC_RR_DENOISER",
         label: "look.start.rr_denoiser.label",
-        help: "How the game cleans its reflections while DLSS Ray Reconstruction is working. Light is shorter, Raw is not at all and costs frame rate. Only while Crisp reflections is off.",
+        help: "look.start.rr_denoiser.about",
         values: &[("", "launcher.value.game_own"), ("light", "Light"), ("raw", "Raw")],
     },
     KeyRow {
         key: "CMAC_RT_GI_ULTRA_HOLD",
         label: "look.start.rt_gi_ultra_hold.label",
-        help: "On: ultra Global illumination without Ultra ray-traced lighting is played at high. Off: ultra stays ultra, as you set it.",
+        help: "look.start.rt_gi_ultra_hold.about",
         values: OFF_ON,
     },
     // On by default (off there), as F1's row.
     KeyRow { key: "CMAC_RR_RAW", label: "look.start.rr_raw.label", help: "launcher.beer_rr.help", values: ON_OFF },
     // 2026-12-19, another port's Overlays, Controller and Advanced switches that cmac
     // has: not set is the engine's own.
-    KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "Hide shader progress", help: "Hides the on-screen shader loading bar.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
-    KeyRow { key: "CMAC_NO_TEARING", label: "Allow tearing", help: "Lower input delay. Turn it off if the screen tears.", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
-    KeyRow { key: "CMAC_D3D12_DRED", label: "GPU crash details", help: "Logs extra crash details for bug reports. Slightly lowers the frame rate.", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
-    KeyRow { key: "CMAC_DUALSENSE", label: "PlayStation input", help: "DualSense reads PlayStation pads with their adaptive triggers, plugged in before or after the game starts. Choose SDL for a Switch or other pad it does not find.", values: &[("", "DualSense"), ("0", "SDL")] },
+    KeyRow { key: "CMAC_HIDE_PIPELINE_BANNER", label: "launcher.rows.progress.label", help: "launcher.rows.progress.help", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
+    KeyRow { key: "CMAC_NO_TEARING", label: "launcher.rows.tearing.label", help: "launcher.rows.tearing.help", values: &[("", "launcher.value.on"), ("1", "launcher.value.off")] },
+    KeyRow { key: "CMAC_D3D12_DRED", label: "launcher.rows.card_crash.label", help: "launcher.rows.card_crash.help", values: &[("", "launcher.value.off"), ("1", "launcher.value.on")] },
+    KeyRow { key: "CMAC_DUALSENSE", label: "launcher.rows.ps_input.label", help: "launcher.rows.ps_input.help", values: &[("", "DualSense"), ("0", "SDL")] },
     KeyRow {
         key: "CMAC_GAME_LANGUAGE",
         label: "launcher.hub.game_language",
-        help: "The game's own language, text and speech.",
+        help: "launcher.hub.game_language.help",
         values: &[
             ("", "Windows"),
             ("en", "English"),
@@ -492,14 +492,14 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
             ("ru", "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}"),
         ],
     },
-    KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
-    KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "Goes straight to the game's menu.", values: OFF_ON },
-    KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "Try this if the weather stops changing.", values: OFF_ON },
+    KeyRow { key: "CMAC_SKIP_INTRO", label: "launcher.hub.skip", help: "launcher.hub.skip.help", values: OFF_ON },
+    KeyRow { key: "MUD_SKIP_INTRO", label: "launcher.hub.skip", help: "launcher.hub.skip.help", values: OFF_ON },
+    KeyRow { key: "CMAC_WEATHER_FIX", label: "setting.weather_fix.label", help: "launcher.rows.weather_fix.help", values: OFF_ON },
     // 2026-12-22: varied weather (cmac's `cmac_hle::weather::varied`). In no preset.
     KeyRow {
         key: "CMAC_VARIED_WEATHER",
         label: "setting.varied_weather.label",
-        help: "More kinds of weather, more often: fair spells take turns with clouds, rain and storms. High is the usual one. Missions keep their own weather, and the weather fix is left out while this is on.",
+        help: "setting.varied_weather.about",
         values: &[
             ("off", "launcher.value.off"),
             ("low", "menu.choice.low"),
@@ -511,27 +511,27 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_PROMPTS",
         label: "launcher.hub.prompts",
-        help: "The button pictures the game shows.",
-        values: &[("", "Your controller"), ("keys", "look.prompts.keys"), ("xbox", "Xbox"), ("playstation", "PlayStation")],
+        help: "launcher.hub.prompts.help",
+        values: &[("", "launcher.hub.prompts.yours"), ("keys", "look.prompts.keys"), ("xbox", "Xbox"), ("playstation", "PlayStation")],
     },
-    KeyRow { key: "MUD_PROMPTS", label: "launcher.hub.prompts", help: "The button pictures the game shows.", values: &[("", "Your controller"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
+    KeyRow { key: "MUD_PROMPTS", label: "launcher.hub.prompts", help: "launcher.hub.prompts.help", values: &[("", "launcher.hub.prompts.yours"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
     KeyRow {
         key: "CMAC_DS_TRIGGER_STRENGTH",
         label: "look.start.ds_trigger_strength.label",
-        help: "How hard a DualSense's triggers push back.",
+        help: "look.short.ds_trigger_strength",
         values: &[("", "look.intensity.strong"), ("medium", "look.intensity.medium"), ("weak", "look.intensity.weak"), ("off", "launcher.value.off")],
     },
     // 2026-12-22: the two parts of a DualSense's trigger feedback that are not the game's own
     // PS5 effects (cmac's `gameinput/playstation.rs`). The pull is cmac's own curve, which the
     // default RTX mode turns on: its row stands only there, where not set is On
     // (`launcher::cmac::trial_pad_pull`); F1 has the row on every card.
-    KeyRow { key: "CMAC_DS_TRIGGER_PULL", label: "look.start.ds_trigger_pull.label", help: "A DualSense's triggers resist your pull where the game sets no effect of its own. Off leaves only the game's own effects.", values: ON_OFF },
-    KeyRow { key: "CMAC_DS_TRIGGER_RUMBLE", label: "look.start.ds_trigger_rumble.label", help: "The game's trigger rumble, played as a vibration in a DualSense's triggers. Off leaves only the game's own effects.", values: ON_OFF },
-    KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "A DualSense's triggers push back.", values: ON_OFF },
+    KeyRow { key: "CMAC_DS_TRIGGER_PULL", label: "look.start.ds_trigger_pull.label", help: "launcher.rows.trigger_pull.help", values: ON_OFF },
+    KeyRow { key: "CMAC_DS_TRIGGER_RUMBLE", label: "look.start.ds_trigger_rumble.label", help: "look.start.ds_trigger_rumble.about", values: ON_OFF },
+    KeyRow { key: "MUD_DS_TRIGGERS", label: "look.start.ds_triggers.label", help: "look.start.ds_triggers.about", values: ON_OFF },
     KeyRow {
         key: "CMAC_DS_LIGHTBAR",
         label: "look.start.ds_lightbar.label",
-        help: "The colour of a DualSense's light bar.",
+        help: "look.start.ds_lightbar.about",
         values: &[
             ("", "look.lightbar.dynamic"),
             ("off", LIGHTBAR[5]),
@@ -545,15 +545,15 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "MUD_DS_LIGHTBAR",
         label: "look.start.ds_lightbar.label",
-        help: "The colour of a DualSense's light bar.",
+        help: "look.start.ds_lightbar.about",
         values: &[("", "look.lightbar.dynamic"), ("000000", LIGHTBAR[5]), ("0000ff", LIGHTBAR[0]), ("red", LIGHTBAR[1]), ("amber", LIGHTBAR[2]), ("magenta", LIGHTBAR[3]), ("white", LIGHTBAR[4])],
     },
-    KeyRow { key: "CMAC_DS_HAPTICS", label: "DualSense haptics", help: "Rumble through a DualSense's own haptics.", values: ON_OFF },
-    KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "Writes a dump file when the game crashes, for a bug report.", values: ON_OFF },
+    KeyRow { key: "CMAC_DS_HAPTICS", label: "look.start.ds_haptics.label", help: "look.short.ds_haptics", values: ON_OFF },
+    KeyRow { key: "CMAC_CRASH_DUMP", label: "launcher.hub.crash", help: "launcher.hub.crash.help", values: ON_OFF },
     KeyRow {
         key: "CMAC_DLSS_PRESET",
-        label: "DLSS preset",
-        help: "Which model DLSS rebuilds the picture with. Leave it on Auto if unsure.",
+        label: "look.start.dlss_preset.label",
+        help: "launcher.rows.dlss_preset.help",
         // (Not set, or `auto` as the CMAC profile types it: by the mode and the card, 2026-12-22.)
         values: &[("", "look.start.dlss_preset.auto"), ("M", "M"), ("L", "L"), ("K", "K"), ("J", "J"), ("E", "E"), ("D", "D"), ("C", "C"), ("B", "B"), ("A", "A")],
     },
@@ -561,7 +561,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_SHADER_TRANSLATOR",
         label: "look.start.shader_translator.label",
-        help: "A trial: shaders written by LARP More Better 0.8.1. The first start with it prepares every shader again and takes long. If something looks wrong, choose Standard.",
+        help: "look.start.shader_translator.about",
         values: &[("", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
     },
     // 2026-12-29: Mud-Vision, GDFG with its extrapolation, as the frame generator on an AMD card
@@ -574,17 +574,17 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         help: "menu.choice.mud_vision.about",
         values: &[("", "menu.value.default"), ("1", "Mud-Vision")],
     },
-    KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
+    KeyRow { key: "CMAC_SHARPENER", label: "look.start.upscaler_sharpener.label", help: "look.start.upscaler_sharpener.about", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
     // 2026-12-22: F1's twin. Not set is the engine's own count (half the processors, 8 at most); another port
     // keeps to 4 on 16 processors.
     KeyRow {
         key: "CMAC_THIN_THREADS",
         label: "look.start.thin_threads.label",
-        help: "Processor threads that turn the game's recorded drawing into work for the graphics card. Fewer leave more room for the game's own threads.",
-        values: &[("", "By processor"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6")],
+        help: "look.start.thin_threads.about",
+        values: &[("", "launcher.rows.by_processor"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6")],
     },
-    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "Recording threads", help: "Processor threads that record the game's drawing.", values: &[("", "By processor"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
-    KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "Kept texture levels", help: "Video memory kept for texture levels already loaded.", values: &[("", "By card"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
+    KeyRow { key: "CMAC_SUBRENDER_WORKERS", label: "launcher.rows.recording.label", help: "launcher.rows.recording.help", values: &[("", "launcher.rows.by_processor"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")] },
+    KeyRow { key: "CMAC_KEPT_MIPS_MB", label: "launcher.rows.kept_textures.label", help: "launcher.rows.kept_textures.help", values: &[("", "launcher.rows.by_card"), ("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB")] },
     // (`CMAC_DSTORAGE_CACHE_GB`'s row became the learning library's size on 2026-12-23,
     // `Mine::LibrarySize`: a value an older launcher kept still reaches the engine as typed.)
     // (`CMAC_MFG_UNLOCKER`'s typed row left on 2026-12-19 for the unlocker's
@@ -603,11 +603,11 @@ fn start_label(key: &str) -> (&'static str, &'static str) {
         return (t(row.label), t(row.about));
     }
     match key {
-        "stream_budget" => ("Stream budget", "Video memory the game streams its world into."),
+        "stream_budget" => (t("look.start.stream_budget.label"), t("look.start.stream_budget.about")),
         "achievement_popup" => (t("launcher.achievements.popup"), t("achievements.options.popup.about")),
         "achievement_sound" => (t("launcher.achievements.sound"), t("achievements.options.sound.about")),
         "achievement_notes" => (t("launcher.achievements.notes"), t("achievements.options.notes.about")),
-        _ => ("Card budget", "Video memory the engine counts on having."),
+        _ => (t("look.start.card_budget.label"), t("launcher.rows.card_budget.help")),
     }
 }
 
@@ -875,14 +875,13 @@ pub(in super::super) fn label(id: Id) -> &'static str {
     match id {
         Id::Row(what) => super::super::lang::label(what),
         Id::Key(key) => key_row(key).map_or(key, |k| t(k.label)),
-        // (On Quick setup, so in the launcher's language, by the words F1 has for it, 2026-12-30.)
-        Id::Ini("directional_shadow_quality") => t("setting.directional_shadow_quality.label"),
-        Id::Ini(key) => experimental::field(key).map_or(key, |f| f.label),
+        // (By the words F1 has for it, 2026-12-30.)
+        Id::Ini(key) => ini_text(key, "label").or_else(|| experimental::field(key).map(|f| f.label)).unwrap_or(key),
         Id::Start(key) => start_label(key).0,
         Id::Mine(Mine::Minimise) => t("launcher.hub.minimise"),
         Id::Mine(Mine::Skin) => t("launcher.hub.theme"),
-        Id::Mine(Mine::Remember) => "Remember window",
-        Id::Mine(Mine::Shortcut) => "Desktop shortcut",
+        Id::Mine(Mine::Remember) => t("launcher.hub.remember"),
+        Id::Mine(Mine::Shortcut) => t("launcher.setup.extras.shortcut"),
         Id::Mine(Mine::Steam) => t("launcher.steam.label"),
         Id::Mine(Mine::Setup) => t("launcher.setup.again.label"),
         Id::Mine(Mine::Earlier) => t("launcher.update.earlier.label"),
@@ -903,26 +902,33 @@ pub(in super::super) fn label(id: Id) -> &'static str {
     }
 }
 
+/// The `label` or `about` F1 has for one of the title's settings, in the display language.
+fn ini_text(key: &str, which: &str) -> Option<&'static str> {
+    mudskipper_core::i18n::lookup(&format!("setting.{key}.{which}"))
+}
+
 /// One line of what it does, whatever its value.
 pub(in super::super) fn help(id: Id) -> &'static str {
     match id {
         Id::Row(what) => super::super::lang::short(what),
-        // (A key of the catalog, or English as it is.)
         Id::Key(key) => key_row(key).map_or("", |k| t(k.help)),
-        Id::Ini("directional_shadow_quality") => t("setting.directional_shadow_quality.about"),
-        Id::Ini(key) => experimental::field(key).map_or("", |f| f.about),
+        // (F1's own words for these three name its keys and rows.)
+        Id::Ini("first_person") => t("launcher.rows.first_person.help"),
+        Id::Ini("taa") => t("launcher.rows.taa.help"),
+        Id::Ini("sync_interval") => t("launcher.rows.sync.help"),
+        Id::Ini(key) => ini_text(key, "about").or_else(|| experimental::field(key).map(|f| f.about)).unwrap_or(""),
         Id::Start(key) => start_label(key).1,
-        Id::Mine(Mine::Minimise) => "The launcher steps aside while you play.",
-        Id::Mine(Mine::Skin) => "The launcher's colours.",
-        Id::Mine(Mine::Remember) => "Opens maximised and where it was, if it was.",
-        Id::Mine(Mine::Shortcut) => "Puts a shortcut to the launcher on your desktop.",
+        Id::Mine(Mine::Minimise) => t("launcher.hub.minimise.help"),
+        Id::Mine(Mine::Skin) => t("launcher.hub.theme.help"),
+        Id::Mine(Mine::Remember) => t("launcher.hub.remember.help"),
+        Id::Mine(Mine::Shortcut) => t("launcher.setup.extras.shortcut_text"),
         Id::Mine(Mine::Steam) => t("launcher.steam.help"),
         Id::Mine(Mine::Setup) => t("launcher.setup.again.help"),
         Id::Mine(Mine::Earlier) => t("launcher.update.earlier.help"),
         Id::Mine(Mine::Size) => t("launcher.size.help"),
         Id::Mine(Mine::Colour) => t("launcher.colour.help"),
-        Id::Mine(Mine::Mode) => "How much is prepared before the game starts.",
-        Id::Mine(Mine::Lazy) => "Loads faster but new areas may stutter the first time.",
+        Id::Mine(Mine::Mode) => t("launcher.hub.mode.help"),
+        Id::Mine(Mine::Lazy) => t("launcher.hub.lazy.help"),
         Id::Mine(Mine::BeerRr) => t("launcher.beer_rr.once.help"),
         Id::Mine(Mine::PackSave) => t("launcher.pack.save.help"),
         Id::Mine(Mine::PackUse) => t("launcher.pack.use.help"),
@@ -1023,6 +1029,11 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
                 "low" => t("launcher.graphics.low").to_owned(),
                 "medium" => t("launcher.graphics.medium").to_owned(),
                 "high" => t("launcher.graphics.high").to_owned(),
+                "ultra" => t("menu.choice.ultra").to_owned(),
+                "auto" => t("menu.choice.auto").to_owned(),
+                "always" => t("menu.choice.always").to_owned(),
+                "linear" => t("menu.choice.linear").to_owned(),
+                "quadratic" => t("menu.choice.quadratic").to_owned(),
                 _ => v[..1].to_uppercase() + &v[1..].replace('_', " "),
             };
             (f.values.iter().map(|v| shown(v)).collect(), at)
@@ -1259,87 +1270,82 @@ pub(in super::super) fn matches(haystack: &str, terms: &[String]) -> bool {
 /// video memory ray tracing takes, `memory.rs`), else what the engine
 /// does. `None` where its plain help says it all.
 pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
+    use mudskipper_core::i18n::format as tf;
     let (_, at) = listed(id, c);
+    let said = |key: &'static str| t(key).to_owned();
+    // (A component not there yet, by its name.)
+    let install = |name: &str| tf("launcher.why.install", &[&name]);
     Some(match id {
         Id::Row(What::Fsr) => {
             if c.fsr == 0 {
-                "The game's own upscaler.".to_owned()
+                said("launcher.why.upscaler_off")
             } else {
                 let scale = PROFILE_SCALES[c.fsr.min(PROFILE_SCALES.len() - 1)];
                 if scale >= 1.0 {
-                    "Full resolution, with the upscaler's anti-aliasing.".to_owned()
+                    said("launcher.why.upscaler_full")
                 } else {
-                    mudskipper_core::i18n::format("launcher.fsr.draws", &[&format!("{:.0}", scale * scale * 100.0)])
+                    tf("launcher.fsr.draws", &[&format!("{:.0}", scale * scale * 100.0)])
                 }
             }
         }
         // Intel XeSS frame generation chosen in the row (2026-12-29, an AMD or Intel card).
-        Id::Row(What::FramegenLevel) if c.xess_fg_main() && c.fsr != 0 => {
-            let n = c.xess_fg_times() - 1;
-            format!("Intel XeSS frame generation: {n} generated frame{} for each drawn one, in place of GDFG; adds a little delay.", if n == 1 { "" } else { "s" })
-        }
+        Id::Row(What::FramegenLevel) if c.xess_fg_main() && c.fsr != 0 => tf("launcher.why.frames_xess", &[&(c.xess_fg_times() - 1)]),
         // Mud-Vision's extra frames go by the screen's refresh rate, up to 3, not by the row's 2x to 4x.
         Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) if c.mud_vision_main() => t("launcher.mud_vision.count").to_owned(),
         Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) => {
             if !(c.framegen && c.fsr != 0) {
-                "Every frame shown is drawn by the game.".to_owned()
+                said("launcher.why.frames_off")
             } else {
                 // (Up to 6x where cmac plays, 2026-12-22. There the card and
                 // its driver say how many are really made: 5x and 6x are
                 // what is asked for, and the line says so.)
                 let n = c.framegen_times_in_effect() - 1;
-                let made = format!("{n} generated frame{} for each drawn one; adds a little delay.", if n == 1 { "" } else { "s" });
-                if n >= 4 { format!("{made} Needs a card and driver that give {}x; otherwise the most they give is used.", n + 1) } else { made }
+                let made = tf("launcher.why.frames", &[&n]);
+                if n >= 4 { format!("{made} {}", tf("launcher.why.frames_most", &[&(n + 1)])) } else { made }
             }
         }
         Id::Row(What::Cap) => {
             let ms = c.cap.parse::<f64>().unwrap_or(0.0);
             if ms <= 0.0 {
-                "No limit: the card draws as fast as it can.".to_owned()
+                said("launcher.why.cap_none")
             } else {
                 let fps = 1000.0 / ms;
                 if c.framegen && c.fsr != 0 {
                     let times = f64::from(c.framegen_times_in_effect());
-                    format!("Shows {fps:.0} frames a second; the game draws {:.0} of them.", fps / times)
+                    tf("launcher.why.cap_shows", &[&format!("{fps:.0}"), &format!("{:.0}", fps / times)])
                 } else {
-                    format!("Holds the game at {fps:.0} frames a second.")
+                    tf("launcher.why.cap_holds", &[&format!("{fps:.0}")])
                 }
             }
         }
-        Id::Row(What::Reflex) => if c.reflex > 0 { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
-        Id::Row(What::AntiLag) => if c.antilag { "Shortens the delay between your input and the screen." } else { "Input delay as the game has it." }.to_owned(),
-        Id::Row(What::Draw) => match c.draw {
-            0 => "The game's own console distances: the most pop-in.",
-            1 => "Trees, grass, cars and props keep their detail further out: much less pop-in.",
-            _ => "The furthest detail: the least pop-in, at a cost in frame rate.",
-        }
-        .to_owned(),
+        Id::Row(What::Reflex) => said(if c.reflex > 0 { "launcher.antilag.short" } else { "launcher.why.delay_own" }),
+        Id::Row(What::AntiLag) => said(if c.antilag { "launcher.antilag.short" } else { "launcher.why.delay_own" }),
+        Id::Row(What::Draw) => said(match c.draw {
+            0 => "launcher.why.draw_console",
+            1 => "launcher.why.draw_high",
+            _ => "launcher.why.draw_ultra",
+        }),
         // (What is missing first, as the other components' rows: 2026-12-19.)
         Id::Row(What::Neural) => {
             if !launcher::cmac::neural_installed() {
-                if launcher::cmac::neural_component() == "dlss-nr" {
-                    "Install DLSS 5 Neural Rendering (RTX 50) in Ready Check > Components to use it."
-                } else {
-                    "Install DLSS 5 Neural Rendering (RTX 20/30/40) in Ready Check > Components to use it."
-                }
+                install(if launcher::cmac::neural_component() == "dlss-nr" { "DLSS 5 Neural Rendering (RTX 50)" } else { "DLSS 5 Neural Rendering (RTX 20/30/40)" })
             } else if !(c.fsr != 0 && c.uses_dlss()) {
-                "Needs DLSS upscaling."
+                said("launcher.rr.needs_dlss")
             } else if c.neural == 0 {
-                "The picture as DLSS makes it."
+                said("launcher.why.neural_off")
             } else {
-                "NVIDIA's DLSS 5 model redraws the picture. Costs frame rate."
+                said("launcher.neural.short")
             }
-            .to_owned()
         }
-        Id::Row(What::Sharpen) => if c.sharpen == 0 { "The upscaler's picture as it is." } else { "Sharpens the upscaled picture." }.to_owned(),
-        Id::Row(What::Console) if profiles::pro_active(c) => "The PS5 Pro's higher levels on the Series X. Best with 12 GB of video memory.".to_owned(),
-        Id::Row(What::Console) => if c.series_s { "Series S uses less video memory and shows less detail." } else { "Series X shows more detail and uses more video memory." }.to_owned(),
-        Id::Row(What::Borderless) => if c.borderless { "Full screen without changing the screen's mode: Alt+Tab is quick." } else { "A window you can move." }.to_owned(),
+        Id::Row(What::Sharpen) => said(if c.sharpen == 0 { "launcher.why.sharpen_off" } else { "launcher.why.sharpen_on" }),
+        Id::Row(What::Console) if profiles::pro_active(c) => said("launcher.why.console_pro"),
+        Id::Row(What::Console) => said(if c.series_s { "launcher.why.console_s" } else { "launcher.why.console_x" }),
+        Id::Row(What::Borderless) => said(if c.borderless { "launcher.why.window_full" } else { "launcher.why.window_own" }),
         Id::Row(What::RayTracing) => {
             if !c.ray_tracing {
-                "No ray tracing: the most frames.".to_owned()
+                said("launcher.why.rays_off")
             } else {
-                format!("{} ray-traced shadows, about 0.8 GB more video memory.", RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)
+                tf("launcher.why.rays_on", &[&launcher::choices::shown(RT_LEVELS[c.rt_level.min(RT_LEVELS.len() - 1)].1)])
             }
         }
         // Five: what each sets, in a line.
@@ -1351,19 +1357,17 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             _ => "launcher.graphics.high_end_pc",
         })
         .to_owned(),
-        Id::Row(What::MediumGraphics) => match GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0 {
-            "console" => "The Series X's own levels.",
-            "high" => "Above the Series X: more detail, heavier on the card.",
-            "medium" => "Below the Series X: lighter on the card.",
-            _ => "The lowest levels: the lightest on the card.",
-        }
-        .to_owned(),
+        Id::Row(What::MediumGraphics) => said(match GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0 {
+            "console" => "launcher.why.graphics_console",
+            "high" => "launcher.why.graphics_high",
+            "medium" => "launcher.why.graphics_medium",
+            _ => "launcher.why.graphics_low",
+        }),
         // Mud-Vision (2026-12-29): what it does, or why it is off with these choices.
         Id::Key(MUD_VISION) if at == 1 && !c.mud_vision_main() => t("launcher.mud_vision.needs").to_owned(),
         Id::Key(MUD_VISION) if at == 1 => t("launcher.mud_vision.on").to_owned(),
         Id::Key(MUD_VISION) => t("launcher.mud_vision.off").to_owned(),
-        Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
-        Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
+        Id::Key("CMAC_VSYNC") => said(if at == 1 { "launcher.why.vsync_on" } else { "launcher.why.vsync_off" }),
         // Why FSR 4 is not among the choices of an AMD card not made for it (2026-12-26).
         Id::Row(What::FsrVersion) if c.maker == Maker::Amd && !c.fsr4_offered() => t("launcher.fsr_version.older").to_owned(),
         // (No XeSS upscaler on an AMD card, 2026-12-29: `window::xess_sr_for`.)
@@ -1372,64 +1376,59 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         // it.
         Id::Row(What::FsrVersion) => {
             if launcher::addons::installed("xess").is_none() {
-                "Intel XeSS upscaling too: install Intel XeSS in Ready Check > Components."
+                said("launcher.why.xess_get")
             } else if c.xess_sr {
-                "Intel XeSS upscales, on any card; the profile above sets its quality mode."
+                said("launcher.why.xess_on")
             } else {
                 return None;
             }
-            .to_owned()
         }
         // The optional components' rows (2026-12-19): what is missing first.
         Id::Row(What::XessFg) => {
             if launcher::addons::installed("xess").is_none() {
-                "Install Intel XeSS in Ready Check > Components to use it."
+                install("Intel XeSS")
             } else if c.fsr == 0 {
-                "Needs an upscaler: it takes its inputs from it."
+                said("launcher.why.xess_fg_needs")
             } else if c.xess_fg == 0 {
-                "Intel's frame generator is not used."
+                said("launcher.why.xess_fg_off")
             } else {
-                "Intel's frame generator in place of the one above; adds a little delay."
+                said("launcher.why.xess_fg_on")
             }
-            .to_owned()
         }
         Id::Row(What::FgBackend) => {
             if launcher::addons::installed("streamline").is_none() {
-                "Install NVIDIA Streamline in Ready Check > Components to use it."
+                install("NVIDIA Streamline")
             } else if c.fg_backend == 0 {
-                "CMAC paces DLSS's generated frames itself."
+                said("launcher.why.fg_cmac")
             } else {
-                "NVIDIA Streamline presents and paces DLSS's generated frames."
+                said("launcher.why.fg_streamline")
             }
-            .to_owned()
         }
         Id::Row(What::MfgUnlocker) => {
             if !launcher::cmac::this_card_takes_mfg_unlocker() {
-                "An RTX 50 card generates up to 4x itself."
+                said("launcher.why.mfg_50")
             } else if launcher::addons::installed("mfg").is_none() {
-                "Install the MFG Unlocker in Ready Check > Components to use it."
+                install("MFG Unlocker")
             } else if c.fg_backend != 1 || launcher::addons::installed("streamline").is_none() {
-                "Works only with Streamline as the frame generation backend."
+                said("launcher.why.mfg_streamline")
             } else if c.mfg_unlocker {
-                "Third-party, at your own risk: DLSS frame generation up to 4x."
+                said("launcher.why.mfg_on")
             } else {
-                "Third-party, at your own risk. Not loaded."
+                said("launcher.why.mfg_off")
             }
-            .to_owned()
         }
         Id::Row(What::Int8) => {
             if launcher::cmac::this_card_runs_dlss_g() {
-                "For RTX 20 and 30 cards only."
+                said("launcher.why.int8_card")
             } else if launcher::addons::installed("dlss-int8").is_none() {
-                "Install DLSS INT8 in Ready Check > Components to use it."
+                install("DLSS INT8")
             } else if !(c.fsr != 0 && c.uses_dlss()) {
-                "Needs DLSS upscaling."
+                said("launcher.rr.needs_dlss")
             } else if c.int8 == 0 {
-                "DLSS as NVIDIA ships it."
+                said("launcher.why.int8_off")
             } else {
-                "DLSS on the community INT8 runtime: quicker on RTX 20 and 30."
+                said("launcher.why.int8_on")
             }
-            .to_owned()
         }
         // DLSS Ray Reconstruction (2026-12-19): what is missing first, as
         // [`ray_reconstruction_usable`] greys it.
@@ -1437,8 +1436,7 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         // Off F1's until 2026-12-22.)
         Id::Ini("ray_reconstruction") => match ray_reconstruction_missing(c) {
             Some(why) => why.to_owned(),
-            None if at == 1 => "DLSS cleans up ray-traced reflections, shadows and light. Costs some frame rate and video memory.".to_owned(),
-            None => "DLSS upscales as usual; the game's own denoisers clean up ray tracing.".to_owned(),
+            None => said(if at == 1 { "launcher.why.rr_on" } else { "launcher.why.rr_off" }),
         },
         // Beer RR (2026-12-22): what is missing first, as its row and the one
         // click are greyed ([`beer_rr_missing`], [`beer_rr_once_missing`]).
@@ -1453,11 +1451,9 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             None => t(if at == 1 { "launcher.beer_rr.once.on" } else { "launcher.beer_rr.once.off" }).to_owned(),
         },
         // Reflex 2 Frame Warp (2026-12-19): what is missing first.
-        Id::Ini("frame_warp" | "frame_warp_reach") if launcher::addons::installed("dlss-latewarp").is_none() => {
-            "Install NVIDIA Reflex 2 Frame Warp in Ready Check > Components to use it.".to_owned()
-        }
-        Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => "Pauses while frame generation is on.".to_owned(),
-        Id::Mine(Mine::Mode) => ["Prepares everything before play.", "Prepares what you have played before.", "Starts quickest; new areas may stutter."][at.min(2)].to_owned(),
+        Id::Ini("frame_warp" | "frame_warp_reach") if launcher::addons::installed("dlss-latewarp").is_none() => install("NVIDIA Reflex 2 Frame Warp"),
+        Id::Ini("frame_warp" | "frame_warp_reach") if c.framegen && c.fsr != 0 => said("launcher.why.warp_pauses"),
+        Id::Mine(Mine::Mode) => said(["launcher.why.prepare_full", "launcher.why.prepare_balanced", "launcher.why.prepare_fast"][at.min(2)]),
         Id::Mine(Mine::Engine) => t(if at == 1 { "launcher.engine.native_why" } else { "launcher.engine.cmac_why" }).to_owned(),
         // The learning rows (2026-12-23, the learning plan's A5): what the engine said last.
         id if LEARNING_ROWS.contains(&id) || matches!(id, Id::Mine(Mine::Adaptive | Mine::TuneNow)) => return learning_why(id, c, at),
@@ -1653,6 +1649,43 @@ mod tests {
             for key in ["setting.directional_shadow_quality.label", "setting.directional_shadow_quality.about", "launcher.graphics.low", "launcher.graphics.medium", "launcher.graphics.high"] {
                 let of = |all: &[(&str, &str)]| all.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned());
                 assert!(of(said).is_some_and(|v| Some(v) != of(english)), "{tag}: {key}");
+            }
+        }
+    }
+
+    /// What a row says comes from the catalogs (2026-12-30): a text written here in English
+    /// stayed so in every language. Each name, line and explanation, at every value.
+    #[test]
+    fn every_text_of_a_row_is_in_the_catalogs() {
+        let english = mudskipper_core::i18n::messages("en").unwrap();
+        // The text itself, or one with its numbers and names filled in: its words in order.
+        let known = |said: &str| {
+            english.iter().any(|(_, text)| {
+                let mut words = text.split(|ch: char| "{}".contains(ch) || ch.is_ascii_digit()).filter(|w| !w.is_empty());
+                *text == said
+                    || text.contains("{0}")
+                        && words.clone().map(str::len).sum::<usize>() >= 12
+                        && (text.starts_with('{') || words.clone().next().is_some_and(|w| said.starts_with(w)))
+                        && words.try_fold(said, |rest, w| rest.split_once(w).map(|(_, after)| after)).is_some()
+            })
+        };
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            let (c, cmac) = with(maker);
+            for c in [c.clone(), Choices { fsr: 1, framegen: true, neural: 1, ..c }] {
+                for e in entries(&c, cmac) {
+                    for said in [label(e.id), help(e.id)] {
+                        assert!(known(said), "{maker:?} {:?}: {said:?} is in no catalog", e.id);
+                    }
+                    for at in 0..if has_value(e.id) { listed(e.id, &c).0.len() } else { 0 } {
+                        let mut at_it = c.clone();
+                        if !matches!(e.id, Id::Mine(_)) {
+                            set(e.id, at, &mut at_it);
+                        }
+                        if let Some(said) = why(e.id, &at_it) {
+                            assert!(known(&said) && !said.contains('{'), "{maker:?} {:?}: {said:?} is in no catalog", e.id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1862,7 +1895,7 @@ mod tests {
         for framegen_times in [2, 4] {
             assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains("up to 3 extra frames")));
         }
-        assert!(why(level, &c).is_some_and(|w| w.starts_with("1 generated frame ")), "GDFG: the row's count");
+        assert!(why(level, &c).is_some_and(|w| w.starts_with("Generated frames for each drawn one: 1.")), "GDFG: the row's count");
         set(id, 0, &mut mv);
         assert!(!mv.extra.contains(MUD_VISION) && !mv.mud_vision_chosen(), "{}", mv.extra);
         // Its texts are in the catalog, none shown as its key.
@@ -1875,7 +1908,7 @@ mod tests {
         let rows = [
             ("CMAC_UNFOCUSED_FPS", Group::Display, "30", 2, "launcher.value.off"),
             ("CMAC_FG_CAMERA", Group::Upscaling, "projection", 1, "look.fg_camera.real"),
-            ("CMAC_THIN_THREADS", Group::Advanced, "4", 2, "By processor"),
+            ("CMAC_THIN_THREADS", Group::Advanced, "4", 2, "launcher.rows.by_processor"),
         ];
         for (key, group, value, at, first) in rows {
             let id = Id::Key(key);
@@ -2044,7 +2077,7 @@ mod tests {
             ("CMAC_RT_EXPERIMENTAL", &["1"], "costs frame rate"),
             ("CMAC_RT_Q3_PROBES", &["16", "8"], "32 is the usual choice"),
             ("CMAC_RT_PROBE_ATLAS_32", &["1"], "breaks mirror reflections indoors"),
-            ("CMAC_RR_DENOISER", &["light", "raw"], "Only while Crisp reflections is off"),
+            ("CMAC_RR_DENOISER", &["light", "raw"], "only while Crisp reflections is off"),
             ("CMAC_RT_GI_ULTRA_HOLD", &["1"], "Off: ultra stays ultra"),
         ] {
             let id = Id::Key(key);

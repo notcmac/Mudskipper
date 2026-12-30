@@ -270,7 +270,7 @@ pub(super) fn said_in_english(how: Ended) -> Option<String> {
 
 /// The English text of `key` with its `{0}`, `{1}` ... put in from `args`
 /// (the catalogs' own `i18n::format` takes the display language's text).
-fn english(key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
+pub(super) fn english(key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
     let text = i18n::english(key).unwrap_or(key);
     args.iter().enumerate().fold(text.to_owned(), |text, (n, arg)| text.replace(&format!("{{{n}}}"), &arg.to_string()))
 }

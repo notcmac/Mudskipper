@@ -294,6 +294,12 @@ pub(super) fn failed(title: impl Into<String>, e: &anyhow::Error) -> Popup {
     if e.downcast_ref::<std::io::Error>().is_some() || first.contains("os error") {
         return popup.text(t("launcher.pop.reason")).details(whole);
     }
+    // (What Play is refused for in the display language, its English under Details.)
+    if let Some(refused) = e.downcast_ref::<super::super::Refused>() {
+        let said = refused.shown();
+        let popup = popup.text(said.as_str());
+        return if whole == said { popup } else { popup.details(whole) };
+    }
     let popup = popup.text(first.as_str());
     if whole == first { popup } else { popup.details(whole) }
 }

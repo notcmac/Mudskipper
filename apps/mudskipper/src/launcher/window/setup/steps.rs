@@ -417,7 +417,7 @@ fn component_row<'a>(r: &'a addons::Row, text: &'a str) -> Row<'a> {
 fn component_line(r: &addons::Row) -> String {
     match &r.job {
         Some(addons::Job::Failed(why)) => tf("launcher.setup.parts.why", &[why]),
-        _ => r.detail.to_string(),
+        _ => t(r.detail).to_owned(),
     }
 }
 

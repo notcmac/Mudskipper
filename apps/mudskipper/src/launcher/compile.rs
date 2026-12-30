@@ -649,7 +649,8 @@ impl StageEta {
             self.predicted = Some((now+seconds).round() as u64);
         }
         if fraction < 0.1 && seconds >= 60.0 {
-            return format!("{}–{} min left", (seconds*0.85/60.0).floor().max(1.0) as u64, (seconds*1.15/60.0).ceil() as u64);
+            let (least, most) = ((seconds*0.85/60.0).floor().max(1.0) as u64, (seconds*1.15/60.0).ceil() as u64);
+            return mudskipper_core::i18n::format("launcher.progress.eta_range", &[&least, &most]);
         }
         time_left(Some(seconds.round() as u64))
     }
