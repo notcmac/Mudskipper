@@ -19,6 +19,11 @@
 //! - a step left out while it holds the lock gives it back;
 //! - a second half whose step does not hold the lock takes it first.
 //!
+//! The note is the job's, not the node's: several jobs can do the same step on
+//! one node, one with the lock and the others asleep on it. With one note for
+//! all of them the first to end took the others' away, and each of those then
+//! waited for a lock it held itself and left it held.
+//!
 //! All else, and every answer that does not change, is the title's own.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -80,7 +85,8 @@ impl Step {
 
 const SHARDS: usize = 64;
 
-/// The steps that hold their node's lock: a few at any time.
+/// The steps that hold their node's lock or sleep on it, each by its job's
+/// task (which does one thing at a time): a few at any time.
 struct Held([Mutex<Vec<(usize, Step)>>; SHARDS]);
 
 impl Held {
@@ -88,22 +94,22 @@ impl Held {
         Self([const { Mutex::new(Vec::new()) }; SHARDS])
     }
 
-    fn of(&self, node: usize) -> MutexGuard<'_, Vec<(usize, Step)>> {
-        let shard = (node >> 4 ^ node >> 10) % SHARDS;
+    fn of(&self, task: usize) -> MutexGuard<'_, Vec<(usize, Step)>> {
+        let shard = (task >> 4 ^ task >> 10) % SHARDS;
         self.0[shard].lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn note(&self, node: usize, step: Step) {
-        let mut held = self.of(node);
-        if !held.contains(&(node, step)) {
-            held.push((node, step));
+    fn note(&self, task: usize, step: Step) {
+        let mut held = self.of(task);
+        if !held.contains(&(task, step)) {
+            held.push((task, step));
         }
     }
 
     /// Drops the note. False if there was none.
-    fn end(&self, node: usize, step: Step) -> bool {
-        let mut held = self.of(node);
-        let at = held.iter().position(|&h| h == (node, step));
+    fn end(&self, task: usize, step: Step) -> bool {
+        let mut held = self.of(task);
+        let at = held.iter().position(|&h| h == (task, step));
         at.map(|at| held.swap_remove(at)).is_some()
     }
 }
@@ -163,33 +169,33 @@ enum Done {
 }
 
 /// The driver asked, for a step that `waits` for another turn or not.
-fn turn(held: &Held, node: usize, lock: &AtomicU64, step: Step, waits: bool, skip: bool, wake: Wake) -> Done {
-    if skip && waits && held.end(node, step) && give_back(lock, wake) {
+fn turn(held: &Held, task: usize, lock: &AtomicU64, step: Step, waits: bool, skip: bool, wake: Wake) -> Done {
+    if skip && waits && held.end(task, step) && give_back(lock, wake) {
         return Done::GivenBack;
     }
     Done::Nothing
 }
 
 /// The first half asked: unless left out it takes the lock next.
-fn begins(held: &Held, node: usize, step: Step, skip: bool) {
+fn begins(held: &Held, task: usize, step: Step, skip: bool) {
     if skip {
-        held.end(node, step);
+        held.end(task, step);
     } else {
-        held.note(node, step);
+        held.note(task, step);
     }
 }
 
 /// The second half asked: unless left out it gives the lock back at its end.
 fn ends(
     held: &Held,
-    node: usize,
+    task: usize,
     lock: &AtomicU64,
     step: Step,
     skip: bool,
     wake: Wake,
     patience: Duration,
 ) -> Done {
-    let noted = held.end(node, step);
+    let noted = held.end(task, step);
     if skip {
         return if noted && give_back(lock, wake) { Done::GivenBack } else { Done::Nothing };
     }
@@ -256,7 +262,7 @@ unsafe extern "system" fn driver_asked(network: usize, owner: usize, task: usize
         // SAFETY: as above.
         let lock = unsafe { lock_of(node) };
         let before = lock.load(Ordering::Relaxed);
-        let done = turn(&HELD, node, lock, step, step.waits(state), true, title.wake);
+        let done = turn(&HELD, task, lock, step, step.waits(state), true, title.wake);
         if done != Done::Nothing {
             report(done, "driver", step, node, network, before);
         }
@@ -264,7 +270,7 @@ unsafe extern "system" fn driver_asked(network: usize, owner: usize, task: usize
     answer
 }
 
-fn half_asked(network: usize, owner: usize, node: usize, first: bool, step: Step) -> u8 {
+fn half_asked(network: usize, owner: usize, task: usize, first: bool, step: Step) -> u8 {
     let title = TITLE.get().expect("published before the call sites");
     // SAFETY: the title's own arguments.
     let answer = unsafe { (title.ask)(network, owner) };
@@ -272,29 +278,33 @@ fn half_asked(network: usize, owner: usize, node: usize, first: bool, step: Step
         return answer;
     }
     if first {
-        begins(&HELD, node, step, answer != 0);
+        begins(&HELD, task, step, answer != 0);
         return answer;
     }
-    // SAFETY: the node this half works on.
+    // SAFETY: the driver has just read the node this half works on from this
+    // task, whose turn is on this thread.
+    let node = unsafe { ((task + TASK_NODE) as *const usize).read() };
+    // SAFETY: as above.
     let lock = unsafe { lock_of(node) };
     let before = lock.load(Ordering::Relaxed);
-    let done = ends(&HELD, node, lock, step, answer != 0, title.wake, PATIENCE);
+    let done = ends(&HELD, task, lock, step, answer != 0, title.wake, PATIENCE);
     if done != Done::Nothing {
         report(done, "half", step, node, network, before);
     }
     if done == Done::LeftOut { 1 } else { answer }
 }
 
-unsafe extern "system" fn timed_asked(network: usize, owner: usize, node: usize, first: u32) -> u8 {
-    half_asked(network, owner, node, first as u8 != 0, Step::Timed)
+unsafe extern "system" fn timed_asked(network: usize, owner: usize, task: usize, first: u32) -> u8 {
+    half_asked(network, owner, task, first as u8 != 0, Step::Timed)
 }
 
-unsafe extern "system" fn untimed_asked(network: usize, owner: usize, node: usize, first: u32) -> u8 {
-    half_asked(network, owner, node, first as u8 != 0, Step::Untimed)
+unsafe extern "system" fn untimed_asked(network: usize, owner: usize, task: usize, first: u32) -> u8 {
+    half_asked(network, owner, task, first as u8 != 0, Step::Untimed)
 }
 
 // The question's own arguments do not say which step it is for. At each of
-// the three calls the title keeps that in registers the call preserves.
+// the three calls the title keeps that in registers the call preserves, or on
+// its stack. Nothing but the driver calls the halves (three places each).
 
 /// The driver has its task in rsi and its third argument in r15d.
 #[unsafe(naked)]
@@ -302,16 +312,19 @@ unsafe extern "system" fn driver_asks(network: usize, owner: usize) -> u8 {
     core::arch::naked_asm!("mov r8, rsi", "mov r9d, r15d", "jmp {to}", to = sym driver_asked)
 }
 
-/// The timed half has its node in rdi and in ebx whether it is the first.
+/// The timed half has not used rsi yet, so it is the driver's, and has in ebx
+/// whether it is the first.
 #[unsafe(naked)]
 unsafe extern "system" fn timed_asks(network: usize, owner: usize) -> u8 {
-    core::arch::naked_asm!("mov r8, rdi", "mov r9d, ebx", "jmp {to}", to = sym timed_asked)
+    core::arch::naked_asm!("mov r8, rsi", "mov r9d, ebx", "jmp {to}", to = sym timed_asked)
 }
 
-/// The other half has its node in rsi and in ebx whether it is the first.
+/// The other half has its node in rsi. It put the driver's on the stack: after
+/// it came rdi, rbx and 0x40 bytes, and the address this call returns to. In
+/// ebx, whether it is the first.
 #[unsafe(naked)]
 unsafe extern "system" fn untimed_asks(network: usize, owner: usize) -> u8 {
-    core::arch::naked_asm!("mov r8, rsi", "mov r9d, ebx", "jmp {to}", to = sym untimed_asked)
+    core::arch::naked_asm!("mov r8, [rsp + 0x58]", "mov r9d, ebx", "jmp {to}", to = sym untimed_asked)
 }
 
 pub(super) fn install(hash: &str, base: usize) {
@@ -485,13 +498,141 @@ mod tests {
         assert_eq!((lock.load(Ordering::Relaxed), open(&held)), (FREE, 0));
     }
 
-    /// Calls `asks` with the title's registers at its three calls.
+    /// Two jobs in the same step on one node, the second asleep on the lock while
+    /// the first has it.
+    #[test]
+    fn two_jobs_in_the_same_step_do_not_wait_for_their_own_locks() {
+        let (held, lock) = (Held::new(), AtomicU64::new(FREE));
+        let ends = |job, skip| ends(&held, job, &lock, Step::Timed, skip, wake, Duration::ZERO);
+        begins(&held, 1, Step::Timed, false);
+        assert!(take(&lock, Duration::ZERO));
+        begins(&held, 2, Step::Timed, false);
+        assert_eq!(ends(1, false), Done::Nothing);
+        lock.fetch_add(ONE, Ordering::AcqRel); // the first is done
+        assert!(take(&lock, Duration::ZERO)); // the second wakes with it
+        assert_eq!(ends(2, false), Done::Nothing, "it has its lock");
+        lock.fetch_add(ONE, Ordering::AcqRel);
+        assert_eq!((lock.load(Ordering::Relaxed), open(&held)), (FREE, 0));
+        // One that is left out from its start says nothing of another's lock.
+        begins(&held, 1, Step::Timed, false);
+        assert!(take(&lock, Duration::ZERO));
+        begins(&held, 2, Step::Timed, true);
+        assert_eq!(ends(2, true), Done::Nothing);
+        assert_eq!(lock.load(Ordering::Relaxed), TAKEN);
+        assert_eq!(ends(1, false), Done::Nothing, "it still has its lock");
+        lock.fetch_add(ONE, Ordering::AcqRel);
+        assert_eq!((lock.load(Ordering::Relaxed), open(&held)), (FREE, 0));
+    }
+
+    /// Where a job of the driver's is.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum At {
+        /// A turn begins; the job waited for it or not.
+        Turn { waited: bool },
+        First,
+        /// Asleep on the lock in its first half.
+        Takes,
+        Works { holds: bool },
+        Second { holds: bool },
+        GivesBack,
+        Ended,
+    }
+
+    /// One way through all that can happen: each choice is the next digit.
+    struct Way<'a> {
+        digits: &'a mut Vec<(usize, usize)>,
+        at: usize,
+    }
+
+    impl Way<'_> {
+        fn choose(&mut self, of: usize) -> usize {
+            if self.at == self.digits.len() {
+                self.digits.push((0, of));
+            }
+            self.at += 1;
+            self.digits[self.at - 1].0
+        }
+    }
+
+    /// Two jobs in the same step on one node, in every order, with every answer to
+    /// every question: no two are in the node, none sleeps for good, and the lock is
+    /// free at the end.
+    #[test]
+    fn no_order_of_two_jobs_keeps_the_lock() {
+        let (mut digits, mut ways) = (Vec::new(), 0u32);
+        loop {
+            let mut way = Way { digits: &mut digits, at: 0 };
+            let (held, lock) = (Held::new(), AtomicU64::new(FREE));
+            let mut jobs = [At::Turn { waited: false }; 2];
+            loop {
+                let free = count(lock.load(Ordering::Relaxed)) > 0;
+                let can: Vec<usize> = (0..2).filter(|&n| jobs[n] != At::Ended && (jobs[n] != At::Takes || free)).collect();
+                if can.is_empty() {
+                    break;
+                }
+                let n = can[way.choose(can.len())];
+                let (task, step) = (0x1000 + n, Step::Untimed);
+                jobs[n] = match jobs[n] {
+                    At::Turn { waited } => {
+                        let skip = way.choose(2) == 1;
+                        turn(&held, task, &lock, step, waited, skip, wake);
+                        match (skip, waited) {
+                            (true, _) => At::Ended,
+                            // (Whether it holds the lock is the guard's to know.)
+                            (_, true) => At::Second { holds: held.of(task).contains(&(task, step)) },
+                            _ => At::First,
+                        }
+                    }
+                    At::First => {
+                        let skip = way.choose(2) == 1;
+                        begins(&held, task, step, skip);
+                        if skip { At::Works { holds: false } } else { At::Takes }
+                    }
+                    At::Takes => {
+                        assert!(take(&lock, Duration::ZERO));
+                        At::Works { holds: true }
+                    }
+                    At::Works { holds } => {
+                        if way.choose(2) == 1 { At::Turn { waited: true } } else { At::Second { holds } }
+                    }
+                    At::Second { holds } => {
+                        let skip = way.choose(2) == 1;
+                        let done = ends(&held, task, &lock, step, skip, wake, Duration::ZERO);
+                        // Only a lock that another job has may be out of reach.
+                        assert!(!holds || done != Done::LeftOut, "it waited for its own: {:?}", way.digits);
+                        if skip || done == Done::LeftOut { At::Ended } else { At::GivesBack }
+                    }
+                    At::GivesBack => {
+                        lock.fetch_add(ONE, Ordering::AcqRel);
+                        At::Ended
+                    }
+                    At::Ended => unreachable!(),
+                };
+                assert!(count(lock.load(Ordering::Relaxed)) <= 1, "two fit in: {:?}", way.digits);
+            }
+            assert_eq!(jobs, [At::Ended; 2], "asleep for good: {:?}", way.digits);
+            assert_eq!((lock.load(Ordering::Relaxed), open(&held)), (FREE, 0), "{:?}", way.digits);
+            ways += 1;
+            // The next way: the last digit that can go up does, and those behind it go.
+            while digits.last().is_some_and(|&(now, of)| now + 1 == of) {
+                digits.pop();
+            }
+            match digits.last_mut() {
+                Some(last) => last.0 += 1,
+                None => break,
+            }
+        }
+        assert!(ways > 1_000, "{ways}");
+    }
+
+    /// Calls `asks` with the title's registers at its three calls, and the
+    /// driver's `rsi` where the untimed half put it.
     #[unsafe(naked)]
     unsafe extern "system" fn with_registers(
         asks: usize,
         network: usize,
-        rdi: usize,
         rsi: usize,
+        put_away: usize,
         ebx: u32,
         r15d: u32,
     ) -> u8 {
@@ -500,16 +641,16 @@ mod tests {
             "push rsi",
             "push rbx",
             "push r15",
-            "sub rsp, 40",
+            "sub rsp, 88",
             "mov rax, rcx",
             "mov rcx, rdx",
             "xor edx, edx",
-            "mov rdi, r8",
-            "mov rsi, r9",
-            "mov ebx, [rsp + 112]",
-            "mov r15d, [rsp + 120]",
+            "mov rsi, r8",
+            "mov [rsp + 80], r9",
+            "mov ebx, [rsp + 160]",
+            "mov r15d, [rsp + 168]",
             "call rax",
-            "add rsp, 40",
+            "add rsp, 88",
             "pop r15",
             "pop rbx",
             "pop rsi",
@@ -534,28 +675,30 @@ mod tests {
         task[TASK_NODE / 8] = at as u64;
         // The upper bytes of a flag are not the title's to clear.
         let (yes, no) = (0xcafe_0001u32, 0xcafe_0000u32);
-        let half = |step: Step, skip: usize, first: u32| {
-            let (asks, rdi, rsi) = match step {
-                Step::Timed => (timed_asks as *const () as usize, at, 0),
-                Step::Untimed => (untimed_asks as *const () as usize, 0, at),
-            };
-            // SAFETY: the stub, with the registers it reads and a node of ours.
-            unsafe { with_registers(asks, skip, rdi, rsi, first, 7) }
+        let half = |step: Step, task: usize, skip: usize, first: u32| {
+            // SAFETY: the stub, with the registers and the stack it reads and a task of ours.
+            unsafe {
+                match step {
+                    Step::Timed => with_registers(timed_asks as *const () as usize, skip, task, 0, first, 7),
+                    Step::Untimed => with_registers(untimed_asks as *const () as usize, skip, at, task, first, 7),
+                }
+            }
         };
         for (step, flag, waits) in [(Step::Timed, yes, 2u64), (Step::Untimed, no, 1)] {
-            assert_eq!(half(step, 0, yes), 0);
-            lock.fetch_sub(ONE, Ordering::Relaxed); // the half takes it
             task[TASK_STATE / 8] = 0xab00 | waits;
-            let driver = driver_asks as *const () as usize;
             let task = task.as_ptr() as usize;
-            // SAFETY: as above, with a task of ours.
-            assert_eq!(unsafe { with_registers(driver, 0, 0, task, 7, flag) }, 0);
+            assert_eq!(half(step, task, 0, yes), 0);
+            assert!(HELD.of(task).contains(&(task, step)), "the note is the task's");
+            lock.fetch_sub(ONE, Ordering::Relaxed); // the half takes it
+            let driver = driver_asks as *const () as usize;
+            // SAFETY: as above.
+            assert_eq!(unsafe { with_registers(driver, 0, task, 0, 7, flag) }, 0);
             assert_eq!(lock.load(Ordering::Relaxed), TAKEN);
             // SAFETY: as above.
-            assert_eq!(unsafe { with_registers(driver, 1, 0, task, 7, flag) }, 1);
+            assert_eq!(unsafe { with_registers(driver, 1, task, 0, 7, flag) }, 1);
             assert_eq!(lock.load(Ordering::Relaxed), FREE);
             // Its second half, once the task counts again.
-            assert_eq!(half(step, 0, no), 0);
+            assert_eq!(half(step, task, 0, no), 0);
             assert_eq!(lock.load(Ordering::Relaxed), TAKEN);
             lock.fetch_add(ONE, Ordering::Relaxed); // the half gives it back
             assert_eq!(open(&HELD), 0);
