@@ -100,7 +100,8 @@ pub enum Target {
     /// What generates them (`cmac_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
-    /// for (`cmac_gpu::cardmem` `ask_texture_drop`): 0 to 2.
+    /// for (`cmac_gpu::cardmem` `ask_texture_drop`): 0 to 2; -1 and -2 are
+    /// levels above it (`ask_texture_raise`).
     TextureDetail,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
@@ -1000,9 +1001,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Streamed textures one or two levels coarser or finer than the title asks for. Each level down takes about three quarters off the nearest textures' memory on the card, for a card whose memory fills (the VRAM row of the panel, F9). Each level up keeps textures sharp further away and uses more; it is held back while the card's memory is nearly full.",
         target: Target::TextureDetail,
-        choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
+        // (`full` is the default's word in the file; the menu names both Default.)
+        choices: &[c("2 levels down", 2.0), c("1 level down", 1.0), c("full", 0.0), c("1 level up", -1.0), c("2 levels up", -2.0)],
         when: When::Now,
         env: Some("CMAC_TEXTURE_DETAIL"),
     },

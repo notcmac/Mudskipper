@@ -140,6 +140,8 @@ impl Opt {
                     Target::Upscaler | Target::FrameGenerator => {
                         cmac_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
+                    // (Its default is no level with a name of its own: "Default" alone.)
+                    Target::TextureDetail => return default_word.to_owned(),
                     _ => display_choice(self.def.target, ours),
                 };
                 format!("{default_word} ({ours_label})")
@@ -305,6 +307,10 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         return Some(Some(i));
     }
     let n = value.parse::<f64>().ok()?;
+    // (A number is levels down: "-1" would read as one down and be one up.)
+    if s.target == Target::TextureDetail && n < 0.0 {
+        return None;
+    }
     s.choices
         .iter()
         .position(|c| (c.value - n).abs() < 1e-4)
@@ -509,12 +515,14 @@ fn env_with(
         // (`1440p`); with `CMAC_RESOLUTION_ANY=1`, any size from 1280x720 to
         // 7680x4320 ([`any_size`]).
         Target::OutputSize { .. } => output_size_value(s, text.trim()).or_else(|| any_size(&text)),
-        // The levels down, 0 to 2 (0 or 1 for a switch), or one of the option's own
-        // values.
+        // The levels down, 0 to 2 (0 or 1 for a switch), the levels up as `up1` and `up2`,
+        // or one of the option's own values.
         Target::TextureDetail | Target::FirstPerson | Target::RayReconstruction => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
+            t if s.target == Target::TextureDetail && t.eq_ignore_ascii_case("up1") => Some(-1.0),
+            t if s.target == Target::TextureDetail && t.eq_ignore_ascii_case("up2") => Some(-2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // 2026-12-18: F1 owns both live choices. No launcher variable
@@ -623,7 +631,11 @@ fn ours(target: Target, value: Option<f64>) {
         Target::HudScale => cmac_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         // (Mud-Vision's value is GDFG's on an AMD card, the default on another: 2026-12-30.)
         Target::FrameGenerator => cmac_gpu::dlssfg::ask_generator(generator_asked(value, cmac_gpu::amd_speed::amd)),
-        Target::TextureDetail => cmac_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::TextureDetail => {
+            let down = value.unwrap_or(0.0) as i32;
+            cmac_gpu::cardmem::ask_texture_drop(down.max(0) as u32);
+            cmac_gpu::cardmem::ask_texture_raise((-down).max(0) as u32);
+        }
         Target::NvapiCvv => cmac_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::Hdr => cmac_gpu::hdr::ask(value.is_none_or(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
@@ -699,9 +711,12 @@ fn display_choice(target: Target, text: &str) -> String {
         "performance" => Some("menu.choice.performance"),
         "ultra performance" => Some("menu.choice.ultra_performance"),
         "boost" => Some("menu.choice.boost"),
+        "full" if target == Target::TextureDetail => Some("menu.value.default"),
         "full" => Some("menu.choice.full"),
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
+        "1 level up" => Some("menu.choice.1_level_up"),
+        "2 levels up" => Some("menu.choice.2_levels_up"),
         "auto" => Some("menu.choice.auto"),
         "always" => Some("menu.choice.always"),
         // 2026-12-22: DLSS 5's styles, by name in the display language; the file keeps
@@ -3359,6 +3374,27 @@ mod tests {
             resolution_from_env(&[("CMAC_NATIVE_OUTPUT", Some("junk"))]),
             None
         );
+    }
+
+    /// 2026-12-30: the launcher's words for the texture detail, and what an older file or variable
+    /// says, which means what it did.
+    #[test]
+    fn the_texture_detail_reads_levels_up_and_the_old_words() {
+        let def = SETTINGS.iter().find(|s| s.key == "texture_detail").expect("texture_detail");
+        let var = |text: &str| {
+            let text = text.to_owned();
+            env_with(def, "CMAC_TEXTURE_DETAIL", &move |_| Some(text.clone())).map(|(_, v)| v)
+        };
+        for (text, value) in [("up1", -1.0), (" UP2 ", -2.0), ("1 level up", -1.0), ("2 levels up", -2.0), ("0", 0.0), ("full", 0.0), ("1", 1.0), ("2", 2.0), ("1 level down", 1.0), ("2 levels down", 2.0)] {
+            assert_eq!(var(text), Some(value), "{text}");
+        }
+        assert_eq!((var("-1"), var("3")), (None, None));
+        let file = |text: &str| super::parse(def, text).map(|pick| pick.map(|i| def.choices[i].value));
+        for (text, value) in [("default", None), ("full", Some(0.0)), ("0", Some(0.0)), ("1", Some(1.0)), ("2 levels down", Some(2.0)), ("1 level up", Some(-1.0)), ("2 levels up", Some(-2.0))] {
+            assert_eq!(file(text), Some(value), "{text}");
+        }
+        // "-1" is one down as the launcher shows it: it must not be one up.
+        assert_eq!((file("-1"), file("-2")), (None, None));
     }
 
     /// Mud-Vision (2026-12-29): `CMAC_FRAME_GENERATOR=mud-vision` reads as GDFG, its name shows

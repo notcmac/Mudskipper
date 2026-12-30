@@ -1489,6 +1489,10 @@ fn default_name(opt: &super::Opt) -> String {
     if matches!(opt.def.target, cmac_game::settings::Target::Upscaler | cmac_game::settings::Target::FrameGenerator) {
         return "DLSS / FSR".to_owned();
     }
+    // (Named "Default" itself.)
+    if opt.def.target == cmac_game::settings::Target::TextureDetail {
+        return opt.display_text(None);
+    }
     if opt.def.target.layer_default().is_none()
         && !super::taa_skipped(opt.def.key)
         && let Some(v) = opt.title
@@ -1662,15 +1666,22 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             let opt = &s.opts[o];
             let label = menu::row_name(menu::setting_label(opt.def));
             match &opt.env {
-                Some((text, _)) => SideLine::Row {
-                    label,
-                    value: text.clone(),
-                    values: vec![text.clone()],
-                    control: Control::Choice,
-                    dim: true,
-                    pending: false,
-                    default: false,
-                },
+                Some((text, value)) => {
+                    // (The launcher's switch says `up1`: named as the row names it.)
+                    let text = match opt.def.target {
+                        cmac_game::settings::Target::TextureDetail => super::display_choice(opt.def.target, &opt.number(*value)),
+                        _ => text.clone(),
+                    };
+                    SideLine::Row {
+                        label,
+                        value: text.clone(),
+                        values: vec![text],
+                        control: Control::Choice,
+                        dim: true,
+                        pending: false,
+                        default: false,
+                    }
+                }
                 None => {
                     // Only the choices offered; the one set is always among them.
                     let (picks, set) = picks(s, o);
@@ -1820,22 +1831,25 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             let opt = &s.opts[o];
             // The default first, as "Default · High" (2026-12-09).
             let default_text = format!("{} · {}", t("menu.value.default"), default_name(opt));
-            let mut options = match switch_at(opt) {
+            let options = match switch_at(opt) {
                 // A switch's two places, its default marked where it is.
                 Some(on) => [false, true]
                     .into_iter()
                     .map(|v| (if default_on(opt) == Some(v) { default_text.clone() } else { opt.display_text(Some(usize::from(v))) }, v == on))
                     .collect(),
-                None => vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())],
+                // The default and the choices offered, in the order [`values_of`] counts them.
+                None => menu::offered(s, o)
+                    .into_iter()
+                    .map(menu::pick)
+                    .map(|p| {
+                        let text = match p {
+                            None if opt.def.target != cmac_game::settings::Target::TextureDetail => default_text.clone(),
+                            _ => opt.display_text(p),
+                        };
+                        (with_size(s, opt, p, text), opt.wanted == p)
+                    })
+                    .collect(),
             };
-            // The choices offered, in the order [`values_of`] counts them.
-            let offered = if switch_at(opt).is_some() { Vec::new() } else { menu::offered(s, o) };
-            options.extend(
-                offered
-                    .iter()
-                    .filter_map(|&n| n.checked_sub(1))
-                    .map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))),
-            );
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -1854,7 +1868,13 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                 notes.push(format!("\t{}", t("menu.choice.mud_vision.about")));
             }
             match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text])),
+                (Some((text, _)), Some(var)) => {
+                    notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text]));
+                    // (The finer textures of the launcher's choice may be held back too.)
+                    if opt.def.target == cmac_game::settings::Target::TextureDetail {
+                        notes.extend(Some(super::ours_status(opt.def.target)).filter(|status| !status.is_empty()));
+                    }
+                }
                 _ => {
                     let when = opt.when(s.live);
                     let soon = matches!(when, When::Now | When::Reset);

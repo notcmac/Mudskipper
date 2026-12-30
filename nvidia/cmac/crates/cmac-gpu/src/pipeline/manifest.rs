@@ -2360,6 +2360,7 @@ mod tests {
             ("CMAC_TRAFFIC_DENSITY", "0.75"),
             ("CMAC_DRAW_SCALE", "0.8"),
             ("CMAC_TEXTURE_DETAIL", "1"),
+            ("CMAC_TEXTURE_DETAIL", "up2"),
             ("CMAC_DLSS_PRESET", "auto"),
             ("CMAC_DISPLAY_MODE", "borderless"),
         ] {

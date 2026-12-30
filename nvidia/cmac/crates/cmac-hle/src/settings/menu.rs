@@ -490,7 +490,8 @@ impl Card {
 }
 
 /// The choices of option `o` the menu offers, as [`index`] counts, in the order they are
-/// shown (the default first): all but those [`hidden_choice`] leaves out.
+/// shown (the default first, but where levels lie on both sides of it): all but those
+/// [`hidden_choice`] leaves out.
 pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
     let opt = &s.opts[o];
     let series_s = crate::console::current() == crate::console::Console::SeriesS;
@@ -499,6 +500,12 @@ pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
 
 /// [`offered`] for a setting, the choice set and the run's console.
 fn offered_of(def: &cmac_game::settings::Setting, set: usize, series_s: bool, card: Card) -> Vec<usize> {
+    // The texture detail: from the coarsest to the finest, its default in the middle, in the place
+    // of the file's `full`, which is the same (and is the place where the file says it).
+    if def.target == Target::TextureDetail {
+        let place = |(n, c): (usize, &cmac_game::settings::Choice)| if c.value == 0.0 && set != n + 1 { 0 } else { n + 1 };
+        return def.choices.iter().enumerate().map(place).collect();
+    }
     // (The default, then Off on the left and On on the right: 2026-12-26.)
     let words: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
     let order = mudskipper_menu::order::off_first(&words, "off", "on", "auto");
@@ -515,6 +522,23 @@ pub(super) fn step_offered(offered: &[usize], from: usize, forward: bool) -> usi
     }
     let at = offered.iter().position(|&i| i == from).unwrap_or(0);
     offered[if forward { (at + 1) % n } else { (at + n - 1) % n }]
+}
+
+#[cfg(test)]
+#[test]
+fn the_texture_detail_goes_from_two_down_to_two_up_with_the_default_between() {
+    let def = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "texture_detail").expect("the texture detail");
+    let card = Card { nvidia: true, dlss_upscales: true, dlss_generates: true, amd: false };
+    let words = |set: usize| -> Vec<&str> {
+        offered_of(def, set, false, card).iter().map(|&i| pick(i).map_or("default", |c| def.choices[c].text)).collect()
+    };
+    let at = |text: &str| index(def.choices.iter().position(|c| c.text == text));
+    let row = ["2 levels down", "1 level down", "default", "1 level up", "2 levels up"];
+    for set in [0, at("1 level down"), at("2 levels up")] {
+        assert_eq!(words(set), row);
+    }
+    // An older file's word for the default stands in its place.
+    assert_eq!(words(at("full")), ["2 levels down", "1 level down", "full", "1 level up", "2 levels up"]);
 }
 
 #[cfg(test)]
@@ -543,8 +567,9 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_eq!(at, 0, "once round");
     assert_eq!(step_offered(&on_s, 0, false), *on_s.last().unwrap());
     assert_eq!(step_offered(&[], 3, true), 3);
-    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22).
-    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode" && s.key != "frame_generator") {
+    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22;
+    // the texture detail's default and `full` are one place since 2026-12-30).
+    for other in cmac_game::settings::SETTINGS.iter().filter(|s| !["upscaler_mode", "frame_generator", "texture_detail"].contains(&s.key)) {
         assert_eq!(offered_of(other, 0, true, card).len(), other.choices.len() + 1, "{}", other.key);
     }
 }
