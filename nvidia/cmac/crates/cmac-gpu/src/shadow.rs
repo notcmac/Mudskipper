@@ -6061,16 +6061,61 @@ fn a_changed_span_runs_from_the_first_differing_byte_to_the_last() {
 }
 
 /// No upload memory could be made for the copy `shadow`'s upload: its bytes
-/// did not go up (counted; said once).
+/// did not go up (counted; said once). A buffer object's go up later
+/// ([`upload_again`]); a taken buffer's with its next close alone, since the
+/// card may have written its copy by then.
 fn no_upload(shadow: &Shadow) {
-    if shadow.uploaded.is_some() {
+    if let Some(object) = &shadow.uploaded {
         crate::bufobj::no_upload();
+        note_unsent(object);
     } else if OWNED_UPLOADS[4].fetch_add(1, Ordering::Relaxed) == 0 {
         tracing::warn!(
             start = format_args!("{:#x}", shadow.start),
             len = shadow.len,
             "taken buffer: its bytes could not go up to its copy, no upload buffer"
         );
+    }
+}
+
+/// The buffer objects whose newest bytes had no upload memory ([`no_upload`],
+/// 2026-12-30): their copies hold older ones, or zeros, until those go up. (The
+/// card writes none of these copies, so bytes read later are never older.)
+static UNSENT: Mutex<Vec<std::sync::Weak<crate::bufobj::Object>>> = Mutex::new(Vec::new());
+static UNSENT_GATE: crate::cardmem::again::Gate = crate::cardmem::again::Gate::new("the contents of buffer objects");
+
+fn note_unsent(object: &Arc<crate::bufobj::Object>) {
+    let mut unsent = UNSENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !unsent.iter().any(|o| std::ptr::eq(o.as_ptr(), Arc::as_ptr(object))) {
+        unsent.push(Arc::downgrade(object));
+    }
+    UNSENT_GATE.refused(unsent.len());
+}
+
+/// Before a submission asks what waits: as many of [`UNSENT`] as the gate lets
+/// through, each by `upload` (a close's, [`object_written`]).
+fn upload_again(upload: impl Fn(&Arc<crate::bufobj::Object>)) {
+    let unsent = || UNSENT.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..UNSENT_GATE.due() {
+        let object = loop {
+            let mut unsent = unsent();
+            if unsent.is_empty() {
+                UNSENT_GATE.left(0);
+                return;
+            }
+            // (One that is gone or mirrored by now wants nothing, and one open for
+            // writing goes up when that lock closes.)
+            let object = unsent.remove(0).upgrade();
+            if let Some(object) = object.filter(|o| o.in_class() && !o.lock_open()) {
+                break object;
+            }
+        };
+        upload(&object);
+        let unsent = unsent();
+        let refused = unsent.iter().any(|o| std::ptr::eq(o.as_ptr(), Arc::as_ptr(&object)));
+        UNSENT_GATE.tried(!refused, unsent.len());
+        if refused {
+            return;
+        }
     }
 }
 
@@ -6265,6 +6310,9 @@ fn unfilled_tail(width: u64, len: u64) -> u64 {
 /// Whether uploads of taken buffers or buffer objects wait for a
 /// submission ([`owned_sends`]).
 pub(crate) fn owned_sends_waiting() -> bool {
+    upload_again(|object| {
+        object_written(object);
+    });
     OWNED_WAITING.load(Ordering::Acquire)
 }
 
@@ -7069,7 +7117,7 @@ fn lookup(address: u64, len: u64, end: u64, loose_ask: LooseAsk) -> Option<Arc<S
                         // Nothing stored: both locks let go while it is made.
                         drop(map);
                         drop(upload.take());
-                        match want.make() {
+                        match want.make_for_close() {
                             Some(made) => upload = Some(made),
                             None => {
                                 no_memory = true;
@@ -9035,6 +9083,52 @@ mod small_card_tests {
         assert_eq!([most(0), most(4096), most(5955), most(6144)], [None, Some(256), Some(256), Some(256)]);
         assert_eq!([most(7956), most(8192)], [Some(512); 2]);
         assert_eq!([most(10240), most(12282), most(16303), most(24564)], [None; 4]);
+    }
+}
+
+#[cfg(test)]
+mod unsent_tests {
+    use super::*;
+    use crate::bufobj::{Heap, Leave, Object};
+
+    /// A buffer object whose bytes had no upload memory is sent again when the gate lets it:
+    /// one a try while refused, none in the pauses, and none that wants it no more.
+    #[test]
+    fn an_object_whose_bytes_did_not_go_up_is_sent_again() {
+        if crate::pager::alone::run("shadow::unsent_tests::an_object_whose_bytes_did_not_go_up_is_sent_again", &[]) {
+            return;
+        }
+        let object = |start| Object::new(start, 256, 0, 0, Heap::Coherent, false, false);
+        let [first, open, left, gone, last] = [0x10_0000, 0x20_0000, 0x30_0000, 0x40_0000, 0x50_0000].map(object);
+        for object in [&first, &open, &left, &gone, &last, &first] {
+            note_unsent(object);
+        }
+        assert_eq!(UNSENT.lock().unwrap().len(), 5, "each once");
+        crate::bufobj::lock_opened(&open);
+        left.leave(Leave::CopyDest);
+        drop(gone);
+        for _ in 0..1000 {
+            upload_again(|_| panic!("sent in the pause"));
+        }
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refused = |object: &Arc<Object>| {
+            asked.borrow_mut().push(object.start);
+            note_unsent(object);
+        };
+        for _ in 0..3 {
+            UNSENT_GATE.hurry();
+            upload_again(refused);
+            upload_again(|_| panic!("sent in a longer pause"));
+        }
+        assert_eq!(*asked.borrow(), [first.start, last.start, first.start], "each has its turn");
+        // There is room: both, and once.
+        asked.borrow_mut().clear();
+        for _ in 0..4 {
+            UNSENT_GATE.hurry();
+            upload_again(|object| asked.borrow_mut().push(object.start));
+        }
+        assert_eq!(*asked.borrow(), [last.start, first.start]);
+        assert_eq!((UNSENT.lock().unwrap().len(), UNSENT_GATE.due()), (0, 0));
     }
 }
 
