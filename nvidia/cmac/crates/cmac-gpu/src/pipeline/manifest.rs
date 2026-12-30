@@ -897,9 +897,10 @@ const RUNTIME_ONLY_OCCLUSION: [&str; 1] = ["CMAC_OCCLUSION_AVX512"];
 /// Nor do the cache packs' two files: where the cache is written to as one file when the game ends, and which
 /// file a preparation stage reads into the cache. Files beside the cache, no pipeline's description.
 const RUNTIME_ONLY_CACHE_PACK: [&str; 2] = ["CMAC_CACHE_PACK_WRITE", "CMAC_CACHE_PACK_READ"];
-/// Nor do the three switches of the title's thread-local reads without a call: which of the title's own
-/// instructions read its thread-local block through a call. No pipeline's description.
-const RUNTIME_ONLY_TLS_DIRECT: [&str; 3] = ["CMAC_TLS_DIRECT", "CMAC_TLS_ELIDE", "CMAC_TLS_LEGACY_47118ED"];
+/// Nor do the four switches of the title's thread-local reads without a call: which of the title's own
+/// instructions read its thread-local block through a call, and who plans that. No pipeline's description.
+const RUNTIME_ONLY_TLS_DIRECT: [&str; 4] =
+    ["CMAC_TLS_DIRECT", "CMAC_TLS_ELIDE", "CMAC_TLS_LEGACY_47118ED", "CMAC_TLS_PLAN_PARALLEL"];
 const RUNTIME_ONLY_THIN22: [&str; 15] = [
     "CMAC_THIN_FIRST_GAP",
     "CMAC_THIN_STEAL_SMALLEST",

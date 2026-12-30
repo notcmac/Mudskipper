@@ -118,8 +118,8 @@ pub fn run(
     // Its counts in the launcher's `learning.txt` (written by the library, if on): nothing while
     // the tuning is off.
     cmac_hle::modules::dstorage::add_learning_status(cmac_gpu::tune::learning_status);
-    // The speed plan's sc-everything-13 (CMAC_AMD_TLS_PLAN_PARALLEL, AMD only, off by default):
-    // the direct reads' commit timed phase by phase, and planned on a worker; nothing unless asked.
+    // The speed plan's sc-everything-13 (CMAC_AMD_TLS_PLAN_PARALLEL, AMD only, or
+    // CMAC_TLS_PLAN_PARALLEL on any card, off by default): the direct reads' commit timed phase by phase, and planned on a worker; nothing unless asked.
     let tls_plan = cmac_gpu::amd_speed::loader_title::tls_plan();
     if tls_plan != (false, false) {
         cmac_loader::set_tls_plan(tls_plan.0, tls_plan.1, cmac_gpu::amd_speed::loader_title::tls_planned);

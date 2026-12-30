@@ -35,7 +35,9 @@
 //! code hashed; with the switch the plan is also made on a worker from the image's mapping on,
 //! overlapping the rest of the setup, and taken only if made from the same inputs (same bytes:
 //! the plan hash is the same off and on). The app asks [`tls_plan`] before the image is loaded
-//! and hands it and [`tls_planned`] to `cmac_loader::set_tls_plan`.
+//! and hands it and [`tls_planned`] to `cmac_loader::set_tls_plan`. `CMAC_TLS_PLAN_PARALLEL`
+//! ([`TLS_PLAN_ANY_CARD`], off by default) asks for the same on any card, and the loader, which
+//! reads it too, then makes the plan by several threads and plans as without it if they fail.
 //!
 //! Black box: 754 `tls_plan` (p0 the total µs, p1 the plan's µs, p2 the plan hash, p3 the wait
 //! µs low and the flags high: bit 0 parallel asked, bit 1 its plan taken, bit 2 made; aux
@@ -72,6 +74,9 @@ pub const EV_AFTER_CALLS: u16 = 751;
 
 /// sc-everything-13's switch.
 pub const TLS_PLAN_PARALLEL: &str = "CMAC_AMD_TLS_PLAN_PARALLEL";
+/// The parallel plan on any card, off unless set. No [`super::Switch`]: those are an AMD card's own,
+/// and the card is not known yet when the loader is asked.
+pub const TLS_PLAN_ANY_CARD: &str = "CMAC_TLS_PLAN_PARALLEL";
 /// The direct reads' commit: total, plan, hash, wait and flags.
 pub const EV_TLS_PLAN: u16 = 754;
 /// The direct reads' commit, phase by phase.
@@ -86,9 +91,12 @@ const TLS_USED: u64 = 2;
 const TLS_OK: u64 = 4;
 
 /// (phases, parallel) for `cmac_loader::set_tls_plan`: the counters or the switch time the
-/// commit, the switch plans on a worker, each only on an AMD card. (false, false), the old
-/// way, unless set.
+/// commit, the switch plans on a worker, each only on an AMD card; [`TLS_PLAN_ANY_CARD`] asks
+/// for both on any. (false, false), the old way, unless set.
 pub fn tls_plan() -> (bool, bool) {
+    if cmac_core::switch::on(TLS_PLAN_ANY_CARD) {
+        return (true, true);
+    }
     let asked = super::switch(TLS_PLAN_PARALLEL);
     let count = super::w0::on();
     if !asked && !count {
