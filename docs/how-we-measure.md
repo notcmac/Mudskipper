@@ -50,7 +50,7 @@ These were measured in other ways: other routes, other settings, sometimes one f
 | **Balanced** (DLSS Balanced) | 48.0 fps | 24.5 | 25.2 ms |
 | **Best picture** (DLSS Quality) | 44.3 fps | 24.8 | 27.6 ms |
 
-One flight each, with a browser open on the PC.
+One flight each, with a browser open on the PC. Best picture was a lighter preset in 2.2 than it is since 3.0.0, so its row says nothing about today's.
 
 What the speed work new in 2.2 did, over a shorter flight through downtown at Best picture:
 

@@ -127,8 +127,9 @@ WANT MORE FRAMES?  In this order
 
 WANT A BETTER PICTURE?
 ----------------------
-  - The Quality or Best picture preset (Best picture needs a strong card), or your own at
-    Upscaler Quality.
+  - The Quality or Best picture preset, or your own at Upscaler Quality. Best picture is Quality
+    with finer light, fog, water, hair and mirrors, and more detail in the distance from 10.5 GB
+    up. It needs a strong card.
   - Raw Reflections (Beer RR), RTX cards: Settings, one click. It works through Ray
     Reconstruction, so it costs an RTX 20 or 30 more than it does an RTX 40 or 50.
   - Texture sharpness: Sharp.
