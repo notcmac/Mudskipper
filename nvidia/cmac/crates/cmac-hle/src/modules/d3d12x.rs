@@ -25,8 +25,9 @@ extern "system" fn create_device(
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,
-/// then the process ends as the console ends a title.
-fn host_gpu_failed(what: &str) -> ! {
+/// then the process ends as the console ends a title, after a game save that
+/// is still being written.
+pub(super) fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     super::gameinput::shutdown();
     cmac_loader::log_crash(&format!("cmac: host GPU failure: {what}"));
@@ -35,6 +36,10 @@ fn host_gpu_failed(what: &str) -> ! {
     // The self-tuning shaders' end marker says the card was lost, with what was live: those
     // variants are never used again (2026-12-23; nothing with the tuning off).
     cmac_gpu::tune::lost(what);
+    // A game save still being written is finished first, and no other begins (2026-12-29;
+    // `CMAC_SAVE_DRAIN`). At once with none; 3 s at most, whichever thread writes it, this one
+    // too. After the reports, so that they are whole should the player end the run meanwhile.
+    super::xgamesave::drain(true);
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };

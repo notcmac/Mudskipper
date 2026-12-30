@@ -89,6 +89,9 @@ fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
 /// How long the title's ending waits for a save that is still being written.
 const END_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// An ending has [`SAVES`] for good ([`drain`] with `last`): no save is being written.
+static SAVES_KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `CMAC_SAVE_DRAIN`, on unless `0` or `off`; read once.
 fn drains() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -100,7 +103,8 @@ fn drains() -> bool {
 /// Where it is cut off, the version before it stays whole (the top of this
 /// file), and what was being saved is lost. With `last`, no other save begins
 /// after it: only where the process ends right after, for whoever asks for the
-/// lock then waits for good.
+/// lock then waits for good. Another ending with `last` does not (a card lost
+/// while the window closes): it goes on at once.
 ///
 /// Before this (2026-12-22) an ending that came at the suspend's deadline, one second
 /// after the close, ended the process whatever its suspend routine was writing. The
@@ -110,13 +114,15 @@ fn drains() -> bool {
 pub(super) fn drain(last: bool) {
     // sc-barriers-18: the queued saves first, within the same grace (all of it with none queued,
     // as always with the switch off).
-    if drains() && !save_async::idle_within(END_GRACE).is_some_and(|left| drained(&SAVES, left, last)) {
+    if drains() && !save_async::idle_within(END_GRACE).is_some_and(|left| drained(&SAVES, &SAVES_KEPT, left, last)) {
         tracing::warn!("game save: one was still being written {} s after the title was to end; it is cut off, the one before it stays", END_GRACE.as_secs());
     }
 }
 
-/// [`drain`] for `lock`: whether it came free within `grace`.
-fn drained(lock: &Mutex<()>, grace: std::time::Duration, last: bool) -> bool {
+/// [`drain`] for `lock`: whether it came free within `grace`. `kept`: an ending with `last` has
+/// the lock for good.
+fn drained(lock: &Mutex<()>, kept: &std::sync::atomic::AtomicBool, grace: std::time::Duration, last: bool) -> bool {
+    use std::sync::atomic::Ordering;
     let until = std::time::Instant::now() + grace;
     loop {
         let free = match lock.try_lock() {
@@ -127,10 +133,14 @@ fn drained(lock: &Mutex<()>, grace: std::time::Duration, last: bool) -> bool {
         match free {
             Some(guard) => {
                 if last {
+                    kept.store(true, Ordering::Release);
                     std::mem::forget(guard);
                 }
                 return true;
             }
+            // (Only with `last`: the title's own exit during a close keeps its wait, in which
+            // the close writes its files.)
+            None if last && kept.load(Ordering::Acquire) => return true,
             None if std::time::Instant::now() >= until => return false,
             None => std::thread::sleep(std::time::Duration::from_millis(2)),
         }
@@ -140,10 +150,11 @@ fn drained(lock: &Mutex<()>, grace: std::time::Duration, last: bool) -> bool {
 #[cfg(test)]
 #[test]
 fn an_ending_waits_for_the_save_being_written_and_lets_no_other_begin() {
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
     // Nothing is being written: at once.
     let idle = Mutex::new(());
-    assert!(drained(&idle, Duration::ZERO, false));
+    assert!(drained(&idle, &AtomicBool::new(false), Duration::ZERO, false));
     assert!(idle.try_lock().is_ok(), "a title that ends itself may still save");
     // One is: waited for, and the next cannot begin.
     let (writing, wait) = std::sync::mpsc::channel();
@@ -155,14 +166,43 @@ fn an_ending_waits_for_the_save_being_written_and_lets_no_other_begin() {
         Instant::now()
     });
     wait.recv().unwrap();
-    assert!(drained(&BUSY, Duration::from_secs(10), true));
+    assert!(drained(&BUSY, &AtomicBool::new(false), Duration::from_secs(10), true));
     let ended = Instant::now();
     assert!(writer.join().unwrap() <= ended, "the save was written first");
     assert!(BUSY.try_lock().is_err());
     // One that does not end holds the title for the grace alone.
     let began = Instant::now();
-    assert!(!drained(&BUSY, Duration::from_millis(30), true));
+    assert!(!drained(&BUSY, &AtomicBool::new(false), Duration::from_millis(30), true));
     assert!(began.elapsed() >= Duration::from_millis(30) && began.elapsed() < Duration::from_secs(5));
+}
+
+/// A card lost while the window closes: the close has the lock for good, and nothing is written.
+#[cfg(test)]
+#[test]
+fn an_ending_does_not_wait_for_the_lock_another_ending_kept() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let (saves, kept) = (Mutex::new(()), AtomicBool::new(false));
+    let (short, long) = (Duration::from_millis(30), Duration::from_secs(20));
+    // A save that stands: an ending that gave up on it kept nothing.
+    let save = saves.lock().unwrap();
+    assert!(!drained(&saves, &kept, short, true));
+    assert!(!kept.load(Ordering::Relaxed));
+    // Two endings that wait for one save: one keeps the lock, the other goes on too.
+    let began = Instant::now();
+    std::thread::scope(|scope| {
+        let endings = [(); 2].map(|()| scope.spawn(|| drained(&saves, &kept, long, true)));
+        std::thread::sleep(short);
+        assert!(endings.iter().all(|e| !e.is_finished()), "the save is waited for");
+        drop(save);
+        assert!(endings.into_iter().all(|e| e.join().unwrap()));
+    });
+    assert!(kept.load(Ordering::Relaxed) && saves.try_lock().is_err());
+    // One that comes later goes on at once.
+    assert!(drained(&saves, &kept, long, true));
+    assert!(began.elapsed() < long);
+    // The title's own exit waits as before.
+    assert!(!drained(&saves, &kept, short, false));
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -1537,14 +1577,19 @@ static VTABLE: Methods<30> = Methods([
 #[cfg(test)]
 mod crash_tests {
     use std::io::BufRead as _;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
     use super::*;
 
     static STEPS: AtomicU32 = AtomicU32::new(0);
+    /// The save is at the step it stops at ([`lost_card_child`] loses the card then).
+    static AT_STEP: AtomicBool = AtomicBool::new(false);
 
     /// In a child process of the crash test, stops for good at the step
-    /// `XGAMESAVE_TEST_STOP` names and says so.
+    /// `XGAMESAVE_TEST_STOP` names and says so. With `XGAMESAVE_TEST_LOST` (the
+    /// lost card's test) `goes on` it goes on after a while, and `inside` it
+    /// loses the card itself.
     pub(super) fn crash_point() {
         let Ok(stop) = std::env::var("XGAMESAVE_TEST_STOP") else {
             return;
@@ -1552,6 +1597,15 @@ mod crash_tests {
         if stop.parse() == Ok(STEPS.fetch_add(1, Ordering::SeqCst) + 1) {
             println!("STOPPED");
             let _ = std::io::stdout().flush();
+            let lost = std::env::var("XGAMESAVE_TEST_LOST").unwrap_or_default();
+            if lost == "inside" {
+                super::super::d3d12x::host_gpu_failed("a made-up loss inside a save");
+            }
+            AT_STEP.store(true, Ordering::SeqCst);
+            if lost == "goes on" {
+                std::thread::sleep(Duration::from_millis(500));
+                return;
+            }
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
@@ -1659,6 +1713,75 @@ mod crash_tests {
             }
             assert!(seen.0 > 0 && seen.1 > 1, "{op}: {seen:?}");
         }
+    }
+
+    /// Run by the lost card's test in a child process; does nothing otherwise.
+    /// Loses the card on this thread while another is in the middle of a save.
+    #[test]
+    fn lost_card_child() {
+        let Ok(root) = std::env::var("XGAMESAVE_TEST_LOST_ROOT") else {
+            return;
+        };
+        let save = std::thread::spawn(move || {
+            update(Path::new(&root), "two", &[("a", Some("new a")), ("b", None), ("c", Some("new c"))])
+        });
+        while !AT_STEP.load(Ordering::SeqCst) {
+            assert!(!save.is_finished(), "the save has no such step");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        super::super::d3d12x::host_gpu_failed("a made-up loss beside a save");
+    }
+
+    /// The card is lost while a save is being written: the process ends with
+    /// the loss's code after the save is whole, or after [`END_GRACE`] with one
+    /// that does not go on, also where the save's own thread lost the card. What
+    /// was whole on the disk stays whole.
+    #[test]
+    fn a_lost_card_waits_for_the_save_being_written_and_never_for_good() {
+        const DEVICE_REMOVED: i32 = 0x887A_0005_u32 as i32;
+        let new = Some(("two".into(), vec![
+            ("a".into(), "new a".into()), ("c".into(), "new c".into()), ("d".into(), "kept".into()),
+        ]));
+        // (An update's steps: `d` linked, `a` and `c` written, the manifest, the rename, the old one gone.)
+        let old = old_state();
+        let cases = [("goes on", 2, &new), ("stands", 4, &old), ("stands", 5, &new), ("inside", 4, &old)];
+        std::thread::scope(|scope| {
+            for (lost, stop, after) in cases {
+                scope.spawn(move || {
+                    let root = scratch("lost");
+                    let initial = [("a", Some("old a")), ("b", Some("old b")), ("d", Some("kept"))];
+                    assert_eq!(update(&root, "one", &initial), S_OK);
+                    let start = Instant::now();
+                    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "modules::xgamesave::crash_tests::lost_card_child", "--nocapture"])
+                        .args(["--test-threads=1"])
+                        .env("XGAMESAVE_TEST_LOST_ROOT", &root)
+                        .env("XGAMESAVE_TEST_LOST", lost)
+                        .env("XGAMESAVE_TEST_STOP", stop.to_string())
+                        .env_remove("CMAC_SAVE_DRAIN")
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    // (Far above the grace: a busy PC starts the child late.)
+                    let ended = loop {
+                        match child.try_wait().unwrap() {
+                            Some(status) => break status.code(),
+                            None if start.elapsed() > Duration::from_secs(60) => break None,
+                            None => std::thread::sleep(Duration::from_millis(5)),
+                        }
+                    };
+                    let took = start.elapsed();
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    let left = state(&root);
+                    let _ = std::fs::remove_dir_all(&root);
+                    assert_eq!(ended, Some(DEVICE_REMOVED), "{lost} at step {stop}, after {took:?}");
+                    assert_eq!(&left, after, "{lost} at step {stop}");
+                    assert!(lost == "goes on" || took >= END_GRACE, "{lost} at step {stop}: {took:?}");
+                });
+            }
+        });
     }
 
     /// A kept blob that cannot be hard-linked (NTFS allows 1024 links to a
