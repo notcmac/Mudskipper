@@ -1368,6 +1368,24 @@ pub(super) fn rest(c: &Choices, d: &Choices) -> Option<Choices> {
     })
 }
 
+/// What [`rest`] goes by besides the choices: the profile in use and the saved ones.
+pub(super) struct Stood {
+    base: Option<String>,
+    older: String,
+    saved: Vec<Picture>,
+}
+
+impl Stood {
+    pub(super) fn now() -> Stood {
+        LIST.with_borrow(|l| Stood { base: l.base.clone(), older: l.older.clone(), saved: l.saved.iter().map(|s| s.picture.clone()).collect() })
+    }
+
+    /// Whether it all is as it was.
+    pub(super) fn stands(&self) -> bool {
+        LIST.with_borrow(|l| self.base == l.base && self.older == l.older && self.saved.iter().eq(l.saved.iter().map(|s| &s.picture)))
+    }
+}
+
 /// The preset or saved profile in use put into `c` whole, where one is (Reset all).
 pub(super) fn put_back(c: &mut Choices) {
     LIST.with_borrow(|l| {
