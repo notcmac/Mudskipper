@@ -96,7 +96,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
             fixed.output = OUTPUT_1080P;
         }
         if c.graphics == HIGH || super::more_better::of(c).is_some_and(|p| !p.levels.is_empty()) {
-            let level = if c.graphics == HIGH { t("menu.choice.high") } else { GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].1 };
+            let level = if c.graphics == HIGH { t("menu.choice.high") } else { super::choices::shown(GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].1) };
             found.push(Finding {
                 key: "graphics",
                 issue: tf("launcher.doctor.graphics.issue", &[&level, &gb]),

@@ -703,8 +703,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
                 let back = under.is_none().then_some((group, n_group));
                 at += heading(ui, [x, at, left_w], t(name), back, enabled);
                 if group == Group::Experimental && !filtering && under.is_none() {
-                    let words = "First the engine's new pieces, one by one; then settings of the game itself that nobody has tested: some may look wrong or stop the game. Each can be changed back in the in-game menu (F1).";
-                    at += ui.notice([x, at + 2, left_w], Tone::Warn, "", words) + 10;
+                    at += ui.notice([x, at + 2, left_w], Tone::Warn, "", t("launcher.rows.untested")) + 10;
                 }
                 under = Some(place);
             }
@@ -1198,11 +1197,16 @@ fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) {
     let game = p.need_mb - rays - generated;
     let textures = p.textures_mb.unwrap_or(0);
     let total = game + rays + generated + textures;
-    let parts = [("Game", game, with_alpha(0xb9a6d6, 0.9)), ("RT", rays, with_alpha(ORANGE, 1.0)), ("Frame gen", generated, with_alpha(ROSE, 1.0)), ("Textures", textures, with_alpha(TEAL, 0.9))];
+    let parts = [
+        (t("launcher.ready.game"), game, with_alpha(0xb9a6d6, 0.9)),
+        ("RT", rays, with_alpha(ORANGE, 1.0)),
+        (t("launcher.rows.vram_frames"), generated, with_alpha(ROSE, 1.0)),
+        (t("look.tab.textures"), textures, with_alpha(TEAL, 0.9)),
+    ];
     ui.card([x - 12, y, w + 24, MEMORY_H]);
     let title = t("launcher.row.video_memory");
     ui.c.text(title, [x, y + 7, w / 2, 20], 13, 600, INK, LINE);
-    let figure = format!("~{} of {}", gb(total), gb(p.usable_mb));
+    let figure = tf("launcher.rows.vram_of", &[&gb(total), &gb(p.usable_mb)]);
     ui.c.text(&figure, [x + w / 2, y + 7, w / 2, 20], 12, 600, if p.fits { SUBTEXT } else { AMBER }, LINE | DT_RIGHT);
     let bar = [x, y + 30, w, 6];
     ui.c.round_argb(bar, 3, 0x16ffffff);
@@ -1347,7 +1351,7 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
         Id::Mine(Mine::TuneNow) => Button::secondary(t("launcher.tune.go")),
         Id::Mine(Mine::LibraryReset) => Button::secondary(t("launcher.library.reset.button")),
         Id::Mine(Mine::TuneReset) => Button::secondary(t("launcher.tune.reset.button")),
-        _ => Button::secondary("Make shortcut"),
+        _ => Button::secondary(t("launcher.setup.extras.shortcut_button")),
     };
     let control_w = match kind {
         _ if switch => SWITCH_W,

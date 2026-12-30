@@ -525,38 +525,52 @@ fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, Str
     }
 }
 
+/// Why Play is refused, by its text in the catalog and what goes into it: English as an error,
+/// for the log and the Console page, and the display language in the box ([`Refused::shown`],
+/// `window::ask::failed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refused {
+    key: &'static str,
+    with: String,
+}
+
+impl Refused {
+    fn new(key: &'static str, with: impl std::fmt::Display) -> Refused {
+        Refused { key, with: with.to_string() }
+    }
+
+    /// It in the display language.
+    fn shown(&self) -> String {
+        mudskipper_core::i18n::format(self.key, &[&self.with])
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&stop::english(self.key, &[&self.with]))
+    }
+}
+
+impl std::error::Error for Refused {}
+
 fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     // (What the game before it ended with is no longer told, 2026-12-22.)
     stop::forget();
     let game = Path::new(&c.exe);
-    let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
+    let dir = game.parent().filter(|p| p.is_dir()).ok_or_else(|| Refused::new("launcher.pop.failed.play.no_game", ""))?;
     // A PC game's folder is refused with words that say so (2026-12-13: a
     // Windows game the Xbox app installed, started in the game's place, was
     // told as an antivirus stopping it). The launcher no longer finds one by itself
     // ([`executable_in`]); this is for one chosen by hand.
     if manifest_bytes(dir).is_some_and(|bytes| for_pc_only(&manifest_text(&bytes))) {
-        // (2026-12-22. Home alone, whose Browse takes the folder: Settings
-        // has had no row for the game since its page of 2026-12-18.)
-        anyhow::bail!(
-            "This is a PC game, not the console game Mudskipper plays: the MicrosoftGame.config in {} names a \
-             Windows executable. Choose the folder the whole game was extracted to (on Home), or put \
-             mudskipper.exe in that folder and start it from there.",
-            dir.display()
-        );
+        anyhow::bail!(Refused::new("launcher.pop.failed.play.pc_game", dir.display()));
     }
     // Refused only when the executable is plainly alone: no manifest and no
     // DLL beside it (2026-12-06: refusing every folder whose manifest did
     // not name it stopped games that would have run; a folder that is the
     // game's but incomplete is told after the run, from what it says).
     if !whole(game) && manifest_file(dir).is_none() && !has_dlls(dir) {
-        anyhow::bail!(
-            // (Where the game is chosen named as the launcher has it since
-            // 2026-12-10, the launcher rework: Home, or Settings > Game & tools.)
-            // (2026-12-22. Home alone, and the folder, as above.)
-            "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the folder \
-             the whole game was extracted to (on Home), or put mudskipper.exe in that folder and start it from there.",
-            dir.display()
-        );
+        anyhow::bail!(Refused::new("launcher.pop.failed.play.not_whole", dir.display()));
     }
     let home = home()?;
     std::fs::create_dir_all(home.join("logs"))?;
@@ -577,7 +591,7 @@ fn one(job: Job, c: &Choices, window: HWND) -> Result<u32> {
     if let Some(why) = cmac::amd_cannot_play(c) {
         anyhow::bail!(why);
     }
-    let engine = cmac::find(&here).map_err(|why| anyhow::anyhow!("The CMAC engine's files were not found: {why}"))?;
+    let engine = cmac::find(&here).map_err(|why| Refused::new("launcher.pop.failed.play.engine", why))?;
     match job {
         Job::Play => {
             back_up_saves(c, &home);
@@ -645,7 +659,7 @@ fn choose_saves(c: &Choices, home: &Path) -> Result<Option<String>> {
             console::note(console::Level::Plain, &format!("saves: {line}"));
             Ok(Some(line))
         }
-        Err(why) => anyhow::bail!("The saves were left as they were, so the game was not started: {why}"),
+        Err(why) => anyhow::bail!(Refused::new("launcher.pop.failed.play.saves", why)),
     }
 }
 

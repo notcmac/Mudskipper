@@ -82,7 +82,7 @@ pub(super) fn prepares_offline(maker: Maker) -> bool {
 /// Radeon (RX 6000, 7000, 9000, or a Ryzen's RDNA 2/3 graphics) for its mesh
 /// shaders, enhanced barriers and DirectX 12 Ultimate features, and
 /// Mudskipper's own AMD engine is no longer started in its place.
-pub(super) fn amd_cannot_play(c: &Choices) -> Option<String> {
+pub(super) fn amd_cannot_play(c: &Choices) -> Option<super::Refused> {
     if c.maker != Maker::Amd {
         return None;
     }
@@ -94,7 +94,7 @@ pub(super) fn amd_cannot_play(c: &Choices) -> Option<String> {
 /// older than RDNA 2 (RX 5000 = RDNA 1; RX 400/500, Vega, Radeon VII, R9/R7/R5,
 /// HD; Radeon Pro W5000); any other name, RDNA 2 on or not known, plays, and
 /// cmac itself says what its device lacks.
-fn amd_card_refusal(name: &str) -> Option<String> {
+fn amd_card_refusal(name: &str) -> Option<super::Refused> {
     let upper = name.to_ascii_uppercase();
     let rx_digits = upper.find("RX ").map(|at| upper[at + 3..].chars().take_while(char::is_ascii_digit).collect::<String>());
     let old = match rx_digits.as_deref() {
@@ -106,13 +106,7 @@ fn amd_card_refusal(name: &str) -> Option<String> {
         || upper.contains("RADEON VII")
         || upper.contains("PRO W5")
         || [" R9 ", " R7 ", " R5 ", " HD "].iter().any(|w| format!(" {upper} ").contains(w));
-    old.then(|| {
-        format!(
-            "This AMD card ({name}) is older than RDNA 2: it lacks the mesh shaders and DirectX 12 Ultimate \
-             features the engine needs, so the game cannot start on it. A Radeon RX 6000, RX 7000 or RX 9000 \
-             card (RDNA 2 or newer) is needed."
-        )
-    })
+    old.then(|| super::Refused::new("launcher.pop.failed.play.old_card", name))
 }
 
 // Seen by the launcher too, for AMD's FidelityFX files it now carries in a
@@ -6449,7 +6443,7 @@ mod tests {
     #[test]
     fn an_amd_card_older_than_rdna_2_is_refused() {
         for name in ["AMD Radeon RX 5700 XT", "Radeon RX 580", "Radeon RX Vega 64", "AMD Radeon R9 390", "AMD Radeon HD 7970"] {
-            assert!(amd_card_refusal(name).is_some_and(|why| why.contains(name)), "{name}");
+            assert!(amd_card_refusal(name).is_some_and(|why| why.to_string().contains(name)), "{name}");
         }
         for name in ["AMD Radeon RX 6800", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT", "AMD Radeon RX 6500 XT", "AMD Radeon(TM) Graphics", "AMD Radeon 780M", ""] {
             assert_eq!(amd_card_refusal(name), None, "{name}");

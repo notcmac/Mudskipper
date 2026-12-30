@@ -47,7 +47,7 @@
 
 use mudskipper_core::i18n::{format as tf, text as t};
 
-use super::choices::{Choices, DRAW, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, rt_level_on};
+use super::choices::{Choices, DRAW, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, rt_level_on, shown};
 
 /// cmac's texture detail switch.
 const TEXTURE_DETAIL: &str = "CMAC_TEXTURE_DETAIL";
@@ -245,7 +245,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     let rtx = c.maker == Maker::NvidiaRtx;
     let on_off = |on: bool| t(if on { "launcher.lowend.on" } else { "launcher.lowend.off" }).to_owned();
     let upscaler = |fsr: usize| -> String {
-        let name = PROFILES.get(fsr).map_or("", |p| p.1);
+        let name = PROFILES.get(fsr).map_or("", |p| shown(p.1));
         if rtx && fsr != 0 { name.replacen("FSR", "DLSS", 1) } else { name.to_owned() }
     };
     let rt_now = if c.ray_tracing { rt_level_on(c.maker, c.rt_level.max(1)) } else { 0 };
@@ -276,16 +276,16 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
         .map(|set| if let Set::RayTracing(r) = set { Set::RayTracing(rt_level_on(c.maker, r)) } else { set })
         .map(|set| {
             let (name, now, wanted, matches) = match set {
-                Set::Graphics(g) => (t("launcher.graphics.label"), GRAPHICS.get(c.graphics).map_or("", |x| x.1).to_owned(), GRAPHICS[g].1.to_owned(), c.graphics == g),
+                Set::Graphics(g) => (t("launcher.graphics.label"), GRAPHICS.get(c.graphics).map_or("", |x| shown(x.1)).to_owned(), shown(GRAPHICS[g].1).to_owned(), c.graphics == g),
                 Set::Console(s) => (t("launcher.lowend.series_s"), on_off(c.series_s), on_off(s), c.series_s == s),
-                Set::Output(o) => (t("launcher.output.label"), OUTPUTS.get(c.output).map_or("", |x| x.1).to_owned(), OUTPUTS[o].1.to_owned(), c.output == o),
+                Set::Output(o) => (t("launcher.output.label"), OUTPUTS.get(c.output).map_or("", |x| shown(x.1)).to_owned(), shown(OUTPUTS[o].1).to_owned(), c.output == o),
                 Set::Upscaler(p) => (t("launcher.fsr.label"), upscaler(c.fsr), upscaler(p), c.fsr == p && (!rtx || c.dlss)),
-                Set::RayTracing(r) => (t("launcher.ray_tracing.label"), RT_LEVELS[rt_now].1.to_owned(), RT_LEVELS[r].1.to_owned(), rt_now == r),
+                Set::RayTracing(r) => (t("launcher.ray_tracing.label"), shown(RT_LEVELS[rt_now].1).to_owned(), shown(RT_LEVELS[r].1).to_owned(), rt_now == r),
                 Set::RayReconstruction(on) => {
                     let now = super::more_better::ray_reconstruction_on(c);
-                    ("Ray Reconstruction", on_off(now), on_off(on), now == on)
+                    (t("setting.ray_reconstruction.label"), on_off(now), on_off(on), now == on)
                 }
-                Set::Draw(d) => (t("launcher.draw.label"), DRAW[c.draw.min(DRAW.len() - 1)].1.to_owned(), DRAW[d].1.to_owned(), c.draw == d),
+                Set::Draw(d) => (t("launcher.draw.label"), shown(DRAW[c.draw.min(DRAW.len() - 1)].1).to_owned(), shown(DRAW[d].1).to_owned(), c.draw == d),
                 Set::Stream(mb) => (t("launcher.lowend.stream"), stream(stream_now), stream(mb), stream_now == mb),
                 Set::Textures(n) => (t("launcher.lowend.textures"), textures(tex_now), textures(n as i8), tex_fits(n)),
             };
