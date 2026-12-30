@@ -744,7 +744,9 @@ pub(super) mod tests {
         for height in [720u32, 1080, 1440, 2160] {
             // (Painted twice, the second timed: the first draws every text, the second finds
             // them kept, as in play, where the figures change and the words do not.)
-            let _ = samples.iter().map(|(_, card)| super::super::card::paint(card, height)).count();
+            for (_, card) in &samples {
+                let _ = super::super::card::paint(card, height);
+            }
             let began = std::time::Instant::now();
             let painted: Vec<_> = samples.iter().map(|(_, card)| super::super::card::paint(card, height)).collect();
             eprintln!("cards at {height}: {:.1} ms each to paint (this build)", began.elapsed().as_secs_f32() * 1000.0 / samples.len() as f32);

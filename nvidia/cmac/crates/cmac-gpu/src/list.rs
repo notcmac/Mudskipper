@@ -120,6 +120,12 @@ struct List {
     /// The parts of the recording before `host`, in order, each closed: the
     /// list is cut at its waits for memory values ([`cut`]).
     earlier: Vec<Part>,
+    /// Mud-Vision (2026-12-29): the title's render phases `host` holds work of, as its
+    /// stream is translated (`thin`'s phase words, [`mudvision_edge`]). It goes with the
+    /// part at each cut ([`Part`]) and with the host side at a submission
+    /// (`HostList::set_phase_span`, [`handed`]). Filled only while `mudvision::switches::wants_phases()`;
+    /// otherwise always empty.
+    span: crate::gdfg::mudvision::phase::Span,
     /// The waits recorded before the first work of `host`: the queue stands
     /// at them before it runs `host`.
     gate: Vec<ValueWait>,
@@ -165,6 +171,8 @@ impl Drop for List {
 struct Part {
     waits: Vec<ValueWait>,
     host: crate::host::HostList,
+    /// The render phases `host` holds work of (Mud-Vision, [`List::span`]; empty otherwise).
+    span: crate::gdfg::mudvision::phase::Span,
 }
 const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
@@ -380,9 +388,13 @@ where
     }
     if let Some(done) = list.host.replace(next) {
         let waits = std::mem::take(&mut list.gate);
-        list.earlier.push(Part { waits, host: done });
+        let span = part_span(list);
+        list.earlier.push(Part { waits, host: done, span });
     }
-    list.earlier.push(Part { waits: Vec::new(), host: side });
+    // (The side list's builds are of the render phase the title is in: Mud-Vision's span of
+    // it is that phase's, as the part after it begins with.)
+    let span = if crate::gdfg::mudvision::switches::wants_phases() { list.span } else { Default::default() };
+    list.earlier.push(Part { waits: Vec::new(), host: side, span });
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
         host.note_queue(list.kind);
@@ -408,6 +420,16 @@ pub(crate) struct Detached {
 impl Detached {
     pub(crate) fn host(&self) -> &crate::host::HostList {
         &self.host
+    }
+
+}
+
+/// A detached host list takes its part's phase span (`HostList::set_phase_span`), which host.rs's
+/// Mud-Vision submit hook reads in submission order (`phase::gbuffer_end`). A span is only ever
+/// non-empty while `mudvision::switches::wants_phases()`; an empty one is not handed.
+fn handed(host: &crate::host::HostList, span: crate::gdfg::mudvision::phase::Span) {
+    if span.bits != [0; 4] {
+        host.set_phase_span(span);
     }
 }
 
@@ -753,7 +775,8 @@ fn cut_with(
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::replace(&mut list.gate, vec![wait]);
-        list.earlier.push(Part { waits, host: done });
+        let span = part_span(list);
+        list.earlier.push(Part { waits, host: done, span });
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
@@ -877,7 +900,8 @@ fn end_at_write_with(
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::take(&mut list.gate);
-        list.earlier.push(Part { waits, host: done });
+        let span = part_span(list);
+        list.earlier.push(Part { waits, host: done, span });
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
@@ -890,6 +914,159 @@ fn end_at_write_with(
         replay_open_pix_if(list, host, forward_pix);
     }
     write(WRITE_ENDED);
+}
+
+// ---------------------------------------------------------------------------
+// Mud-Vision (2026-12-29): the render phases each host list holds work of,
+// and the cut where the G-buffer ends in the middle of a list. Nothing here runs unless
+// `mudvision::switches::wants_phases()` (the phase words) or `mudvision::on()` (the cut).
+
+/// At a cut of list `list` (a wait, a bottom-of-pipe write, structure builds): the span of
+/// the part the cut closes. The part after it begins in the render phase the title is in
+/// (`crate::cardzones::scope`). Empty, and `list.span` untouched, unless the phase words are
+/// wanted.
+fn part_span(list: &mut List) -> crate::gdfg::mudvision::phase::Span {
+    if !crate::gdfg::mudvision::switches::wants_phases() {
+        return Default::default();
+    }
+    let now = crate::cardzones::scope().and_then(crate::gdfg::mudvision::phase::number_of);
+    roll_span(list, now)
+}
+
+/// The span of the part so far, taken; the next part's begins with render phase `now`.
+fn roll_span(list: &mut List, now: Option<u8>) -> crate::gdfg::mudvision::phase::Span {
+    let mut next = crate::gdfg::mudvision::phase::Span::default();
+    if let Some(p) = now {
+        next.add(p);
+    }
+    std::mem::replace(&mut list.span, next)
+}
+
+/// Mud-Vision's cuts at a phase edge ([`cut_for_mudvision`]): made, and refused (no fresh
+/// host list, or a host list that carries an earlier recording).
+static MUDVISION_CUTS: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+/// Mud-Vision's cuts at a phase edge so far: (made, refused). For the tests; the black box's
+/// 1008 `cut_at_phase` counts the copies placed at the G-buffer's end (`mudvision::inputs`).
+#[cfg(test)]
+fn mudvision_cuts() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (MUDVISION_CUTS[0].load(Relaxed), MUDVISION_CUTS[1].load(Relaxed))
+}
+
+/// `thin`'s phase word, on the thread that translates list of ours `this`, while the phase
+/// words are wanted (`mudvision::switches::wants_phases`): the title's render phase went from
+/// `from` to `to` (names, as `crate::cardzones::phase_told` keeps them). The stamps'
+/// mark is written here (`phase::edge`); under Mud-Vision the list is cut here where the
+/// G-buffer ends mid-list (`phase::cut_here`, [`cut_for_mudvision`]); and the host list the
+/// work after the word goes into holds `to` ([`List::span`]).
+pub(super) fn mudvision_edge(this: This, from: Option<&'static str>, to: Option<&'static str>) {
+    use crate::gdfg::mudvision::{phase, switches};
+    if this.is_null() {
+        return;
+    }
+    let (from, to) = (from.and_then(phase::number_of), to.and_then(phase::number_of));
+    let cut = {
+        // SAFETY: a list of ours, which this thread translates; nothing else records into it.
+        let list = unsafe { &*this.cast::<List>() };
+        let Some(host) = list.host.as_ref() else { return };
+        phase::edge(host, from, to);
+        switches::on() && phase::cut_here(from, to, switches::config())
+    };
+    if cut && cut_for_mudvision(this) {
+        // (The part after the cut begins in `to`.)
+        return;
+    }
+    if let Some(p) = to {
+        // SAFETY: as above; the reference above is gone.
+        unsafe { &mut *this.cast_mut().cast::<List>() }.span.add(p);
+    }
+}
+
+/// `thin`'s close of a recording on the thread that translates list of ours `this` (not one carried
+/// into the next recording), while the phase words are wanted: the list ended in render phase `last`
+/// (`crate::cardzones::scope` at the close), so the stamps' "out of" mark of that phase is written at
+/// its end (`phase::closed`). A phase that ends with its list has no edge inside it.
+pub(super) fn mudvision_close(this: This, last: Option<&'static str>) {
+    use crate::gdfg::mudvision::phase;
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: a list of ours, which this thread translates; nothing else records into it.
+    let list = unsafe { &*this.cast::<List>() };
+    let Some(host) = list.host.as_ref() else { return };
+    phase::closed(host, last.and_then(phase::number_of));
+}
+
+/// Mud-Vision: list `this` is cut where the title's G-buffer ends in the
+/// middle of it (`phase::cut_here`), so that the G-buffer's work is a host list of its own
+/// and the copy of what it made can go behind it (`host.rs`'s submit hook). As at a
+/// bottom-of-pipe write ([`end_at_write`]) but with no write and no wait: the host list so far
+/// is closed and kept as a part of its own ([`Part`], with the waits recorded before it), and
+/// the title's calls record into a new host list from here on, which takes what the title set
+/// so far (its draw state, open queries and PIX events, replayed). The part's span goes with
+/// it; the new one begins in the render phase the title is in now (`crate::cardzones::scope`).
+///
+/// True: the part after begins at the phase (cut, or nothing recorded since the list was
+/// opened, so there was nothing to cut). False: not cut (no host list, none fresh, or a host
+/// list that carries an earlier recording, whose work would be in the part too), counted.
+pub(crate) fn cut_for_mudvision(this: This) -> bool {
+    let now = crate::cardzones::scope().and_then(crate::gdfg::mudvision::phase::number_of);
+    cut_for_mudvision_with(this, now, crate::pix::forward_enabled(), || fresh_list(list_type(this)))
+}
+
+fn cut_for_mudvision_with(
+    this: This,
+    now: Option<u8>,
+    forward_pix: bool,
+    make_fresh: impl FnOnce() -> Option<crate::host::HostList>,
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() {
+        return false;
+    }
+    // SAFETY: one of our lists; a list is recorded (or translated) by one thread at a time
+    // and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        return false;
+    };
+    if current.untouched() {
+        // Nothing of the phase before is in the host list: it begins at the phase.
+        roll_span(list, now);
+        return true;
+    }
+    if current.follows_another() {
+        MUDVISION_CUTS[1].fetch_add(1, Relaxed);
+        return false;
+    }
+    let Some(fresh) = make_fresh() else {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("command lists: no host list for Mud-Vision's cut at a phase edge; not cut (said once)"));
+        MUDVISION_CUTS[1].fetch_add(1, Relaxed);
+        return false;
+    };
+    // The title's queries open here go on in the next part.
+    let open = crate::query::hand_over(current);
+    settle(list);
+    current.close();
+    if MUDVISION_CUTS[0].fetch_add(1, Relaxed) < 4 {
+        tracing::debug!(parts = list.earlier.len() + 2, phase = ?now, "command lists: a list is cut at a phase edge (Mud-Vision)");
+    }
+    if let Some(done) = list.host.replace(fresh) {
+        let waits = std::mem::take(&mut list.gate);
+        let span = roll_span(list, now);
+        list.earlier.push(Part { waits, host: done, span });
+    }
+    // What the title set so far, on the new host list.
+    if let Some(host) = list.host.as_ref() {
+        host.note_queue(list.kind);
+        list.state.lock().unwrap_or_else(|e| e.into_inner()).replay(host);
+        crate::query::take_over(host, open);
+        replay_open_pix_if(list, host, forward_pix);
+    }
+    true
 }
 
 /// Whether title list `list` recorded a wait for a memory value: then a
@@ -967,6 +1144,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let mut pieces: Vec<(Vec<ValueWait>, Detached)> = earlier
             .into_iter()
             .map(|part| {
+                handed(&part.host, part.span);
                 (
                     part.waits,
                     Detached {
@@ -977,6 +1155,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
                 )
             })
             .collect();
+        handed(&host, std::mem::take(&mut list.span));
         pieces.push((
             gate,
             Detached {
@@ -1062,6 +1241,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         let mut places = Vec::with_capacity(earlier.len() + 1);
         for part in earlier {
             places.push(taken.len());
+            handed(&part.host, part.span);
             taken.push(Detached {
                 host: part.host,
                 _uploads: Vec::new(),
@@ -1069,6 +1249,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             });
         }
         places.push(taken.len());
+        handed(&host, std::mem::take(&mut list.span));
         taken.push(Detached {
             host,
             _uploads: uploads,
@@ -1210,6 +1391,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
             std::sync::Mutex::new(state)
         },
         earlier: Vec::new(),
+        span: Default::default(),
         gate: Vec::new(),
         taken: std::sync::atomic::AtomicBool::new(false),
         worked: std::sync::atomic::AtomicBool::new(false),
@@ -1271,6 +1453,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         // into it nor submits it during its reset.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
         list.earlier.clear();
+        list.span = Default::default();
         list.gate.clear();
         list.taken.store(false, std::sync::atomic::Ordering::Relaxed);
         list.worked.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -3912,6 +4095,7 @@ mod pix_table_tests {
             host: Some(host),
             state: Default::default(),
             earlier: Vec::new(),
+            span: Default::default(),
             gate: Vec::new(),
             taken: std::sync::atomic::AtomicBool::new(false),
             worked: std::sync::atomic::AtomicBool::new(false),
@@ -4150,6 +4334,177 @@ mod pix_table_tests {
             .count();
         assert_eq!(begins, MAX_LIST_EVENT_DEPTH + 1);
         assert_eq!(begins, ends);
+    }
+
+    // Mud-Vision: the cut at a phase edge and the spans that go with the parts.
+
+    use crate::gdfg::mudvision::phase::Span;
+
+    /// A span no cut makes by itself (set by hand, so these tests do not lean on
+    /// `Span::add`, which `phase.rs` tests).
+    fn marked() -> Span {
+        Span { bits: [0b1010, 0, 1 << 63, 0], first: Some(1), last: Some(3) }
+    }
+
+    fn same(a: Span, b: Span) -> bool {
+        a.bits == b.bits && a.first == b.first && a.last == b.last
+    }
+
+    fn begun_at(p: Option<u8>) -> Span {
+        let mut s = Span::default();
+        if let Some(p) = p {
+            s.add(p);
+        }
+        s
+    }
+
+    fn touch(list: &List) {
+        let word: &mut u64 = Box::leak(Box::new(0));
+        list.host.as_ref().unwrap().defer_write(std::ptr::from_mut(word).cast::<u8>(), Written::Value(1), 4);
+    }
+
+    #[test]
+    fn mudvision_cut_with_no_wait_keeps_state_replay() {
+        let (part0, log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        apply_pix_marker_if(this, marker(EventKind::BeginEvent, "Frame"), true);
+        apply_pix_marker_if(this, marker(EventKind::BeginEvent, "G-buffer"), true);
+        touch(&list);
+        list.span = marked();
+
+        let (part1, log1) = mock_host_list();
+        assert!(cut_for_mudvision_with(this, Some(1), true, || Some(part1)));
+
+        // The part so far is closed (its open PIX scopes balanced) and kept, with its span
+        // and no wait before it or after it.
+        assert_eq!(list.earlier.len(), 1);
+        assert!(list.earlier[0].waits.is_empty());
+        assert!(list.gate.is_empty());
+        assert!(!waits_in(&list));
+        assert!(same(list.earlier[0].span, marked()));
+        log0.assert_no_failures();
+        assert_eq!(
+            *log0.ops.lock().unwrap(),
+            vec![
+                MockListPixOp::BeginEvent("Frame".to_owned()),
+                MockListPixOp::BeginEvent("G-buffer".to_owned()),
+                MockListPixOp::EndEvent,
+                MockListPixOp::EndEvent,
+                MockListPixOp::Close,
+            ]
+        );
+        // What the title set so far is replayed on the new host list, whose span begins at
+        // the phase after the edge.
+        log1.assert_no_failures();
+        assert_eq!(
+            *log1.ops.lock().unwrap(),
+            vec![
+                MockListPixOp::BeginEvent("Frame".to_owned()),
+                MockListPixOp::BeginEvent("G-buffer".to_owned()),
+            ]
+        );
+        assert_eq!(list.host.as_ref().unwrap().pix_depth(), 2);
+        assert!(same(list.span, begun_at(Some(1))));
+        assert!(mudvision_cuts().0 >= 1);
+
+        // The list closes as any other.
+        assert_eq!(close(this), S_OK);
+        assert_eq!(list.host.as_ref().unwrap().pix_depth(), 0);
+    }
+
+    #[test]
+    fn mudvision_cut_takes_the_waits_before_the_part() {
+        let (part0, _log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        let wait = ValueWait { address: 0, comparison: 0, reference: 0, mask: None };
+        list.gate.push(wait);
+        touch(&list);
+        let (part1, _log1) = mock_host_list();
+        assert!(cut_for_mudvision_with(this, None, false, || Some(part1)));
+        // The wait stands before the part it was recorded before; none before the new one.
+        assert_eq!(list.earlier.len(), 1);
+        assert_eq!(list.earlier[0].waits.len(), 1);
+        assert!(list.gate.is_empty());
+        assert!(same(list.span, Span::default()));
+    }
+
+    #[test]
+    fn mudvision_cut_of_an_untouched_list_only_begins_the_span() {
+        let (part0, log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        list.span = marked();
+        let mut asked = false;
+        assert!(cut_for_mudvision_with(this, Some(7), true, || {
+            asked = true;
+            None
+        }));
+        assert!(!asked);
+        assert!(list.earlier.is_empty());
+        assert!(log0.ops.lock().unwrap().is_empty());
+        assert!(same(list.span, begun_at(Some(7))));
+    }
+
+    #[test]
+    fn mudvision_cut_without_a_fresh_list_changes_nothing() {
+        let (part0, log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        touch(&list);
+        list.span = marked();
+        let refused = mudvision_cuts().1;
+        assert!(!cut_for_mudvision_with(this, Some(2), true, || None));
+        assert!(list.earlier.is_empty());
+        assert!(same(list.span, marked()));
+        assert!(!log0.ops.lock().unwrap().contains(&MockListPixOp::Close));
+        assert!(mudvision_cuts().1 > refused);
+    }
+
+    #[test]
+    fn mudvision_cut_of_no_list_is_refused() {
+        assert!(!cut_for_mudvision_with(std::ptr::null(), Some(2), true, || None));
+    }
+
+    #[test]
+    fn a_cut_at_a_wait_leaves_the_span_alone_when_mudvision_is_off() {
+        // (No `CMAC_AMD_MUDVISION*` switch is set in tests: the phase words are not wanted.)
+        assert!(!crate::gdfg::mudvision::switches::wants_phases());
+        let (part0, _log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        touch(&list);
+        let (part1, _log1) = mock_host_list();
+        let wait = ValueWait { address: 0, comparison: 0, reference: 0, mask: None };
+        cut_with(this, wait, false, || Some(part1));
+        assert_eq!(list.earlier.len(), 1);
+        assert!(same(list.earlier[0].span, Span::default()));
+        assert!(same(list.span, Span::default()));
+        // And a span set by hand is not touched by `part_span`.
+        list.span = marked();
+        assert!(same(part_span(&mut list), Span::default()));
+        assert!(same(list.span, marked()));
+    }
+
+    #[test]
+    fn mudvision_edge_with_mudvision_off_cuts_nothing() {
+        let (part0, log0) = mock_host_list();
+        let mut list = test_list(part0);
+        let this: This = std::ptr::from_mut::<List>(&mut *list).cast();
+        touch(&list);
+        mudvision_edge(this, Some("phase 82: g-buffer, last"), Some("phase 1: lighting"));
+        assert!(list.earlier.is_empty());
+        assert!(!log0.ops.lock().unwrap().contains(&MockListPixOp::Close));
+    }
+
+    #[test]
+    fn a_detached_part_hands_its_span_to_its_host_list_only_when_marked() {
+        let (host, _log) = mock_host_list();
+        handed(&host, Span::default());
+        assert_eq!(host.phase_span().bits, [0; 4]);
+        handed(&host, marked());
+        assert_eq!(host.phase_span().bits, marked().bits);
     }
 }
 

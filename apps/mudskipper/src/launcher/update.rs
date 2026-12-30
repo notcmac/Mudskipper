@@ -444,7 +444,8 @@ fn published(release: &json::Json) -> Option<(Version, Release)> {
     let exe = assets.iter().find(|a| name_of(a).eq_ignore_ascii_case(ASSET)).or_else(|| {
         assets.iter().find(|a| {
             let name = name_of(a).to_ascii_lowercase();
-            name.starts_with("mudskipper") && name.ends_with(".exe")
+            // (The setup is a program of its own, not the launcher.)
+            name.starts_with("mudskipper") && name.ends_with(".exe") && !name.contains("setup")
         })
     });
     let url_of = |a: &json::Json| a.get("browser_download_url").and_then(json::Json::text).map(str::to_owned);
@@ -1515,6 +1516,16 @@ mod tests {
         // A release candidate without GitHub's prerelease mark is a test build.
         let rc = json::parse(&format!("[{}]", release("v2.0.0-rc.2", false, &["mudskipper.exe"]))).unwrap();
         assert_eq!(newest(&rc, "1.3.0", false), None);
+    }
+
+    /// The exact name wins; without it any `mudskipper*.exe` but the setup, and a
+    /// release with the setup alone has no executable.
+    #[test]
+    fn the_setup_is_never_taken_for_the_launcher() {
+        let exe = |assets: &[&str]| published(&json::parse(&release("v2.0.0", false, assets)).unwrap()).map(|(_, r)| r.exe_name);
+        assert_eq!(exe(&["mudskipper-setup.exe", "mudskipper-v2.0.0.exe", "mudskipper.exe"]).as_deref(), Some("mudskipper.exe"));
+        assert_eq!(exe(&["Mudskipper-Setup-2.0.0.exe", "mudskipper-v2.0.0.exe"]).as_deref(), Some("mudskipper-v2.0.0.exe"));
+        assert_eq!(exe(&["mudskipper-setup.exe", "SHA256SUMS.txt"]), None);
     }
 
     /// Windows' SHA-256 gives the known answer, in pieces as in one.

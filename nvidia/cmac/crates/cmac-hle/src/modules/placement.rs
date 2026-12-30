@@ -972,12 +972,31 @@ pub(super) fn capped_title_priority(asked: i32) -> i32 {
     title_priority(asked, title_priority_max())
 }
 
+/// `CMAC_IDLE_LIFT` (off unless `1`): what the title asks for, but "below normal" (-1) for "idle" (-15)
+/// and "lowest" (-2). On the console such a thread, the loader of the streamed world among them, gets
+/// what the rest of the title leaves; on a PC with every processor busy other programs and the driver's
+/// compiler stand there too. Below normal is still under the job workers.
+fn lifted(asked: i32, lift: bool) -> i32 {
+    if lift && (-15..=-2).contains(&asked) { -1 } else { asked }
+}
+
+/// Read once.
+fn idle_lift() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = cmac_core::switch::on("CMAC_IDLE_LIFT");
+        tracing::info!(on, "title threads: idle and lowest ones run below normal instead (CMAC_IDLE_LIFT)");
+        on
+    })
+}
+
 /// A title image's thread priority: the one its part of a frame needs ([`roles`],
 /// 2026-12-22), then as [`title_priority`] gives it.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     // (Merged 2026-12-22: the level by the thread's role first, unless `CMAC_THREAD_ROLES=0`; the mixer
-    // below is told by what the title itself asked for.)
-    let given = title_priority(roles::priority(thread, priority), title_priority_max());
+    // below is told by what the title itself asked for. The lift is of the title's wish: a level set by
+    // `CMAC_JOB_PRIO` or `CMAC_TITLE_PRIORITY_MAX` stays, and `raise` goes up from the result.)
+    let given = title_priority(roles::priority(thread, lifted(priority, idle_lift())), title_priority_max());
     // (A job worker raised now, `CMAC_JOB_RAISE`, stays so and goes back to `given`; 2026-12-30.)
     let set = raise::title_sets(thread, given, |level| {
         host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, level)
@@ -1400,6 +1419,17 @@ mod our_tests {
         assert_eq!(title_priority(0, Some(1)), 0);
         assert_eq!(title_priority(-15, Some(1)), -15);
         assert_eq!(title_priority(2, None), 2);
+    }
+
+    #[test]
+    fn idle_and_lowest_wishes_are_lifted_and_no_other() {
+        const BACKGROUND_BEGIN: i32 = 0x1_0000;
+        let asked = [-15, -2, -1, 0, 1, 2, TIME_CRITICAL, BACKGROUND_BEGIN, 2 * BACKGROUND_BEGIN];
+        assert_eq!(asked.map(|p| lifted(p, false)), asked);
+        assert_eq!(asked.map(|p| lifted(p, true))[..2], [-1, -1]);
+        assert_eq!(asked.map(|p| lifted(p, true))[2..], asked[2..]);
+        // The cap still counts.
+        assert_eq!(title_priority(lifted(-15, true), Some(-2)), -2);
     }
 
     /// FTZ and DAZ are set on the calling thread unless `CMAC_DENORMALS=keep`.

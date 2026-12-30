@@ -911,8 +911,8 @@ fn wrapped(c: &Canvas, text: &str, width: i32, size: i32, weight: i32) -> Vec<St
     lines
 }
 
-/// The running job: its step, how far it is and its bar, as in the bottom bar
-/// (`shell::bottom_bar`; the same bar, so it never says another number). The
+/// The running job: its step, how far it is and its bar, as under PLAY
+/// (`shell::job_now`; the same bar, so it never says another number). The
 /// height is the same whatever the job says, so that nothing moves.
 fn running(ui: &mut Ui, job: Option<&Progress>, [x, y, w]: [i32; 3], paint: bool) -> i32 {
     const H: i32 = 26 + 8 + 10 + 36;
@@ -1134,14 +1134,14 @@ fn older(all: &mut [Toast], ms: i64, hot: Option<Hit>) -> bool {
     changed
 }
 
-/// The toasts, the newest lowest, over the page and the bottom bar's edge.
+/// The toasts, the newest lowest, over the page's bottom right corner.
 /// Returns the place they take, for the text boxes, which are controls of
 /// their own and would stand over them.
 pub(super) fn toasts(ui: &mut Ui) -> Option<Rect> {
     const MOST_W: i32 = 400;
     const SIDE: i32 = 18;
     SHOWN.with_borrow_mut(|all| {
-        let mut bottom = bottom_y() - 16;
+        let mut bottom = lh() - 16;
         let mut taken: Option<Rect> = None;
         all.retain(|toast| {
             let shown = ui.anim_from(kit::key("toast", toast.id as u64), 0.0, if toast.going { 0.0 } else { 1.0 }, if toast.going { OUT_MS } else { 220 });

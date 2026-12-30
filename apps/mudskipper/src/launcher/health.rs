@@ -1,6 +1,6 @@
-//! What a page of the launcher tells its side bar and its bottom bar: how many
+//! What a page of the launcher tells the window's frame: how many
 //! of its items want attention (2026-12-10, the launcher rework: the numbers
-//! beside PC Checks and Runtimes, and the readiness checks along the bottom).
+//! beside PC Checks and Runtimes, and the readiness checks under PLAY).
 
 /// A page's items in short, as its last look found them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

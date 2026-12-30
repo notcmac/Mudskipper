@@ -271,7 +271,7 @@ impl Icon {
 pub(super) enum Hit {
     /// One of the open page's own: the page's `click` gets the number back.
     Page(u32),
-    /// The window's own (the side bar, the bottom bar, the Settings rows):
+    /// The window's own (the top bar, the left panel, the Settings rows):
     /// pages never make these.
     Own(super::Own),
 }
@@ -697,6 +697,20 @@ impl Tables {
             s.stick = by > 0 && to >= s.most as f32 && s.stick;
             s.at.head(to, now, if instant { 0 } else { SCROLL_MS });
         }
+    }
+
+    /// The view `key` moves, eased, as far as it takes to show what stands from `y` down `h` in
+    /// its content.
+    pub(super) fn reveal(&mut self, key: &'static str, y: i32, h: i32, now: u64) {
+        let Some(s) = self.scrolls.get(key) else { return };
+        let (at, y, h, high) = (s.at.to, y as f32, h as f32, s.view[3] as f32);
+        let to = if y < at { y } else { at.max(y + h - high) };
+        self.scroll_by(key, (to - at).round() as i32, now);
+    }
+
+    /// Whether the view `key` is on its way.
+    pub(super) fn scrolling(&self, key: &'static str, now: u64) -> bool {
+        self.scrolls.get(key).is_some_and(|s| s.at.moving(now))
     }
 
     /// The thumb of the view `key`, if it has one: its track and itself.
@@ -1324,6 +1338,15 @@ impl<'a> Ui<'a> {
     /// furthest it can go (both 0 before it was ever drawn).
     pub(super) fn scrolled(&self, key: &'static str) -> (i32, i32) {
         self.t.scrolls.get(key).map_or((0, 0), |s| (s.at.value(self.now).round() as i32, s.most))
+    }
+
+    /// The scroll view `key` stands at `to` at once, its content `most` longer than its view: for
+    /// one that opens with a place in sight, before its first paint has told how long it is.
+    pub(super) fn scroll_put(&mut self, key: &'static str, to: i32, most: i32) {
+        let most = most.max(0);
+        let at = to.clamp(0, most) as f32;
+        let s = self.t.scrolls.entry(key).or_default();
+        (s.at, s.most, s.stick) = (Anim { from: at, to: at, start: self.now, ms: 0 }, most, false);
     }
 
     /// Whether the scroll view `key` keeps to its end ([`scroll_to_end`]

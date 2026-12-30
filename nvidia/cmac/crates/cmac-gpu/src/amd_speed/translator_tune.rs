@@ -1033,6 +1033,8 @@ mod tests {
         assert_eq!((fw::FwdKind::Armed.code(), fw::FwdKind::Removed.code()), (0, 1));
         assert_eq!(forwarders_sel_text(&fw::Sel::All), "every program");
     }
+
+    #[test]
     fn xr3_combine_is_off_on_nvidia_and_its_event_is_the_lanes() {
         assert!(!start_plan(false, true));
         assert!(!xc::takes_for(&xc::Sel::All, false, 1));

@@ -47,6 +47,8 @@ pub(crate) struct PipelineFlags {
     pub(crate) window_mask: bool,
     /// It may write buffers on the card: a stage of it stores, or is a replaced one.
     pub(crate) writes_buffers: bool,
+    /// Its first program's dispatches are held to a card's limits (`cap`).
+    pub(crate) capped: bool,
     /// Its first program's hash's first eight digits, for the check of records (`record_check`).
     #[cfg(feature = "diagnostics")]
     pub(crate) check_tag: u32,
@@ -65,6 +67,7 @@ impl PipelineFlags {
                 let t = s.translated();
                 t.stores || t.replaced
             }),
+            capped: first.is_some_and(|s| super::cap::capped(s.shader.hash.as_str())),
             #[cfg(feature = "diagnostics")]
             check_tag: first.and_then(|s| u32::from_str_radix(s.shader.hash.get(..8)?, 16).ok()).unwrap_or(u32::MAX),
         }
@@ -91,7 +94,7 @@ mod tests {
     fn a_pipeline_of_no_stage_asks_nothing() {
         let flags = PipelineFlags::new(&[]);
         assert!(flags.bound.is_none() && flags.layout.is_none() && flags.sized.is_none());
-        assert!(!flags.window_mask && !flags.writes_buffers);
+        assert!(!flags.window_mask && !flags.writes_buffers && !flags.capped);
         assert_eq!(flags.active_parts(true, |_| unreachable!()), super::super::SPLIT);
     }
 }

@@ -19,9 +19,10 @@ use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::super::super::super::{local_stamp, settings_file};
 use super::super::{VISE_CORE, VISE_LIB, config, fresh, is64, move_all, own_mods, tidy, toggle, under, vise_ready, vise_state};
+#[cfg(test)]
+use super::check_free;
 use super::{
-    Plan, Zipped, check_free, depth_of, file_of, folder_of, install, list, loads, named, parked, plain, plan, program, read, reading, record_files, record_text, remove, runtime,
-    set,
+    Plan, Zipped, depth_of, file_of, folder_of, install, list, loads, named, parked, plain, plan, program, read, reading, record_files, record_text, remove, runtime, set,
 };
 
 /// Which folder a mod went to.

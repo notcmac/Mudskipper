@@ -1,4 +1,4 @@
-//! o66-measure (order 66 REPORT.md section C, "one shared AMD-gated measurement build",
+//! o66-measure (order 66: one shared AMD-gated measurement build,
 //! 2026-12-28): measurement only, behind one switch, `CMAC_AMD_O66_MEASURE` (off by default; on
 //! only on an AMD card, vendor 0x1002, [`super::Switch`]). Off, and on every other card, no hook
 //! here does any work: no line, no event, no count, no mark, so the recorded commands and the log

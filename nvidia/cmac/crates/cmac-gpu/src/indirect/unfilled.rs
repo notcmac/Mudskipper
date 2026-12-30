@@ -36,8 +36,8 @@ const SWITCH: &str = "CMAC_BLANK_UNFILLED";
 /// The pass, for the clamp's root signature and constants ([`super::record_clamp_at`]). What makes
 /// a slot unfilled is what the clamp takes for one: 2^23 vertices or indices an instance, a mesh
 /// dispatch over 65,535 groups, a dispatch over 2^20 (or over 65,535 in y or z); and a draw of all
-/// ones instances.
-const BLANK: &str = r#"
+/// ones instances. (`super::cap` puts a rule of its own in place of the line for dispatches.)
+pub(super) const BLANK: &str = r#"
 cbuffer Commands : register(b0) {
     uint kind;
     uint stride;
@@ -161,22 +161,32 @@ fn pass() -> Option<&'static Clamp> {
 
 /// The four counts of the pass, in memory the processor reads too: the card adds to them only
 /// where it met an unfilled slot.
-struct Met {
+pub(super) struct Met {
     /// Kept for the run: `gpu` and `words` are in it.
     _buffer: ID3D12Resource,
-    gpu: u64,
+    pub(super) gpu: u64,
     words: usize,
 }
 
-fn met() -> Option<&'static Met> {
-    static MET: OnceLock<Option<Met>> = OnceLock::new();
-    MET.get_or_init(|| {
+impl Met {
+    pub(super) fn new() -> Option<Self> {
         let (buffer, data) = host()?.shared_buffer(crate::hostmem::Pool::Bind, 256)?;
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         Some(Met { _buffer: buffer, gpu, words: data as usize })
-    })
-    .as_ref()
+    }
+
+    /// Draws, indexed draws, mesh dispatches, dispatches.
+    pub(super) fn counts(&self) -> [u64; 4] {
+        // SAFETY: the first four words of the 256 mapped bytes of a buffer kept for the run; the card
+        // adds to them whole.
+        std::array::from_fn(|k| u64::from(unsafe { (self.words as *const u32).add(k).read_volatile() }))
+    }
+}
+
+fn met() -> Option<&'static Met> {
+    static MET: OnceLock<Option<Met>> = OnceLock::new();
+    MET.get_or_init(Met::new).as_ref()
 }
 
 /// The executions looked through since the start.
@@ -192,10 +202,7 @@ fn due(since: Duration, before: u64, now: u64) -> bool {
 }
 
 fn say(met: &Met, runs: u64) {
-    // SAFETY: the first four words of the 256 mapped bytes of a buffer kept for the run; the card
-    // adds to them whole.
-    let [draws, indexed, mesh, dispatches] =
-        std::array::from_fn(|k| u64::from(unsafe { (met.words as *const u32).add(k).read_volatile() }));
+    let [draws, indexed, mesh, dispatches] = met.counts();
     let now = draws + indexed + mesh + dispatches;
     let Ok(mut heard) = HEARD.try_lock() else { return };
     let (at, before) = *heard.get_or_insert_with(|| (Instant::now(), 0));

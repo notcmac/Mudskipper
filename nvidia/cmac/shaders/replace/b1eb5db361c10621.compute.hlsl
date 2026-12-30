@@ -105,6 +105,9 @@
 // same layout: all of them together or none (crates/cmac-gpu/src/shader_replace.rs, `atlas`).
 
 #include "view_heap_layout.hlsli"
+// Departure from the console code (by DexterZoo, JaxeMaster/Jaxe#364): the atlas the lighting reads gets lit_byte of
+// the packed byte.
+#include "shadow_atlas_byte.hlsli"
 
 static uint _167;
 
@@ -411,6 +414,7 @@ void comp_main()
 #else // the console's layout
     uint _1068 = ((_925 ? ((3u < _1055) ? 3u : _1055) : _177) << 6u) | (_925 ? uint(asfloat(_925 ? asuint(mad(63.0f, asfloat(_925 ? asuint(sqrt(asfloat(_938))) : _928), 0.5f)) : _928)) : _928);
 #endif
+    _1068 = lit_byte(_1068);
     uint _1069 = _925 ? _1068 : _73;
     uint _1072 = _925 ? ((_78 + (_925 ? (_73 << 3u) : _482)) << 2u) : _928;
     uint _1074 = _925 ? (_327 + _78) : _482;
@@ -1594,6 +1598,7 @@ void comp_main()
 #else // the console's layout
     uint _5377 = ((_1102 ? ((3u < _5369) ? 3u : _5369) : _5349) << 6u) | (_1102 ? uint(asfloat(_1102 ? asuint(mad(63.0f, asfloat(_1102 ? asuint(sqrt(asfloat(_5349))) : _5303), 0.5f)) : _5303)) : _5303);
 #endif
+    _5377 = lit_byte(_5377);
     if (_1102)
     {
         heap_RWTexture2D_float4(min(tl_1_288, NULL_SLOT))[uint2(_1102 ? (_328 + _1078) : _328, _1102 ? (_1077 + _1079) : _5349)] = float4(asfloat(_1102 ? _5377 : _5303), asfloat(_1102 ? _5377 : _1079), asfloat(_1102 ? _5377 : _1078), asfloat(_1102 ? _5377 : _1077));

@@ -75,6 +75,7 @@ pub(super) fn take_shown() -> Option<u32> {
 
 /// What the pop-up of `news` says.
 pub(super) fn said(news: News, store: &Store, key: bool) -> Toast {
+    use crate::modules::gameinput::mouse::hotkeys::{Hotkey, named};
     let chinese = cmac_core::i18n::language().starts_with("zh");
     match news {
         News::Unlocked(id) => {
@@ -83,7 +84,7 @@ pub(super) fn said(news: News, store: &Store, key: bool) -> Toast {
             row.seen = Seen { percent: 100, how: How::Unlocked(0) };
             let l = super::line(&row, true);
             let head = t(if id == CROWN { "achievements.toast.crown" } else { "achievements.toast" }).to_uppercase();
-            Toast { head, name: l.name, about: l.about, badge: l.badge, metal: l.metal, score: l.score, step: None, key: key.then(|| "F1".to_owned()), chinese }
+            Toast { head, name: l.name, about: l.about, badge: l.badge, metal: l.metal, score: l.score, step: None, key: key.then(|| named(Hotkey::Menu)).flatten(), chinese }
         }
         News::Step { id, done, steps } => {
             let mut row = shared::row(store, id);

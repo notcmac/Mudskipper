@@ -37,11 +37,11 @@ pub fn summary(r: &Report) -> String {
         }
         (None, None) => {}
     }
-    // (The run's conditions; lane m-report, 2026-12-22.)
+    // (The run's conditions; 2026-12-22.)
     if let Some(c) = &r.conditions {
         let _ = writeln!(o, "Conditions: {}\n", c.text());
     }
-    // (The run's scene; lane fx-report, 2026-12-22.)
+    // (The run's scene; 2026-12-22.)
     if r.scene.known() {
         let _ = writeln!(o, "Scene: {}\n", r.scene.text());
     }
@@ -80,6 +80,7 @@ pub fn summary(r: &Report) -> String {
         }
         o.push('\n');
     }
+    mudvision(&mut o, r);
     let _ = writeln!(o, "## Frames\n");
     let _ = writeln!(o, "| mean fps | 1% low | 0.1% low | median ms | longest ms | hitches | per min | card ms | slower than 45 fps |");
     let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|");
@@ -88,10 +89,9 @@ pub fn summary(r: &Report) -> String {
         "| {:.1} | {:.1} | {:.1} | {:.1} | {:.1} (frame {}) | {} | {:.1} | {:.1} | {:.1}% |\n",
         s.mean_fps, s.low1_fps, s.low01_fps, s.median_ms, s.longest_ms, s.longest_frame, s.hitches, s.hitches_per_min, s.card_mean_ms, s.slower_than_45_pct
     );
-    // (The same numbers every run; lane v154-lows.)
+    // (The same numbers every run.)
     let _ = writeln!(o, "{}\n", s.user_numbers());
-    // (Plan item M-1: the best and worst 5-s windows, p90 and p99, the
-    // frame-to-frame swing; lane m-report.)
+    // (The best and worst 5-s windows, p90 and p99, the frame-to-frame swing.)
     let f = &s.feel;
     let _ = writeln!(o, "| best 5-s fps | worst 5-s fps | p90 ms | p99 ms | swing mean ms | swing p99 ms |");
     let _ = writeln!(o, "|---|---|---|---|---|---|");
@@ -183,6 +183,26 @@ pub fn summary(r: &Report) -> String {
     o
 }
 
+/// The Mud-Vision group (2026-12-29): every verdict of its detectors (`detect::mudvision`), worst
+/// first, with what it counted. Nothing when it recorded nothing (off, or any card but AMD).
+pub fn mudvision(o: &mut String, r: &Report) {
+    let mine: Vec<&crate::detect::Verdict> = r.verdicts.iter().filter(|v| v.detector.starts_with("mudvision_")).collect();
+    if mine.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "## Mud-Vision\n");
+    for v in mine {
+        let _ = writeln!(o, "- **{}** {}: {}", v.severity.name().to_uppercase(), v.detector, cell(&v.title));
+        if !v.what.is_empty() {
+            let _ = writeln!(o, "  - {}", cell(&v.what));
+        }
+        if let Some(n) = v.next.first().filter(|_| v.severity > crate::detect::Severity::Info) {
+            let _ = writeln!(o, "  - next: {}", cell(n));
+        }
+    }
+    o.push('\n');
+}
+
 /// The targets table (2026-12-18).
 pub fn targets(o: &mut String, r: &Report) {
     if r.targets.is_empty() {
@@ -242,4 +262,38 @@ pub fn lows_md(o: &mut String, l: &crate::detect::slow::Lows) {
         );
     }
     o.push('\n');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::{Severity, Verdict};
+
+    fn verdict(detector: &'static str, severity: Severity, title: &str, what: &str, next: &str) -> Verdict {
+        let mut v = Verdict::new(severity, title);
+        v.detector = detector;
+        v.what = what.into();
+        v.next.push(next.into());
+        v
+    }
+
+    /// The Mud-Vision group (2026-12-29): only its detectors' verdicts, with what they counted;
+    /// nothing at all when none ran.
+    #[test]
+    fn mudvision_group() {
+        let mut r = Report::default();
+        r.verdicts.push(verdict("hitch_cause", Severity::Warning, "a hitch", "frame 9", "x"));
+        let mut o = String::new();
+        mudvision(&mut o, &r);
+        assert!(o.is_empty());
+        r.verdicts.push(verdict("mudvision_guard", Severity::Problem, "hang guard fired", "1 timeout", "CMAC_AMD_MUDVISION=0"));
+        r.verdicts.push(verdict("mudvision_state", Severity::Info, "state | ok", "on", "not shown"));
+        let m = summary(&r);
+        let at = m.find("## Mud-Vision").expect(&m);
+        let group = &m[at..m.find("## Frames").unwrap()];
+        assert!(group.contains("**PROBLEM** mudvision_guard: hang guard fired"), "{group}");
+        assert!(group.contains("next: CMAC_AMD_MUDVISION=0"), "{group}");
+        assert!(group.contains("state / ok") && !group.contains("not shown"), "{group}");
+        assert!(!group.contains("a hitch"), "{group}");
+    }
 }

@@ -1,0 +1,2033 @@
+//! A CPU twin of the warp maths for the slide shader's tests (`slide.hlsl`).
+//! Test builds only (`mod.rs`: `#[cfg(test)] mod twin;`).
+//!
+//! What it mirrors, line for line in f32 (the HLSL of `slide.hlsl` and `common.hlsl`):
+//! - the constants (`MvConst`, 62 words, matrices first, as their rows) and the flag bits;
+//! - the helpers: point loads, a clamped bilinear `SampleLevel`, the Catmull-Rom `mv_cubic` from 9 bilinear taps,
+//!   the stash's used share (`pad` as two unorm16), nearness of either depth, class and reactive level;
+//! - `mv_find_next` (mode 0): x = q + (1 - a) m(q) by three fixed-point steps from seven starts (x's own motion,
+//!   none, the motion 8 pixels to each side, and with the stash N's own motion at x turned back); of the starts
+//!   that land (within a pixel and a twentieth of the step), the nearest N+1 surface; the colour from N at
+//!   q + m(q); with N's stash, a landing that N had covered is revealed (N around at 4..32 pixels, else the
+//!   background carried on). N+1's motion in shares is its texel times `motion_scale`;
+//! - `mv_find_own` (modes 1 and 2): x = q + a v(q), v N's stash motion or the camera override's for unclassed
+//!   points;
+//! - the per-pixel `slide`: the HUD rule (3 x 3 difference of N's final against its HUD-less picture past
+//!   `ui_tol`), the input camera's uv offset (`mv_input_rotate`), fill, the classed-not-landed rule, the reactive
+//!   pull, shadow, reflections (`mv_reflect`, mirrored here), then the HUD laid back.
+//!
+//! Fill and shadow are caller-given closures (their files test their own maths; with none given they are what an
+//! unbound fragment gives: no fill, colour unchanged). The card comparison (`tests::the_twin_matches_the_card`)
+//! runs the real joined shader and this twin on the same inputs. Hardware bilinear weights carry 8 bits of sub-texel precision; the twin's
+//! are exact, so compare card output with a small tolerance (or at texel centres, where both are exact).
+//!
+//! Conventions: uv in shares of the picture, (0, 0) the top left corner; motion textures hold the title's
+//! vectors, scaled by `motion_scale` to pixels of the render grid; N+1's motion is backward (N+1 to N).
+
+// (A library for other files' tests: not every item has a caller in this file.)
+#![allow(dead_code)]
+
+/// `common.hlsl`'s `MV_FLAG_*`.
+pub(crate) mod flag {
+    pub const SHADOW: u32 = 1;
+    pub const SHADOW_MASK: u32 = 2;
+    pub const REFLECT: u32 = 4;
+    pub const FILL: u32 = 8;
+    pub const INPUT_CAM: u32 = 16;
+    pub const INVERTED: u32 = 32;
+    pub const HUDLESS: u32 = 64;
+    pub const STASH: u32 = 128;
+    pub const STASH_LOG: u32 = 256;
+    pub const STASH_NEAR: u32 = 512;
+    /// `follow.hlsl`'s.
+    pub const FOLLOW: u32 = 1024;
+    /// `steady.hlsl`'s (`steady::flag`).
+    pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
+    pub const STEADY_STEP: u32 = crate::gdfg::mudvision::steady::flag::STEP;
+    pub const STEADY_STAY: u32 = crate::gdfg::mudvision::steady::flag::STAY;
+    pub const STEADY_SURFACE: u32 = crate::gdfg::mudvision::steady::flag::SURFACE;
+    pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
+    pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
+    pub const STEADY_SHARP: u32 = crate::gdfg::mudvision::steady::flag::SHARP;
+    pub const STEADY_MASKS: u32 = crate::gdfg::mudvision::steady::flag::MASKS;
+    pub const STEADY_REVEAL: u32 = crate::gdfg::mudvision::steady::flag::REVEAL;
+    pub const STEADY_GLASS: u32 = crate::gdfg::mudvision::steady::flag::GLASS;
+    pub const STEADY_HALO: u32 = crate::gdfg::mudvision::steady::flag::HALO;
+    pub const STEADY_GAPS: u32 = crate::gdfg::mudvision::steady::flag::GAPS;
+    pub const STEADY_BEHIND: u32 = crate::gdfg::mudvision::steady::flag::BEHIND;
+    pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
+    pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
+    pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
+    pub const STEADY_FILL: u32 = crate::gdfg::mudvision::steady::flag::FILL;
+    pub const STEADY_HELD: u32 = crate::gdfg::mudvision::steady::flag::HELD;
+    pub const STEADY_RUN: u32 = crate::gdfg::mudvision::steady::flag::RUN;
+    pub const STEADY_LIMB: u32 = crate::gdfg::mudvision::steady::flag::LIMB;
+}
+
+/// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
+const STEADY_HALO_SHARE: f32 = 0.15;
+/// `steady.hlsl`'s `MV_STEADY_GAPS_TEXELS`: GAPS' sides looked for within this many texels, its rings as far.
+const STEADY_GAPS_TEXELS: i32 = 3;
+/// `steady.hlsl`'s `MV_STEADY_GAPS_MIN`: a landing moving less (texels) has no direction for GAPS.
+const STEADY_GAPS_MIN: f32 = 0.5;
+
+/// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
+const STEADY_NEARER: f32 = 1.02;
+/// `steady.hlsl`'s `MV_STEADY_STILL_TEXELS`: relative motion over a frame below which nothing was revealed.
+const STEADY_STILL_TEXELS: f32 = 1.0;
+/// `steady.hlsl`'s `MV_STEADY_SAME_TOL`: REVEAL's same mover, N's nearness at most this much over the landing's.
+const STEADY_SAME_TOL: f32 = 0.3;
+/// `steady.hlsl`'s `MV_STEADY_MOVER_NEARER` and `MV_STEADY_BEHIND_SHARE`: BEHIND's other mover.
+const STEADY_MOVER_NEARER: f32 = 0.01;
+const STEADY_BEHIND_SHARE: f32 = 0.25;
+/// `steady.hlsl`'s `MV_STEADY_CHASE_MOVER` and `MV_STEADY_CHASE_MOST`: CHASE walks a landing moving more render texels
+/// than this, at most that many.
+const STEADY_CHASE_MOVER: f32 = 2.0;
+const STEADY_CHASE_MOST: i32 = 64;
+/// `steady.hlsl`'s `MV_STEADY_FILL_NARROW`, `MV_STEADY_FILL_MARGIN` and `MV_STEADY_FILL_REFINE`: FILL mirrors the
+/// background about the walk's edge where a |bm| is over the first (render texels), that many texels out, the edge
+/// refined by that many halvings.
+const STEADY_FILL_NARROW: f32 = 3.0;
+const STEADY_FILL_MARGIN: f32 = 1.0;
+const STEADY_FILL_REFINE: i32 = 4;
+/// `steady.hlsl`'s `MV_STEADY_CHASE_RUN` (RUN: ground texels in a row for an exit) and `MV_STEADY_LIMB_MOST` (LIMB: a
+/// classed x's walk, texels).
+const STEADY_CHASE_RUN: i32 = 3;
+const STEADY_LIMB_MOST: i32 = 64;
+/// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
+const STEADY_NEEDLE_GAP: i32 = 2;
+/// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
+const STEADY_SHARP: f32 = 1.0;
+/// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
+const STEADY_MASK_LEVEL: f32 = 2.0 / 7.0;
+
+/// The shader's "far" and "none yet" bounds (`3.4e38` in `mv_find_next`/`mv_find_own`).
+const BIG: f32 = 3.4e38;
+
+/// `slide.hlsl`'s `MV_DEPTH_TOL`: how much nearer N's surface may be before a landing counts as covered in N.
+pub(crate) const DEPTH_TOL: f32 = 0.1;
+/// Root constants (`common.hlsl`).
+pub(crate) const CONSTANTS: usize = 62;
+pub(crate) const UNIT: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// The cbuffer's fields in order, with their size in words (the layout the HLSL must keep; checked against
+/// `common.hlsl` by a test).
+pub(crate) const FIELDS: [(&str, usize); 14] = [
+    ("cam_override", 16),
+    ("shadow_n1", 16),
+    ("shadow_n", 16),
+    ("a", 1),
+    ("mode", 1),
+    ("flags", 1),
+    ("ui_tol", 1),
+    ("out_size", 2),
+    ("render_size", 2),
+    ("motion_scale", 2),
+    ("input_rot", 2),
+    ("stencil_mask", 1),
+    ("pad", 1),
+    ("", 0),
+];
+
+/// An RGBA32F picture, rows top to bottom.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Img {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<[f32; 4]>,
+}
+
+impl Img {
+    pub fn new(w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 4]) -> Img {
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                px.push(f(x, y));
+            }
+        }
+        Img { w, h, px }
+    }
+    pub fn fill(w: u32, h: u32, v: [f32; 4]) -> Img {
+        Img::new(w, h, |_, _| v)
+    }
+    /// `Texture2D.Load`: outside reads 0, as a D3D12 out-of-range load.
+    pub fn load(&self, p: [i32; 2]) -> [f32; 4] {
+        if p[0] < 0 || p[1] < 0 || p[0] >= self.w as i32 || p[1] >= self.h as i32 {
+            return [0.0; 4];
+        }
+        self.px[(p[1] as u32 * self.w + p[0] as u32) as usize]
+    }
+    pub fn at(&self, x: u32, y: u32) -> [f32; 4] {
+        self.load([x as i32, y as i32])
+    }
+    /// `SampleLevel(MvLin, uv, 0)`: bilinear, clamped addressing.
+    pub fn sample(&self, uv: [f32; 2]) -> [f32; 4] {
+        let sx = uv[0] * self.w as f32 - 0.5;
+        let sy = uv[1] * self.h as f32 - 0.5;
+        let (fx, fy) = (sx.floor(), sy.floor());
+        let (tx, ty) = (sx - fx, sy - fy);
+        let cl = |v: f32, n: u32| (v as i32).clamp(0, n as i32 - 1);
+        let (x0, x1, y0, y1) = (cl(fx, self.w), cl(fx + 1.0, self.w), cl(fy, self.h), cl(fy + 1.0, self.h));
+        let (a, b, c, d) = (self.load([x0, y0]), self.load([x1, y0]), self.load([x0, y1]), self.load([x1, y1]));
+        let mut o = [0.0; 4];
+        for i in 0..4 {
+            let top = a[i] + (b[i] - a[i]) * tx;
+            let bot = c[i] + (d[i] - c[i]) * tx;
+            o[i] = top + (bot - top) * ty;
+        }
+        o
+    }
+}
+
+/// What `MvConst` holds, before packing (the same fields as `slide::Consts`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Consts {
+    pub cam_override: [[f32; 4]; 4],
+    pub shadow_n1: [[f32; 4]; 4],
+    pub shadow_n: [[f32; 4]; 4],
+    pub a: f32,
+    pub mode: u32,
+    pub flags: u32,
+    pub ui_tol: f32,
+    pub out_size: [f32; 2],
+    pub render_size: [f32; 2],
+    pub motion_scale: [f32; 2],
+    pub input_rot: [f32; 2],
+    pub stencil_mask: u32,
+    /// The stash's used share; packed into `pad`.
+    pub stash_share: [f32; 2],
+}
+
+impl Consts {
+    /// Mode 0 at `a`, picture and render grid both `size`, motion texels in pixels (scale 1/size), no extras.
+    pub fn plain(size: [u32; 2], a: f32, mode: u32, flags: u32) -> Consts {
+        let s = [size[0] as f32, size[1] as f32];
+        Consts {
+            cam_override: UNIT,
+            shadow_n1: UNIT,
+            shadow_n: UNIT,
+            a,
+            mode,
+            flags,
+            ui_tol: 0.02,
+            out_size: s,
+            render_size: s,
+            motion_scale: [1.0 / s[0], 1.0 / s[1]],
+            input_rot: [0.0, 0.0],
+            stencil_mask: 0xFF,
+            stash_share: [1.0, 1.0],
+        }
+    }
+
+    /// The 62 words in `common.hlsl`'s order (matrices as their rows).
+    pub fn pack(&self) -> [u32; CONSTANTS] {
+        let mut w = [0u32; CONSTANTS];
+        let mut at = 0;
+        let mut put = |v: u32| {
+            w[at] = v;
+            at += 1;
+        };
+        for m in [&self.cam_override, &self.shadow_n1, &self.shadow_n] {
+            for row in m {
+                for v in row {
+                    put(v.to_bits());
+                }
+            }
+        }
+        put(self.a.to_bits());
+        put(self.mode);
+        put(self.flags);
+        put(self.ui_tol.to_bits());
+        for pair in [self.out_size, self.render_size, self.motion_scale, self.input_rot] {
+            put(pair[0].to_bits());
+            put(pair[1].to_bits());
+        }
+        put(self.stencil_mask);
+        put(pack_share(self.stash_share));
+        w
+    }
+
+    fn has(&self, bit: u32) -> bool {
+        self.flags & bit != 0
+    }
+}
+
+/// The stash's used share as two unorm16 in one word (x low, y high).
+pub(crate) fn pack_share(share: [f32; 2]) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+    q(share[0]) | (q(share[1]) << 16)
+}
+
+/// `mv_stash_share`: the share back from `pad`'s bits.
+pub(crate) fn unpack_share(u: u32) -> [f32; 2] {
+    [(u & 0xFFFF) as f32 / 65535.0, (u >> 16) as f32 / 65535.0]
+}
+
+/// `mul(v, M)` in the shader with M sent as its rows (column-major packing reads the transpose): M·v.
+pub(crate) fn mul_sent(m: &[[f32; 4]; 4], v: [f32; 4]) -> [f32; 4] {
+    let mut o = [0.0; 4];
+    for (r, row) in m.iter().enumerate() {
+        o[r] = row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + row[3] * v[3];
+    }
+    o
+}
+
+/// `mv_class_of` / `mv_level_of` (GDFG's `class_of` / `level_of`): class x 8 + level (0..7).
+pub(crate) fn class_of(w: f32) -> u32 {
+    ((w + 0.5) / 8.0).floor() as u32
+}
+pub(crate) fn level_of(w: f32) -> f32 {
+    ((w - 8.0 * ((w + 0.5) / 8.0).floor()) / 7.0).clamp(0.0, 1.0)
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn maxc(v: [f32; 3]) -> f32 {
+    v[0].max(v[1]).max(v[2])
+}
+fn rgb(v: [f32; 4]) -> [f32; 3] {
+    [v[0].max(0.0), v[1].max(0.0), v[2].max(0.0)]
+}
+fn sat2(v: [f32; 2]) -> [f32; 2] {
+    [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0)]
+}
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+fn finite_or_zero(v: [f32; 2]) -> [f32; 2] {
+    if v.iter().all(|c| c.is_finite()) { v } else { [0.0, 0.0] }
+}
+fn clamp_half(v: [f32; 2]) -> [f32; 2] {
+    [v[0].clamp(-0.5, 0.5), v[1].clamp(-0.5, 0.5)]
+}
+
+/// The shader's inputs (the SRVs it reads; a missing one reads 0, as a null descriptor).
+pub(crate) struct Inputs<'a> {
+    /// t0: N's HUD-less picture (N's final where none is given), out size.
+    pub n: &'a Img,
+    /// t1: N's final picture (with the HUD), out size.
+    pub fin: &'a Img,
+    /// t2: N's GDFG stash: xy motion N-1 to N in shares, z depth as stashed, w class x 8 + level.
+    pub stash: Option<&'a Img>,
+    /// t3: N+1's motion (title's vectors), render size.
+    pub next_motion: Option<&'a Img>,
+    /// t4: N+1's raw depth (r), render size.
+    pub next_depth: Option<&'a Img>,
+    /// t5: N's own raw depth (r) copied at phase 82 as N+1's is (before the glass), render size; read with
+    /// STEADY_GLASS. None: unbound, and (as `slide::record` drops the bit then) GLASS does nothing.
+    pub n_depth: Option<&'a Img>,
+    /// t13: N+1's reflection layer (`mv_reflect`), read when REFLECT is set; none reads 0 (no change).
+    pub reflect: Option<&'a Img>,
+    pub c: Consts,
+    /// The fill fragment (`mv_fill`), asked when FILL is set and the point did not land; None: not filled.
+    pub fill: Option<&'a dyn Fn([i32; 2]) -> Option<[f32; 3]>>,
+    /// The shadow fragment (`mv_shadow_adjust(c, p, N+1's raw depth at the landing)`), when SHADOW is set; None:
+    /// the colour unchanged.
+    pub shadow: Option<&'a dyn Fn([f32; 3], [i32; 2], f32) -> [f32; 3]>,
+    /// The follow fragment (`mv_follow_src`: N's point moved with its shadow's caster), when FOLLOW is set; None:
+    /// the point unchanged.
+    pub follow: Option<&'a dyn Fn([f32; 2]) -> [f32; 2]>,
+}
+
+/// Where one point's colour came from (for tests to check the path, not only the colour).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Point {
+    pub rgb: [f32; 3],
+    /// The uv N was read at (or x where the HUD was laid whole).
+    pub src: [f32; 2],
+    pub found: bool,
+    /// The HUD weight (1: N's final, unmoved).
+    pub hud: f32,
+}
+
+/// `mv_find_next`'s answer with its out arguments.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Next {
+    /// Landed and seen in N (the shader's return value).
+    pub seen: bool,
+    pub src: [f32; 2],
+    pub n1: f32,
+    /// A start landed (after DIL), seen in N or not.
+    pub landed: bool,
+    /// Landed, covered in N, and no N point at its depth within 32 pixels (src the background carried on), or (SURFACE)
+    /// only one not of the landed surface by N's own depth (src that point).
+    pub kept_far: bool,
+}
+
+impl Inputs<'_> {
+    fn zero() -> Img {
+        Img::fill(1, 1, [0.0; 4])
+    }
+
+    /// `mv_cubic`: N at uv, Catmull-Rom from 9 bilinear taps (ts = out_size).
+    pub fn cubic(&self, uv: [f32; 2]) -> [f32; 3] {
+        let ts = self.c.out_size;
+        let mut acc = [0.0f32; 3];
+        let mut w = [[0.0f32; 3]; 2];
+        let mut pos = [[0.0f32; 3]; 2];
+        for i in 0..2 {
+            let sp = uv[i] * ts[i];
+            let p1 = (sp - 0.5).floor() + 0.5;
+            let f = sp - p1;
+            let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+            let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+            let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+            let w3 = f * f * (-0.5 + 0.5 * f);
+            let w12 = w1 + w2;
+            w[i] = [w0, w12, w3];
+            pos[i] = [(p1 - 1.0) / ts[i], (p1 + w2 / w12) / ts[i], (p1 + 2.0) / ts[i]];
+        }
+        for (yi, py) in pos[1].iter().enumerate() {
+            for (xi, px) in pos[0].iter().enumerate() {
+                let s = self.n.sample([*px, *py]);
+                let k = w[0][xi] * w[1][yi];
+                for ch in 0..3 {
+                    acc[ch] += s[ch] * k;
+                }
+            }
+        }
+        [acc[0].max(0.0), acc[1].max(0.0), acc[2].max(0.0)]
+    }
+
+    fn next_px(&self, uv: [f32; 2]) -> [i32; 2] {
+        let r = self.c.render_size;
+        let u = sat2(uv);
+        [((u[0] * r[0]).floor() as i32).clamp(0, r[0] as i32 - 1), ((u[1] * r[1]).floor() as i32).clamp(0, r[1] as i32 - 1)]
+    }
+
+    /// `mv_next_motion`: N+1's backward motion at uv, in shares (texel x `motion_scale`).
+    pub fn next_motion(&self, uv: [f32; 2]) -> [f32; 2] {
+        let l = self.next_motion.map_or([0.0; 4], |t| t.load(self.next_px(uv)));
+        let s = self.c.motion_scale;
+        clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]))
+    }
+
+    /// `mv_near_next`: N+1's nearness at uv.
+    pub fn next_near(&self, uv: [f32; 2]) -> f32 {
+        let d = self.next_depth.map_or(0.0, |t| t.load(self.next_px(uv))[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    pub fn near_next(&self, d: f32) -> f32 {
+        if self.c.has(flag::INVERTED) { d } else { 1.0 - d }
+    }
+    pub fn near_stash(&self, z: f32) -> f32 {
+        if self.c.has(flag::STASH_LOG) {
+            z.exp2()
+        } else if self.c.has(flag::STASH_NEAR) {
+            z
+        } else {
+            1.0 - z
+        }
+    }
+    pub fn raw_stash(&self, z: f32) -> f32 {
+        let n = self.near_stash(z);
+        if self.c.has(flag::STASH_NEAR) { n } else { 1.0 - n }
+    }
+
+    /// `mv_stash_at`: point read of the stash's used part.
+    pub fn stash_at(&self, uv: [f32; 2]) -> [f32; 4] {
+        let Some(t) = self.stash else { return [0.0; 4] };
+        let share = unpack_share(pack_share(self.c.stash_share));
+        let used = [(share[0] * t.w as f32).max(1.0), (share[1] * t.h as f32).max(1.0)];
+        let u = sat2(uv);
+        let q = [((u[0] * used[0]).floor() as i32).clamp(0, used[0] as i32 - 1), ((u[1] * used[1]).floor() as i32).clamp(0, used[1] as i32 - 1)];
+        t.load(q)
+    }
+
+    /// `mv_own_motion`: N's own motion at uv (mode 1 the stash's; mode 2 the camera override's for the unclassed).
+    pub fn own_motion(&self, uv: [f32; 2]) -> [f32; 2] {
+        let st = self.stash_at(uv);
+        let mut v = [st[0], st[1]];
+        if self.c.mode == 2 && class_of(st[3]) & self.c.stencil_mask == 0 {
+            let h = mul_sent(&self.c.cam_override, [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0, self.raw_stash(st[2]), 1.0]);
+            v = if h[3] > 1e-6 {
+                let t = [h[0] / h[3], h[1] / h[3]];
+                [t[0] * 0.5 + 0.5 - uv[0], 0.5 - t[1] * 0.5 - uv[1]]
+            } else {
+                [0.0, 0.0]
+            };
+        }
+        clamp_half(finite_or_zero(v))
+    }
+
+    fn offsets(&self) -> [[f32; 2]; 4] {
+        let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
+        [[-8.0 * px[0], 0.0], [8.0 * px[0], 0.0], [0.0, -8.0 * px[1]], [0.0, 8.0 * px[1]]]
+    }
+
+    /// `mv_steady_near_at`: N+1's nearness at render texel t (clamped).
+    fn steady_near_at(&self, t: [i32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let t = [t[0].clamp(0, r[0].max(1.0) as i32 - 1), t[1].clamp(0, r[1].max(1.0) as i32 - 1)];
+        let d = self.next_depth.map_or(0.0, |img| img.load(t)[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `mv_steady_dil`: N+1's nearest texel of the 3 x 3 around uv (the centre first): (nearness, motion in shares,
+    /// the texel).
+    pub fn steady_dil(&self, uv: [f32; 2]) -> (f32, [f32; 2], [i32; 2]) {
+        let r = self.c.render_size;
+        let last = [r[0].max(1.0) as i32 - 1, r[1].max(1.0) as i32 - 1];
+        let c = self.next_px(uv);
+        let (mut bn, mut bt) = (self.steady_near_at(c), c);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let t = [(c[0] + dx).clamp(0, last[0]), (c[1] + dy).clamp(0, last[1])];
+                let n = self.steady_near_at(t);
+                if n > bn {
+                    bn = n;
+                    bt = t;
+                }
+            }
+        }
+        let l = self.next_motion.map_or([0.0; 4], |img| img.load(bt));
+        let s = self.c.motion_scale;
+        (bn, clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]])), bt)
+    }
+
+    /// `mv_steady_side`: N+1's nearness at t as a side of a surface; past the grid, farther than anything (-1).
+    fn steady_side(&self, t: [i32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let size = [r[0].max(1.0) as i32, r[1].max(1.0) as i32];
+        if t[0] < 0 || t[1] < 0 || t[0] >= size[0] || t[1] >= size[1] {
+            return -1.0;
+        }
+        self.steady_near_at(t)
+    }
+
+    /// `mv_steady_thin`: both texels beside t, across or down, farther by 2 % (past the grid: farther).
+    pub fn steady_thin(&self, t: [i32; 2], n: f32) -> bool {
+        let f = n / STEADY_NEARER;
+        let at = |dx: i32, dy: i32| self.steady_side([t[0] + dx, t[1] + dy]);
+        (at(-1, 0) < f && at(1, 0) < f) || (at(0, -1) < f && at(0, 1) < f)
+    }
+
+    /// `mv_steady_across`: q within half a render texel of a texel beside its own (toward q's corner), as near as n
+    /// within 2 %, thin, and whose run N+1's texels missed beside it (under a texel wide, or a diagonal's stair step).
+    fn steady_across(&self, q: [f32; 2], n: f32) -> bool {
+        let rs = self.c.render_size;
+        let qs = sat2(q);
+        let p = [qs[0] * rs[0], qs[1] * rs[1]];
+        let c = self.next_px(q);
+        let sx = if p[0] - c[0] as f32 >= 0.5 { 1 } else { -1 };
+        let sy = if p[1] - c[1] as f32 >= 0.5 { 1 } else { -1 };
+        [[c[0] + sx, c[1]], [c[0], c[1] + sy], [c[0] + sx, c[1] + sy]].into_iter().any(|t| {
+            let tn = self.steady_side(t);
+            let f = tn / STEADY_NEARER;
+            let far = |dx: i32, dy: i32| self.steady_side([t[0] + dx, t[1] + dy]) < f;
+            let (l, r, u, b) = (far(-1, 0), far(1, 0), far(0, -1), far(0, 1));
+            let thin_missed = (l && r && (u || b)) || (u && b && (l || r));
+            let o = |k: usize| (t[k] as f32 - p[k]).max(p[k] - (t[k] + 1) as f32).max(0.0);
+            let (ox, oy) = (o(0), o(1));
+            tn * STEADY_NEARER >= n && thin_missed && (ox * ox + oy * oy).sqrt() <= 0.5
+        })
+    }
+
+    /// `mv_steady_on`: q (N+1's uv) in the surface's texel t (nearness n), or in a one-texel gap of it, or (ACROSS)
+    /// within half a texel across a surface under a texel wide.
+    fn steady_on(&self, q: [f32; 2], t: [i32; 2], n: f32) -> bool {
+        let c = self.next_px(q);
+        let d = [t[0] - c[0], t[1] - c[1]];
+        d == [0, 0]
+            || (self.c.has(flag::STEADY_ACROSS) && self.steady_across(q, n))
+            || self.steady_side([c[0] - d[0], c[1] - d[1]]) * STEADY_NEARER >= n
+    }
+
+    /// `mv_steady_land`: the landing moved onto a thin surface of N+1 around it where that one lands x too, and on it.
+    fn steady_land(&self, x: [f32; 2], s: f32, found: &mut bool, q: &mut [f32; 2], m: &mut [f32; 2], n: &mut f32) {
+        let at = if *found { *q } else { x };
+        let (dn, dm, dt) = self.steady_dil(at);
+        if (!*found || dn > *n * STEADY_NEARER + 1e-6) && self.steady_thin(dt, dn) {
+            let q2 = [x[0] - s * dm[0], x[1] - s * dm[1]];
+            let (dn2, dm2, dt2) = self.steady_dil(q2);
+            if self.lands(x, q2, [s * dm2[0], s * dm2[1]]) && (!*found || dn2 > *n * STEADY_NEARER + 1e-6) && self.steady_on(q2, dt2, dn2) {
+                *found = true;
+                *q = q2;
+                *m = dm2;
+                *n = dn2;
+            }
+        }
+    }
+    /// `mv_steady_needle`: N+1's nearest of the 3 x 3 around `anchor` (the landing, or where N's own motion at x turned
+    /// back puts x), nearer than the landing (`floor`) by DEPTH_TOL: carried by its motion, x lands on it (no start
+    /// had its motion), or is in a puncture of it (a farther texel with that surface on both sides along a row, a
+    /// column or a diagonal within 1 to STEADY_NEEDLE_GAP texels, a hole at most that long); and N's own phase-82
+    /// depth where that puts x in N is that surface's within DEPTH_TOL (N had it: the hole is N+1's jitter, not a gap
+    /// that moved with the surface). Some: that landing (q, its motion, its nearness).
+    fn steady_needle(&self, x: [f32; 2], s: f32, anchor: [f32; 2], floor: f32) -> Option<([f32; 2], [f32; 2], f32)> {
+        let (dn, dm, _) = self.steady_dil(anchor);
+        if !(dn > floor * (1.0 + DEPTH_TOL) + 1e-6) {
+            return None;
+        }
+        let q2 = [x[0] - s * dm[0], x[1] - s * dm[1]];
+        if !q2.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return None;
+        }
+        let c = self.next_px(q2);
+        let nc = self.steady_near_at(c);
+        let one = |t: [i32; 2]| (self.steady_side(t) - dn).abs() <= dn * DEPTH_TOL + 1e-6;
+        // (On it: that texel the surface, and its motion lands x as the starts land.)
+        let m2 = self.next_motion(q2);
+        let on = one(c) && self.lands(x, q2, [s * m2[0], s * m2[1]]);
+        // (In a hole of it.)
+        const DIRS: [[i32; 2]; 4] = [[1, 0], [0, 1], [1, 1], [1, -1]];
+        let hole = nc * (1.0 + DEPTH_TOL) < dn
+            && DIRS.iter().any(|d| {
+                let first = |sg: i32| (1..=STEADY_NEEDLE_GAP).find(|&k| one([c[0] + sg * d[0] * k, c[1] + sg * d[1] * k]));
+                matches!((first(1), first(-1)), (Some(kp), Some(km)) if kp + km - 1 <= STEADY_NEEDLE_GAP)
+            });
+        let was = [q2[0] + dm[0], q2[1] + dm[1]];
+        ((on || hole) && (self.steady_own_near(was) - dn).abs() <= dn * DEPTH_TOL + 1e-6).then_some((q2, dm, dn))
+    }
+    /// `mv_steady_v`: a stash point's motion (N-1 to N), with STEP in mode 0 scaled by the step ratio (cam_override's
+    /// first word); else as stashed.
+    fn steady_v(&self, st: [f32; 4]) -> [f32; 2] {
+        if self.c.has(flag::STEADY_STEP) && self.c.mode == 0 {
+            let k = self.c.cam_override[0][0];
+            [st[0] * k, st[1] * k]
+        } else {
+            [st[0], st[1]]
+        }
+    }
+    /// `mv_steady_same_mover`: N's nearer surface at `was` classed, moved with the landed one (within a texel), and
+    /// its nearness within STEADY_SAME_TOL of the landing's (bn).
+    fn steady_same_mover(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let (r, st) = (self.c.render_size, self.stash_at(was));
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
+        class_of(st[3]) & self.c.stencil_mask != 0
+            && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+            && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
+    }
+
+    /// `mv_steady_chase`: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over
+    /// STEADY_CHASE_MOVER texels), the first point at the landing's depth (bn): with N's own depth held and a part
+    /// that reads it on (as slide.rs binds it), that depth not nearer than bn by STEADY_NEARER; else `seen` (the
+    /// stash's covered test, not BEHIND's other mover).
+    /// HELD (`held`): a point by motion, off the held subject's (the stash at `was`). LIMB (`limb`, a classed x): on to
+    /// STEADY_LIMB_MOST texels. RUN: an exit only with STEADY_CHASE_RUN ground texels in a row.
+    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool, held: bool, limb: bool) -> Option<[f32; 2]> {
+        let own = self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE | flag::STEADY_HELD);
+        let sv = self.steady_v(self.stash_at(was));
+        let at_depth = |t: [f32; 2]| {
+            if held {
+                self.steady_off_held(t, sv, bm)
+            } else if own {
+                self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6
+            } else {
+                seen(t)
+            }
+        };
+        let r = self.c.render_size;
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if l <= STEADY_CHASE_MOVER {
+            return None;
+        }
+        let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let mut need = (self.c.a * l).ceil() as i32 + 2;
+        if limb {
+            need = need.max(STEADY_LIMB_MOST);
+        }
+        let fill = self.c.has(flag::STEADY_FILL);
+        // (RUN only where FILL mirrors.)
+        let run = self.c.has(flag::STEADY_RUN) && fill && self.c.a * l > STEADY_FILL_NARROW;
+        // (FILL: a band longer than STEADY_CHASE_MOST texels walked whole in that many longer steps.)
+        let h = if fill && need > STEADY_CHASE_MOST { need as f32 / STEADY_CHASE_MOST as f32 } else { 1.0 };
+        let most = need.min(STEADY_CHASE_MOST);
+        let along = |d: f32| [was[0] + d * stp[0], was[1] + d * stp[1]];
+        // (`mv_steady_chase_at`: in the picture and at the landing's depth.)
+        let ok = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(t);
+        // (RUN: the first exit kept, taken when no exit along the walk has the run: thin needles a few texels apart.)
+        let (mut first, mut hit) = (None, None);
+        for k in 1..=most {
+            let t = along(k as f32 * h);
+            if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                break;
+            }
+            if at_depth(t) {
+                first = first.or(Some(k));
+                if !run || (1..STEADY_CHASE_RUN).all(|j| ok(along(k as f32 * h + j as f32))) {
+                    hit = Some(k);
+                    break;
+                }
+            }
+        }
+        if let Some(k) = hit.or(first) {
+            let t = along(k as f32 * h);
+            // (FILL: the edge between steps k - 1 (covered) and k (free) to a sixteenth of a texel, the mirror
+            // about it.)
+            // (LIMB's walk mirrored at any width where its exit lies past the plain walk's reach.)
+            let past = limb && k as f32 * h > (self.c.a * l).ceil() + 2.0;
+            if fill && (self.c.a * l > STEADY_FILL_NARROW || past) {
+                let (mut lo, mut hi) = ((k - 1) as f32 * h, k as f32 * h);
+                for _ in 0..STEADY_FILL_REFINE + 8 {
+                    if hi - lo > 1.0 / 16.0 + 1e-4 {
+                        let mid = 0.5 * (lo + hi);
+                        if ok(along(mid)) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                }
+                let m = along(2.0 * hi + STEADY_FILL_MARGIN);
+                let e = along(hi + STEADY_FILL_MARGIN);
+                let side = |d: f32| [m[0] + d * stp[0], m[1] + d * stp[1]];
+                if ok(m) && ok(side(-1.0)) && ok(side(1.0)) {
+                    return Some(m);
+                }
+                if ok(e) {
+                    return Some(e);
+                }
+            }
+            return Some(t);
+        }
+        None
+    }
+
+    /// `mv_steady_behind`: N's surface at t another mover than the landed one (bm, bn): its stash motion off bm by
+    /// more than a render texel and a quarter of bm, and nearer by STEADY_MOVER_NEARER.
+    fn steady_behind(&self, t: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let (r, st) = (self.c.render_size, self.stash_at(t));
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
+        let b = [bm[0] * r[0], bm[1] * r[1]];
+        let lim = STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt());
+        self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
+    }
+
+    /// `mv_steady_lim`: BEHIND's limit for a landing moving bm (max(a texel, STEADY_BEHIND_SHARE of bm)).
+    fn steady_lim(&self, bm: [f32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let b = [bm[0] * r[0], bm[1] * r[1]];
+        STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt())
+    }
+
+    /// `mv_steady_held`: the landing moves over STEADY_CHASE_MOVER texels, N's surface at `was` moves off it by BEHIND's
+    /// limit and is still there in N+1 (N+1's nearness at `was` N's own within the tolerance, N+1's motion there the
+    /// stash's within HALO's tolerance).
+    fn steady_held(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        let sv = self.steady_v(self.stash_at(was));
+        let m1 = self.next_motion(was);
+        let ns = self.steady_own_near(was);
+        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * l);
+        let len = |v: [f32; 2]| ((v[0] * r[0]).powi(2) + (v[1] * r[1]).powi(2)).sqrt();
+        l > STEADY_CHASE_MOVER
+            && len([sv[0] + bm[0], sv[1] + bm[1]]) > self.steady_lim(bm)
+            && (self.next_near(was) - ns).abs() <= ns * DEPTH_TOL + 1e-6
+            && len([m1[0] + sv[0], m1[1] + sv[1]]) < tol
+    }
+
+    /// `mv_steady_off_held`: N's surface at t not the held subject (stash motion sv): its stash motion off sv by
+    /// BEHIND's limit.
+    fn steady_off_held(&self, t: [f32; 2], sv: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let v = self.steady_v(self.stash_at(t));
+        (((v[0] - sv[0]) * r[0]).powi(2) + ((v[1] - sv[1]) * r[1]).powi(2)).sqrt() > self.steady_lim(bm)
+    }
+
+    /// `mv_steady_stay`: N+1's nearest of the 3 x 3 around the landing bq nearer than it (bn) by the tolerance, N's
+    /// own surface at `was` by N's own phase-82 nearness (within the tolerance), and moving with the landed one (bm) within
+    /// max(a texel, STEADY_HALO_SHARE of bm).
+    fn steady_stay(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let (dn, dm, _) = self.steady_dil(bq);
+        let ns = self.steady_own_near(was);
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * (mt[0] * mt[0] + mt[1] * mt[1]).sqrt());
+        let d = [(dm[0] - bm[0]) * r[0], (dm[1] - bm[1]) * r[1]];
+        dn > bn * (1.0 + DEPTH_TOL) + 1e-6 && (dn - ns).abs() <= ns * DEPTH_TOL + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
+    }
+
+    /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
+    /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
+    /// have been revealed there.
+    fn steady_still(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
+        let pts = [was, [was[0] - 8.0 * px[0], was[1]], [was[0] + 8.0 * px[0], was[1]], [was[0], was[1] - 8.0 * px[1]], [was[0], was[1] + 8.0 * px[1]]];
+        if class_of(self.stash_at(was)[3]) & self.c.stencil_mask != 0 {
+            return false;
+        }
+        pts.iter().all(|&p| {
+            let st = self.stash_at(p);
+            let v = self.steady_v(st);
+            let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
+            (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+        })
+    }
+
+    /// `mv_steady_own_near`: N's own phase-82 nearness at uv (render grid, clamped).
+    pub fn steady_own_near(&self, uv: [f32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let u = sat2(uv);
+        let t = [((u[0] * r[0]).floor() as i32).clamp(0, r[0].max(1.0) as i32 - 1), ((u[1] * r[1]).floor() as i32).clamp(0, r[1].max(1.0) as i32 - 1)];
+        let d = self.n_depth.map_or(0.0, |img| img.load(t)[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `mv_steady_glass`: a landing the stash calls covered at `was` that N's own phase-82 depth does not.
+    fn steady_glass(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
+        self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+    }
+
+    /// `mv_steady_own_near_at`: N's own phase-82 nearness at render texel t (clamped).
+    fn steady_own_near_at(&self, t: [i32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let t = [t[0].clamp(0, r[0].max(1.0) as i32 - 1), t[1].clamp(0, r[1].max(1.0) as i32 - 1)];
+        let d = self.n_depth.map_or(0.0, |img| img.load(t)[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `mv_steady_halo`: N's own depth at `was` saw the landed surface, and the stash's surface there moved with the
+    /// landed one within max(a texel, STEADY_HALO_SHARE of bm).
+    fn steady_halo(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let v = self.steady_v(st);
+        let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * (mt[0] * mt[0] + mt[1] * mt[1]).sqrt());
+        self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
+    }
+
+    /// `mv_steady_surface`: N's own phase-82 nearness at t is the landed surface's (bn) within the tolerance.
+    fn steady_surface(&self, t: [f32; 2], bn: f32) -> bool {
+        (self.steady_own_near(t) - bn).abs() <= bn * DEPTH_TOL + 1e-6
+    }
+
+    /// `mv_steady_gaps`: the landing bq in a tiny gap of N+1 (nearer by 2 % on both sides within 1 to 3 texels along
+    /// bm): the centre of the nearest render texel of N around `was` (its own, then rings of 1 to 3, 8 directions)
+    /// whose own depth is bn's within the tolerance; None: not tiny, or none such.
+    fn steady_gaps(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> Option<[f32; 2]> {
+        let r = self.c.render_size;
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if !(l >= STEADY_GAPS_MIN) {
+            return None;
+        }
+        let dir = [mt[0] / l, mt[1] / l];
+        let b = sat2(bq);
+        let c = [b[0] * r[0], b[1] * r[1]];
+        let f = bn * STEADY_NEARER + 1e-6;
+        let side = |k: f32| self.steady_side([(c[0] + dir[0] * k).floor() as i32, (c[1] + dir[1] * k).floor() as i32]) > f;
+        let plus = (1..=STEADY_GAPS_TEXELS).any(|k| side(k as f32));
+        let minus = (1..=STEADY_GAPS_TEXELS).any(|k| side(-(k as f32)));
+        if !(plus && minus) {
+            return None;
+        }
+        let size = [r[0].max(1.0) as i32, r[1].max(1.0) as i32];
+        let u = sat2(was);
+        let w = [((u[0] * r[0]).floor() as i32).clamp(0, size[0] - 1), ((u[1] * r[1]).floor() as i32).clamp(0, size[1] - 1)];
+        let tol = bn * DEPTH_TOL + 1e-6;
+        let at_depth = |q: [i32; 2]| (self.steady_own_near_at(q) - bn).abs() <= tol;
+        let centre = |t: [i32; 2]| [(t[0] as f32 + 0.5) / r[0], (t[1] as f32 + 0.5) / r[1]];
+        if at_depth(w) {
+            return Some(centre(w));
+        }
+        const DIRS: [[i32; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+        for k in 1..=STEADY_GAPS_TEXELS {
+            for d in DIRS {
+                let q = [w[0] + d[0] * k, w[1] + d[1] * k];
+                if q[0] >= 0 && q[1] >= 0 && q[0] < size[0] && q[1] < size[1] && at_depth(q) {
+                    return Some(centre(q));
+                }
+            }
+        }
+        None
+    }
+
+    /// `mv_steady_sharp`: c (the Catmull-Rom sample at uv) plus what it has over the bilinear one, within the 2 x 2
+    /// texels of N around uv.
+    pub fn steady_sharp(&self, uv: [f32; 2], c: [f32; 3]) -> [f32; 3] {
+        let o = self.c.out_size;
+        let last = [o[0] as i32 - 1, o[1] as i32 - 1];
+        let b = self.n.sample(uv);
+        let i0 = [(uv[0] * o[0] - 0.5).floor() as i32, (uv[1] * o[1] - 0.5).floor() as i32];
+        let t = |dx: i32, dy: i32| rgb(self.n.load([(i0[0] + dx).clamp(0, last[0]), (i0[1] + dy).clamp(0, last[1])]));
+        let q = [t(0, 0), t(1, 0), t(0, 1), t(1, 1)];
+        std::array::from_fn(|ch| {
+            let v = |k: usize| q[k][ch].max(0.0);
+            let (lo, hi) = (v(0).min(v(1)).min(v(2).min(v(3))), v(0).max(v(1)).max(v(2).max(v(3))));
+            (c[ch] + STEADY_SHARP * (c[ch] - b[ch].max(0.0))).clamp(lo, hi)
+        })
+    }
+
+    fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
+        let o = self.c.out_size;
+        let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
+        let sl = ((step[0] * o[0]).powi(2) + (step[1] * o[1]).powi(2)).sqrt();
+        let inside = q.iter().all(|v| (0.0..=1.0).contains(v));
+        inside && e < 1.0 + 0.05 * sl
+    }
+
+    /// `mv_find_next` (mode 0): (landed and seen in N, the source uv in N, N+1's nearness).
+    pub fn find_next(&self, x: [f32; 2]) -> (bool, [f32; 2], f32) {
+        let n = self.find_next_full(x);
+        (n.seen, n.src, n.n1)
+    }
+
+    /// `mv_find_next` with its out arguments `landed` and `kept_far`.
+    pub fn find_next_full(&self, x: [f32; 2]) -> Next {
+        let s = 1.0 - self.c.a;
+        let off = self.offsets();
+        let mut cand = [[0.0f32; 2]; 7];
+        cand[0] = self.next_motion(x);
+        // (N's own motion turned back: where a fast surface came from, beyond the starts around.)
+        if self.c.has(flag::STASH) {
+            let st = self.stash_at(x);
+            cand[6] = [-st[0], -st[1]];
+        }
+        let mut far = BIG;
+        let mut bg = cand[0];
+        for k in 0..4 {
+            let at = [x[0] + off[k][0], x[1] + off[k][1]];
+            cand[k + 2] = self.next_motion(at);
+            let nk = self.next_near(at);
+            if nk < far {
+                far = nk;
+                bg = cand[k + 2];
+            }
+        }
+        let (mut found, mut bn, mut bq, mut bm) = (false, -BIG, x, [0.0f32; 2]);
+        for c in cand {
+            let mut q = [x[0] - s * c[0], x[1] - s * c[1]];
+            let mut m = self.next_motion(q);
+            for _ in 0..3 {
+                q = [x[0] - s * m[0], x[1] - s * m[1]];
+                m = self.next_motion(q);
+            }
+            let n = self.next_near(q);
+            if self.lands(x, q, [s * m[0], s * m[1]]) && (!found || n > bn) {
+                found = true;
+                bn = n;
+                bq = q;
+                bm = m;
+            }
+        }
+        // (STEADY's DIL: onto a thin surface of N+1 around the landing.)
+        if self.c.has(flag::STEADY_DIL) {
+            self.steady_land(x, s, &mut found, &mut bq, &mut bm, &mut bn);
+        }
+        // (STEADY's NEEDLE: a landing in a jitter puncture of a nearer surface N had is that surface's.)
+        // (Around the landing, else (or nothing landed) around where N's own motion at x turned back puts x in N+1.)
+        if self.c.has(flag::STEADY_NEEDLE) && self.c.has(flag::STASH) && self.n_depth.is_some() {
+            let floor = if found { bn } else { 0.0 };
+            let at_land = if found { self.steady_needle(x, s, bq, floor) } else { None };
+            let six = [x[0] - s * cand[6][0], x[1] - s * cand[6][1]];
+            if let Some((q2, m2, n2)) = at_land.or_else(|| self.steady_needle(x, s, six, floor)) {
+                found = true;
+                bq = q2;
+                bm = m2;
+                bn = n2;
+            }
+        }
+        let n1 = if found { bn } else { far };
+        if found {
+            let src = [bq[0] + bm[0], bq[1] + bm[1]];
+            if !self.c.has(flag::STASH) {
+                return Next { seen: true, src, n1, landed: true, kept_far: false };
+            }
+            // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
+            let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
+            let mut covered = self.near_stash(self.stash_at(src)[2]) > limit;
+            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
+            let behind = self.c.has(flag::STEADY_BEHIND);
+            if !covered && behind && self.steady_behind(src, bm, bn) {
+                covered = true;
+            }
+            // (STEADY's HELD: N's surface at `was` moves off the landing and is still there in N+1: covered whatever the
+            // depth order. N's own depth held: slide.rs drops the bit otherwise.)
+            let mut held = false;
+            if !covered
+                && self.c.has(flag::STEADY_HELD)
+                && self.c.has(flag::STEADY_CHASE)
+                && self.n_depth.is_some()
+                && self.steady_held(src, bm)
+            {
+                covered = true;
+                held = true;
+            }
+            // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
+            // (STEADY's GLASS: N's own depth from before the glass says what N covered.)
+            if covered && self.c.has(flag::STEADY_GLASS) && self.n_depth.is_some() && self.steady_glass(src, bm, bn) {
+                covered = false;
+            }
+            // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
+            if covered && self.c.has(flag::STEADY_HALO) && self.n_depth.is_some() && self.steady_halo(src, bm, bn) {
+                covered = false;
+            }
+            if covered && self.c.has(flag::STEADY_STILL) && self.steady_still(src, bm) {
+                covered = false;
+            }
+            if covered && self.c.has(flag::STEADY_MASKS) && level_of(self.stash_at(src)[3]) >= STEADY_MASK_LEVEL - 1e-4 {
+                covered = false;
+            }
+            // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
+            if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm, bn) {
+                covered = false;
+            }
+            // (STEADY's STAY: N's nearer surface still beside the landing in N+1, moving with it: it uncovered nothing.)
+            if covered && self.c.has(flag::STEADY_STAY) && self.n_depth.is_some() && self.steady_stay(bq, bm, bn, src) {
+                covered = false;
+            }
+            let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
+            if !covered {
+                return Next { seen: true, src, n1, landed: true, kept_far: false };
+            }
+            // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)
+            // (BEHIND's skip is not asked of GAPS' rings, as the shader: the stash at the gap is the 3 x 3 of the leaves.)
+            if self.c.has(flag::STEADY_GAPS)
+                && self.n_depth.is_some()
+                && let Some(g) = self.steady_gaps(bq, bm, bn, src)
+            {
+                return Next { seen: false, src: g, n1, landed: true, kept_far: false };
+            }
+            // (Not for HELD: the road's nearness changed over the frame.)
+            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !held && !self.steady_surface(t, bn);
+            // (STEADY's LIMB: a classed x walks on past itself.)
+            let limb = self.c.has(flag::STEADY_LIMB) && class_of(self.stash_at(x)[3]) & self.c.stencil_mask != 0;
+            // (STEADY's CHASE: first along the landing's own motion line, out from under what covered it.)
+            if self.c.has(flag::STEADY_CHASE)
+                && let Some(t) = self.steady_chase(src, bm, bn, &seen, held, limb)
+            {
+                return Next { seen: false, src: t, n1, landed: true, kept_far: surface_kept(t) };
+            }
+            let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
+            let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];
+            // (HELD: a point by motion, off the held subject's.)
+            let hsv = self.steady_v(self.stash_at(src));
+            let accept = |t: [f32; 2]| if held { self.steady_off_held(t, hsv, bm) } else { seen(t) };
+            let mut r = 4;
+            while r <= 32 {
+                for d in dirs {
+                    let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
+                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && accept(t) {
+                        // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
+                        // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
+                        let other = surface_kept(t);
+                        return Next { seen: false, src: t, n1, landed: true, kept_far: other };
+                    }
+                }
+                r *= 2;
+            }
+        }
+        // (Landed and covered with no N point at its depth around: kept_far; or nothing landed.)
+        let a = self.c.a;
+        Next { seen: false, src: sat2([x[0] + a * bg[0], x[1] + a * bg[1]]), n1, landed: found, kept_far: found }
+    }
+
+    /// `mv_find_own` (modes 1 and 2): (landed, the source uv in N).
+    pub fn find_own(&self, x: [f32; 2]) -> (bool, [f32; 2]) {
+        let a = self.c.a;
+        let off = self.offsets();
+        let mut cand = [[0.0f32; 2]; 6];
+        cand[0] = self.own_motion(x);
+        for k in 0..4 {
+            cand[k + 2] = self.own_motion([x[0] + off[k][0], x[1] + off[k][1]]);
+        }
+        let (mut found, mut bn, mut bq) = (false, -BIG, x);
+        for c in cand {
+            let mut q = [x[0] - a * c[0], x[1] - a * c[1]];
+            let mut v = self.own_motion(q);
+            for _ in 0..3 {
+                q = [x[0] - a * v[0], x[1] - a * v[1]];
+                v = self.own_motion(q);
+            }
+            let n = self.near_stash(self.stash_at(q)[2]);
+            if self.lands(x, q, [a * v[0], a * v[1]]) && (!found || n > bn) {
+                found = true;
+                bn = n;
+                bq = q;
+            }
+        }
+        if found { (true, bq) } else { (false, sat2([x[0] - a * cand[0][0], x[1] - a * cand[0][1]])) }
+    }
+
+    /// The `slide` entry for one target pixel.
+    pub fn point(&self, p: [i32; 2]) -> Point {
+        let o = self.c.out_size;
+        let last = [o[0] as i32 - 1, o[1] as i32 - 1];
+        let x = [(p[0] as f32 + 0.5) / o[0], (p[1] as f32 + 0.5) / o[1]];
+        let fin = rgb(self.fin.load(p));
+        let mut hud = 0.0f32;
+        if self.c.has(flag::HUDLESS) {
+            for hy in -1..=1 {
+                for hx in -1..=1 {
+                    let q = [(p[0] + hx).clamp(0, last[0]), (p[1] + hy).clamp(0, last[1])];
+                    let (cq, hq) = (rgb(self.fin.load(q)), rgb(self.n.load(q)));
+                    let d = maxc([(cq[0] - hq[0]).abs(), (cq[1] - hq[1]).abs(), (cq[2] - hq[2]).abs()]) / (maxc(hq) + 0.1);
+                    hud = hud.max(smoothstep(self.c.ui_tol, self.c.ui_tol + 0.04, d));
+                }
+            }
+        }
+        if hud > 0.999 {
+            return Point { rgb: fin, src: x, found: true, hud };
+        }
+        // (`mv_input_rotate`: the input camera's uv offset.)
+        let r = self.c.input_rot;
+        let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
+        let (found, own_src, n1, landed, kept_far) = if self.c.mode == 0 {
+            let n = self.find_next_full(xs);
+            (n.seen, n.src, n.n1, n.landed, n.kept_far)
+        } else {
+            let (f, s) = self.find_own(xs);
+            (f, s, 0.0, f, false)
+        };
+        let src = match self.follow {
+            Some(f) if self.c.has(flag::FOLLOW) => f(own_src),
+            _ => own_src,
+        };
+        let followed = src != own_src;
+        let filled = if !found && self.c.has(flag::FILL) { self.fill.and_then(|f| f(p)) } else { None };
+        let mut c = filled.unwrap_or_else(|| {
+            let c = self.cubic(src);
+            if self.c.has(flag::STEADY_SHARP) { self.steady_sharp(src, c) } else { c }
+        });
+        if self.c.has(flag::STASH) {
+            let w = self.stash_at(x)[3];
+            let own = rgb(self.n.load(p));
+            // (STEADY's REVEAL: only where nothing landed, or a revealed landing found no N point around.)
+            let none = if self.c.has(flag::STEADY_REVEAL) { !landed || kept_far } else { !found };
+            if none && class_of(w) & self.c.stencil_mask != 0 {
+                c = own;
+            }
+            if !self.c.has(flag::STEADY_REACT) {
+                c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));
+            }
+        }
+        if self.c.has(flag::SHADOW)
+            && !followed
+            && let Some(f) = self.shadow
+        {
+            // (slide.hlsl: `mv_shadow_adjust_at` at the landing when mode 0 found it, else `mv_shadow_adjust`
+            // finding its own; the closure stands for both, handed the depth at the landing or 0.)
+            let depth = if found && self.c.mode == 0 { if self.c.has(flag::INVERTED) { n1 } else { 1.0 - n1 } } else { 0.0 };
+            c = f(c, p, depth);
+        }
+        if self.c.has(flag::REFLECT) {
+            c = self.reflect_at(c, p, src);
+        }
+        Point { rgb: lerp3(c, fin, hud), src, found, hud }
+    }
+
+    /// `mv_reflect`: the change of N+1's reflection layer between where the surface was (src, shares) and where
+    /// it is now (p), weighted by `a` and by how much reflection is at p; never below 0.
+    pub fn reflect_at(&self, c: [f32; 3], p: [i32; 2], src: [f32; 2]) -> [f32; 3] {
+        if !self.c.has(flag::REFLECT) {
+            return c;
+        }
+        let o = self.c.out_size;
+        let uv_p = [(p[0] as f32 + 0.5) / o[0], (p[1] as f32 + 0.5) / o[1]];
+        if src.iter().any(|v| !(0.0..=1.0).contains(v)) {
+            return c;
+        }
+        let read = |uv: [f32; 2]| self.reflect.map_or([0.0; 3], |t| {
+            let v = t.sample(uv);
+            [v[0], v[1], v[2]]
+        });
+        let (rp, rs) = (read(uv_p), read(src));
+        let w = (maxc(rp) * 4.0).clamp(0.0, 1.0);
+        let k = self.c.a.clamp(0.0, 1.0) * w;
+        [(c[0] + k * (rp[0] - rs[0])).max(0.0), (c[1] + k * (rp[1] - rs[1])).max(0.0), (c[2] + k * (rp[2] - rs[2])).max(0.0)]
+    }
+
+    /// The whole slide (alpha 1).
+    pub fn slide(&self) -> Img {
+        let (w, h) = (self.c.out_size[0] as u32, self.c.out_size[1] as u32);
+        Img::new(w, h, |x, y| {
+            let c = self.point([x as i32, y as i32]).rgb;
+            [c[0], c[1], c[2], 1.0]
+        })
+    }
+}
+
+impl Default for Inputs<'_> {
+    fn default() -> Self {
+        // (Only for struct update syntax in tests; the pictures are a leaked 1 x 1 black.)
+        let z: &'static Img = Box::leak(Box::new(Inputs::zero()));
+        Inputs {
+            n: z,
+            fin: z,
+            stash: None,
+            next_motion: None,
+            next_depth: None,
+            n_depth: None,
+            reflect: None,
+            c: Consts::plain([1, 1], 0.5, 0, 0),
+            fill: None,
+            shadow: None,
+            follow: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: u32 = 32;
+
+    /// A picture whose every pixel is different (so any wrong source shows), smooth enough for exact centres.
+    fn ramp() -> Img {
+        Img::new(S, S, |x, y| [x as f32 / 31.0, y as f32 / 31.0, ((x * 7 + y * 3) % 32) as f32 / 31.0, 1.0])
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn layout_follows_the_cbuffer_in_common_hlsl() {
+        // Parse `cbuffer MvConst` and lay it out with HLSL's packing (no field straddles a 16-byte row).
+        let src = include_str!("common.hlsl");
+        let body = src.split("cbuffer MvConst").nth(1).expect("cbuffer MvConst");
+        let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+        let mut got = Vec::new();
+        let mut at = 0usize;
+        for decl in body.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+            let (ty, names) = decl.split_once(char::is_whitespace).unwrap();
+            let words = match ty {
+                "float4x4" => 16,
+                "float4" | "uint4" => 4,
+                "float2" | "uint2" => 2,
+                "float" | "uint" | "int" => 1,
+                t => panic!("type {t}"),
+            };
+            for n in names.split(',').map(str::trim) {
+                if words >= 4 || at / 4 != (at + words - 1) / 4 {
+                    at = at.div_ceil(4) * 4;
+                }
+                got.push((n.to_string(), at, words));
+                at += words;
+            }
+        }
+        assert_eq!(at, CONSTANTS, "62 words");
+        let mut want = 0;
+        for ((name, off, words), (f, n)) in got.iter().zip(FIELDS.iter().filter(|f| f.1 > 0)) {
+            assert_eq!((name.as_str(), *off, *words), (*f, want, *n));
+            want += n;
+        }
+        assert!(src.contains(&format!("num32BitConstants={CONSTANTS}")));
+    }
+
+    #[test]
+    fn constants_pack_in_order() {
+        let mut c = Consts::plain([S, S], 0.25, 2, flag::STASH | flag::HUDLESS);
+        c.cam_override[0][3] = 7.0;
+        c.stash_share = [1.0, 0.5];
+        let w = c.pack();
+        assert_eq!(w[3], 7.0f32.to_bits(), "rows sent in order");
+        assert_eq!(w[48], 0.25f32.to_bits());
+        assert_eq!(w[49], 2);
+        assert_eq!(w[50], flag::STASH | flag::HUDLESS);
+        assert_eq!(w[52], 32.0f32.to_bits());
+        assert_eq!(w[60], 0xFF);
+        assert_eq!(w[61], 0xFFFF | (32768 << 16));
+        let back = unpack_share(w[61]);
+        assert!((back[1] - 0.5).abs() < 1.0 / 65535.0);
+    }
+
+    #[test]
+    fn a_sent_matrix_multiplies_as_m_times_v() {
+        let mut m = UNIT;
+        m[0][3] = 0.25; // x += 0.25 w
+        m[3][3] = 2.0;
+        assert_eq!(mul_sent(&m, [1.0, 2.0, 3.0, 1.0]), [1.25, 2.0, 3.0, 2.0]);
+    }
+
+    #[test]
+    fn class_and_level_decode_as_gdfg() {
+        for cls in 0..32u32 {
+            for lvl in 0..8u32 {
+                let w = (cls * 8 + lvl) as f32;
+                assert_eq!(class_of(w), cls);
+                assert!((level_of(w) - lvl as f32 / 7.0).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn samplers_are_exact_at_texel_centres() {
+        let n = ramp();
+        let i = Inputs { n: &n, c: Consts::plain([S, S], 0.5, 0, 0), ..Default::default() };
+        for (x, y) in [(0, 0), (5, 9), (31, 31), (16, 3)] {
+            let uv = [(x as f32 + 0.5) / 32.0, (y as f32 + 0.5) / 32.0];
+            let want = rgb(n.at(x, y));
+            assert!(close(rgb(n.sample(uv)), want));
+            assert!(close(i.cubic(uv), want));
+        }
+        // Halfway between two texels the bilinear read is their mean.
+        let m = n.sample([6.0 / 32.0, 3.5 / 32.0]);
+        assert!((m[0] - (5.0 + 6.0) / 2.0 / 31.0).abs() < 1e-6);
+    }
+
+    /// N+1 with every point moved by `d` pixels from N (its backward motion -d).
+    fn uniform_next(d: [f32; 2]) -> Img {
+        Img::fill(S, S, [-d[0], -d[1], 0.0, 0.0])
+    }
+
+    #[test]
+    fn no_motion_shows_n_at_any_time() {
+        let n = ramp();
+        let mo = uniform_next([0.0, 0.0]);
+        for a in [0.0, 0.25, 0.5, 1.0] {
+            let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c: Consts::plain([S, S], a, 0, 0), ..Default::default() };
+            assert_eq!(i.slide().px.iter().map(|p| rgb(*p)).collect::<Vec<_>>(), n.px.iter().map(|p| rgb(*p)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_pan_moves_the_scene_by_a_of_the_motion() {
+        // Every point moves 8 px right and 4 down from N to N+1: at a the slide is N moved by a of that, so the
+        // target x reads N at x - a d (points whose N+1 partner x + (1 - a) d is inside the picture).
+        let n = ramp();
+        let mo = uniform_next([8.0, 4.0]);
+        for a in [0.25f32, 0.5, 0.75, 1.0] {
+            let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c: Consts::plain([S, S], a, 0, 0), ..Default::default() };
+            for (x, y) in [(12i32, 12i32), (20, 16), (22, 24)] {
+                let pt = i.point([x, y]);
+                assert!(pt.found);
+                let sx = x as f32 - a * 8.0;
+                let sy = y as f32 - a * 4.0;
+                assert!((pt.src[0] * 32.0 - 0.5 - sx).abs() < 1e-4 && (pt.src[1] * 32.0 - 0.5 - sy).abs() < 1e-4, "a {a} at {x},{y}: {:?}", pt.src);
+                if sx.fract() == 0.0 && sy.fract() == 0.0 {
+                    assert!(close(pt.rgb, rgb(n.at(sx as u32, sy as u32))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_a_one_the_slide_is_n_moved_onto_n1() {
+        let n = ramp();
+        let mo = uniform_next([4.0, 0.0]);
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c: Consts::plain([S, S], 1.0, 0, 0), ..Default::default() };
+        let out = i.slide();
+        for x in 4..S {
+            assert!(close(rgb(out.at(x, 10)), rgb(n.at(x - 4, 10))));
+        }
+    }
+
+    /// A bright square 8 px wide moving 4 px right (N at x 8..16, N+1 at 12..20, rows 8..24) over a still,
+    /// far, dark floor. N+1's depth larger near (INVERTED); the stash's depth too (STASH_NEAR).
+    struct Square {
+        n: Img,
+        motion: Img,
+        depth: Img,
+        stash: Img,
+    }
+    fn square() -> Square {
+        let on_n = |x: u32, y: u32| (8..16).contains(&x) && (8..24).contains(&y);
+        let on_n1 = |x: u32, y: u32| (12..20).contains(&x) && (8..24).contains(&y);
+        Square {
+            n: Img::new(S, S, |x, y| if on_n(x, y) { [1.0, 1.0, 1.0, 1.0] } else { [0.1, 0.2, 0.3, 1.0] }),
+            motion: Img::new(S, S, |x, y| if on_n1(x, y) { [-4.0, 0.0, 0.0, 0.0] } else { [0.0; 4] }),
+            depth: Img::new(S, S, |x, y| if on_n1(x, y) { [0.9, 0.0, 0.0, 0.0] } else { [0.1, 0.0, 0.0, 0.0] }),
+            stash: Img::new(S, S, |x, y| if on_n(x, y) { [0.0, 0.0, 0.9, 0.0] } else { [0.0, 0.0, 0.1, 0.0] }),
+        }
+    }
+
+    #[test]
+    fn a_moving_square_is_halfway_at_half() {
+        let s = square();
+        let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        // Inside the square at a = 0.5 (x 10..18): N's square.
+        for x in 11..17 {
+            let pt = i.point([x, 16]);
+            assert!(pt.found, "x {x}");
+            assert!(close(pt.rgb, [1.0, 1.0, 1.0]), "x {x}: {:?}", pt.rgb);
+        }
+        // Just left of it (x 8..10): the floor N's square covered; revealed, read from the floor around.
+        let pt = i.point([9, 16]);
+        assert!(!pt.found);
+        assert!(close(pt.rgb, [0.1, 0.2, 0.3]), "{:?}", pt.rgb);
+        // Far away: the floor, unmoved.
+        assert!(close(i.point([28, 16]).rgb, [0.1, 0.2, 0.3]));
+    }
+
+    /// The square classed (a car, class 1: stash w 8) in N's stash, mode 0 with every STEADY part (`flags`).
+    fn classed_square(flags: u32) -> (Square, Consts) {
+        let mut s = square();
+        s.stash = Img::new(S, S, |x, y| {
+            let mut v = s.stash.at(x, y);
+            if v[2] == 0.9 {
+                // (Its true motion, N-1 to N: 4 px right.)
+                v[0] = 4.0 / S as f32;
+                v[3] = 8.0;
+            }
+            v
+        });
+        (s, Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | flags))
+    }
+
+    #[test]
+    fn a_revealed_point_beside_a_classed_mover_shows_the_floor() {
+        // (The doubled crossarm, the copy of a car's rear: the floor the classed square uncovered landed and was
+        // revealed; it is the floor, not N's square left where it was.)
+        let (s, c) = classed_square(crate::gdfg::mudvision::steady::flag::ALL);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        let pt = i.point([9, 16]);
+        assert!(!pt.found);
+        assert!(close(pt.rgb, [0.1, 0.2, 0.3]), "{:?}", pt.rgb);
+        for x in 11..17 {
+            assert!(close(i.point([x, 16]).rgb, [1.0, 1.0, 1.0]), "x {x}");
+        }
+        assert!(close(i.point([28, 16]).rgb, [0.1, 0.2, 0.3]));
+    }
+
+    #[test]
+    fn without_reveal_a_revealed_classed_point_keeps_n_as_before() {
+        let (s, c) = classed_square(crate::gdfg::mudvision::steady::flag::ALL & !flag::STEADY_REVEAL);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        assert!(close(i.point([9, 16]).rgb, [1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn a_classed_point_where_nothing_lands_keeps_n_in_mode_0() {
+        // (The scene moves 16 px left: at the left columns every start lands left of the picture; a classed point
+        // there keeps N's own pixel with REVEAL and without, never the background carried on.)
+        let n = ramp();
+        let mo = uniform_next([-16.0, 0.0]);
+        let depth = Img::fill(S, S, [0.5, 0.0, 0.0, 0.0]);
+        let st = Img::fill(S, S, [0.0, 0.0, 0.5, 8.0]);
+        let all = crate::gdfg::mudvision::steady::flag::ALL;
+        for steady in [all, all & !flag::STEADY_REVEAL, 0] {
+            let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | steady);
+            let i = Inputs { n: &n, fin: &n, stash: Some(&st), next_motion: Some(&mo), next_depth: Some(&depth), c, ..Default::default() };
+            let next = i.find_next_full([2.5 / S as f32, 4.5 / S as f32]);
+            assert!(!next.landed && !next.seen, "{steady:#x}");
+            assert!(close(i.point([2, 4]).rgb, rgb(n.at(2, 4))), "{steady:#x}");
+        }
+    }
+
+    #[test]
+    fn without_the_stash_the_covered_floor_shows_ns_square() {
+        // The ghost the stash's depth test exists for: with no stash, N at the landing is taken as it is.
+        let s = square();
+        let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED);
+        let i = Inputs { n: &s.n, fin: &s.n, next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, ..Default::default() };
+        let pt = i.point([9, 16]);
+        assert!(pt.found);
+        assert!(close(pt.rgb, [1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn the_fill_takes_revealed_points_when_asked() {
+        let s = square();
+        let fill = |_: [i32; 2]| Some([0.0, 1.0, 0.0]);
+        let c = Consts::plain([S, S], 0.5, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR | flag::FILL);
+        let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), c, fill: Some(&fill), ..Default::default() };
+        assert_eq!(i.point([9, 16]).rgb, [0.0, 1.0, 0.0]);
+        assert!(close(i.point([14, 16]).rgb, [1.0, 1.0, 1.0]), "landed points are not filled");
+    }
+
+    #[test]
+    fn gap_mode_carries_n_on_along_its_own_motion() {
+        // Mode 1: N's stash says everything moved 4 px right from N-1 to N; at a the slide reads N at x - a v.
+        let n = ramp();
+        let st = Img::fill(S, S, [4.0 / 32.0, 0.0, 0.5, 0.0]);
+        for a in [0.5f32, 1.0] {
+            let c = Consts::plain([S, S], a, 1, flag::STASH);
+            let i = Inputs { n: &n, fin: &n, stash: Some(&st), c, ..Default::default() };
+            for x in 6..S as i32 {
+                let pt = i.point([x, 7]);
+                assert!(pt.found);
+                let sx = x as f32 - a * 4.0;
+                assert!((pt.src[0] * 32.0 - 0.5 - sx).abs() < 1e-4);
+                if sx.fract() == 0.0 {
+                    assert!(close(pt.rgb, rgb(n.at(sx as u32, 7))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_mode_moves_the_world_but_not_classed_surfaces() {
+        // Mode 2: a camera override that shifts every point 0.25 NDC right (= 4 px at 32) gives the world the
+        // motion of the gap test; class 1 (a car) keeps the stash's own motion (none here).
+        let n = ramp();
+        let st = Img::new(S, S, |x, _| if x >= 24 { [0.0, 0.0, 0.5, 8.0] } else { [0.0, 0.0, 0.5, 0.0] });
+        let mut c = Consts::plain([S, S], 1.0, 2, flag::STASH);
+        c.cam_override[0][3] = 0.25;
+        c.stencil_mask = 1;
+        let i = Inputs { n: &n, fin: &n, stash: Some(&st), c, ..Default::default() };
+        let pt = i.point([12, 5]);
+        assert!((pt.src[0] * 32.0 - 0.5 - 8.0).abs() < 1e-4, "{:?}", pt.src);
+        assert!(close(pt.rgb, rgb(n.at(8, 5))));
+        let car = i.point([28, 5]);
+        assert!((car.src[0] * 32.0 - 0.5 - 28.0).abs() < 1e-4, "{:?}", car.src);
+    }
+
+    #[test]
+    fn the_hud_stays_put() {
+        // N's final has a HUD block at x 2..6 that its HUD-less picture lacks: there the slide is N's final,
+        // unmoved, whatever the motion; one pixel past the block's 3 x 3 the scene moves.
+        let n = ramp();
+        let fin = Img::new(S, S, |x, y| if (2..6).contains(&x) && (2..6).contains(&y) { [1.0, 0.0, 1.0, 1.0] } else { n.at(x, y) });
+        let mo = uniform_next([4.0, 0.0]);
+        let i = Inputs { n: &n, fin: &fin, next_motion: Some(&mo), c: Consts::plain([S, S], 0.5, 0, flag::HUDLESS), ..Default::default() };
+        let p = i.point([3, 3]);
+        assert_eq!((p.rgb, p.hud), ([1.0, 0.0, 1.0], 1.0));
+        assert_eq!(i.point([6, 3]).hud, 1.0, "the 3 x 3 reaches one pixel out");
+        let q = i.point([10, 3]);
+        assert_eq!(q.hud, 0.0);
+        assert!(close(q.rgb, rgb(n.at(8, 3))));
+        // Without the flag there is no HUD rule.
+        let i2 = Inputs { c: Consts::plain([S, S], 0.5, 0, 0), ..i };
+        assert_eq!(i2.point([3, 3]).hud, 0.0);
+    }
+
+    #[test]
+    fn reactive_points_pull_toward_n() {
+        let n = ramp();
+        let mo = uniform_next([4.0, 0.0]);
+        // Level 7 (full), 4 (half of 2..7 → (4-1)/6), 1 (none: what the stash holds with no masks).
+        for (lvl, pull) in [(7.0f32, 1.0f32), (4.0, 0.5), (1.0, 0.0)] {
+            let st = Img::fill(S, S, [0.0, 0.0, 0.5, lvl]);
+            let i = Inputs { n: &n, fin: &n, stash: Some(&st), next_motion: Some(&mo), c: Consts::plain([S, S], 0.5, 0, flag::STASH), ..Default::default() };
+            let moved = rgb(n.at(18, 9));
+            let own = rgb(n.at(20, 9));
+            assert!(close(i.point([20, 9]).rgb, lerp3(moved, own, pull)), "level {lvl}");
+        }
+    }
+
+    #[test]
+    fn a_classed_point_that_does_not_land_keeps_n() {
+        // Mode 1 with motion that leaves the picture: nothing lands at the left edge; a classed point there
+        // keeps N's own pixel, an unclassed one stretches the edge.
+        let n = ramp();
+        for (w, want_own) in [(8.0f32, true), (0.0, false)] {
+            let st = Img::fill(S, S, [0.4, 0.0, 0.5, w]);
+            let i = Inputs { n: &n, fin: &n, stash: Some(&st), c: Consts::plain([S, S], 1.0, 1, flag::STASH), ..Default::default() };
+            let pt = i.point([2, 4]);
+            assert!(!pt.found);
+            assert_eq!(close(pt.rgb, rgb(n.at(2, 4))), want_own, "class word {w}");
+        }
+    }
+
+    #[test]
+    fn bad_motion_reads_as_none() {
+        let n = ramp();
+        let mo = Img::fill(S, S, [f32::NAN, f32::INFINITY, 0.0, 0.0]);
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c: Consts::plain([S, S], 0.5, 0, 0), ..Default::default() };
+        assert_eq!(i.next_motion([0.5, 0.5]), [0.0, 0.0]);
+        assert!(close(i.point([7, 7]).rgb, rgb(n.at(7, 7))));
+    }
+
+    #[test]
+    fn render_size_motion_scales_to_shares() {
+        // Motion at half the out size: 2 render pixels with scale 1 is 4 out pixels.
+        let n = ramp();
+        let mo = Img::fill(S / 2, S / 2, [-2.0, 0.0, 0.0, 0.0]);
+        let mut c = Consts::plain([S, S], 1.0, 0, 0);
+        c.render_size = [16.0, 16.0];
+        c.motion_scale = [1.0 / 16.0, 1.0 / 16.0];
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c, ..Default::default() };
+        assert!(close(i.point([20, 3]).rgb, rgb(n.at(16, 3))));
+    }
+
+    #[test]
+    fn depth_conventions() {
+        let mut i = Inputs::default();
+        i.c.flags = 0;
+        assert_eq!((i.near_next(0.25), i.near_stash(0.25), i.raw_stash(0.25)), (0.75, 0.75, 0.25));
+        i.c.flags = flag::INVERTED | flag::STASH_NEAR;
+        assert_eq!((i.near_next(0.25), i.near_stash(0.25), i.raw_stash(0.25)), (0.25, 0.25, 0.25));
+        i.c.flags = flag::STASH_LOG;
+        assert_eq!(i.near_stash(-1.0), 0.5);
+        assert_eq!(i.raw_stash(-1.0), 0.5);
+    }
+
+    /// A square 16 px wide (rows 8..24) that moved 16 px right from N-1 to N (N at x 16..32) and moves 16 more to
+    /// N+1 (x 32..48), on a 64-wide picture: at a = 0 the target x = 16 is the square's left edge, whose N+1
+    /// partner (x 32) is 16 px off, beyond the starts 8 px around. Only the seventh start (N's own motion turned
+    /// back) finds it.
+    #[test]
+    fn the_seventh_start_finds_a_fast_surface_at_small_a() {
+        const W: u32 = 64;
+        let on = |x: u32, y: u32, from: u32| (from..from + 16).contains(&x) && (8..24).contains(&y);
+        let n = Img::new(W, W, |x, y| if on(x, y, 16) { [1.0, 1.0, 1.0, 1.0] } else { [0.1, 0.2, 0.3, 1.0] });
+        let motion = Img::new(W, W, |x, y| if on(x, y, 32) { [-16.0, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let depth = Img::new(W, W, |x, y| if on(x, y, 32) { [0.9, 0.0, 0.0, 0.0] } else { [0.1, 0.0, 0.0, 0.0] });
+        let stash = Img::new(W, W, |x, y| if on(x, y, 16) { [16.0 / W as f32, 0.0, 0.9, 0.0] } else { [0.0, 0.0, 0.1, 0.0] });
+        let x = [16.5 / W as f32, 16.5 / W as f32];
+        let with = Inputs {
+            n: &n,
+            fin: &n,
+            next_motion: Some(&motion),
+            next_depth: Some(&depth),
+            stash: Some(&stash),
+            c: Consts::plain([W, W], 0.0, 0, flag::INVERTED | flag::STASH | flag::STASH_NEAR),
+            ..Default::default()
+        };
+        let (found, src, n1) = with.find_next(x);
+        assert!(found, "the square's edge lands");
+        assert_eq!(n1, 0.9, "on the square, not the floor");
+        assert!((src[0] * W as f32 - 16.5).abs() < 1e-4, "{src:?}");
+        // Without the stash there is no seventh start: the floor at x lands (and nothing says it was covered).
+        let without = Inputs { stash: None, c: Consts::plain([W, W], 0.0, 0, flag::INVERTED), ..with };
+        let (found, _, n1) = without.find_next(x);
+        assert!(found);
+        assert_eq!(n1, 0.1, "the floor");
+        // The joined shader has the same seven starts and texel x scale motion (the card test checks the pixels).
+        let hlsl = include_str!("slide.hlsl");
+        assert!(hlsl.contains("float2 cand[7];") && hlsl.contains("cand[6] = mv_has(MV_FLAG_STASH) ? -mv_stash_at(x).xy"));
+        assert!(hlsl.contains("MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;"), "texel x scale");
+    }
+
+    #[test]
+    fn reflections_add_the_layers_change_in_shares() {
+        // A layer bright on the right half only: a point now at the right (p) whose surface came from the left
+        // (src) gets a of the difference; with no change (both on the right) nothing; off, nothing.
+        let layer = Img::new(S, S, |x, _| if x >= 16 { [0.5, 0.25, 0.0, 1.0] } else { [0.0; 4] });
+        let mut i = Inputs { reflect: Some(&layer), c: Consts::plain([S, S], 0.5, 0, flag::REFLECT), ..Default::default() };
+        let c = [0.2, 0.2, 0.2];
+        let left = [4.5 / 32.0, 0.5];
+        let right = [24.5 / 32.0, 0.5];
+        let got = i.reflect_at(c, [24, 16], left);
+        assert!(close(got, [0.2 + 0.25, 0.2 + 0.125, 0.2]), "{got:?}");
+        assert!(close(i.reflect_at(c, [24, 16], right), c), "the same reflection: no change");
+        assert!(close(i.reflect_at(c, [4, 16], right), c), "no reflection at p: weight 0");
+        // src is in shares: a pixel-valued src is outside the picture and changes nothing.
+        assert!(close(i.reflect_at(c, [24, 16], [4.5, 16.5]), c));
+        // Never below 0.
+        let dark = Img::new(S, S, |x, _| if x < 16 { [1.0, 1.0, 1.0, 1.0] } else { [0.3, 0.3, 0.3, 1.0] });
+        i.reflect = Some(&dark);
+        assert_eq!(i.reflect_at([0.1, 0.1, 0.1], [24, 16], left), [0.0, 0.0, 0.0]);
+        i.c.flags = 0;
+        assert_eq!(i.reflect_at(c, [24, 16], left), c, "off: unchanged");
+        // The fragment reads src as shares and the slide hands it src from the search.
+        assert!(include_str!("reflect.hlsl").contains("float2 uv_s = src;"));
+        assert!(include_str!("slide.hlsl").contains("c = mv_reflect(c, p, src);"));
+    }
+
+    #[test]
+    fn input_camera_and_shadow_fragments_take_their_inputs() {
+        let n = ramp();
+        let mo = uniform_next([0.0, 0.0]);
+        let mut c = Consts::plain([S, S], 0.5, 0, flag::INPUT_CAM);
+        c.input_rot = [4.0 / 32.0, 0.0];
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), c, ..Default::default() };
+        assert!(close(i.point([10, 5]).rgb, rgb(n.at(14, 5))), "the turn moves the read 4 px");
+        // Shadow: handed the colour, the pixel and N+1's raw depth at the landing (1 - nearness, not inverted).
+        let depth = Img::fill(S, S, [0.25, 0.0, 0.0, 0.0]);
+        let seen = std::cell::Cell::new(None);
+        let shadow = |c: [f32; 3], p: [i32; 2], d: f32| {
+            seen.set(Some((p, d)));
+            [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5]
+        };
+        let i = Inputs {
+            n: &n,
+            fin: &n,
+            next_motion: Some(&mo),
+            next_depth: Some(&depth),
+            c: Consts::plain([S, S], 0.5, 0, flag::SHADOW),
+            shadow: Some(&shadow),
+            ..Default::default()
+        };
+        let own = rgb(n.at(7, 9));
+        assert!(close(i.point([7, 9]).rgb, [own[0] * 0.5, own[1] * 0.5, own[2] * 0.5]));
+        assert_eq!(seen.get(), Some(([7, 9], 0.25)));
+        // Shadow with the follow step: where the point was carried with its shadow's caster the shadow fragment
+        // is not asked (the colour is already the moved shadow's); where it was not, it is, as before.
+        let follow = |s: [f32; 2]| if s[1] > 0.25 { [s[0], s[1] - 2.0 / S as f32] } else { s };
+        seen.set(None);
+        let i = Inputs { c: Consts::plain([S, S], 0.5, 0, flag::SHADOW | flag::FOLLOW), follow: Some(&follow), ..i };
+        let moved = i.point([7, 12]);
+        assert!(seen.get().is_none(), "no shadow change where followed");
+        assert!(close(moved.rgb, i.cubic(moved.src)), "the moved point's own colour");
+        assert!(close(i.point([7, 3]).rgb, { let o = rgb(n.at(7, 3)); [o[0] * 0.5, o[1] * 0.5, o[2] * 0.5] }));
+        assert_eq!(seen.get().map(|s| s.0), Some([7, 3]));
+    }
+
+    // ---- The twin against the card: the real joined shader (`slide::SOURCE`, through `slide::record`) and the
+    // twin on the same inputs, every pixel compared ----
+
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows::core::Interface;
+
+    const CW: u32 = 128;
+    const CH: u32 = 64;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Case {
+        mode: u32,
+        stash: bool,
+        a: f32,
+        reflect: bool,
+    }
+
+    /// The stash as read back, with what `with_stash` said of it.
+    struct StashBack {
+        img: Img,
+        share: [f32; 2],
+        near_larger: bool,
+        log_depth: bool,
+    }
+
+    fn half(h: u16) -> f32 {
+        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let e = i32::from((h >> 10) & 0x1F);
+        let m = f32::from(h & 0x3FF);
+        match e {
+            0 => sign * m * 2f32.powi(-24),
+            31 if m == 0.0 => sign * f32::INFINITY,
+            31 => f32::NAN,
+            _ => sign * (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+        }
+    }
+
+    #[test]
+    fn halves_decode() {
+        assert_eq!(half(0x3C00), 1.0);
+        assert_eq!(half(0xC000), -2.0);
+        assert_eq!(half(0x3800), 0.5);
+        assert_eq!(half(0x0001), 2f32.powi(-24));
+        assert!(half(0x7C01).is_nan());
+    }
+
+    // The scene (by pixel): a square of N at x 40..56, rows 20..44, that moved 16 px right from N-1 and moves 16
+    // more to N+1 (x 56..72), over a smooth floor; a HUD box at x 100..110, rows 4..10 in N's final picture only.
+    fn on_sq(x: u32, y: u32, from: u32) -> bool {
+        (from..from + 16).contains(&x) && (20..44).contains(&y)
+    }
+    fn scene_rgba(hud: bool) -> Vec<u8> {
+        let mut v = Vec::with_capacity((CW * CH * 4) as usize);
+        for y in 0..CH {
+            for x in 0..CW {
+                let px = if hud && (100..110).contains(&x) && (4..10).contains(&y) {
+                    [255, 0, 0, 255]
+                } else if on_sq(x, y, 40) {
+                    [230, 220, 210, 255]
+                } else {
+                    let f = 0.45 + 0.2 * (x as f32 * 0.21).sin() + 0.15 * (y as f32 * 0.17).cos();
+                    let g = (f * 255.0).round() as u8;
+                    [g, g / 2 + 20, 255 - g, 255]
+                };
+                v.extend(px);
+            }
+        }
+        v
+    }
+    fn layer_rgba() -> Vec<u8> {
+        let mut v = Vec::with_capacity((CW * CH * 4) as usize);
+        for y in 0..CH {
+            for x in 0..CW {
+                let r = if x >= 64 { (x * 2) as u8 } else { 0 };
+                v.extend([r, (y * 2) as u8, 0, 255]);
+            }
+        }
+        v
+    }
+    fn img_of_rgba8(b: &[u8], w: u32, h: u32) -> Img {
+        Img::new(w, h, |x, y| {
+            let at = ((y * w + x) * 4) as usize;
+            [b[at] as f32 / 255.0, b[at + 1] as f32 / 255.0, b[at + 2] as f32 / 255.0, b[at + 3] as f32 / 255.0]
+        })
+    }
+    fn floats(f: &dyn Fn(u32, u32) -> Vec<f32>) -> Vec<u8> {
+        (0..CH).flat_map(|y| (0..CW).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
+    }
+    fn motion_n1(x: u32, y: u32) -> [f32; 2] {
+        if on_sq(x, y, 56) { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
+    }
+    fn depth_n1(x: u32, y: u32) -> f32 {
+        if on_sq(x, y, 56) { 0.9 } else { 0.1 }
+    }
+    /// The camera override of mode 2: every point 0.125 NDC right (8 px at 128).
+    fn cam() -> [[f32; 4]; 4] {
+        let mut m = UNIT;
+        m[0][3] = 0.125;
+        m
+    }
+
+    /// The case on the card: the slide (RGBA8) and N's stash as the slide read it. None without a card.
+    fn card(case: Case, game: u64) -> Option<(Img, Option<StashBack>)> {
+        let _one = crate::gdfg::mudvision::slide::CARD_STASH.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(game % 4, 0);
+        for attempt in 0..8u64 {
+            if let Some(got) = card_once(case, game + 4 * 1000 * attempt)? {
+                return Some(got);
+            }
+        }
+        panic!("N's stash taken every time");
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn card_once(case: Case, game: u64) -> Option<Option<(Img, Option<StashBack>)>> {
+        use crate::gdfg::mudvision::slide;
+        let host = crate::host::host()?;
+        let device = &host.device;
+        let (w, h) = (CW, CH);
+        // SAFETY: plain creations; the list is waited for before reading.
+        unsafe {
+            let queue: ID3D12CommandQueue =
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
+            let resource = |desc: D3D12_RESOURCE_DESC, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let mut made: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)
+                    .ok()?;
+                made
+            };
+            let tex_desc = |format: DXGI_FORMAT, uav: bool| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+                ..Default::default()
+            };
+            let buf_desc = |bytes: u64| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let footprint = |r: &ID3D12Resource, f: D3D12_PLACED_SUBRESOURCE_FOOTPRINT| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f },
+            };
+            let placed = |format: DXGI_FORMAT, texel: u32| D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: w * texel },
+            };
+            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let mut held = Vec::new();
+            let mut filled = |format: DXGI_FORMAT, texel: u32, bytes: &[u8], state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let t = resource(tex_desc(format, false), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &footprint(&up, placed(format, texel)), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                held.push(up);
+                Some(t)
+            };
+            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let fin = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &scene_rgba(true), common)?;
+            let hudless = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &scene_rgba(false), common)?;
+            let mv_n = filled(
+                DXGI_FORMAT_R32G32_FLOAT,
+                8,
+                &floats(&|x, y| if on_sq(x, y, 40) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] }),
+                read,
+            )?;
+            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![if on_sq(x, y, 40) { 0.9 } else { 0.1 }]), read)?;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y).to_vec()), read)?;
+            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y)]), read)?;
+            let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
+            let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
+            let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+            let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                list: &list,
+                frame: game,
+                motion: (&mv_n, read),
+                depth: (&dp_n, read),
+                render: [w, h],
+                grid: [w, h],
+                scale: [w as f32, h as f32],
+                inverted: true,
+                reactive: None,
+                transparency: None,
+                camera: None,
+            });
+            assert!(stashed, "stashed");
+            let next = crate::gdfg::mudvision::inputs::NextMotion {
+                depth: dp_n1.clone(),
+                motion: mv_n1.clone(),
+                render: [w, h],
+                scale: [1.0, 1.0], // (The texels are UV offsets already.)
+                inverted: true,
+                ready: crate::gdfg::mudvision::frame::Sent { queue: 0, value: 0 },
+            };
+            // (The stash's read-back, at its own size: R16G16B16A16_FLOAT.)
+            let mut stash_back: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, [f32; 2], bool, bool)> = None;
+            let made = crate::gdfg::with_stash(&list, game, |st| {
+                let copy = || crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
+                let made = slide::record(&slide::SlideInputs {
+                    list: &list,
+                    n_hudless: (&hudless, common),
+                    n_final: (&fin, common),
+                    n_stash: case.stash.then(copy),
+                    next: (case.mode == 0).then_some(&next),
+                    out: (&out, common),
+                    a: case.a,
+                    mode: case.mode,
+                    cam_override: (case.mode == 2).then(cam),
+                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None, n_depth: None, step: None },
+                });
+                if case.stash {
+                    let desc = st.tex.GetDesc();
+                    let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+                    let mut total = 0u64;
+                    device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut fp), None, None, Some(&mut total));
+                    let buf = resource(buf_desc(total), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST).expect("read-back");
+                    list.ResourceBarrier(&[crate::host::transition(&st.tex, read, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    list.CopyTextureRegion(&footprint(&buf, fp), 0, 0, 0, &at(&st.tex), None);
+                    list.ResourceBarrier(&[crate::host::transition(&st.tex, D3D12_RESOURCE_STATE_COPY_SOURCE, read)]);
+                    stash_back = Some((buf, fp, st.share, st.near_larger, st.log_depth));
+                }
+                made
+            });
+            let Some(made) = made else {
+                // (N's stash taken by another test's since: made again.)
+                return Some(None);
+            };
+            assert!(made, "a slide recorded");
+            list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&footprint(&back, placed(DXGI_FORMAT_R8G8B8A8_UNORM, 4)), 0, 0, 0, &at(&out), None);
+            list.Close().ok()?;
+            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().ok()?)]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            queue.Signal(&fence, 1).ok()?;
+            let event = CreateEventW(None, false, false, None).ok()?;
+            fence.SetEventOnCompletion(1, event).ok()?;
+            WaitForSingleObject(event, INFINITE);
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            let mut data = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut data)).ok()?;
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
+            back.Unmap(0, None);
+            let stash = stash_back.map(|(buf, fp, share, near_larger, log_depth)| {
+                let (sw, sh, pitch) = (fp.Footprint.Width, fp.Footprint.Height, fp.Footprint.RowPitch as usize);
+                let mut data = std::ptr::null_mut();
+                buf.Map(0, None, Some(&mut data)).expect("map");
+                let raw = std::slice::from_raw_parts(data.cast::<u8>(), pitch * sh as usize);
+                let img = Img::new(sw, sh, |x, y| {
+                    let at = y as usize * pitch + x as usize * 8;
+                    let c = |k: usize| half(u16::from_le_bytes([raw[at + 2 * k], raw[at + 2 * k + 1]]));
+                    [c(0), c(1), c(2), c(3)]
+                });
+                buf.Unmap(0, None);
+                StashBack { img, share, near_larger, log_depth }
+            });
+            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next));
+            Some(Some((img_of_rgba8(&bytes, w, h), stash)))
+        }
+    }
+
+    /// The twin on the case's inputs (the same bytes the card was given, and the stash it read).
+    fn twin_of(case: Case, stash: Option<&StashBack>) -> Img {
+        let hudless = img_of_rgba8(&scene_rgba(false), CW, CH);
+        let fin = img_of_rgba8(&scene_rgba(true), CW, CH);
+        let layer = img_of_rgba8(&layer_rgba(), CW, CH);
+        let motion = Img::new(CW, CH, |x, y| {
+            let m = motion_n1(x, y);
+            [m[0], m[1], 0.0, 0.0]
+        });
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        // (What `slide::record` sets: the flags from its inputs, GDFG's tolerance, every class.)
+        let mut c = Consts::plain([CW, CH], case.a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD), case.mode, 0);
+        let mut flags = flag::HUDLESS;
+        if case.mode == 0 {
+            flags |= flag::INVERTED;
+            c.motion_scale = [1.0, 1.0];
+        } else {
+            c.render_size = [1.0, 1.0];
+            c.motion_scale = [0.0, 0.0];
+        }
+        c.stash_share = [0.0, 0.0];
+        if let Some(st) = stash {
+            flags |= flag::STASH;
+            if st.log_depth {
+                flags |= flag::STASH_LOG;
+            }
+            if st.near_larger {
+                flags |= flag::STASH_NEAR;
+            }
+            c.stash_share = st.share;
+        }
+        if case.reflect {
+            flags |= flag::REFLECT;
+        }
+        if case.mode == 2 {
+            c.cam_override = cam();
+        }
+        c.flags = flags;
+        let i = Inputs {
+            n: &hudless,
+            fin: &fin,
+            stash: stash.map(|s| &s.img),
+            next_motion: (case.mode == 0).then_some(&motion),
+            next_depth: (case.mode == 0).then_some(&depth),
+            reflect: case.reflect.then_some(&layer),
+            c,
+            ..Default::default()
+        };
+        i.slide()
+    }
+
+    /// Every pixel of the card's slide against the twin's (RGBA8): mode 0 with and without N's stash (the seventh
+    /// start at a = 0, the reveal at a = 0.25 and 0.5), reflections, the gap mode and the camera mode.
+    #[test]
+    fn the_twin_matches_the_card() {
+        let cases = [
+            Case { mode: 0, stash: true, a: 0.5, reflect: false },
+            Case { mode: 0, stash: true, a: 0.0, reflect: false },
+            Case { mode: 0, stash: true, a: 0.25, reflect: false },
+            Case { mode: 0, stash: false, a: 0.5, reflect: false },
+            Case { mode: 0, stash: true, a: 0.5, reflect: true },
+            Case { mode: 1, stash: true, a: 0.5, reflect: false },
+            Case { mode: 2, stash: true, a: 0.5, reflect: false },
+        ];
+        for (k, case) in cases.into_iter().enumerate() {
+            let Some((got, stash)) = card(case, 930_000 + 4 * k as u64) else {
+                return; // (No card.)
+            };
+            let want = twin_of(case, stash.as_ref());
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+            let mut off = Vec::new();
+            let mut worst = 0;
+            for y in 0..CH {
+                for x in 0..CW {
+                    let (g, t) = (got.at(x, y), want.at(x, y));
+                    let d = (0..3).map(|c| (q(g[c]) - q(t[c])).abs()).max().unwrap_or(0);
+                    worst = worst.max(d);
+                    if d > 2 {
+                        off.push((x, y, [q(g[0]), q(g[1]), q(g[2])], [q(t[0]), q(t[1]), q(t[2])]));
+                    }
+                }
+            }
+            assert!(
+                off.is_empty(),
+                "{case:?}: {} pixels differ by more than 2/255 (worst {worst}); first: {:?}",
+                off.len(),
+                &off[..off.len().min(8)]
+            );
+        }
+    }
+}

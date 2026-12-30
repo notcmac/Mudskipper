@@ -1,4 +1,4 @@
-//! p02-a2 (with p03-a1's wait columns folded in, gate-a2-raw-width.md section 3): the static
+//! p02-a2 (with p03-a1's wait columns folded in): the static
 //! RGA table of the hot programs next to the `CMAC_CARD_TIMES` report.
 //!
 //! [`TABLE`] holds, for 31 hot programs, what RGA (gfx1100, DX12 mode, the installed driver) gave
@@ -113,7 +113,7 @@ const fn rga(hash: u64, pixel: bool, form: Form, indirect: bool, r: [u32; 5], w:
     }
 }
 
-/// The table (gate-a2-raw-width.md section 3; RGA gfx1100, 2026-12-26) [measured offline].
+/// The table (RGA gfx1100, 2026-12-26) [measured offline].
 /// Per row: hash, pixel, form, indirect-only, [wave, VGPR, SGPR, scratch bytes, waves a SIMD],
 /// [instructions, waits, vmcnt, vmcnt(0), lgkmcnt, lgkmcnt(0), VMEM ops, SMEM ops, waits in loops,
 /// vmcnt waits in loops, VMEM ops in loops].

@@ -222,7 +222,8 @@ bool eval_rt_stochastic(
     float specRoughAdj, float roughCurve, float4 rtCurve)
 {
     float4 cb256 = asfloat(cb5504.Load4(min(cb5504Base + 256u, RAW_MAX_OFFSET)));
-    float ign = eval_ign(pCenter, (float)((frameIdx5504 & 7u) + 4u));
+    // (The title takes 8 frames, `& 7u`: with a jitter count that is a multiple of 8, each place of it sees one pattern.)
+    float ign = eval_ign(pCenter, (float)((frameIdx5504 + 4u) & 255u));
     float ndv = dot(V, specN);
     float2 sc = gbufBit3 ? rtCurve.xy : rtCurve.zw;
     float2 c2 = gbufBit3 ? cb256.xy   : cb256.zw;

@@ -11,6 +11,8 @@ pub(super) struct Snapshot {
     pub(super) generation: (u32, bool),
     /// The frames a second the screen shows (generated ones included).
     pub(super) screen_fps: f64,
+    /// Mud-Vision makes the extra frames (its slides), not another frame generation.
+    pub(super) slides: bool,
     /// Whether any frame counts yet (until then the figures show "--").
     pub(super) counted: bool,
     pub(super) height: u32,

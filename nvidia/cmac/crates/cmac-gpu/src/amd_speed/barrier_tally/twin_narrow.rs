@@ -15,7 +15,7 @@
 //! takes it as a global barrier. A side split or of SYNC_NONE is left as it was (COMMON).
 //!
 //! 2026-12-27 (np-narrow, the likely fix of the Close failure, E_INVALIDARG on the first world
-//! frame with the switch on, 8/8 tries [measured, c2tg-result.md]): a global is narrowed only
+//! frame with the switch on, 8/8 tries [measured]): a global is narrowed only
 //! when every sync bit on both sides is one the narrowed accesses pair with ([`SYNC_PAIRED`]:
 //! the shader stages with UNORDERED_ACCESS and SHADER_RESOURCE, COPY with COPY_SOURCE and
 //! COPY_DEST, ALL with any). A side with any other bit (DEPTH_STENCIL, RENDER_TARGET, RESOLVE,

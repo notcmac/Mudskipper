@@ -5328,6 +5328,15 @@ impl State {
             self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
         }
         self.targets_viewed(list);
+        // Mud-Vision's fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
+        if crate::gdfg::mudvision::on()
+            && crate::gdfg::mudvision::config().fill
+            && self.targets.len() >= 2
+            && self.depth != 0
+        {
+            let set: Vec<This> = self.targets.iter().map(|&t| t as This).collect();
+            crate::gdfg::mudvision::inputs::gbuffer_targets(&set);
+        }
     }
 
     /// The targets the title set last, set on `list`: host views of the
@@ -7752,6 +7761,26 @@ impl State {
             .collect()
     }
 
+    /// The textures the bound compute program writes (its table UAVs that are textures with a host copy), as
+    /// [`Draw::bake_parts`]' UAV branch finds them. For Mud-Vision's screen shadow mask (`shadow::mask::at_dispatch`).
+    fn written_textures(&self, t: &crate::pipeline::Translated) -> Vec<std::sync::Arc<crate::resource::HostTexture>> {
+        let mut out = Vec::new();
+        for (slot, r) in self.compute.iter().enumerate() {
+            let Root::Table(table) = r else { continue };
+            for u in t.used.iter().filter(|u| usize::from(u.slot) == slot && u.root == RootType::Table && u.kind == ResourceType::Uav) {
+                let handle = table + u64::from(u.table_offset_dwords) * 4;
+                if let Some(View::Unordered(r, _, desc)) = crate::descriptor::view(handle)
+                    && crate::resource::buffer_bytes(r as This).is_none()
+                    && desc.is_none_or(|d| d[1] != 1)
+                    && let Some(c) = crate::resource::host_copy_made(r as This)
+                {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
     /// 2026-12-25, `CMAC_AMD_BAKE_PROBE` (PO-K3, a measurement): what a watched bake reads and
     /// writes, from the program's own list of the entries it uses (`crate::bakeprobe`): the group
     /// counts, root constants, the bytes of each buffer view it reads (up to the end of its fixed
@@ -7938,7 +7967,14 @@ impl State {
         self.observe_rr_dispatch(list, hooks);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
-        let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        let mut groups = if threads { groups_of(hooks, asked) } else { asked };
+        // (2026-12-30, `CMAC_DISPATCH_CAP`: a runaway dispatch of the one program held to a card's
+        // limits runs with no group.)
+        if !crate::indirect::cap::fits(groups) && crate::indirect::PipelineFlags::of(hooks).capped {
+            crate::indirect::cap::left_out("a direct");
+            groups = [0; 3];
+        }
+        let [x, y, z] = groups;
         // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: does ec982aaa's grid cover its destination.)
         if let Some(stage) = hooks.stages.first()
             && crate::amd_speed::twin_frame::census::depth_copy(&stage.shader.hash)
@@ -7961,6 +7997,17 @@ impl State {
         {
             let (parts, dest) = self.bake_parts(stage.translated(), [x, y, z]);
             crate::bakeprobe::baked(program, &parts, dest);
+        }
+        // (Mud-Vision `CMAC_AMD_MUDVISION_SHADOW_MASK`, AMD only: the title's screen shadow mask program's written
+        // textures, for the copy after its list (`gdfg::mudvision::shadow::mask`). One switch read without it.)
+        if crate::gdfg::mudvision::config().shadow_mask
+            && crate::gdfg::mudvision::shadow::mask::wanted()
+            && let Some(stage) = hooks.stages.first()
+            && let Some(program) = u64::from_str_radix(&stage.shader.hash, 16).ok()
+            && crate::gdfg::mudvision::shadow::mask::is_mask_program(program)
+        {
+            let written = self.written_textures(stage.translated());
+            crate::gdfg::mudvision::shadow::mask::at_dispatch(list as *const HostList as usize, program, &written);
         }
         #[cfg(feature = "diagnostics")]
         if threads {
@@ -10879,6 +10926,47 @@ impl State {
         }
     }
 
+    /// Mud-Vision on (`crate::gdfg::mudvision::on`), a triangle over the screen: if it is the velocity pass, its
+    /// render target 0 (the motion target) and bound depth are N+1's motion and depth
+    /// (`crate::gdfg::mudvision::inputs`).
+    fn mudvision_velocity(&self) {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if p.compute || p.mesh || !p.stages.iter().any(|s| s.shader.hash == crate::fgcamera::VELOCITY) {
+            return;
+        }
+        let Some(&rt0) = self.targets.first() else {
+            return;
+        };
+        let depth = (self.depth != 0).then_some(self.depth as This);
+        crate::gdfg::mudvision::inputs::velocity_pass(rt0 as This, depth, &[]);
+    }
+
+    /// Mud-Vision's shadow fix: this draw's depth target, first viewport and root arguments
+    /// (`crate::gdfg::mudvision::shadow::cascade_draw`, which returns at once off a cascade phase).
+    fn mudvision_cascade(&self) {
+        if self.depth == 0 {
+            return;
+        }
+        let Some(v) = self.viewports.first() else { return };
+        let mut tables = Vec::new();
+        let mut views = Vec::new();
+        let mut roots: Vec<&[u32]> = Vec::new();
+        for root in &self.graphics {
+            match root {
+                Root::Table(t) => tables.push(*t),
+                Root::View(address, size) => views.push((*address, *size)),
+                Root::Constants(words) => roots.push(words),
+                Root::Four(words) => roots.push(words),
+                Root::Inline(n, words) => roots.push(&words[..usize::from(*n).min(words.len())]),
+                Root::None => {}
+            }
+        }
+        let viewport = [v.TopLeftX, v.TopLeftY, v.Width, v.Height];
+        crate::gdfg::mudvision::shadow::cascade_draw(self.depth as This, viewport, &tables, &views, &roots);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -10923,8 +11011,19 @@ impl State {
             }
             // GDFG: the title's camera from its velocity pass, a triangle
             // over the screen (`crate::fgcamera`, `MUD_FRAMEGEN_CAMERA`).
-            if vertices == 3 && instances == 1 && !rects && !tile && crate::fgcamera::wanted() {
-                self.velocity_camera();
+            if vertices == 3 && instances == 1 && !rects && !tile {
+                if crate::fgcamera::wanted() {
+                    self.velocity_camera();
+                }
+                // Mud-Vision (AMD only, off by default): the velocity pass's motion target and depth.
+                if crate::gdfg::mudvision::on() {
+                    self.mudvision_velocity();
+                }
+            }
+            // Mud-Vision's shadow fix (`CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
+            // a depth target in a cascade phase names the cascade's matrix and texture.
+            if crate::gdfg::mudvision::config().shadow && crate::gdfg::mudvision::shadow::wanted() {
+                self.mudvision_cascade();
             }
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if tile {
@@ -11538,6 +11637,18 @@ impl State {
                 clamp_ahead::bound(list, &mut self.clamp_ahead, here).map(|(buffer, at)| (Some(buffer), at))
             } else if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
+            } else if kind == DISPATCH
+                && flags.capped
+                && let Some((buffer, at)) = crate::indirect::cap::held(
+                    list,
+                    (&args.buffer, offset),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                    (stride, max),
+                )
+            {
+                // (2026-12-30, `CMAC_DISPATCH_CAP`: a copy in which a runaway dispatch is empty.)
+                unclamped = false;
+                Some((Some(buffer), at))
             } else if let Some((buffer, at)) = crate::indirect::unfilled::blanked(
                 list,
                 (&args.buffer, offset),

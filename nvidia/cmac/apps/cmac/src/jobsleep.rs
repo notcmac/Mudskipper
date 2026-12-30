@@ -150,6 +150,7 @@ impl Sites {
 
     /// The bytes that are written over: offset and length (the wake's entry, the sleep's two
     /// instructions).
+    #[cfg(test)]
     fn written(&self) -> [(usize, usize); 2] {
         [(self.wake, WAKE_ENTRY), (self.sleep_path + WAIT_AT, WAIT_LEN)]
     }
@@ -527,6 +528,7 @@ unsafe fn place(
 ///
 /// # Safety
 /// As [`verify`] and [`place`].
+#[cfg(test)]
 unsafe fn install_sites(
     base: usize,
     sites: &Sites,

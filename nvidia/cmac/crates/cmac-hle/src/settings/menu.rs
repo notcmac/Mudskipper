@@ -451,6 +451,12 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
             // (FSR's frame generation is offered on no card since 2026-12-22;
             // reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
             "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
+            // Mud-Vision in GDFG's place on an AMD card (2026-12-30; GDFG is the default
+            // there): Mud-Vision there and on no other card; GDFG on every other card as before,
+            // and on an AMD card only where the file or a variable set it (it still runs:
+            // `CMAC_FRAME_GENERATOR=gdfg`, an older file's `gdfg`).
+            "mud-vision" => !card.amd,
+            "gdfg" => matches!(def.target, Target::FrameGenerator) && card.amd,
             _ => false,
         });
     index != set && (native_on_s || other_makers)
@@ -466,6 +472,8 @@ pub(super) struct Card {
     pub(super) dlss_upscales: bool,
     /// DLSS frame generation can generate here.
     pub(super) dlss_generates: bool,
+    /// An AMD card (vendor 0x1002; 2026-12-30, Mud-Vision's choice).
+    pub(super) amd: bool,
 }
 
 impl Card {
@@ -476,12 +484,14 @@ impl Card {
             nvidia,
             dlss_upscales: nvidia && cmac_gpu::dlss::dlss_can_upscale(),
             dlss_generates: nvidia && cmac_gpu::dlssfg::dlss_generates(),
+            amd: !nvidia && cmac_gpu::amd_speed::amd(),
         }
     }
 }
 
 /// The choices of option `o` the menu offers, as [`index`] counts, in the order they are
-/// shown (the default first): all but those [`hidden_choice`] leaves out.
+/// shown (the default first, but where levels lie on both sides of it): all but those
+/// [`hidden_choice`] leaves out.
 pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
     let opt = &s.opts[o];
     let series_s = crate::console::current() == crate::console::Console::SeriesS;
@@ -490,6 +500,12 @@ pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
 
 /// [`offered`] for a setting, the choice set and the run's console.
 fn offered_of(def: &cmac_game::settings::Setting, set: usize, series_s: bool, card: Card) -> Vec<usize> {
+    // The texture detail: from the coarsest to the finest, its default in the middle, in the place
+    // of the file's `full`, which is the same (and is the place where the file says it).
+    if def.target == Target::TextureDetail {
+        let place = |(n, c): (usize, &cmac_game::settings::Choice)| if c.value == 0.0 && set != n + 1 { 0 } else { n + 1 };
+        return def.choices.iter().enumerate().map(place).collect();
+    }
     // (The default, then Off on the left and On on the right: 2026-12-26.)
     let words: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
     let order = mudskipper_menu::order::off_first(&words, "off", "on", "auto");
@@ -510,6 +526,23 @@ pub(super) fn step_offered(offered: &[usize], from: usize, forward: bool) -> usi
 
 #[cfg(test)]
 #[test]
+fn the_texture_detail_goes_from_two_down_to_two_up_with_the_default_between() {
+    let def = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "texture_detail").expect("the texture detail");
+    let card = Card { nvidia: true, dlss_upscales: true, dlss_generates: true, amd: false };
+    let words = |set: usize| -> Vec<&str> {
+        offered_of(def, set, false, card).iter().map(|&i| pick(i).map_or("default", |c| def.choices[c].text)).collect()
+    };
+    let at = |text: &str| index(def.choices.iter().position(|c| c.text == text));
+    let row = ["2 levels down", "1 level down", "default", "1 level up", "2 levels up"];
+    for set in [0, at("1 level down"), at("2 levels up")] {
+        assert_eq!(words(set), row);
+    }
+    // An older file's word for the default stands in its place.
+    assert_eq!(words(at("full")), ["2 levels down", "1 level down", "full", "1 level up", "2 levels up"]);
+}
+
+#[cfg(test)]
+#[test]
 fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     let def = cmac_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").expect("the upscaler mode");
     let native = index(def.choices.iter().position(|c| c.value >= 0.98));
@@ -518,7 +551,7 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     // Series X: every choice. Series S: all but native.
     // (An NVIDIA card where DLSS cannot answer yet offers every maker's
     // choice: 2026-12-11.)
-    let card = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
+    let card = Card { nvidia: true, dlss_upscales: false, dlss_generates: false, amd: false };
     assert_eq!(offered_of(def, 0, false, card), all);
     let on_s = offered_of(def, 0, true, card);
     assert_eq!(on_s.len(), all.len() - 1);
@@ -534,8 +567,9 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_eq!(at, 0, "once round");
     assert_eq!(step_offered(&on_s, 0, false), *on_s.last().unwrap());
     assert_eq!(step_offered(&[], 3, true), 3);
-    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22).
-    for other in cmac_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode" && s.key != "frame_generator") {
+    // No other row loses a choice (the frame generator loses FSR's on every card since 2026-12-22;
+    // the texture detail's default and `full` are one place since 2026-12-30).
+    for other in cmac_game::settings::SETTINGS.iter().filter(|s| !["upscaler_mode", "frame_generator", "texture_detail"].contains(&s.key)) {
         assert_eq!(offered_of(other, 0, true, card).len(), other.choices.len() + 1, "{}", other.key);
     }
 }
@@ -550,10 +584,11 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
         let d = def(key);
         offered_of(d, 0, false, card).iter().any(|&i| pick(i).and_then(|c| d.choices.get(c)).is_some_and(|c| c.text == word))
     };
-    let rtx_50 = Card { nvidia: true, dlss_upscales: true, dlss_generates: true };
-    let rtx_30 = Card { nvidia: true, dlss_upscales: true, dlss_generates: false };
-    let gtx = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
-    let other = Card { nvidia: false, dlss_upscales: false, dlss_generates: false };
+    let rtx_50 = Card { nvidia: true, dlss_upscales: true, dlss_generates: true, amd: false };
+    let rtx_30 = Card { nvidia: true, dlss_upscales: true, dlss_generates: false, amd: false };
+    let gtx = Card { nvidia: true, dlss_upscales: false, dlss_generates: false, amd: false };
+    let other = Card { nvidia: false, dlss_upscales: false, dlss_generates: false, amd: false };
+    let amd = Card { nvidia: false, dlss_upscales: false, dlss_generates: false, amd: true };
     for key in ["upscaler", "frame_generator"] {
         // DLSS on an NVIDIA card only.
         assert!(has(key, rtx_50, "dlss") && has(key, gtx, "dlss"), "{key}");
@@ -562,12 +597,31 @@ fn each_makers_choices_are_offered_on_that_makers_card() {
         assert!(!has(key, rtx_50, "fsr"), "{key}");
     }
     // FSR upscales on an AMD and a GTX card; its frame generation is offered on none (2026-12-22),
-    // GDFG on every card.
-    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr"));
-    for card in [rtx_50, rtx_30, gtx, other] {
+    // GDFG on every card but AMD's, where Mud-Vision takes its place (2026-12-30).
+    assert!(has("upscaler", other, "fsr") && has("upscaler", gtx, "fsr") && has("upscaler", amd, "fsr"));
+    for card in [rtx_50, rtx_30, gtx, other, amd] {
         assert!(!has("frame_generator", card, "fsr"), "{card:?}");
-        assert!(has("frame_generator", card, "gdfg"), "{card:?}");
+        assert_eq!(has("frame_generator", card, "gdfg"), !card.amd, "{card:?}");
+        assert_eq!(has("frame_generator", card, "mud-vision"), card.amd, "{card:?}");
     }
+    // Every other card's frame generator row as it was before Mud-Vision, word for word; AMD's
+    // with Mud-Vision in GDFG's place.
+    let words = |card: Card| {
+        let d = def("frame_generator");
+        offered_of(d, 0, false, card).iter().map(|&i| pick(i).map_or("default", |c| d.choices[c].text)).collect::<Vec<_>>()
+    };
+    for card in [rtx_50, rtx_30, gtx] {
+        assert_eq!(words(card), ["default", "dlss", "mvfg", "ditto", "gdfg"], "{card:?}");
+    }
+    assert_eq!(words(other), ["default", "mvfg", "ditto", "gdfg"]);
+    assert_eq!(words(amd), ["default", "mvfg", "ditto", "mud-vision"]);
+    // An AMD card's file or variable that says gdfg: shown (and run) until another is chosen.
+    let fg = def("frame_generator");
+    let gdfg = index(fg.choices.iter().position(|c| c.text == "gdfg"));
+    assert!(offered_of(fg, gdfg, false, amd).contains(&gdfg));
+    // The upscaler's choices are the same on an AMD card as on another maker's.
+    let up = def("upscaler");
+    assert_eq!(offered_of(up, 0, false, amd), offered_of(up, 0, false, other));
     // An RTX 20 or 30 card: DLSS upscales.
     assert!(!has("upscaler", rtx_30, "fsr"));
     // A frame generator of FSR set in the file stays shown until another is chosen.
@@ -1366,6 +1420,10 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // Mud-Vision chosen or left (2026-12-30, AMD only): its frame generation and its switch.
+    if def.target == Target::FrameGenerator {
+        super::mud_vision_changed(s, was_pick, to, def);
+    }
     // A graphics preset changes the levels it covers, each as the menu
     // would (default: the console's own levels).
     if def.target == Target::GraphicsPreset {
@@ -1532,7 +1590,7 @@ pub(super) fn short(key: &str, about: &str) -> String {
     }
     let own = format!("look.short.{}", key.trim_start_matches('+'));
     let said = cmac_core::i18n::lookup(&own).or_else(|| launchers_words(key).and_then(cmac_core::i18n::lookup));
-    said.map_or_else(|| brief(about), str::to_owned)
+    said.map_or_else(|| brief(about), |said| with_its_keys(key, said))
 }
 
 /// The first two sentences of `text`, and any later one that names whose work it is.
@@ -1595,9 +1653,20 @@ pub(super) fn start_label(key: &str) -> &'static str {
     cmac_core::i18n::lookup(launchers_name(&format!("+{key}")).unwrap_or(&own)).unwrap_or_default()
 }
 
-pub(super) fn setting_about(def: &cmac_game::settings::Setting) -> &str {
+pub(super) fn setting_about(def: &cmac_game::settings::Setting) -> String {
     let key = format!("setting.{}.about", def.key);
-    cmac_core::i18n::lookup(&key).unwrap_or(def.about)
+    with_its_keys(def.key, cmac_core::i18n::lookup(&key).unwrap_or(def.about))
+}
+
+/// The keys that open and close the menu: "F1 / F10" unless `controls.ini` has others.
+fn menu_keys() -> String {
+    use crate::modules::gameinput::mouse::hotkeys;
+    hotkeys::names(hotkeys::Hotkey::Menu).join(" / ")
+}
+
+/// `about` with the keys it names as they are set now (first person's alone names any).
+fn with_its_keys(key: &str, about: &str) -> String {
+    if key == "first_person" { crate::modules::gameinput::mouse::hotkeys::first_person_text(about) } else { about.to_owned() }
 }
 
 /// The tabs' names, as message keys. The Controls tab shares its name with
@@ -1823,7 +1892,7 @@ fn show_controls(s: &State) {
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        &format!("Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  {} hide", menu_keys())
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     show_rows(rows, s);
@@ -1981,7 +2050,7 @@ fn show_classic(s: &State) {
     let special_row = list.get(at).copied().filter(|&o| special(o));
     let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
     let mut about = match (selected, special_row) {
-        (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        (Some(o), _) => wrap(&setting_about(o.def), (COLUMNS - 2) as usize),
 
         (None, Some(EXPORT_ROW)) => wrap(&cmac_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
         (None, Some(RECOMMEND_ROW)) => wrap(cmac_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
@@ -2038,7 +2107,7 @@ fn show_classic(s: &State) {
     let hints = if s.menu.edit.is_some() {
         cmac_core::i18n::text("menu.hints.edit")
     } else {
-        cmac_core::i18n::text("menu.hints.browse")
+        &cmac_core::i18n::format("menu.hints.browse", &[&menu_keys()])
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     show_rows(rows, s);

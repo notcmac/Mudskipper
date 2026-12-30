@@ -189,6 +189,7 @@ fn lit_texel(format: DXGI_FORMAT) -> Option<(usize, fn(&[u8]) -> bool)> {
 }
 
 /// The share of a picture that is lit: `rows` as the card copied them, `pitch` bytes apart.
+#[cfg(test)]
 fn lit(format: DXGI_FORMAT, rows: &[u8], pitch: usize, size: (usize, usize)) -> Option<f32> {
     let (bright, seen) = counts(format, rows, pitch, size)?;
     share(bright, seen)

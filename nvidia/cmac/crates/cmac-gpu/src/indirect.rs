@@ -53,6 +53,8 @@ mod flags;
 pub(crate) use flags::PipelineFlags;
 // The title's unfilled commands blanked before they run (`CMAC_BLANK_UNFILLED`, 2026-12-30).
 pub(crate) mod unfilled;
+// One particle program's runaway dispatches left out (`CMAC_DISPATCH_CAP`, 2026-12-30).
+pub(crate) mod cap;
 
 // Written for both compilers `D3DCompile` may be: Microsoft's and, under
 // Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`

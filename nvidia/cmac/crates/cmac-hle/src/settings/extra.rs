@@ -927,6 +927,11 @@ pub fn set_by_menu(var: &'static str) {
     SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).push(var);
 }
 
+/// Whether `var` was set from the menu's file or a group at the start ([`set_by_menu`]), not typed.
+pub(super) fn is_set_by_menu(var: &str) -> bool {
+    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|v| *v == var)
+}
+
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
@@ -1689,7 +1694,7 @@ mod tests {
     /// places in F1 are the shared layout table's, `mudskipper_menu::rows`.)
     #[test]
     fn the_other_ray_tracing_rows_are_off_first_and_say_what_they_do() {
-        let english = include_str!("../../../../../../locales/en.json");
+        let english = include_str!("../../../../../../crates/mudskipper-core/locales/en.json");
         let rows: [(&str, &str, &[&str], &[&str]); 6] = [
             ("rt_gi_ultra", "CMAC_RT_GI_ULTRA", &["0", "1"], &["Set Global illumination to ultra as well", "video memory", "frame rate", "1.0.2.1"]),
             ("rt_experimental", "CMAC_RT_EXPERIMENTAL", &["0", "1"], &["32 steps", "Ultra ray-traced lighting", "frame rate", "1.0.2.1"]),
@@ -1764,7 +1769,7 @@ mod tests {
         }
         // The help says what it does and what it costs: read from the English catalog's
         // file, as another test may have another language chosen at this moment.
-        let english = include_str!("../../../../../../locales/en.json");
+        let english = include_str!("../../../../../../crates/mudskipper-core/locales/en.json");
         let about = english.lines().find(|l| l.contains("\"look.start.rt_quality.about\"")).expect("the English help");
         for part in ["farther", "frame rate", "Off", "Auto and Crisp need Ray Reconstruction"] {
             assert!(about.contains(part), "{part} is not said: {about}");
@@ -1817,7 +1822,7 @@ mod tests {
             let key = format!("look.start.rr_raw.{part}");
             assert_ne!(cmac_core::i18n::text(&key), key, "{key} has no text");
         }
-        let english = include_str!("../../../../../../locales/en.json");
+        let english = include_str!("../../../../../../crates/mudskipper-core/locales/en.json");
         let about = english.lines().find(|l| l.contains("\"look.start.rr_raw.about\"")).expect("the English help");
         assert!(about.contains("Ray Reconstruction") && about.contains("next start") && about.contains("Beer"), "{about}");
         if fixed(i) || ["CMAC_UPSCALER", "CMAC_RR", "CMAC_RT"].iter().any(|v| std::env::var_os(v).is_some()) {

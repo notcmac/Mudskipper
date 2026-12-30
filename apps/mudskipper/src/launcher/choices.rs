@@ -260,6 +260,70 @@ pub(super) const fn xess_fg_most_for(maker: Maker, intel: bool, files: bool) -> 
     }
 }
 
+/// Mud-Vision (2026-12-29), GDFG's mode on an AMD card: the engine's master switch, kept in the
+/// Extra settings by Settings' frame generator row ("" GDFG, "1" Mud-Vision) and handed to the
+/// engine only where GDFG generates on an AMD card (`cmac::cmac_env`). F1 shows it as GDFG's.
+pub(super) const MUD_VISION: &str = "CMAC_AMD_MUDVISION";
+
+/// Whether Mud-Vision is offered on a card of `maker`: AMD's only, never NVIDIA's or Intel's.
+pub(super) const fn mud_vision_offered(maker: Maker) -> bool {
+    matches!(maker, Maker::Amd)
+}
+
+/// The last value typed for `key` (any case) in the Extra settings `extra`, trimmed.
+fn typed_last<'a>(extra: &'a str, key: &str) -> Option<&'a str> {
+    extra
+        .split([';', '\n'])
+        .rev()
+        .filter_map(|s| s.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim().trim_matches('"').trim())
+}
+
+/// Whether a switch's value is on by the engine's rule (`cmac-gpu` `mudvision::switches::value_on`):
+/// anything but empty, 0, off, false or no.
+fn switch_value_on(v: &str) -> bool {
+    !v.is_empty() && !["0", "off", "false", "no"].iter().any(|o| o.eq_ignore_ascii_case(v))
+}
+
+/// Whether the Extra settings `extra` choose Mud-Vision: the last [`MUD_VISION`] there, any
+/// case, is on by the engine's own rule ("1", "on", "true", "yes", ...), so that
+/// "on" typed by hand counts here too.
+pub(super) fn mud_vision_typed(extra: &str) -> bool {
+    typed_last(extra, MUD_VISION).is_some_and(switch_value_on)
+}
+
+/// Frame generation as the Extra settings type it (`CMAC_FRAME_GENERATION`, the last one, any case): `Some(true)`
+/// for 2x to 6x (a Benchmark flight's `MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x`), `Some(false)` for 0 or off,
+/// `None` when not typed or another word (the row's choice stands). A typed `CMAC_` setting wins over the row
+/// (`cmac::cmac_env` hands it as typed), so Mud-Vision's decision follows it too.
+pub(super) fn framegen_typed(extra: &str) -> Option<bool> {
+    let v = typed_last(extra, "CMAC_FRAME_GENERATION")?.to_ascii_lowercase();
+    match v.as_str() {
+        "0" | "off" => Some(false),
+        "2x" | "3x" | "4x" | "5x" | "6x" => Some(true),
+        _ => None,
+    }
+}
+
+/// Why GDFG will not generate although the rows say it does: an override typed in the Extra
+/// settings (a scene flight's `CMAC_FRAME_GENERATION=off`, another generator named, Intel XeSS's
+/// frame generation asked for). `None`: nothing typed against it. The last value of each counts.
+pub(super) fn gdfg_typed_off(extra: &str) -> Option<&'static str> {
+    if typed_last(extra, "CMAC_FRAME_GENERATION").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "0" | "off")) {
+        return Some("frame generation turned off in the Extra settings");
+    }
+    if typed_last(extra, "CMAC_FRAME_GENERATOR")
+        .is_some_and(|v| !v.is_empty() && !["gdfg", "5", "mud-vision"].iter().any(|g| g.eq_ignore_ascii_case(v)))
+    {
+        return Some("another frame generator named in the Extra settings");
+    }
+    if typed_last(extra, "CMAC_XESS_FG").is_some_and(switch_value_on) {
+        return Some("Intel XeSS frame generation asked for in the Extra settings");
+    }
+    None
+}
+
 /// Whether the card the game runs on is Intel's (PCI vendor 0x8086), which
 /// [`Maker::Other`] shares with an older NVIDIA card. Never in a test, which has its own.
 pub(super) fn intel_card() -> bool {
@@ -1453,6 +1517,26 @@ impl Choices {
         u8::try_from(self.xess_fg + 1).unwrap_or(u8::MAX).clamp(2, self.xess_fg_most().max(2))
     }
 
+    /// Whether Mud-Vision, GDFG's mode, is chosen (2026-12-29): the frame generator row of
+    /// Settings ([`MUD_VISION`] in the Extra settings, "1"), on an AMD card only.
+    pub(super) fn mud_vision_chosen(&self) -> bool {
+        mud_vision_offered(self.maker) && mud_vision_typed(&self.extra)
+    }
+
+    /// Whether Mud-Vision runs with these choices: chosen, and GDFG generating (frame generation
+    /// on, upscaling, Intel XeSS's frame generation not chosen: one generator at a time). Frame
+    /// generation is the row's, unless the Extra settings type it ([`framegen_typed`]: a typed
+    /// `CMAC_FRAME_GENERATION=2x` turns it on, `off` off), as the engine is handed. AMD only
+    /// ([`Choices::mud_vision_chosen`]).
+    pub(super) fn mud_vision_main(&self) -> bool {
+        self.mud_vision_chosen() && self.framegen_for_mud_vision() && self.fsr != 0 && !self.xess_fg_main()
+    }
+
+    /// Frame generation on for [`Choices::mud_vision_main`]: the Extra settings' typed value, else the row's.
+    fn framegen_for_mud_vision(&self) -> bool {
+        framegen_typed(&self.extra).unwrap_or(self.framegen)
+    }
+
     /// Whether DLSS is chosen and the card has it.
     pub(super) fn uses_dlss(&self) -> bool {
         self.dlss && self.maker == Maker::NvidiaRtx
@@ -1936,6 +2020,57 @@ mod tests {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
         assert_eq!((amd.xess_fg, amd.xess_fg_main(), amd.framegen), (0, false, false), "GDFG stays the default");
         assert!(!Choices { maker: Maker::NvidiaRtx, xess_fg: 2, ..Choices::default() }.xess_fg_main());
+    }
+
+    /// Mud-Vision (2026-12-29): GDFG's mode, offered on an AMD card only, off by default, and
+    /// running only where GDFG generates (never with XeSS's frame generation).
+    #[test]
+    fn mud_vision_is_amd_only_and_never_the_default() {
+        assert!(mud_vision_offered(Maker::Amd));
+        assert!(!mud_vision_offered(Maker::NvidiaRtx) && !mud_vision_offered(Maker::Other));
+        let on = format!("{MUD_VISION}=1");
+        assert!(mud_vision_typed(&on) && mud_vision_typed("A=1; cmac_amd_mudvision = 1 ;B=2"));
+        assert!(!mud_vision_typed("") && !mud_vision_typed(&format!("{MUD_VISION}=0")));
+        assert!(!mud_vision_typed(&format!("{MUD_VISION}=1;{MUD_VISION}=0")), "the last one counts");
+        // The engine's words.
+        for w in ["on", "TRUE", "yes", " 1 ", "\"1\""] {
+            assert!(mud_vision_typed(&format!("{MUD_VISION}={w}")), "{w}");
+        }
+        for w in ["", "off", "False", "no", "0"] {
+            assert!(!mud_vision_typed(&format!("{MUD_VISION}={w}")), "{w}");
+        }
+        // What typed overrides turn GDFG off (a scene flight's, by hand).
+        assert!(gdfg_typed_off("CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off").is_some());
+        assert!(gdfg_typed_off("cmac_frame_generation = 0").is_some());
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATION=off;CMAC_FRAME_GENERATION=3x").is_none(), "the last one counts");
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATOR=fsr").is_some());
+        assert!(gdfg_typed_off("CMAC_FRAME_GENERATOR=gdfg;CMAC_FRAME_GENERATOR=Mud-Vision").is_none());
+        assert!(gdfg_typed_off("CMAC_XESS_FG=1").is_some());
+        assert!(gdfg_typed_off("CMAC_XESS_FG=0").is_none());
+        assert!(gdfg_typed_off("").is_none() && gdfg_typed_off("MUD_KEYS=1;CMAC_AMD_MUDVISION=1").is_none());
+        let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, ..Choices::default() };
+        assert!(!amd.mud_vision_chosen() && !amd.mud_vision_main(), "GDFG stays the default");
+        let mv = Choices { extra: on.clone(), ..amd.clone() };
+        assert!(mv.mud_vision_chosen() && mv.mud_vision_main());
+        assert!(!Choices { framegen: false, ..mv.clone() }.mud_vision_main(), "frame generation off");
+        // Frame generation typed in the Extra settings counts, the last one.
+        assert_eq!(framegen_typed("MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x"), Some(true));
+        assert_eq!(framegen_typed("cmac_frame_generation = 6X"), Some(true));
+        assert_eq!(framegen_typed("CMAC_FRAME_GENERATION=3x;CMAC_FRAME_GENERATION=off"), Some(false));
+        assert_eq!(framegen_typed("CMAC_FRAME_GENERATION=0"), Some(false));
+        assert_eq!(framegen_typed("CMAC_FRAME_GENERATION=7x"), None);
+        assert_eq!(framegen_typed(""), None);
+        let typed_on = Choices { framegen: false, extra: format!("{}=1;CMAC_FRAME_GENERATION=2x", MUD_VISION), ..mv.clone() };
+        assert!(typed_on.mud_vision_main(), "the flight: the row off, the Extra settings on");
+        assert!(!Choices { framegen: true, extra: format!("{}=1;CMAC_FRAME_GENERATION=off", MUD_VISION), ..mv.clone() }.mud_vision_main());
+        assert!(!Choices { maker: Maker::NvidiaRtx, ..typed_on.clone() }.mud_vision_main());
+        assert!(!Choices { maker: Maker::Other, ..typed_on }.mud_vision_main());
+        assert!(!Choices { fsr: 0, ..mv.clone() }.mud_vision_main(), "no upscaler");
+        assert!(!Choices { xess_fg: 1, ..mv.clone() }.mud_vision_main(), "XeSS chosen: one generator at a time");
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            let other = Choices { maker, ..mv.clone() };
+            assert!(!other.mud_vision_chosen() && !other.mud_vision_main(), "{maker:?}");
+        }
     }
 
     #[test]

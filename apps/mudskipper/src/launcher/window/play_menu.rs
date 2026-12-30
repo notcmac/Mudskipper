@@ -1,5 +1,6 @@
-//! Play settings (2026-12-18, the launcher revamp): a button beside PLAY that opens a
-//! small menu over the bottom bar, modelled on the launch menu:
+//! Play settings (2026-12-18, the launcher revamp): the arrow at PLAY's right end (a button of
+//! its own beside PLAY until 2026-12-30) opens a small menu under PLAY, or over it where there
+//! is no room under it, modelled on the launch menu:
 //!
 //! - **Prepare and play**: the compile-before-play path for this start
 //!   (`window::compile_first`), whatever "Always compile pipelines before
@@ -20,8 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use mudskipper_core::i18n::text as t;
 
-use super::kit::{self, DIM, Hit, INK, Icon, LINE, ROSE, Rect, Ui, mix, with_alpha};
-use super::{Own, bottom_y, shell};
+use super::kit::{DIM, Hit, INK, Icon, LINE, ROSE, Rect, Ui, mix, with_alpha};
+use super::{Own, TOP_H, lh, lw};
 
 /// The choices, by their place in the menu.
 pub(super) const PREPARE: u8 = 0;
@@ -35,10 +36,12 @@ const CHOICES: [(Icon, &str, &str); 4] = [
     (Icon::Folder, "launcher.play_menu.mods", "launcher.play_menu.mods.text"),
 ];
 
-/// One choice's height, the menu's width and its inner margin.
+/// One choice's height, the menu's width, its inner margin and the least room
+/// to the window's edges.
 const ITEM_H: i32 = 58;
 const MENU_W: i32 = 400;
 const PAD: i32 = 8;
+const EDGE: i32 = 10;
 
 thread_local! {
     /// The menu is open (the painting thread's: the window's, each test's own).
@@ -98,17 +101,24 @@ pub(super) fn rows() -> Vec<(Hit, String)> {
     CHOICES.iter().enumerate().map(|(n, (_, title, _))| (Hit::Own(Own::PlayChoice(n as u8)), t(title).to_owned())).collect()
 }
 
-/// Where the menu stands: over the bottom bar, its right edge at PLAY's.
-fn place() -> Rect {
-    let play = shell::play_at();
+/// Where the menu stands: under PLAY as it was drawn in this paint, or over
+/// it where the window ends before the menu would; in PLAY's middle as far as
+/// the window's edges let it. `None` where PLAY has no arrow now (a job has
+/// begun): the menu closes then.
+pub(super) fn place(ui: &Ui) -> Option<Rect> {
+    let [(play, _), (arrow, _)] = [ui.region(Hit::Own(Own::Play))?, ui.region(Hit::Own(Own::PlaySettings))?];
     let h = 2 * PAD + CHOICES.len() as i32 * ITEM_H;
-    [play[0] + play[2] - MENU_W, bottom_y() - 8 - h, MENU_W, h]
+    let middle = (play[0] + arrow[0] + arrow[2]) / 2;
+    let x = (middle - MENU_W / 2).clamp(EDGE, lw() - EDGE - MENU_W);
+    let under = play[1] + play[3] + 8;
+    let y = if under + h + EDGE <= lh() { under } else { (play[1] - 8 - h).max(TOP_H + EDGE) };
+    Some([x, y, MENU_W, h])
 }
 
-/// The menu, over everything under it (`window::draw_over` has covered
-/// what is under it: only its choices answer the mouse while it is open).
-pub(super) fn draw(ui: &mut Ui) {
-    let at = place();
+/// The menu in `at` ([`place`]), over everything under it (`window::draw_over`
+/// has covered what is under it: only its choices answer the mouse while it
+/// is open).
+pub(super) fn draw(ui: &mut Ui, at: Rect) {
     ui.c.round_argb([at[0] + 2, at[1] + 6, at[2], at[3]], 14, 0x50000000);
     ui.c.round_argb(at, 12, 0xff21172f);
     ui.c.stroke_round_argb(at, 12, 1.0, 0x33ffffff);
@@ -129,9 +139,4 @@ pub(super) fn draw(ui: &mut Ui) {
             ui.c.text(&count.to_string(), [row[0] + row[2] - 60, row[1] + 9, 48, 22], 14, 600, DIM, LINE | windows_sys::Win32::Graphics::Gdi::DT_RIGHT);
         }
     }
-}
-
-/// The width of "Play settings", beside PLAY.
-pub(super) fn button_w(ui: &Ui) -> i32 {
-    ui.button_w(&kit::Button::secondary(t("launcher.play_menu.button")).icon(Icon::Settings))
 }

@@ -79,6 +79,7 @@ fn snapshot(fps: f64, lows: Option<[f32; 3]>, shown: Option<f64>) -> Snapshot {
         // (No rate shown, frame generation set or not: the panel leaves its "shown" out.)
         generation: (if shown.is_some() { times } else { 0 }, amd),
         screen_fps: shown.unwrap_or(fps),
+        slides: crate::gdfg::mudvision::on(),
         counted: lows.is_some(),
 
         height,
@@ -205,6 +206,7 @@ mod tests {
                 low1_fps: 56.0,
                 generation: (2, false),
                 screen_fps: 120.0,
+                slides: false,
                 counted: true,
                 height: h,
             };
@@ -246,6 +248,7 @@ mod tests {
                         low1_fps: fps * 0.8,
                         generation: (generation, false),
                         screen_fps: fps * 1.9,
+                        slides: false,
                         counted: true,
                         height: h,
                     };

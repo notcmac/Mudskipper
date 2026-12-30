@@ -2,6 +2,7 @@
 //! layout in every language and scale. Read only the foreground window.
 use super::super::comfort;
 use super::*;
+use mudskipper_menu::keys::bind::pad;
 use std::cell::{Cell, RefCell};
 
 pub(super) const POLL: usize = 7;
@@ -13,6 +14,8 @@ thread_local! {
     /// The open list the keys are in ([`in_list`]): which one, and where
     /// the keyboard is in it with what is being typed.
     static LIST: RefCell<Option<(u8, comfort::List)>> = const { RefCell::new(None) };
+    /// The space has just pressed something ([`typed`]).
+    static SPACE: Cell<bool> = const { Cell::new(false) };
 }
 
 // 2026-12-22. An open list by keyboard: in the Play settings menu, Up and Down move a row and stop at the ends, Home and End
@@ -21,12 +24,18 @@ thread_local! {
 // `settings::keys`). Before, the arrows went by the places of the regions, Home, End and letters did nothing, and a letter
 // that is a key of the window's (Q, E, H) did its own work under the open list.
 
-/// The list that is open: which (0 the Play settings menu; 1 was Settings'
-/// profile menu until 2026-12-25) and its rows from the top, each with what a
+/// A setting's open drop-down ([`open_list`]).
+const DROP: u8 = 1;
+
+/// The list that is open: which (0 the Play settings menu, [`DROP`] a
+/// setting's values) and its rows from the top, each with what a
 /// press on it is and its name. A row that cannot be pressed now is not among them.
 fn open_list() -> Option<(u8, Vec<(Hit, String)>)> {
     if hub::modal() {
         return None;
+    }
+    if drop_down::is_open() {
+        return Some((DROP, drop_down::rows()));
     }
     play_menu::is_open().then(|| (0, play_menu::rows()))
 }
@@ -103,6 +112,15 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
             0x24 => Key::Home,
             0x23 => Key::End,
             13 => Key::Enter,
+            // (A page of a list that is longer than its room.)
+            0x21 | 0x22 if which == DROP => {
+                if let Some(n) = drop_down::page(key == 0x22) {
+                    FOCUS.set(Some(rows[n].0));
+                    drop_down::light(window, n);
+                }
+                again(window);
+                return true;
+            }
             // (Left and right have nowhere to go in a list; the letters,
             // digits and the space come as `WM_CHAR`.)
             0x25 | 0x27 | 32 | 0x30..=0x5a => return true,
@@ -110,7 +128,8 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
         }
     };
     let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
-    let lit = FOCUS.get().and_then(|hit| rows.iter().position(|(row, _)| *row == hit));
+    // (A drop-down always has a line lit: the one tried on, by the mouse or the keys.)
+    let lit = if which == DROP { drop_down::tried() } else { FOCUS.get().and_then(|hit| rows.iter().position(|(row, _)| *row == hit)) };
     let did = LIST.with_borrow_mut(|list| {
         if list.as_ref().is_none_or(|(of, _)| *of != which) {
             *list = Some((which, comfort::List::open(lit.unwrap_or(0))));
@@ -118,7 +137,14 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
         list.as_mut().map_or(Step::Nothing, |(_, list)| step(list, lit, key, &names, std::time::Instant::now()))
     });
     match did {
-        Step::Light(n) => FOCUS.set(Some(rows[n].0)),
+        Step::Light(n) => {
+            FOCUS.set(Some(rows[n].0));
+            if which == DROP {
+                drop_down::light(window, n);
+            }
+        }
+        // (Its line may be scrolled out of sight, with no region to press.)
+        Step::Choose(n) if which == DROP => drop_down::choose(window, n),
         Step::Choose(n) => {
             let hit = rows[n].0;
             let region = kit_tables().regions().iter().find(|r| r.hit == hit).copied();
@@ -135,6 +161,10 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
 /// `WM_CHAR`: a letter, a digit or the space typed where a list is open
 /// (2026-12-22); `true` where it was the list's.
 pub(super) fn typed(window: HWND, character: usize) -> bool {
+    // (The character of the space that has just opened a list: it chooses nothing in it.)
+    if SPACE.take() && character == 32 {
+        return true;
+    }
     in_list(window, character, true)
 }
 
@@ -171,12 +201,18 @@ fn centre([x, y, w, h]: Rect) -> (i32, i32) {
     (x + w / 2, y + h / 2)
 }
 
-fn next(items: &[kit::Region], current: Option<Hit>, key: usize) -> Option<Hit> {
+/// The place `key` leads to from `current` among `items`. From nowhere, on
+/// Home (`home`), it is what stands in PLAY's place (2026-12-30).
+fn next(items: &[kit::Region], current: Option<Hit>, key: usize, home: bool) -> Option<Hit> {
     let source = items
         .iter()
         .find(|r| Some(r.hit) == current && allowed(r.hit));
     let mut choices = items.iter().filter(|r| allowed(r.hit));
     let Some(source) = source else {
+        let play = |r: &&kit::Region| matches!(r.hit, Hit::Own(Own::Play | Own::PlayNow | Own::Hub(hub::Action::Go(_))));
+        if home && let Some(play) = choices.clone().find(play) {
+            return Some(play.hit);
+        }
         // The dock is a safe and obvious starting point. Never default to
         // committing a dialog's affirmative choice.
         return choices
@@ -220,7 +256,8 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
     match key {
         0x25..=0x28 => {
             // (In a box the arrows start from the answer Enter takes, 2026-12-22.)
-            let to = next(kit_tables().regions(), FOCUS.get().or_else(ask::enters), key);
+            let home = with(|s| s.page == Page::Home).unwrap_or(false);
+            let to = next(kit_tables().regions(), FOCUS.get().or_else(ask::enters), key, home);
             if let Some(to) = to {
                 FOCUS.set(Some(to))
             }
@@ -232,6 +269,7 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
         }
         13 | 32 => {
             let Some(hit) = FOCUS.get() else { return false };
+            SPACE.set(key == 32);
             let region = kit_tables()
                 .regions()
                 .iter()
@@ -329,13 +367,93 @@ fn buttons() -> Option<u32> {
     None
 }
 
+/// An XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`) as the engine numbers them.
+fn xinput_held(buttons: u32) -> u32 {
+    const HAS: [(u32, u32); 14] = [
+        (0x1, pad::UP),
+        (0x2, pad::DOWN),
+        (0x4, pad::LEFT),
+        (0x8, pad::RIGHT),
+        (0x10, pad::MENU),
+        (0x20, pad::VIEW),
+        (0x40, pad::L3),
+        (0x80, pad::R3),
+        (0x100, pad::LB),
+        (0x200, pad::RB),
+        (0x1000, pad::A),
+        (0x2000, pad::B),
+        (0x4000, pad::X),
+        (0x8000, pad::Y),
+    ];
+    HAS.iter().filter(|(bit, _)| buttons & bit != 0).fold(0, |all, (_, button)| all | button)
+}
+
+/// A PlayStation pad's, from Windows' own game controllers: `buttons` in the pad's order (square,
+/// cross, circle, triangle, L1, R1, L2, R2, Create, Options, L3, R3) and its d-pad's angle in
+/// hundredths of a degree, 65535 where it is let go.
+fn playstation_held(buttons: u32, angle: u32) -> u32 {
+    const HAS: [(u32, u32); 10] = [
+        (0x1, pad::X),
+        (0x2, pad::A),
+        (0x4, pad::B),
+        (0x8, pad::Y),
+        (0x10, pad::LB),
+        (0x20, pad::RB),
+        (0x100, pad::VIEW),
+        (0x200, pad::MENU),
+        (0x400, pad::L3),
+        (0x800, pad::R3),
+    ];
+    let way = match angle {
+        0 => pad::UP,
+        4500 => pad::UP | pad::RIGHT,
+        9000 => pad::RIGHT,
+        13500 => pad::RIGHT | pad::DOWN,
+        18000 => pad::DOWN,
+        22500 => pad::DOWN | pad::LEFT,
+        27000 => pad::LEFT,
+        31500 => pad::LEFT | pad::UP,
+        _ => 0,
+    };
+    HAS.iter().filter(|(bit, _)| buttons & bit != 0).fold(way, |all, (_, button)| all | button)
+}
+
+/// The buttons held on the first controller there is, for the Info page (2026-12-30): each of
+/// them, where [`buttons`] has what the launcher is steered with.
+fn held_buttons() -> Option<u32> {
+    let mut state = [0u32; 4];
+    let mut joy = [0u32; 13];
+    (joy[0], joy[1]) = (52, 0xc3);
+    // SAFETY: as in `buttons`.
+    unsafe {
+        (0..4)
+            .find_map(|slot| (XInputGetState(slot, &mut state) == 0).then(|| xinput_held(state[1] & 0xffff)))
+            .or_else(|| (0..4).find_map(|slot| (joyGetPosEx(slot, &mut joy) == 0).then(|| playstation_held(joy[8], joy[10]))))
+    }
+}
+
 pub(super) fn poll(window: HWND) {
     let now = now_ms();
     // SAFETY: the foreground window is borrowed only for this comparison.
-    if PLAYING.load(Ordering::Relaxed)
-        || now < SCAN.get()
-        || unsafe { GetForegroundWindow() } != window
-    {
+    let front = unsafe { GetForegroundWindow() } == window;
+    // (While the Info page waits for a key or for buttons, the controller moves nothing; also not
+    // with what is still held when the wait is over.)
+    if front && new_key(window) {
+        // (Asked every time only where buttons are waited for: with no controller there, asking
+        // takes long.)
+        let held = if page_info::waits_for_buttons() || now >= SCAN.get() { held_buttons() } else { None };
+        if page_info::held(held) {
+            again(window);
+        }
+        if held.is_some() {
+            LAST.set((buttons().unwrap_or(0), now + 420));
+        } else if now >= SCAN.get() {
+            SCAN.set(now + 1200);
+            LAST.set((0, 0));
+        }
+        return;
+    }
+    if PLAYING.load(Ordering::Relaxed) || now < SCAN.get() || !front {
         return;
     }
     let Some(keys) = buttons() else {
@@ -366,8 +484,8 @@ pub(super) fn poll(window: HWND) {
         (0x2000, 27),
     ] {
         // (The shoulder buttons are Q and E, which a box's line would take as
-        // letters: 2026-12-22.)
-        if changed & flag != 0 && !(ask::modal() && matches!(vk, 0x51 | 0x45)) {
+        // letters: 2026-12-22. An open drop-down too.)
+        if changed & flag != 0 && !((ask::modal() || drop_down::is_open()) && matches!(vk, 0x51 | 0x45)) {
             // SAFETY: post a key, never a pointer. No action may hold a
             // reference into the paint tables when a dialog takes focus.
             unsafe {
@@ -393,6 +511,21 @@ mod tests {
         }
     }
 
+    /// Both kinds of controller give the same buttons for the same place under the thumb.
+    #[test]
+    fn a_controllers_buttons_are_the_engines() {
+        assert_eq!(xinput_held(0x10 | 0x20), pad::VIEW | pad::MENU);
+        assert_eq!(xinput_held(0x100 | 0x200 | 0x4 | 0x80), pad::LB | pad::RB | pad::LEFT | pad::R3);
+        assert_eq!(xinput_held(0xf000), pad::A | pad::B | pad::X | pad::Y);
+        assert_eq!(xinput_held(0xffff).count_ones(), 14);
+        assert_eq!(playstation_held(0x300, 65535), pad::VIEW | pad::MENU);
+        assert_eq!(playstation_held(0x20, 27000), pad::RB | pad::LEFT);
+        assert_eq!(playstation_held(0x100 | 0x800, 65535), pad::VIEW | pad::R3);
+        assert_eq!(playstation_held(0xf, 4500), pad::A | pad::B | pad::X | pad::Y | pad::UP | pad::RIGHT);
+        // The triggers and the PlayStation button are none.
+        assert_eq!(playstation_held(0x40 | 0x80 | 0x1000 | 0x2000, 65535), 0);
+    }
+
     #[test]
     fn arrows_favour_same_row_and_stop_at_edges() {
         let row = [(10, 4), (60, 4), (20, 38)]
@@ -403,9 +536,24 @@ mod tests {
                 at: [x, y, 18, 18],
             })
             .collect::<Vec<_>>();
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x27), Some(Hit::Page(1)));
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x28), Some(Hit::Page(2)));
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x25), None);
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x27, false), Some(Hit::Page(1)));
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x28, false), Some(Hit::Page(2)));
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x25, false), None);
+    }
+
+    /// PLAY is the first place the arrows (and a controller) come to on Home, and the
+    /// arrow at its right end the next to the right; on the other pages it is a tab, as
+    /// before.
+    #[test]
+    fn play_is_the_first_place_on_home() {
+        let region = |hit, at| kit::Region { hit: Hit::Own(hit), at };
+        let all = [region(Own::Nav(Page::Home), [230, 8, 90, 36]), region(Own::Play, [400, 440, 262, 64]), region(Own::PlaySettings, [662, 440, 58, 64]), region(Own::Problem, [12, 600, 196, 36])];
+        for key in 0x25..=0x28 {
+            assert_eq!(next(&all, None, key, true), Some(Hit::Own(Own::Play)), "{key:#x}");
+            assert_eq!(next(&all, None, key, false), Some(Hit::Own(Own::Nav(Page::Home))), "{key:#x}");
+        }
+        assert_eq!(next(&all, Some(Hit::Own(Own::Play)), 0x27, true), Some(Hit::Own(Own::PlaySettings)));
+        assert_eq!(next(&all, Some(Hit::Own(Own::PlaySettings)), 0x25, true), Some(Hit::Own(Own::Play)));
     }
 
     /// An open list by keyboard (2026-12-22): from no row lit, the first key

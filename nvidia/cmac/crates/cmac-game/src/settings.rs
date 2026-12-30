@@ -100,7 +100,8 @@ pub enum Target {
     /// What generates them (`cmac_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
-    /// for (`cmac_gpu::cardmem` `ask_texture_drop`): 0 to 2.
+    /// for (`cmac_gpu::cardmem` `ask_texture_drop`): 0 to 2; -1 and -2 are
+    /// levels above it (`ask_texture_raise`).
     TextureDetail,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
@@ -943,7 +944,12 @@ pub const SETTINGS: &[Setting] = &[
         label: "Frame generator",
         about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (the default where it can), GDFG, Mudskipper's own (any card, up to 4x; the default elsewhere), MVFG, the layer's own (any card, up to 4x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("gdfg", 5.0)],
+        // Mud-Vision (2026-12-30, AMD only): GDFG's generator with its extrapolation on. The menu
+        // offers it in GDFG's place on an AMD card and on no other (`cmac-hle` `menu::hidden_choice`);
+        // the layer asks GDFG (5) for it there and the default on any other card. The about
+        // above is every card's (NVIDIA's file and menu as they were); Mud-Vision's own is
+        // `menu.choice.mud_vision.about`, shown on an AMD card only.
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("gdfg", 5.0), c("mud-vision", 6.0)],
         when: When::Now,
         env: Some("CMAC_FRAME_GENERATOR"),
     },
@@ -995,9 +1001,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Streamed textures one or two levels coarser or finer than the title asks for. Each level down takes about three quarters off the nearest textures' memory on the card, for a card whose memory fills (the VRAM row of the panel, F9). Each level up keeps textures sharp further away and uses more; it is held back while the card's memory is nearly full.",
         target: Target::TextureDetail,
-        choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
+        // (`full` is the default's word in the file; the menu names both Default.)
+        choices: &[c("2 levels down", 2.0), c("1 level down", 1.0), c("full", 0.0), c("1 level up", -1.0), c("2 levels up", -2.0)],
         when: When::Now,
         env: Some("CMAC_TEXTURE_DETAIL"),
     },

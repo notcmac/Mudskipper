@@ -13,7 +13,7 @@ cd Mudskipper
 
 # 1. The CMAC Engine. Build it first: mudskipper.exe packs it inside.
 #    It needs the BCPack tables beside its texture reader (docs/asset-policy.md).
-Copy-Item bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
+Copy-Item apps\mudskipper\bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
 cd nvidia\cmac
 cargo build --locked --release -p cmac
 cd ..\..
@@ -45,7 +45,7 @@ $env:MUD_DLSS_PACK = '0'; $env:MUD_VISE_PACK = '0'; $env:MUD_XESS_PACK = '0'
 cargo build --locked --release -p mudskipper
 ```
 
-AMD's FidelityFX files are in `bin/` and are packed in by themselves.
+AMD's FidelityFX files are in `apps/mudskipper/bin/` and are packed in by themselves.
 
 ## What is in each folder
 
@@ -54,9 +54,9 @@ AMD's FidelityFX files are in `bin/` and are packed in by themselves.
 | `apps/mudskipper` | The launcher, which starts the CMAC Engine |
 | `crates/` | What the launcher and the CMAC Engine share: the menus, the black box, settings and logging |
 | `nvidia/cmac` | The CMAC Engine (every card) |
-| `installer/` | The setup |
+| `tools/installer/` | The setup |
 | `docs/` | The documentation. Start at [README.md](README.md) |
-| `locales/` | The launcher's and menus' text in nine languages |
-| `xtask/` | The repository's own checks |
+| `crates/mudskipper-core/locales/` | The launcher's and menus' text in nine languages |
+| `tools/xtask/` | The repository's own checks |
 
-Want to send your change back? [CONTRIBUTING.md](../CONTRIBUTING.md) says what to check first.
+Want to send your change back? [CONTRIBUTING.md](../.github/CONTRIBUTING.md) says what to check first.

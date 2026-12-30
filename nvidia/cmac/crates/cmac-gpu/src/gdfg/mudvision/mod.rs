@@ -1,0 +1,85 @@
+//! Mud-Vision: while the card draws real frame N+1, small "slide" frames warp N's final picture (post-upscale,
+//! without the HUD) toward N+1 and are shown on a steady clock; N+1 is shown the moment it is done. Not
+//! interpolation: N is never held back. AMD only (vendor 0x1002), behind `CMAC_AMD_MUDVISION` (off by default)
+//! and its `CMAC_AMD_MUDVISION_*` sub-switches ([`switches`]); on any other card every switch reads off and
+//! nothing here runs. GDFG's own behaviour is unchanged when Mud-Vision is off.
+//!
+//! Every submodule is inert while its switch is off (`None`, `false`, or does nothing).
+
+pub(crate) mod camera;
+pub(crate) mod capture;
+pub(crate) mod cardgrid;
+pub(crate) mod clock;
+pub(crate) mod edges;
+pub(crate) mod events;
+pub(crate) mod fill;
+pub(crate) mod frame;
+pub(crate) mod gates;
+pub(crate) mod inputcam;
+pub(crate) mod inputs;
+pub(crate) mod masks;
+pub(crate) mod memory;
+pub(crate) mod phase;
+pub(crate) mod present;
+pub(crate) mod probe;
+pub(crate) mod queue;
+pub(crate) mod reflect;
+pub(crate) mod shadow;
+pub(crate) mod simstep;
+pub(crate) mod slide;
+pub(crate) mod slide1;
+pub(crate) mod slidecap;
+pub(crate) mod stamps;
+pub(crate) mod steady;
+pub(crate) mod switches;
+/// A CPU twin of the warp maths for the slide shader's tests.
+#[cfg(test)]
+mod twin;
+
+pub(crate) use switches::{Config, config, on};
+
+use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, ID3D12Resource};
+
+/// Why Mud-Vision is off although asked (aux of event 1002).
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OffReason {
+    None = 0,
+    NotAmd = 1,
+    NotGdfg = 2,
+    NotThin = 3,
+    Memory = 4,
+    NoPresentQueue = 5,
+    PassesFailed = 6,
+    ChainRefused = 7,
+    XessFg = 8,
+}
+
+/// For [`present`], which cannot see `crate::dlssfg`'s privates: what a slide needs of N.
+/// Defined here so `dlssfg.rs`, [`present`] and [`slide1`] share one definition; `dlssfg.rs` may re-export it.
+pub(crate) struct SlideSources<'a> {
+    pub kept: &'a ID3D12Resource,
+    pub hudless: Option<&'a ID3D12Resource>,
+    pub out: &'a ID3D12Resource,
+    pub size: [u32; 2],
+    /// N's GDFG stash id.
+    pub stash_game: u64,
+}
+
+/// The narrow view of `dlssfg`'s `Presenting` that [`present`] uses; `dlssfg.rs` implements it.
+pub(crate) trait PresentingMv {
+    fn sources(&self) -> Option<SlideSources<'_>>;
+    /// The frame the next [`PresentingMv::show_kept`] / [`PresentingMv::show_slide`] / [`PresentingMv::sources`] are of
+    /// (the card grid's picture ring keeps 3 frames' pictures; None: the latest, as without it).
+    fn use_frame(&mut self, n: Option<frame::FrameId>);
+    fn show_slide(&mut self, host: &crate::host::Host, k: u8) -> Option<(std::time::Instant, i32)>;
+    fn show_kept(&mut self, host: &crate::host::Host) -> Option<(std::time::Instant, i32)>;
+    /// `fence`, `sent`.
+    fn our_fence(&self) -> (&ID3D12Fence, u64);
+    fn present_queue(&self) -> Option<&crate::present_queue::PresentQueue>;
+    fn focused(&self) -> bool;
+    /// The swap chain's presentation mode (`IDXGISwapChainMedia::GetFrameStatisticsMedia`'s composition mode + 1:
+    /// 1 composed by the desktop compositor, 2 overlay, 3 none; 0 not read). For 1022 aux 4 (a topmost
+    /// overlay makes the picture composed).
+    fn presentation_mode(&self) -> u8;
+}

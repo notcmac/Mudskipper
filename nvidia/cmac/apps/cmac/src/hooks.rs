@@ -1877,8 +1877,45 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     let result = original(state);
     crate::jobsleep::standby::ticking(false);
     cmac_gpu::stagetimes::tick_ended();
+    game_step_read();
     cmac_hle::reflex::tick_end();
     result
+}
+
+/// Mud-Vision's sim-step source (cmac-gpu `gdfg/mudvision/simstep.rs`; AMD only, behind
+/// `CMAC_AMD_MUDVISION_SIMSTEP=hook`). Reached by symbol because that module is private to cmac-gpu.
+mod mudvision_simstep {
+    unsafe extern "C" {
+        #[link_name = "cmac_mudvision_simstep_wanted"]
+        pub(super) safe fn wanted() -> bool;
+        #[link_name = "cmac_mudvision_simstep_seconds"]
+        pub(super) safe fn seconds(step: f32);
+    }
+}
+
+/// The address of the game timer's step (f32 seconds), set by [`reflex`] once the in-game tick is
+/// detoured on a build whose table has the timer; 0 otherwise (Mud-Vision then uses the tick gap).
+static GAME_STEP_AT: AtomicUsize = AtomicUsize::new(0);
+
+/// Where the game timer's step is, for a table entry at `base`: none without the entry or the tick's
+/// detour, or for an address that is not an aligned f32.
+fn game_step_at(timer: Option<cmac_game::hooks::GameTimer>, base: usize, tick_hooked: bool) -> Option<usize> {
+    let t = timer.filter(|_| tick_hooked && base != 0)?;
+    let at = base.checked_add(t.record)?.checked_add(t.step_seconds_at)?;
+    (at % std::mem::align_of::<f32>() == 0).then_some(at)
+}
+
+/// After the in-game tick: the step the game timer took, to Mud-Vision's sim step, while it asks for it.
+/// One load and Mud-Vision's one atomic load while it is off.
+#[inline]
+fn game_step_read() {
+    let at = GAME_STEP_AT.load(Ordering::Acquire);
+    if at != 0 && mudvision_simstep::wanted() {
+        // SAFETY: the table's timer record for this exact image (its hash), mapped at the base
+        // `reflex` was given; an aligned f32 the title's timer update writes whole.
+        let step = unsafe { (at as *const f32).read_volatile() };
+        mudvision_simstep::seconds(step);
+    }
 }
 
 /// `frame_post_frame_token` as it was.
@@ -1947,6 +1984,43 @@ pub fn reflex(blake3_hex: &str, base: usize) {
             }
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {without}", f.rva),
         }
+    }
+    let tick_hooked = INGAME_TICK.load(Ordering::Acquire) != 0;
+    if let Some(at) = game_step_at(hooks.and_then(|h| h.game_timer), base, tick_hooked) {
+        GAME_STEP_AT.store(at, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod game_step_tests {
+    use super::game_step_at;
+    use cmac_game::hooks::GameTimer;
+
+    const T: GameTimer = GameTimer { record: 0x1000, step_seconds_at: 0xC };
+
+    /// The step's address only with the entry, the tick's detour and an aligned f32.
+    #[test]
+    fn found_only_with_the_entry_and_the_tick() {
+        assert_eq!(game_step_at(Some(T), 0x1_4000_0000, true), Some(0x1_4000_100C));
+        assert_eq!(game_step_at(None, 0x1_4000_0000, true), None, "no entry for this build");
+        assert_eq!(game_step_at(Some(T), 0x1_4000_0000, false), None, "the tick not detoured");
+        assert_eq!(game_step_at(Some(T), 0, true), None);
+        assert_eq!(game_step_at(Some(GameTimer { step_seconds_at: 0xD, ..T }), 0x1_4000_0000, true), None, "unaligned");
+        assert_eq!(game_step_at(Some(T), usize::MAX, true), None, "out of the address space");
+    }
+
+    /// The retail table's timer gives an address.
+    #[test]
+    fn the_retail_build_has_it() {
+        let t = cmac_game::hooks::hooks(super::RETAIL_BUILD).and_then(|h| h.game_timer);
+        assert!(game_step_at(t, 0x1_4000_0000, true).is_some());
+    }
+
+    /// Off (the tests' card is never Mud-Vision's): the tick reads nothing.
+    #[test]
+    fn not_wanted_while_off() {
+        assert!(!super::mudvision_simstep::wanted());
+        super::game_step_read();
     }
 }
 
@@ -3056,8 +3130,8 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 /// the title's band (`cmac_game::hooks` `Hooks::stream_band` has its
-/// rule), less the levels the texture detail or the streaming pressure asks
-/// for (`cmac_hle::cardmem::band_drop`), at least 0.
+/// rule), with the levels the texture detail adds, or less those it or the
+/// streaming pressure takes off (`cmac_hle::cardmem::band_for`), 0 to 3.
 ///
 /// The title asks for a texture's levels by band, one mip level a band, 3
 /// the finest, from its distance against thresholds four times apart (two
@@ -3081,10 +3155,9 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         let thresholds = unsafe { std::slice::from_raw_parts(thresholds, n as usize) };
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
-    let band = 3u32.saturating_sub(i as u32);
     // The player's texture detail, or the streaming pressure's thinning by
-    // distance where that asks for more (`cmac_hle::cardmem::band_drop`).
-    band.saturating_sub(cmac_hle::cardmem::band_drop(band))
+    // distance where that asks for less.
+    cmac_hle::cardmem::band_for(3u32.saturating_sub(i as u32))
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -3138,7 +3211,7 @@ extern "system" fn band_at_speed(new: u8, old: u8, entity: *const u8) -> u32 {
             new.min(2)
         }
     };
-    u32::from(cmac_hle::finer::band_at_speed(new, speed, least, title))
+    u32::from(cmac_hle::finer::band_at_speed(new, old, speed, least, title))
 }
 
 /// Replaces the title's rule for streamed textures at speed in the image at

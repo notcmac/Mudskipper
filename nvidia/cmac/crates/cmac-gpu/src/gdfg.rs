@@ -31,8 +31,8 @@
 //! > for the frame (the game's menus), or with no last frame (the first frame,
 //! > after a reset), this frame as it is.
 //! >
-//! > The method before it, ported from the user's capture viewer (words left out)
-//! (`MUD_FRAMEGEN_MOTION`: block matching over a brightness pyramid,
+//! > An earlier method of ours
+//! > (`MUD_FRAMEGEN_MOTION`: block matching over a brightness pyramid,
 //! > then each pixel's motion chosen on the pictures; `MUD_FRAMEGEN_GAME_MOTION`:
 //! > the game's motion in place of the search, still chosen on the pictures),
 //! > was removed on 2026-12-12: off and out of the menu since 2026-12-04, when
@@ -49,6 +49,8 @@ pub(crate) mod costs;
 /// Gap frames (`CMAC_GDFG_GAPS`; ported from Mudskipper's AMD engine, its `gapframe.rs`).
 pub(crate) mod gapframe;
 pub(crate) mod live;
+/// Mud-Vision (`CMAC_AMD_MUDVISION`, AMD only, off by default): slides of N toward N+1 between real frames.
+pub(crate) mod mudvision;
 mod shim;
 
 use std::sync::Mutex;
@@ -1980,7 +1982,10 @@ impl Interp {
         let viewing = view() == 6;
         let mask = if viewing { 255 } else { stencil_mask_here() };
         let plane = stencil_plane(df).filter(|_| mask != 0);
-        let levels = (viewing || reactive_on_here()) && (g.reactive.is_some() || g.transparency.is_some());
+        // (Mud-Vision's stash, numbered from `MV_STASH_BASE`, is given masks only with its STEADY `masks` part
+        // (`mudvision::masks`) and always keeps them; GDFG's own frames never reach that number.)
+        let mv = g.frame >= crate::dlssfg::MV_STASH_BASE;
+        let levels = (viewing || reactive_on_here() || mv) && (g.reactive.is_some() || g.transparency.is_some());
         let reactive = g.reactive.filter(|_| levels);
         let transparency = g.transparency.filter(|_| levels);
         let bits = u8::from(plane.is_some()) + 2 * u8::from(reactive.is_some()) + 4 * u8::from(transparency.is_some());
@@ -2260,6 +2265,15 @@ static LAST_STASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// [`LAST_STASHED`].
 pub(crate) fn last_stashed() -> u64 {
     LAST_STASHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The `cuts` pass's verdict for prepare pass `game` (a camera cut the game does not flag), for
+/// Mud-Vision's gates (`mudvision::gates`); `None`: not known, which is always the
+/// answer for now: nothing reports the verdict here yet, so that half of the gates' cut never holds
+/// (they still have the camera's jump).
+pub(crate) fn last_cut(game: u64) -> Option<bool> {
+    let _ = game;
+    None
 }
 
 /// What `crate::dlssfg` gives GDFG for one of the title's frames: what it

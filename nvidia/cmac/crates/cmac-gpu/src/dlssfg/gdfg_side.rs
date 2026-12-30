@@ -559,6 +559,15 @@ impl Side {
         Some(copy)
     }
 
+    /// Mud-Vision's picture ring only (`Presenting::mv_rotate`): our HUD-less copy swapped for another frame's, so
+    /// each frame of the ring keeps its own; GDFG never calls it.
+    pub(super) fn swap_hudless_copy(
+        &mut self,
+        other: Option<(ID3D12Resource, (u64, u32, i32))>,
+    ) -> Option<(ID3D12Resource, (u64, u32, i32))> {
+        std::mem::replace(&mut self.hudless_copy, other)
+    }
+
     /// The frame just generated may have a gap frame after its own picture (`game`: its prepare pass;
     /// `hudless`: our copy of its HUD-less picture).
     pub(super) fn gap_source(&mut self, game: u64, hudless: Option<ID3D12Resource>, reset: bool) {

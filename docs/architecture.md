@@ -42,5 +42,5 @@ an AMD card older than RDNA 2 in plain words, and otherwise starts cmac with
 the settings chosen for the card.
 
 cmac also takes two of the launcher's files by `#[path]`
-(`apps/mudskipper/src/identity.rs` and `vise.rs`) and reads `locales/`: they
-stay where they are.
+(`apps/mudskipper/src/identity.rs` and `vise.rs`) and reads
+`crates/mudskipper-core/locales/`: they stay where they are.

@@ -585,6 +585,8 @@ pub(super) fn after_job(window: HWND, code: u32) {
         enter(window);
     }
     if PLAY_AFTER.take() && code == 0 && !open() {
+        // (PLAY stands on its own page alone.)
+        super::switch_page(window, Page::Home);
         clicked(window, Hit::Own(Own::Play), 0, false);
     }
 }
@@ -892,8 +894,9 @@ pub(super) fn offer(ui: &mut Ui, page: Page, area: Rect) {
 
 // ---- The window --------------------------------------------------------------
 
-/// The list of steps on the left, and the bar with Back and Next.
-const RAIL_W: i32 = 264;
+/// The list of steps on the left (the window is dragged by its empty parts, as
+/// by the left panel), and the bar with Back and Next.
+pub(super) const RAIL_W: i32 = 264;
 const FOOT_H: i32 = 76;
 /// A step's own room: from both sides, and the widest it gets.
 const MARGIN: i32 = 44;
@@ -911,11 +914,6 @@ pub(super) fn draw(ui: &mut Ui, s: &State) {
 
 fn frame(ui: &mut Ui, s: &State, f: &Flow) {
     let (width, height) = (lw(), lh());
-    // (The window is dragged by the list's empty parts, as by the left panel.
-    // Not by a test's picture: the place is every thread's.)
-    if !cfg!(test) {
-        SIDE_NOW.store(RAIL_W, Ordering::Relaxed);
-    }
     let room = [RAIL_W, 0, width - RAIL_W, height - FOOT_H];
     let w = (room[2] - 2 * MARGIN).min(MOST_W);
     let x = room[0] + (room[2] - w) / 2;

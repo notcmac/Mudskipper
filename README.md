@@ -82,9 +82,9 @@ Try **Ready Check** first, it's right more often than we are. Then [the usual pr
 
 Mudskipper is open source under the GPL, and it is meant to be built on. Fork it, build it, change it; the licence lets you share your changes as long as you keep them open too.
 
-- **Pull requests are welcome**: fixes, speed, new hardware, translations. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It covers the checks to run and the rule that comes first: never send anything from the game.
+- **Pull requests are welcome**: fixes, speed, new hardware, translations. Read [CONTRIBUTING.md](.github/CONTRIBUTING.md) first. It covers the checks to run and the rule that comes first: never send anything from the game.
 - **Bugs and ideas** go through the [issue templates](https://github.com/notcmac/Mudskipper/issues/new/choose).
-- **Security problems**: please report them privately, as [SECURITY.md](SECURITY.md) explains.
+- **Security problems**: please report them privately, as [SECURITY.md](.github/SECURITY.md) explains.
 
 ## Credits
 

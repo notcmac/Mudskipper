@@ -3,7 +3,7 @@
 # committed.
 # Everything is built from files the user supplies at runtime.
 # This file is the first line of defence; `cargo xtask policy` (also run by
-# the pre-commit hook in .githooks/) is the second and is authoritative.
+# the pre-commit hook in tools/.githooks/) is the second and is authoritative.
 # See docs/asset-policy.md.
 # ---------------------------------------------------------------------------
 
@@ -50,7 +50,7 @@
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
 # (At crates/mudskipper-formats/src until that crate went with the AMD engine, 2026-12-22.)
-!/bin/bcpack-tables.bin
+!/apps/mudskipper/bin/bcpack-tables.bin
 *.dat
 *.pak
 *.dds
@@ -94,8 +94,9 @@
 *.swp
 Thumbs.db
 .DS_Store
-/.claude
-# Each developer's own notes for their tools, in any folder.
+
+# Local working files, in any folder
+.claude
 CLAUDE.md
 AGENTS.md
 

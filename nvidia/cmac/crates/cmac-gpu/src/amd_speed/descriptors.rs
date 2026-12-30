@@ -54,8 +54,8 @@ pub static FILL_SAMPLE_OFF: super::Switch = super::Switch::new("CMAC_AMD_FILL_SA
 
 /// Whether this held frame-heap fill is sampled: with the sample on (`off` false) one in
 /// `one_in` of them, counted on `fills`, exactly as `crate::fillclose` did before the switch;
-/// with it off, none, and `fills` is not touched.
-#[inline]
+/// with it off, none, and `fills` is not touched. (For the tests: `crate::fillclose` has it in place.)
+#[cfg(test)]
 pub(crate) fn sample_this(off: bool, fills: &AtomicU64, one_in: u64) -> bool {
     !off && fills.fetch_add(1, Relaxed).is_multiple_of(one_in)
 }

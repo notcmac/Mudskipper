@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "tools/xtask"]
 
 [workspace.package]
 # 2.2.5-rc.10 since 2026-12-29: hitches near the card's memory limit, the look at the loading picture off the presenting thread.
@@ -39,7 +39,7 @@ members = ["crates/*", "apps/*", "xtask"]
 # Mudskipper's engine alone). 1.3.1 since 2026-12-11. 1.3.0 since 2026-12-10 (CMAC on AMD cards, the Info tab, the best-settings sheet); the launcher shows
 # v1.3. (1.1.1 since 2026-12-08 evening: cmac's newest code, the RAM and shader heap fixes; 1.1.0 earlier that day; 1.0.0
 # before.)
-version = "2.2.5-rc.10"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

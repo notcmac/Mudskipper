@@ -33,6 +33,20 @@ use mudskipper_blackbox::schema::yield_bits;
 use crate::modules::gameinput::mouse;
 use smooth::{Feel, MotionSmoother, SmoothMode};
 
+/// Mud-Vision's input camera taps (cmac-gpu `gdfg/mudvision/inputcam.rs`; AMD only, behind
+/// `CMAC_AMD_MUDVISION_INPUT_CAM`): each returns at once when off, so the mouse path is as without them.
+/// Reached by symbol because that module is private to cmac-gpu.
+mod mudvision_inputcam {
+    unsafe extern "C" {
+        #[link_name = "cmac_mudvision_inputcam_counts"]
+        pub(super) safe fn counts(dx: i32, dy: i32);
+        #[link_name = "cmac_mudvision_inputcam_consumed"]
+        pub(super) safe fn consumed(scale_x: f32, scale_y: f32);
+        #[link_name = "cmac_mudvision_inputcam_discard"]
+        pub(super) safe fn discard();
+    }
+}
+
 const PREFERRED: usize = 0x1_4000_0000;
 const LOOK_PULL: usize = 0x00e4_e3d0;
 const LOOK_PULL_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
@@ -125,7 +139,7 @@ static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
 
 /// The last hand-out, for the second camera, with the smoother's carry and the black box's look
-/// counters (2026-12-22, lane inputa).
+/// counters (2026-12-22).
 struct Latch {
     block: usize,
     us: u64,
@@ -238,6 +252,7 @@ pub fn add_motion(dx: i32, dy: i32) {
         let _guard = cmac_gpu::framewarp::active().then(|| BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner()));
         CAM.add(dx, dy);
         cmac_gpu::framewarp::record_mouse_counts(dx, dy);
+        mudvision_inputcam::counts(dx, dy);
         stats::note_packet(now_us());
     }
 }
@@ -255,6 +270,7 @@ fn clear_motion_for(wheel: bool) {
     stats::note_clear(wheel, counts);
     YIELD_DROPPED.fetch_add(counts, Ordering::Relaxed);
     cmac_gpu::framewarp::discard_mouse();
+    mudvision_inputcam::discard();
     if let Ok(mut latch) = BLEND_LATCH.try_lock() {
         latch.smoother.clear();
         latch.ex = 0.0;
@@ -270,7 +286,7 @@ pub fn camera_live() -> bool {
     if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() || LOOK_LOCKED_BY_BLOCK.load(Ordering::Relaxed) {
         return false;
     }
-    // (2026-12-22, lane inputa: with the port, at once when the title's menus or pause are up, not
+    // (2026-12-22: with the port, at once when the title's menus or pause are up, not
     // a live window later.)
     if port_on() && cached_title_ui() != 0 {
         return false;
@@ -304,6 +320,7 @@ fn take_motion(block: usize, engine_ms: u32, scale: [f32; 2]) -> (f32, f32, f32)
     let stale = last == 0 || gap >= feel.live_us;
     let (dx, dy) = if stale {
         cmac_gpu::framewarp::discard_mouse();
+        mudvision_inputcam::discard();
         if last != 0 {
             latch.stats.note_stale(u64::from(dx.unsigned_abs()) + u64::from(dy.unsigned_abs()), gap);
         }
@@ -312,6 +329,7 @@ fn take_motion(block: usize, engine_ms: u32, scale: [f32; 2]) -> (f32, f32, f32)
     } else {
         // Only a fresh drain moves Frame Warp's watermark.
         cmac_gpu::framewarp::mark_input_consumed(scale);
+        mudvision_inputcam::consumed(scale[0], scale[1]);
         (dx, dy)
     };
     let (ex, ey, hold) = latch.smoother.filter(*SMOOTH_MODE, dx, dy, if stale { 16_667 } else { gap }, now);
@@ -650,7 +668,7 @@ impl YieldTrack {
 
 static YIELD: Mutex<YieldTrack> = Mutex::new(YieldTrack { yielded: false, since_us: 0 });
 
-/// From the input poll (every 8 ms, `mnk_pad`; lane inputa, 2026-12-22): the black box's setup
+/// From the input poll (every 8 ms, `mnk_pad`; 2026-12-22): the black box's setup
 /// events once, the title's menus and pause read for [`camera_live`] and [`title_ui_open`], and
 /// event 665 when the direct camera gives way or takes the mouse back.
 pub(crate) fn poll_yield() {

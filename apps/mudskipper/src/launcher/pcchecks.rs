@@ -1261,7 +1261,7 @@ const GAME_BAR: &str = "Software\\Microsoft\\GameBar";
 /// Cmac's program where it is already there, found without unpacking it (a
 /// look must not unpack beside the launcher's own start, which does):
 /// `MUD_CMAC_EXE`, the newest unpacked one, or the one beside this program.
-fn cmac_program() -> Option<PathBuf> {
+pub(super) fn cmac_program() -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("MUD_CMAC_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(named);
     }

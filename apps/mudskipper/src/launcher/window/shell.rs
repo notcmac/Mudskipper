@@ -1,7 +1,14 @@
 //! The window's frame (2026-12-10, the launcher rework): what stands behind
 //! the pages, the top bar with the name and the pages' tabs with their
-//! number badges, the slim left panel with "Your PC", Info and Discord, and
-//! the bottom bar with the readiness checks and PLAY.
+//! number badges, and the slim left panel with the Console, the ways to
+//! reach us and Info at its foot.
+//!
+//! PLAY and the state of things under it stand in the middle of the Play page
+//! (`Page::Home`) and nowhere else (2026-12-30; a bar along the bottom held
+//! both before, and the panel "Your PC" and "Next run"). That page has no bar
+//! and no panel either: the tabs and the left buttons stand on its own ground.
+//! On the others the left panel's top says what is worth saying from there
+//! ([`state_aside`]), and opens the Play page.
 //!
 //! The tabs stand along the top, as the launcher had them before
 //! (the first shape, the same evening, had the pages down the left).
@@ -10,45 +17,53 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use mudskipper_core::i18n::{format as tf, text as t};
-use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
+use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT, DT_WORDBREAK};
 
-use super::kit::{self, AMBER, Button, CHIP_H, DIM, FAINT, INK, INK_DARK, Icon, LINE, NIGHT, ORANGE, ORANGE_HOT, ROSE, ROSE_BRIGHT, ROSE_HOT, Rect, SUBTEXT, Tone, Ui, mix, with_alpha};
+use super::kit::{self, AMBER, Button, CHIP_H, DIM, FAINT, Face, INK, INK_DARK, Icon, LINE, NIGHT, ORANGE, ORANGE_HOT, ROSE, ROSE_BRIGHT, ROSE_HOT, Rect, SUBTEXT, Tone, Ui, mix, with_alpha};
 use super::super::health::Summary;
 use super::super::runtimes::{self, Id, Level};
 use super::super::{BUSY, CacheHealth, PLAY_NOW_FITS, Progress};
-use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bottom_y, engine_tag, lang, lh, lw, short_cpu, usable, version};
+use super::{Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, engine_tag, lang, lh, lw, usable, version};
 
-/// The top bar's, the left panel's and the bottom bar's ground: a shade
-/// darker than the page.
+/// The top bar's and the left panel's ground, and the first setup's foot's:
+/// a shade darker than the page. (The Play page has neither, 2026-12-30.)
 pub(super) const SIDE_RGB: u32 = 0x110b1b;
 pub(super) const BAR_RGB: u32 = 0x0e0916;
 /// Close's red under the mouse.
 const CLOSE_RGB: u32 = 0xd9385e;
 
-/// PLAY, bottom right, and its two halves while the pipelines are compiled
-/// before play: PLAY NOW, then CANCEL.
-/// (At the layout's bottom right as it is now: the screen's corner where the
-/// window fills it, 2026-12-11.)
-pub(super) fn play_at() -> Rect {
-    [lw() - 24 - 204, bottom_y() + 14, 204, 52]
-}
-const PLAY_NOW_W: i32 = 100;
+/// PLAY's size on Home, and the height of what stands under it: the line of
+/// state with what is wrong, or the running job.
+pub(super) const PLAY_W: i32 = 230;
+pub(super) const PLAY_H: i32 = 50;
+pub(super) const STATE_H: i32 = 76;
+/// The widest that gets, and a job's bar in it (as wide as the game's row).
+pub(super) const STATE_W: i32 = 540;
+const JOB_W: i32 = 470;
+/// The widest PLAY's place gets on Home for a language's longer words.
+const PLAY_MOST: i32 = 340;
+/// The height of PLAY NOW and CANCEL, in the middle of PLAY's place.
+const PAIR_H: i32 = 44;
+/// The room between two halves of PLAY's place, and its corners.
+pub(super) const HALVES: i32 = 6;
+const PLAY_R: i32 = 10;
 /// A tab that is its picture alone, with the gap after it.
 pub(super) const SMALL_TAB_W: i32 = 42;
 
-/// What stands behind everything: the dusk-plum night with a soft rose
-/// glow from the top right and a plum one from the bottom left (in the
-/// skin's own colours, `skin.rs`, since 2026-12-18).
+/// What stands behind everything, the top bar and the left buttons too: the
+/// dusk-plum night with a soft rose glow from the top right and a plum one
+/// from the bottom left (in the skin's own colours, `skin.rs`, since
+/// 2026-12-18).
 pub(super) fn backdrop(ui: &mut Ui) {
     use super::skin::{GLOW_FOOT, GLOW_TOP, HAZE};
     let c = ui.c;
     // (The layout as large as it is now, 2026-12-11.)
-    let (width, height, bottom) = (lw(), lh(), bottom_y());
+    let (width, height) = (lw(), lh());
     c.fill_rect_argb([0, 0, width, height], with_alpha(NIGHT, 1.0));
-    // (From the left edge since 2026-12-12: the panel slides out of the way.)
-    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], with_alpha(HAZE, 0.19), with_alpha(HAZE, 0.0));
+    c.gradient_v_argb([0, 0, width, height], with_alpha(HAZE, 0.19), with_alpha(HAZE, 0.0));
     c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x3400_0000 | GLOW_TOP);
-    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
+    c.radial_glow(SIDE_W + 120, height + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
+    super::cyber::edge(ui);
 }
 
 /// The tabs that are their picture alone so that all of them fit `room`: as
@@ -69,7 +84,8 @@ pub(super) fn small_tabs(width_of: impl Fn(Page) -> i32, room: i32) -> Vec<Page>
 /// A page's picture on its tab.
 pub(super) fn icon_of(page: Page) -> Icon {
     match page {
-        Page::Home => Icon::Home,
+        // (The Play page since 2026-12-30: a house before.)
+        Page::Home => Icon::Play,
         // 2026-12-17. Direct links for both libraries.
         Page::Saves => Icon::Folder,
         Page::Mods => Icon::Layers,
@@ -114,23 +130,25 @@ const BACK_W: i32 = 34;
 /// The top bar: the logo, the name and the engine the next run plays, then
 /// the pages' tabs (an icon, the name, a number where the page has things to
 /// look at; the open one filled in the rose-to-orange accent), and the
-/// window's two buttons on the right. Its empty parts drag the window.
-pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
+/// window's buttons on the right. Its empty parts drag the window. (On the
+/// Play page they stand on the page's own ground, no bar and no line under it.)
+pub(super) fn top_bar(ui: &mut Ui, s: &State) {
     // (Across the layout's width now, 2026-12-11.)
     let width = lw();
-    ui.c.fill_rect_argb([0, 0, width, TOP_H], with_alpha(SIDE_RGB, 1.0));
-    // (Its line over the page from the left panel's edge, as far as the
-    // panel is slid in, 2026-12-12.)
-    ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
+    if s.page != Page::Home {
+        ui.c.fill_rect_argb([0, 0, width, TOP_H], with_alpha(SIDE_RGB, 1.0));
+        // (Its line over the page from the left panel's edge.)
+        ui.c.fill_rect_argb([SIDE_W, TOP_H - 1, width - SIDE_W, 1], 0x16ffffff);
+    }
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
     // (Whole, up to the back arrow: the longer of the two names a little smaller.)
     let (tag, room) = (engine_tag(&s.choices), SIDE_W - 54 - BACK_W);
     let size = [12, 11].into_iter().find(|&size| ui.c.text_width(tag, size, 600) <= room).unwrap_or(10);
     ui.c.text(tag, [58, 28, room, 16], size, 600, ROSE, LINE);
-    // One step back, before the tabs, on every page there is somewhere to go
-    // back from (2026-12-23). Its place is kept where it does not show: nothing moves.
-    if s.trail.leads_back(s.page) {
+    // One step back, before the tabs, on every page but Home (2026-12-23; not on Home
+    // since 2026-12-30). Its place is kept where it does not show: nothing moves.
+    if s.page != Page::Home {
         let at = [SIDE_W + 8 - BACK_W, 8, BACK_W, 36];
         let hover = ui.hit(at, Own::Back);
         ui.c.round_argb(at, 8, mix(0x12ffffff, 0x2affffff, hover));
@@ -199,137 +217,54 @@ pub(super) fn window_buttons(ui: &mut Ui) {
     }
 }
 
-/// "Your PC" in the left panel: the graphics card with its memory, the
-/// processor and the memory, as the launcher found them (Home's detected
-/// hardware in short). Each a name and a value; amber where none was found.
-pub(super) fn your_pc(s: &State) -> Vec<(String, String, u32)> {
-    use crate::launcher::pc::{self as maker, gigabytes};
-    let pc = maker::pc();
-    let mut rows = Vec::new();
-    let card = pc.card.as_ref().map(|(_, name, memory)| (name.clone(), gigabytes(*memory).to_string()));
-    #[cfg(test)]
-    let card = s.sample.map_or(card, |sample| Some((sample.card.to_owned(), sample.vram.to_owned())));
-    let _ = s;
-    match card {
-        Some((name, memory)) => rows.push((format!("{}  \u{b7}  {memory} GB", t("launcher.row.graphics_card")), without_maker(&name).to_owned(), INK)),
-        None => rows.push((t("launcher.row.graphics_card").to_owned(), t("launcher.found.none").to_owned(), AMBER)),
-    }
-    rows.push((t("launcher.row.processor").to_owned(), without_maker(&short_cpu(&pc.cpu_name)).to_owned(), INK));
-    if let Some(ram) = pc.ram {
-        // (What is fitted since 2026-12-22, `pcchecks::memory_gb`: 32 GB stood here as 31.)
-        let fitted = super::super::pcchecks::memory_gb(ram, super::super::pcchecks::fitted_memory_kb());
-        rows.push((t("launcher.row.memory").to_owned(), format!("{fitted} GB"), INK));
-    }
-    rows
-}
+/// The left panel's margin at its sides, and the room under its foot: as
+/// much as under the last things on Home, so that they stand on one line.
+const SIDE_PAD: i32 = 12;
+pub(super) const FOOT_PAD: i32 = 18;
 
-/// A card's or a processor's name without its maker in front ("GeForce RTX
-/// 5070 Ti", "Ryzen 7 9800X3D"): the family says who made it, and the slim
-/// panel has room for one line. The whole name where nothing else is left.
-fn without_maker(name: &str) -> &str {
-    let name = name.trim();
-    ["NVIDIA ", "AMD ", "Intel ", "ATI "]
-        .iter()
-        .find_map(|maker| name.strip_prefix(maker))
-        .map(str::trim)
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(name)
-}
+/// One of the left buttons' height, and from one's top to the next one's.
+const LEFT_H: i32 = 32;
+const LEFT_STEP: i32 = 38;
 
-/// The left panel's foot's height (2026-12-11: Discord, GitHub, then the
-/// small Info button with the version beside it; 170 with a large Info
-/// button on top before; "Report a problem" over them since 2026-12-26).
-const FOOT_H: i32 = 158;
-
-/// The heading of one of the left panel's cards (Your PC, Next run): an
-/// icon and the name in the rose, from `top` in the card at `x`, `w` wide.
-const SIDE_HEAD: i32 = 34;
-
-/// One "Next run" row's height: the name and the value on one line where
-/// both fit `room` side by side, else the value under the name
-/// (2026-12-11).
-fn next_row_h(ui: &Ui, name: &str, value: &str, room: i32) -> i32 {
-    if ui.c.text_width(name, 12, 400) + 10 + ui.c.text_width(value, 12, 600) <= room { 22 } else { 38 }
-}
-
-/// The left panel's handle's width past the panel's edge (2026-12-12).
-const HANDLE_W: i32 = 20;
-
-/// The left panel's handle (2026-12-12): a tab on the
-/// panel's edge near its top, at the window's left edge while the panel is
-/// out, with an arrow the way a click slides it.
-pub(super) fn panel_handle(ui: &mut Ui, s: &State, side: i32) {
-    let (y, h) = (TOP_H + 14, 60);
-    let hover = ui.hit([side, y, HANDLE_W, h], Own::Panel);
-    // (Its inner end under the panel, where the panel is in.)
-    let tab = [side - 10, y, HANDLE_W + 10, h];
-    ui.c.round_argb(tab, 9, mix(0xff00_0000 | SIDE_RGB, 0xff2c1d40, hover));
-    ui.c.stroke_round_argb(tab, 9, 1.0, mix(0x2cffffff, 0x60ffffff, hover));
-    let arrow = if s.panel { Icon::Left } else { Icon::Right };
-    ui.icon(arrow, [side, y, HANDLE_W, h], 12, mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, hover) & 0x00ff_ffff);
-}
-
-/// The slim left panel: "Your PC" at its top, "Next run" under it
-/// (2026-12-11); at its foot Discord (live), GitHub (not a link yet), and
-/// the small Info button (marked while its page is open) with the version.
-/// It stands `side` wide: slid out to the left as far as it is not
-/// (2026-12-12), and not drawn at all where it is out.
-pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
-    if side <= 0 {
-        return;
-    }
-    // (Down to the bottom bar as it is now, 2026-12-11.)
-    let bottom = bottom_y();
-    // Everything stands `shift` to the left while it slides (2026-12-12),
-    // cut at the window's left edge.
-    let shift = side - SIDE_W;
-    ui.bound([0, TOP_H, side, bottom - TOP_H]);
-    ui.c.fill_rect_argb([shift, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
-    ui.c.fill_rect_argb([shift + SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
-    let (x, w) = (shift + 12, SIDE_W - 24);
-    let foot = bottom - FOOT_H + 42;
-
-    // Your PC, in a card: each value under its name, on two lines where it
-    // is long. (A little tighter since 2026-12-11, for "Next run" under it.)
-    let rows = your_pc(s);
-    let heights: Vec<i32> = rows.iter().map(|(_, value, _)| ui.c.text_height(value, w - 28, 13, 600).clamp(18, 36)).collect();
-    let card_h = SIDE_HEAD + 4 + heights.iter().map(|h| 16 + h + 6).sum::<i32>() + 4;
-    let top = TOP_H + 12;
-    ui.card([x, top, w, card_h]);
-    ui.icon(Icon::Pc, [x + 12, top + 8, 18, 22], 14, ROSE);
-    ui.c.text(t("launcher.side.pc"), [x + 38, top + 8, w - 50, 22], 13, 700, ROSE, LINE);
-    let mut y = top + SIDE_HEAD + 4;
-    for ((name, value, ink), h) in rows.iter().zip(&heights) {
-        ui.c.text(name, [x + 14, y, w - 28, 16], 12, 400, DIM, LINE);
-        ui.c.text(value, [x + 14, y + 16, w - 28, *h], 13, 600, *ink, DT_WORDBREAK);
-        y += 16 + h + 6;
+/// The slim left panel (2026-12-30: always there, and no wider than its
+/// buttons need in the longest language): at its foot the Console (marked
+/// while its page is open), "Report a problem", Discord, GitHub and the small
+/// Info button with the version, at the same place on every page. On the Play
+/// page they stand on its own ground; on the others the panel has its own, and
+/// what is worth saying at its top ([`state_aside`]).
+pub(super) fn left_panel(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
+    let bottom = lh();
+    ui.bound([0, TOP_H, SIDE_W, bottom - TOP_H]);
+    let (x, most) = (SIDE_PAD, SIDE_W - 2 * SIDE_PAD);
+    if s.page != Page::Home {
+        ui.c.fill_rect_argb([0, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
+        ui.c.fill_rect_argb([SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
+        state_aside(ui, s, checks, [x, TOP_H + 14, most]);
+        // (A new install's block ends as Ready Check is seen, which this notices.)
+        let _ = super::hub::required(s);
     }
 
-    // "Next run" under it (2026-12-11; Home's right side before): what
-    // the next run gets, each name with its value in the value's colour,
-    // and a quiet "Change" that opens Settings. It ends over the foot,
-    // whatever is left out at the end where a language's rows are long.
-    let next = top + card_h + 10;
-    next_run(ui, [x, next, w, foot - 42 - 12 - next], &super::next_run_rows(&s.choices));
-
+    // The foot, from the top down: three buttons of one size, as wide as the
+    // longest of them needs, GitHub, then Info beside the version.
+    let foot = bottom - FOOT_PAD - CHIP_H - 32;
+    let console = Button::secondary(t(Page::Console.name())).icon(Icon::Terminal).active(s.page == Page::Console);
     // (2026-12-26: a report is one click from every page.)
-    let problem = [x, foot - 42, w, 36];
-    ui.button(problem, &Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help), Own::Problem);
-    super::lit_after_a_crash(ui, problem);
-    // The foot, from the top down: Discord, GitHub, then Info, small as the
-    // bottom bar's chips, beside the version (2026-12-11;
-    // a large Info button on top before).
-    ui.button([x, foot, w, 36], &Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat), Own::Discord);
+    let problem = Button::secondary(t("launcher.bug_report.label")).icon(Icon::Help);
+    let discord = Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat);
+    let w = [&console, &problem, &discord].map(|b| ui.button_w(b)).into_iter().max().unwrap_or(most).min(most);
+    let at = [3, 2, 1].map(|n| [x, foot - n * LEFT_STEP, w, LEFT_H]);
+    ui.button(at[0], &console, Own::Nav(Page::Console));
+    ui.button(at[1], &problem, Own::Problem);
+    super::lit_after_a_crash(ui, at[1]);
+    ui.button(at[2], &discord, Own::Discord);
     // (A quiet line while there was no link. Since 2026-12-12 late evening
     // the repository is public: the line opens it, brighter under the mouse.)
     // (And it shows the link itself since the same night: the repository's address in
     // the accent, as a link reads, at 13 px where it fits the panel, else
     // 12 px, else without its host.)
-    let github = [x, foot + 42, w, 26];
-    let room = w - 40;
+    let room = most - 40;
     match super::github_link() {
         Some(url) => {
-            let hover = ui.hit(github, Own::Do(What::Github));
             let full = url.trim_start_matches("https://");
             let (shown, size) = if ui.c.text_width(full, 13, 600) <= room {
                 (full, 13)
@@ -338,18 +273,19 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
             } else {
                 (full.trim_start_matches("github.com/"), 13)
             };
+            let hover = ui.hit([x, foot, (36 + ui.c.text_width(shown, size, 600) + 4).min(most), 26], Own::Do(What::Github));
             let ink = mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, hover) & 0x00ff_ffff;
-            ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, ink);
-            ui.c.text(shown, [x + 36, foot + 42, room, 26], size, 600, ink, LINE);
+            ui.icon(Icon::Code, [x + 12, foot, 16, 26], 14, ink);
+            ui.c.text(shown, [x + 36, foot, room, 26], size, 600, ink, LINE);
         }
         None => {
-            ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, FAINT);
-            ui.c.text(t("launcher.nav.github"), [x + 36, foot + 42, room, 26], 13, 400, DIM, LINE);
+            ui.icon(Icon::Code, [x + 12, foot, 16, 26], 14, FAINT);
+            ui.c.text(t("launcher.nav.github"), [x + 36, foot, room, 26], 13, 400, DIM, LINE);
         }
     }
     let name = t(Page::Info.name());
     let name_w = ui.c.text_width(name, 12, 600);
-    let info = [x, foot + 76, 10 + 14 + 6 + name_w + 12, CHIP_H];
+    let info = [x, foot + 32, 10 + 14 + 6 + name_w + 12, CHIP_H];
     let hover = ui.hit(info, Own::Nav(Page::Info));
     let ink = if s.page == Page::Info {
         ui.c.gradient_h_argb(info, CHIP_H / 2, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
@@ -362,53 +298,12 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     ui.icon(Icon::Info, [info[0] + 10, info[1], 14, info[3]], 12, ink);
     ui.c.text(name, [info[0] + 30, info[1] - 1, name_w + 4, info[3]], 12, 600, ink, LINE);
     let after = info[0] + info[2] + 10;
-    ui.c.text(version(), [after, info[1], x + w - after, info[3]], 12, 400, FAINT, LINE | DT_RIGHT);
+    ui.c.text(version(), [after, info[1], x + w - 4 - after, info[3]], 12, 400, DIM, LINE | DT_RIGHT);
     ui.unbound();
 }
 
-/// "Next run" in `at` (the left panel's, 2026-12-11; Home's right side
-/// before): a card headed with its name and a quiet "Change" that opens
-/// Settings, then the rows of `rows` (name, value, the value's colour) as
-/// many as fit its height.
-fn next_run(ui: &mut Ui, at: Rect, rows: &[(String, String, u32)]) {
-    let [x, y, w, room] = at;
-    let inner = w - 28;
-    let heights: Vec<i32> = rows.iter().map(|(name, value, _)| next_row_h(ui, name, value, inner)).collect();
-    // As many rows as the room takes, whole.
-    let mut card_h = SIDE_HEAD + 6;
-    let mut shown = 0;
-    for h in &heights {
-        if card_h + h + 2 > room {
-            break;
-        }
-        card_h += h;
-        shown += 1;
-    }
-    card_h += 2;
-    if room < SIDE_HEAD + 8 {
-        return;
-    }
-    ui.card([x, y, w, card_h]);
-    let change = Button::link(t("launcher.home.change"));
-    let change_w = ui.button_w(&change);
-    ui.icon(Icon::Play, [x + 12, y + 8, 18, 22], 12, ROSE);
-    ui.c.text(t("launcher.home.next.title"), [x + 38, y + 8, w - 50 - change_w, 22], 13, 700, ROSE, LINE);
-    ui.button([x + w - 8 - change_w, y + 2, change_w, 32], &change, Own::NextRun);
-    let mut row_y = y + SIDE_HEAD + 4;
-    for ((name, value, ink), h) in rows.iter().zip(&heights).take(shown) {
-        if *h == 22 {
-            ui.c.text(name, [x + 14, row_y, inner, 22], 12, 400, DIM, LINE);
-            ui.c.text(value, [x + 14, row_y, inner, 22], 12, 600, *ink, LINE | DT_RIGHT);
-        } else {
-            ui.c.text(name, [x + 14, row_y + 1, inner, 18], 12, 400, DIM, LINE);
-            ui.c.text(value, [x + 14, row_y + 18, inner, 18], 12, 600, *ink, LINE);
-        }
-        row_y += h;
-    }
-}
-
-/// One of the bottom bar's readiness checks: its name (a catalog key), how
-/// it stands, and the page that fixes it.
+/// One of the readiness checks: its name (a catalog key), how it stands, and
+/// the page that fixes it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Check {
     pub(super) name: &'static str,
@@ -464,7 +359,7 @@ fn tone_of_row(level: Option<Level>) -> Tone {
     }
 }
 
-/// How many readiness checks the bottom bar has (six until 2026-12-11).
+/// How many readiness checks there are (six until 2026-12-11).
 pub(super) const CHECKS: usize = 5;
 
 /// The worse of two chips' colours: red over amber over the grey of a look
@@ -480,7 +375,7 @@ fn worse(a: Tone, b: Tone) -> Tone {
     if rank(b) > rank(a) { b } else { a }
 }
 
-/// The readiness checks along the bottom, the same five on every card: the
+/// The readiness checks, the same five on every card: the
 /// game, the engine, the upscaler's files (DLSS's where it is chosen on an
 /// NVIDIA RTX card, else AMD FidelityFX's), the PC checks and the shaders
 /// (the shader cache, or cmac's pipelines). The engine's and the upscaler's
@@ -553,8 +448,8 @@ fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
     [runtimes::level_of(engine), runtimes::level_of(upscaler)]
 }
 
-/// The line the bottom bar shows over its checks, and its colour: the
-/// game running, a job working, or the checks' own headline.
+/// The line under PLAY, and its colour: the game running, a job working, or
+/// the checks' own headline.
 pub(super) fn line_now(checks: &[Check; CHECKS]) -> (String, Tone) {
     if is_playing() {
         (t("launcher.ready.playing").to_owned(), Tone::Accent)
@@ -583,7 +478,7 @@ pub(super) fn job_title(p: &Progress) -> String {
     if p.steps > 1 && !ahead() { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() }
 }
 
-/// The bar of the job `p`, `count` how far its step is ([`Ui::glide`]); the bottom bar's and
+/// The bar of the job `p`, `count` how far its step is ([`Ui::glide`]); the one under PLAY and
 /// the first setup's.
 pub(super) fn job_bar(ui: &mut Ui, p: &Progress, count: Option<f32>) -> kit::Glide {
     let (key, fed) = if ahead() {
@@ -621,93 +516,174 @@ pub(super) fn under_bar(title: &str, detail: &str, why: kit::Stands, still: u64)
     if detail.is_empty() { why } else { format!("{why}  \u{00b7}  {detail}") }
 }
 
-/// The bottom bar, across the whole window: the readiness checks under
-/// their headline on the left (or a job's progress), PLAY on the right.
-/// ("Prepare shaders" stood beside PLAY in the first shape; taken out the
-/// same evening: PLAY already offers to compile first,
-/// and Translate and Warm are under Settings, Game & tools.)
-pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
-    // (Across the layout's width, at its bottom, as it is now: 2026-12-11.)
-    let (width, bottom) = (lw(), bottom_y());
-    ui.c.fill_rect_argb([0, bottom, width, BOTTOM_H], with_alpha(BAR_RGB, 1.0));
-    ui.c.fill_rect_argb([0, bottom, width, 1], 0x1cffffff);
-    ui.c.gradient_h_argb([0, bottom, 420, 1], 0, with_alpha(ROSE_BRIGHT, 0.55), with_alpha(ROSE_BRIGHT, 0.0));
+/// The running job as the lines under PLAY show it.
+struct JobSeen {
+    title: String,
+    percent: String,
+    ratio: Option<f32>,
+    done: bool,
+    /// What it counts and its time, or why the bar stands ([`under_bar`]).
+    under: String,
+}
 
-    // 2026-12-17. Early background discovery does not own the Play button.
-    let has_progress = (s.compile.first || BUSY.load(Ordering::Acquire)) && s.progress.is_some();
-    // Play settings stands left of PLAY (2026-12-18, play_menu): the
-    // line and the checks have the rest.
-    let settings_w = super::play_menu::button_w(ui);
-    let settings_at = [play_at()[0] - 10 - settings_w, play_at()[1], settings_w, play_at()[3]];
-    let (x, w) = (24, settings_at[0] - 24 - 24);
-    if let Some(p) = &s.progress {
-        // A job runs: its step, percent, bar and detail.
-        let top = bottom + 12;
-        ui.dot(x + 6, top + 10, Tone::Accent, true);
-        let title = job_title(p);
-        ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
-        // (The fill and its percent glide between the engine's few reports a
-        // second at the screen's pace, 2026-12-20: they jumped to each one.)
-        // One bar for the whole job since 2026-12-22 (never a
-        // jump, never back, never standing without a word; `Ui::glide`):
-        // each step's own count took the fill back to nothing at the next
-        // step and at every new pass, and the step that saves the pipelines
-        // showed 100% in teal for as long as it worked. Teal and full only
-        // once the last step's count is at its end.
-        let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
-        let bar = job_bar(ui, p, count);
-        let done = bar.done();
-        // (Nothing counted and nothing shown yet: the moving piece, as before.)
-        let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
-        let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
-        ui.c.text(&percent, [x + w - 110, top, 110, 20], 14, 700, if done { kit::TEAL } else { ROSE_BRIGHT }, LINE | DT_RIGHT);
-        ui.progress([x, top + 27, w, 8], ratio, done);
-        let still = if done { 0 } else { bar.still(ui.now()) };
-        ui.c.text(&under_bar(&p.title, &p.detail, bar.stands(), still), [x, top + 40, w, 20], 13, 400, SUBTEXT, LINE);
-    } else {
+impl JobSeen {
+    fn ink(&self) -> u32 {
+        if self.done { kit::TEAL } else { ROSE_BRIGHT }
+    }
+}
+
+/// The running job, where one is shown; else its bar is put away. Once in a
+/// paint: the bar moves on by it.
+fn job_now(ui: &mut Ui, s: &State) -> Option<JobSeen> {
+    let Some(p) = &s.progress else {
         // (Kept while a job prepares, 2026-12-22: between its stages a job has
         // no bar for a moment, and the next stage's goes on from where this
         // one stood. Gone once the game runs or the job is over.)
         job_bar_end(ui, !BUSY.load(Ordering::Acquire) || is_playing());
-        let top = bottom + 11;
-        let (line, tone) = line_now(checks);
-        let working = BUSY.load(Ordering::Acquire) && !is_playing();
-        ui.dot(x + 6, top + 12, tone, working);
-        let line_w = ui.c.text_width(&line, 16, 600).min(w - 20);
-        ui.c.text(&line, [x + 20, top, line_w + 4, 24], 16, 600, INK, LINE);
-        // What the launcher last said, beside it.
-        if !lang::is_idle(&s.status) {
-            let ink = if lang::is_error(&s.status) { AMBER } else { SUBTEXT };
-            let from = x + 20 + line_w + 16;
-            ui.c.text(&s.status, [from, top + 1, (x + w - from).max(0), 24], 13, 400, ink, LINE);
-        }
-        // The checks: a coloured dot and a name each; a click opens the
-        // page that fixes it.
-        let mut cx = x;
-        for (n, check) in checks.iter().enumerate() {
-            let label = t(check.name);
-            let cw = ui.chip_w(label);
-            if cx + cw > x + w {
-                break;
-            }
-            let at = [cx, top + 32, cw, CHIP_H];
-            let hover = ui.hit(at, Own::Chip(n as u8));
-            ui.chip(cx, at[1], label, check.tone);
-            ui.c.round_argb(at, CHIP_H / 2, with_alpha(0xffffff, 0.10 * hover));
-            cx += cw + 8;
-        }
-    }
-
-    // (Greyed where PLAY is not PLAY: while the game runs, a job runs or a
-    // first start's checks wait.)
-    let plain = !is_playing() && !has_progress && !BUSY.load(Ordering::Acquire) && super::hub::required(s).is_none() && usable(What::Play, &s.choices, false);
-    let open = super::play_menu::is_open();
-    let button = Button::secondary(t("launcher.play_menu.button")).icon(Icon::Settings).active(open).enabled(plain);
-    ui.button(settings_at, &button, Own::PlaySettings);
-    play_button(ui, s, has_progress);
+        return None;
+    };
+    // (The fill and its percent glide between the engine's few reports a
+    // second at the screen's pace, 2026-12-20: they jumped to each one.)
+    // One bar for the whole job since 2026-12-22 (never a
+    // jump, never back, never standing without a word; `Ui::glide`):
+    // each step's own count took the fill back to nothing at the next
+    // step and at every new pass, and the step that saves the pipelines
+    // showed 100% in teal for as long as it worked. Teal and full only
+    // once the last step's count is at its end.
+    let count = (p.total > 0).then(|| p.done.min(p.total) as f32 / p.total as f32);
+    let bar = job_bar(ui, p, count);
+    let done = bar.done();
+    // (Nothing counted and nothing shown yet: the moving piece, as before.)
+    let ratio = (count.is_some() || bar.shown > 0.0).then_some(bar.shown);
+    let percent = ratio.map_or_else(|| t("launcher.ready.working").to_owned(), |r| format!("{}%", (r * 100.0 + 1e-3).floor() as u32));
+    let still = if done { 0 } else { bar.still(ui.now()) };
+    Some(JobSeen { title: job_title(p), percent, ratio, done, under: under_bar(&p.title, &p.detail, bar.stands(), still) })
 }
 
-/// Whether the game is being played, as the bar shows it.
+/// What the launcher last said, where it is worth a line, and its colour.
+fn last_said(s: &State) -> Option<(&str, u32)> {
+    (!lang::is_idle(&s.status)).then(|| (s.status.as_str(), if lang::is_error(&s.status) { AMBER } else { SUBTEXT }))
+}
+
+/// Whether a check is one to look at.
+fn is_wrong(check: &Check) -> bool {
+    matches!(check.tone, Tone::Bad | Tone::Warn)
+}
+
+/// PLAY in the middle of Home, in `at`, and `under` it how things stand
+/// (2026-12-30, both in a bar along the bottom before): the running job with
+/// its bar, else one quiet line. Only where a check is not good its chip
+/// stands under the line, and a click opens the page that fixes it. (The
+/// game's own has none here: its row on the page asks for it.)
+pub(super) fn large_play(ui: &mut Ui, s: &State, checks: &[Check; CHECKS], at: Rect, under: Rect) {
+    play_button(ui, s, at);
+    let [x, y, w, h] = under;
+    if let Some(job) = job_now(ui, s) {
+        let (x, w) = (x + (w - w.min(JOB_W)) / 2, w.min(JOB_W));
+        let percent_w = ui.c.text_width(&job.percent, 14, 700) + 4;
+        ui.dot(x + 6, y + 10, Tone::Accent, true);
+        ui.c.text(&job.title, [x + 20, y, w - 32 - percent_w, 20], 14, 600, INK, LINE);
+        ui.c.text(&job.percent, [x + w - percent_w, y, percent_w, 20], 14, 700, job.ink(), LINE | DT_RIGHT);
+        ui.progress([x, y + 26, w, 8], job.ratio, job.done);
+        ui.c.text(&job.under, [x, y + 40, w, h - 40], 13, 400, SUBTEXT, DT_WORDBREAK | DT_END_ELLIPSIS);
+        return;
+    }
+    let (line, tone) = line_now(checks);
+    let working = BUSY.load(Ordering::Acquire) && !is_playing();
+    // The chips of what is wrong, as many as there is room for.
+    let (mut chips, mut chips_w) = (Vec::new(), -8);
+    for (n, check) in checks.iter().enumerate().filter(|(_, c)| is_wrong(c) && c.opens != Page::Home) {
+        let chip_w = ui.chip_w(t(check.name));
+        if chips_w + 8 + chip_w > w {
+            break;
+        }
+        chips_w += 8 + chip_w;
+        chips.push((n, check, chip_w));
+    }
+    // What the launcher last said stands under the line, or beside it where
+    // the chips are under it.
+    let said = last_said(s);
+    let beside = said.filter(|_| !chips.is_empty());
+    let line_w = ui.c.text_width(&line, 14, 600).min(w - 18);
+    let beside_w = beside.map_or(0, |(text, _)| ui.c.text_width(text, 13, 400).min(w - 18 - line_w - 16).max(0));
+    let from = x + (w - 18 - line_w - if beside_w > 0 { 16 + beside_w } else { 0 }) / 2;
+    ui.dot(from + 6, y + 11, tone, working);
+    ui.c.text(&line, [from + 18, y, line_w + 2, 22], 14, 600, SUBTEXT, LINE);
+    if let Some((text, ink)) = beside {
+        ui.c.text(text, [from + 18 + line_w + 16, y, beside_w + 2, 22], 13, 400, ink, LINE);
+    } else if let Some((text, ink)) = said {
+        ui.c.text(text, [x, y + 28, w, h - 28], 13, 400, ink, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+    }
+    let mut cx = x + (w - chips_w) / 2;
+    for (n, check, chip_w) in chips {
+        let at = [cx, y + 34, chip_w, CHIP_H];
+        let hover = ui.hit_round(at, Own::Chip(n as u8));
+        ui.chip(cx, at[1], t(check.name), check.tone);
+        ui.c.round_argb(at, CHIP_H / 2, with_alpha(0xffffff, 0.10 * hover));
+        cx += chip_w + 8;
+    }
+}
+
+/// How things stand at the top of the left panel, from `x`, `y` and `w` wide,
+/// on every page but the Play page, which a press opens: the running job with
+/// its bar, the game running or closing, a check that is not good, an error.
+/// Nothing at all where there is nothing to say of these.
+fn state_aside(ui: &mut Ui, s: &State, checks: &[Check; CHECKS], [x, y, w]: [i32; 3]) {
+    const PAD: i32 = 10;
+    let (left, room) = (x + PAD, w - 2 * PAD);
+    let card = |ui: &mut Ui, h: i32| {
+        let at = [x, y, w, h];
+        let hover = ui.hit(at, Own::ToPlay);
+        ui.c.round_argb(at, PLAY_R, mix(0x0effffff, 0x20ffffff, hover));
+        ui.c.stroke_round_argb(at, PLAY_R, 1.0, mix(0x1cffffff, with_alpha(ROSE_BRIGHT, 0.60), hover));
+    };
+    if let Some(job) = job_now(ui, s) {
+        let percent_w = ui.c.text_width(&job.percent, 12, 700) + 4;
+        let under_w = room - percent_w - 6;
+        let under_h = ui.c.text_height(&job.under, under_w, 12, 400).clamp(18, 64);
+        // (The title whole, on as many lines as it needs: it is long in most languages.)
+        let title_h = ui.c.text_height(&job.title, room, 12, 600).clamp(18, 54);
+        card(ui, 8 + title_h + 5 + 5 + 6 + under_h + 9);
+        ui.c.text(&job.title, [left, y + 8, room, title_h], 12, 600, INK, DT_WORDBREAK | DT_END_ELLIPSIS);
+        let y = y + title_h - 18;
+        ui.progress([left, y + 31, room, 5], job.ratio, job.done);
+        ui.c.text(&job.percent, [x + w - PAD - percent_w, y + 41, percent_w, 18], 12, 700, job.ink(), LINE | DT_RIGHT);
+        ui.c.text(&job.under, [left, y + 42, under_w, under_h], 12, 400, DIM, DT_WORDBREAK | DT_END_ELLIPSIS);
+        return;
+    }
+    let runs = is_playing() || BUSY.load(Ordering::Acquire);
+    let wrong = checks.iter().filter(|c| is_wrong(c)).count();
+    let line = if is_playing() && matches!(stop_shown(), super::super::stop::Shown::Closing(_) | super::super::stop::Shown::Ending) {
+        Some((t("launcher.hub.closing").to_owned(), Tone::Accent))
+    } else if runs || wrong > 0 {
+        let (line, tone) = line_now(checks);
+        // (By its name where it is the only one.)
+        let only = checks.iter().find(|c| is_wrong(c)).filter(|c| !runs && wrong == 1 && c.opens != Page::Home);
+        Some((only.map_or(line, |c| t(c.name).to_owned()), tone))
+    } else {
+        None
+    };
+    // (What a run says of itself, the seconds left to close say; else an error alone.)
+    let said = last_said(s).filter(|_| runs || lang::is_error(&s.status));
+    if line.is_none() && said.is_none() {
+        return;
+    }
+    let line_h = if line.is_some() { 20 } else { 0 };
+    let said_h = said.map_or(0, |(text, _)| ui.c.text_height(text, room, 12, 400).min(80));
+    card(ui, 7 + line_h + if said.is_some() { 2 + said_h } else { 0 } + 9);
+    if let Some((label, tone)) = line {
+        let label_w = room - 16 - 14;
+        let size = [13, 12, 11].into_iter().find(|&size| ui.c.text_width(&label, size, 600) <= label_w).unwrap_or(11);
+        ui.dot(left + 4, y + 18, tone, runs);
+        ui.c.text(&label, [left + 16, y + 7, label_w + 2, 20], size, 600, if runs { INK } else { tone.rgb() }, LINE);
+        ui.icon(Icon::Right, [x + w - PAD - 10, y + 8, 10, 20], 9, SUBTEXT);
+    }
+    if let Some((text, ink)) = said {
+        ui.c.text(text, [left, y + 7 + line_h + 2, room, said_h], 12, 400, ink, DT_WORDBREAK | DT_END_ELLIPSIS);
+    }
+}
+
+/// Whether the game is being played, as PLAY and the line under it show it.
 fn is_playing() -> bool {
     #[cfg(test)]
     if SHOWN_FOR_TEST.get().is_some() {
@@ -727,11 +703,11 @@ fn stop_shown() -> super::super::stop::Shown {
 
 #[cfg(test)]
 thread_local! {
-    /// For the pictures: the bar as while the game is played, Stop at this.
+    /// For the pictures: PLAY as while the game is played, Stop at this.
     static SHOWN_FOR_TEST: std::cell::Cell<Option<super::super::stop::Shown>> = const { std::cell::Cell::new(None) };
 }
 
-/// For the pictures (tests only, this thread's alone): the bottom bar as
+/// For the pictures (tests only, this thread's alone): PLAY's place as
 /// while the game is played, with Stop at `shown`; `None`: as it is.
 #[cfg(test)]
 pub(super) fn playing_for_test(shown: Option<super::super::stop::Shown>) {
@@ -741,44 +717,92 @@ pub(super) fn playing_for_test(shown: Option<super::super::stop::Shown>) {
 /// CANCEL's look, in PLAY's place: what a press there ends (a job, and since
 /// 2026-12-22 the running game, `label` STOP).
 fn ending_button(ui: &mut Ui, at: Rect, label: &str) {
+    let at = place_for(ui, at, label);
     let hover = ui.hit(at, Own::Play);
-    ui.c.round_argb(at, 10, mix(with_alpha(CLOSE_RGB, 0.20), with_alpha(CLOSE_RGB, 1.0), hover));
-    ui.c.stroke_round_argb(at, 10, 1.0, mix(with_alpha(ROSE_BRIGHT, 0.80), 0xffffffff, hover));
-    ui.c.heading(label, at, 18, mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | INK, hover) & 0x00ff_ffff, LINE | DT_CENTER);
+    ui.c.round_argb(at, PLAY_R, mix(with_alpha(CLOSE_RGB, 0.20), with_alpha(CLOSE_RGB, 1.0), hover));
+    ui.c.stroke_round_argb(at, PLAY_R, 1.0, mix(with_alpha(ROSE_BRIGHT, 0.80), 0xffffffff, hover));
+    words(ui, at, label, mix(0xff00_0000 | ROSE_BRIGHT, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
 }
 
 /// PLAY's place with nothing to press: `label` in grey.
 fn resting_button(ui: &mut Ui, at: Rect, label: &str) {
-    ui.c.round_argb(at, 10, 0xff2b1f3f);
-    ui.c.stroke_round_argb(at, 10, 1.0, 0x24ffffff);
-    ui.c.heading(label, at, 18, DIM, LINE | DT_CENTER);
+    let at = place_for(ui, at, label);
+    ui.c.round_argb(at, PLAY_R, 0xff2b1f3f);
+    ui.c.stroke_round_argb(at, PLAY_R, 1.0, 0x24ffffff);
+    words(ui, at, label, DIM);
+}
+
+/// The size of `label` where it has `room`: in the whole of PLAY's place or
+/// smaller in a half of it (`at` is one or the other), smaller still where a
+/// language's word is long.
+fn fitting(ui: &Ui, at: Rect, label: &str, room: i32) -> i32 {
+    let sizes: &[i32] = if at[3] == PLAY_H { &[20, 18, 16, 14] } else { &[15, 14, 13, 12] };
+    let size = sizes.iter().copied().find(|&size| ui.c.width_in(Face::Heading, label, size, 600) <= room);
+    #[cfg(test)]
+    assert!(size.is_some(), "{label:?} is too long for {at:?}");
+    size.unwrap_or(11)
+}
+
+/// The room `label` takes at `size`, the least it is made wider for, with its
+/// margins.
+fn wants(ui: &Ui, label: &str, size: i32) -> i32 {
+    ui.c.width_in(Face::Heading, label, size, 600) + 20
+}
+
+/// PLAY's place `at`, wider about its middle where `label` needs it. (A half
+/// of it stays as it is.)
+fn place_for(ui: &Ui, at: Rect, label: &str) -> Rect {
+    if at[3] == PLAY_H { widened(at, wants(ui, label, 16)) } else { at }
+}
+
+fn widened(at: Rect, wants: i32) -> Rect {
+    let w = at[2].max(wants.min(PLAY_MOST));
+    [at[0] - (w - at[2]) / 2, at[1], w, at[3]]
+}
+
+/// `label` in the middle of `at`, PLAY's place or a half of it.
+fn words(ui: &mut Ui, at: Rect, label: &str, ink: u32) {
+    ui.c.heading(label, at, fitting(ui, at, label, at[2] - 16), ink, LINE | DT_CENTER);
+}
+
+/// The accent PLAY and PLAY NOW stand on, brighter under the mouse.
+fn accent(ui: &mut Ui, at: Rect, hover: f32) {
+    ui.c.gradient_h_argb(at, PLAY_R, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
 }
 
 /// PLAY's place while the game runs (2026-12-22, `launcher::stop`): STOP
 /// where the game can be asked to close (the NVIDIA engine's), in CANCEL's
 /// look, since it ends something too; "Closing ..." in grey once it was
-/// asked, with the seconds left in the line beside it; "Playing" in grey, as
+/// asked, with the seconds left in the line under it; "Playing" in grey, as
 /// before, where the other engine plays (it has no Stop).
 fn playing_button(ui: &mut Ui, at: Rect, shown: super::super::stop::Shown) {
     use super::super::stop::Shown;
     match shown {
         Shown::Running => ending_button(ui, at, t("launcher.hub.stop")),
         Shown::Closing(_) | Shown::Ending => resting_button(ui, at, t("launcher.hub.closing")),
-        Shown::Nothing => ui.button(at, &Button::secondary(t("launcher.hub.playing")).enabled(false), Own::Play),
+        Shown::Nothing => resting_button(ui, at, t("launcher.hub.playing")),
     }
 }
 
-/// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
+/// PLAY in `at`, in the rose-to-orange gradient, with the arrow that opens
+/// the ways to start at its right end (`play_menu`); CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
-fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
-    let at = play_at();
+fn play_button(ui: &mut Ui, s: &State, at: Rect) {
     if is_playing() {
         playing_button(ui, at, stop_shown());
         return;
     }
+    // 2026-12-17. Early background discovery does not own the Play button.
+    let has_progress = (s.compile.first || BUSY.load(Ordering::Acquire)) && s.progress.is_some();
+    // Nothing runs that a start would have to wait for: the arrow is there.
+    let rests = !has_progress && !BUSY.load(Ordering::Acquire);
     // 2026-12-17. On a first launch, send a blocking check to the relevant page.
-    if !has_progress && !BUSY.load(Ordering::Acquire) && let Some(page) = super::hub::required(s) {
-        ui.button(at, &Button::primary(t("launcher.hub.finish")), Own::Hub(super::hub::Action::Go(page)));
+    if rests && let Some(page) = super::hub::required(s) {
+        let label = t("launcher.hub.finish");
+        let at = place_for(ui, at, label);
+        let hover = ui.hit(at, Own::Hub(super::hub::Action::Go(page)));
+        accent(ui, at, hover);
+        words(ui, at, label, INK_DARK);
         return;
     }
     // (A scene flight plays in the tool's hands, not in Play's: 2026-12-23.)
@@ -798,35 +822,52 @@ fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
     // PLAY, not the CANCEL it drew before while a press started Play.
     let has_progress = has_progress && !super::super::cmac::preparing_early();
     if has_progress && s.compile.first {
-        let now = [at[0], at[1], PLAY_NOW_W, at[3]];
+        // (Each as wide as its words need, the rest shared; the two wider than
+        // PLAY only where a language's words are.)
+        let (first, second) = (wants(ui, t("launcher.play.now"), 14), wants(ui, t("launcher.bar.cancel"), 14));
+        let at = widened([at[0], at[1] + (at[3] - PAIR_H) / 2, at[2], PAIR_H], first + second + HALVES);
+        let now_w = first + (at[2] - HALVES - first - second) / 2;
+        let now = [at[0], at[1], now_w, at[3]];
         if PLAY_NOW_FITS.load(Ordering::Acquire) {
             let hover = ui.hit(now, Own::PlayNow);
-            ui.c.gradient_h_argb(now, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
-            ui.c.heading("PLAY NOW", now, 15, INK_DARK, LINE | DT_CENTER);
+            accent(ui, now, hover);
+            words(ui, now, t("launcher.play.now"), INK_DARK);
         } else {
             // (Still clickable: the click says why it waits.)
             ui.hit(now, Own::PlayNow);
-            ui.c.round_argb(now, 10, 0xff2b1f3f);
-            ui.c.stroke_round_argb(now, 10, 1.0, 0x24ffffff);
-            ui.c.heading("PLAY NOW", now, 15, FAINT, LINE | DT_CENTER);
+            ui.c.round_argb(now, PLAY_R, 0xff2b1f3f);
+            ui.c.stroke_round_argb(now, PLAY_R, 1.0, 0x24ffffff);
+            words(ui, now, t("launcher.play.now"), FAINT);
         }
-        cancel(ui, [at[0] + PLAY_NOW_W + 6, at[1], at[2] - PLAY_NOW_W - 6, at[3]]);
+        cancel(ui, [at[0] + now_w + HALVES, at[1], at[2] - now_w - HALVES, at[3]]);
     } else if has_progress {
         cancel(ui, at);
     } else if on {
-        let hover = ui.hit(at, Own::Play);
+        // The arrow's part, as wide as the button is high but for a little.
+        let arrow_w = if rests { at[3] - 6 } else { 0 };
+        let main = [at[0], at[1], at[2] - arrow_w, at[3]];
+        let hover = ui.hit(main, Own::Play);
         // A soft glow under it, stronger under the mouse.
-        ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], 13, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
-        ui.c.gradient_h_argb(at, 10, mix(with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ROSE_HOT, 1.0), hover), mix(with_alpha(ORANGE, 1.0), with_alpha(ORANGE_HOT, 1.0), hover));
-        ui.c.stroke_round_argb(at, 10, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
-        // (PLAY on every page, the Benchmark page's too since 2026-12-25.)
+        ui.c.round_argb([at[0] - 3, at[1] - 3, at[2] + 6, at[3] + 6], PLAY_R + 3, with_alpha(ROSE_BRIGHT, 0.10 + 0.16 * hover));
+        accent(ui, at, hover);
+        ui.c.stroke_round_argb(at, PLAY_R, 1.0, mix(0x40ffffff, 0xa0ffffff, hover));
+        // Its triangle as high as its letters.
         let label = t("launcher.play.label");
-        let size = [23, 20, 17, 15, 13].into_iter().find(|&size| ui.c.width_in(kit::Face::Heading, label, size, 600) <= at[2] - 56).unwrap_or(12);
-        let text_w = ui.c.width_in(kit::Face::Heading, label, size, 600);
-        let from = at[0] + (at[2] - text_w - 26) / 2;
+        let size = fitting(ui, at, label, main[2] - 48);
+        let text_w = ui.c.width_in(Face::Heading, label, size, 600);
+        let (tall, lead) = (size as f32 * 0.35, size + 4);
+        let from = main[0] + (main[2] - text_w - lead) / 2;
         let (tx, ty) = (from as f32, at[1] as f32 + at[3] as f32 * 0.5);
-        ui.c.triangle_argb([(tx, ty - 8.0), (tx, ty + 8.0), (tx + 13.5, ty)], with_alpha(INK_DARK, 1.0));
-        ui.c.heading(label, [from + 26, at[1] + 1, text_w + 6, at[3]], size, INK_DARK, LINE);
+        ui.c.triangle_argb([(tx, ty - tall), (tx, ty + tall), (tx + 1.7 * tall, ty)], with_alpha(INK_DARK, 1.0));
+        ui.c.heading(label, [from + lead, at[1] + 1, text_w + 6, at[3]], size, INK_DARK, LINE);
+        if rests {
+            let arrow = [main[0] + main[2], at[1], arrow_w, at[3]];
+            let open = super::play_menu::is_open();
+            let over = ui.hit(arrow, Own::PlaySettings).max(if open { 1.0 } else { 0.0 });
+            ui.c.round_argb([arrow[0] + 5, arrow[1] + 5, arrow[2] - 10, arrow[3] - 10], PLAY_R - 3, with_alpha(0xffffff, 0.28 * over));
+            ui.c.fill_rect_argb([arrow[0], arrow[1] + 10, 1, arrow[3] - 20], with_alpha(INK_DARK, 0.30));
+            ui.icon(if open { Icon::Up } else { Icon::Down }, arrow, 13, INK_DARK);
+        }
     } else {
         resting_button(ui, at, t("launcher.bar.busy"));
     }
@@ -900,16 +941,6 @@ mod tests {
         // Shaders out of date or pipelines to warm: amber, never red.
         let stale = CacheHealth::NeedsWork(super::super::super::CacheCounts { shaders_any: true, used_missing: 12, ..Default::default() });
         assert_eq!(readiness(&Seen { cache: stale, ..all_green(false) })[4].tone, Tone::Warn);
-    }
-
-    #[test]
-    fn your_pc_names_fit_the_slim_panel() {
-        assert_eq!(without_maker("NVIDIA GeForce RTX 5070 Ti"), "GeForce RTX 5070 Ti");
-        assert_eq!(without_maker("AMD Radeon RX 9070 XT"), "Radeon RX 9070 XT");
-        assert_eq!(without_maker("AMD Ryzen 7 9800X3D"), "Ryzen 7 9800X3D");
-        assert_eq!(without_maker("Intel Core i9-14900KF"), "Core i9-14900KF");
-        assert_eq!(without_maker("Radeon RX 6800"), "Radeon RX 6800");
-        assert_eq!(without_maker("AMD "), "AMD", "nothing but the maker: kept");
     }
 
     /// The tabs' numbers: PC Checks and Components (the Runtimes page)

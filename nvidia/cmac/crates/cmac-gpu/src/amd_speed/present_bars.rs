@@ -16,7 +16,7 @@
 //! clear alone) and [`AFTER_ROW`] (the picture's draw and what follows), whether this switch is on
 //! or off, so an off and an on flight price the whole clear against the bars' clear. The three
 //! rows together are the whole layer as before. A rect clear may lose the card's fast clear on
-//! the bars [estimate, REPORT.md section D]: hence the switch stays off until a flight shows it.
+//! the bars [estimate]: hence the switch stays off until a flight shows it.
 //!
 //! Black box: event `amd.present_bars` (926) and meta `present_bars.clears`, one a 5 s window with
 //! a present that had bars, while the switch or the counters are on; the same as a log line.

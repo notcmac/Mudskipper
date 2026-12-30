@@ -25,8 +25,9 @@ pub struct Skin {
     pub colours: [u32; SLOTS],
 }
 
-/// The seven, Dusk first (the default).
-pub const ALL: [Skin; 7] = [
+/// All of them, Dusk first (the default). A new one goes to the end: the themes kept as a number
+/// ([`of_text`]) and the tests name some by their place.
+pub const ALL: [Skin; 20] = [
     Skin {
         id: "dusk",
         name: "launcher.skin.dusk",
@@ -110,7 +111,204 @@ pub const ALL: [Skin; 7] = [
             0x362029, 0x3a2230, 0x24141b, 0x26151c, 0x180d12, 0x080406, 0x060304, 0x0a0507, 0x754356,
         ],
     },
+    // Overdrive: a night city in blue-black, acid yellow running into electric cyan.
+    Skin {
+        id: "overdrive",
+        name: "launcher.skin.overdrive",
+        colours: [
+            0xf3e24b, 0xffe81f, 0xfff06a, 0x37dcff, 0x79eaff, // accent
+            0x0f131e, 0x171e2f, 0x0b0f17, 0x090c12, 0x0b0e15, // grounds, dark ink
+            0xcad2dd, 0x9baabf, 0x788ca8, // inks
+            0x1b2742, 0xbdad00, 0x0d7fa8, // haze, glows
+            0x1b2538, 0x212b43, 0x181f30, 0x192133, 0x101520, 0x07090e, 0x05070a, 0x080a10, 0x2d3e67,
+        ],
+    },
+    // Vaporwave: deep indigo with an aqua-to-bubblegum accent.
+    Skin {
+        id: "vaporwave",
+        name: "launcher.skin.vaporwave",
+        colours: [
+            0x7de8f2, 0x5fe0ee, 0x9df1f8, 0xff8fe2, 0xffb0ec, // accent
+            0x110d27, 0x1c1642, 0x0d0a1e, 0x0a0818, 0x0c091c, // grounds, dark ink
+            0xc6c6ea, 0x9a9ada, 0x7f7fd0, // inks
+            0x1e1459, 0xd24fc4, 0x2b7fd0, // haze, glows
+            0x211a4f, 0x251d58, 0x1b153f, 0x1c1643, 0x120e2b, 0x080612, 0x06050e, 0x090715, 0x2b1f74,
+        ],
+    },
+    // Aurora: a polar night with a mint-to-violet accent.
+    Skin {
+        id: "aurora",
+        name: "launcher.skin.aurora",
+        colours: [
+            0x7ef0c6, 0x55e8b0, 0x98f6d6, 0xb69cff, 0xcdbbff, // accent
+            0x0a1721, 0x102433, 0x081219, 0x060e14, 0x071118, // grounds, dark ink
+            0xc8dce0, 0x97bdc4, 0x71a5af, // inks
+            0x10324b, 0x1da07b, 0x6a48c8, // haze, glows
+            0x132b3d, 0x173549, 0x112635, 0x122838, 0x0b1924, 0x050b0f, 0x04080b, 0x060d12, 0x1e5176,
+        ],
+    },
+    // Coral reef: deep teal water with coral running into sand.
+    Skin {
+        id: "reef",
+        name: "launcher.skin.reef",
+        colours: [
+            0xff9c86, 0xff8a70, 0xffb3a1, 0xffd58e, 0xffe3b0, // accent
+            0x0b2225, 0x0e2d32, 0x081a1d, 0x061416, 0x08181b, // grounds, dark ink
+            0xc8dddf, 0x98c0c3, 0x73a9ad, // inks
+            0x0f4b55, 0x127278, 0xb04a3c, // haze, glows
+            0x11363d, 0x184c54, 0x11363c, 0x123a40, 0x0b2529, 0x051011, 0x040c0d, 0x061214, 0x1a6d7a,
+        ],
+    },
+    // Toxic swamp: purple mud with slime green running into yellow.
+    Skin {
+        id: "toxic",
+        name: "launcher.skin.toxic",
+        colours: [
+            0xb4f542, 0xa2f01c, 0xc6fa6c, 0xf2f04a, 0xf8f67e, // accent
+            0x1b0e1f, 0x26152c, 0x150b18, 0x100912, 0x130a16, // grounds, dark ink
+            0xd7c8df, 0xb498c3, 0x9a73ad, // inks
+            0x3a1a44, 0x5f960f, 0x6a2a94, // haze, glows
+            0x2e1934, 0x3c2045, 0x2b1731, 0x2d1934, 0x1d1021, 0x0c070e, 0x09050b, 0x0e0811, 0x592b69,
+        ],
+    },
+    // Redline: carbon with racing red running into white heat.
+    Skin {
+        id: "redline",
+        name: "launcher.skin.redline",
+        colours: [
+            0xff7a5e, 0xff6344, 0xff9179, 0xffd9cb, 0xffeae2, // accent
+            0x151312, 0x231f1e, 0x100f0e, 0x0d0b0b, 0x0f0e0d, // grounds, dark ink
+            0xd8d1cf, 0xb6a9a5, 0x9b8b85, // inks
+            0x2d2726, 0xd02a12, 0x55201a, // haze, glows
+            0x2a2625, 0x2f2a29, 0x221e1d, 0x24201f, 0x171514, 0x0a0909, 0x070706, 0x0b0a0a, 0x504644,
+        ],
+    },
+    // Gold rush: warm black with old gold and champagne.
+    Skin {
+        id: "gold",
+        name: "launcher.skin.gold",
+        colours: [
+            0xe6c36a, 0xe0b84c, 0xf0d283, 0xf6e3b4, 0xfdf0d2, // accent
+            0x171511, 0x26221b, 0x12100d, 0x0e0d0a, 0x110f0c, // grounds, dark ink
+            0xdcd7cb, 0xbeb49d, 0xa6997a, // inks
+            0x332d22, 0xa67a21, 0x4c3a18, // haze, glows
+            0x2e2a21, 0x343026, 0x26221b, 0x28241d, 0x191712, 0x0b0a08, 0x080706, 0x0d0c09, 0x584e3c,
+        ],
+    },
+    // Ultraviolet: near black with electric violet running into blue.
+    Skin {
+        id: "ultraviolet",
+        name: "launcher.skin.ultraviolet",
+        colours: [
+            0xb9a0ff, 0xa98bff, 0xc9b6ff, 0x74a9ff, 0x97c0ff, // accent
+            0x100b1c, 0x181029, 0x0c0815, 0x090611, 0x0b0814, // grounds, dark ink
+            0xd2cae8, 0xa99bd2, 0x8573c0, // inks
+            0x20123f, 0x6d34ea, 0x2446b8, // haze, glows
+            0x1c1330, 0x23183e, 0x1a112d, 0x1b122f, 0x110c1e, 0x07050d, 0x06040a, 0x09060f, 0x3b256f,
+        ],
+    },
+    // Glacier: cold slate with ice white and pale blue.
+    Skin {
+        id: "glacier",
+        name: "launcher.skin.glacier",
+        colours: [
+            0xcdeaff, 0xbfe4ff, 0xe4f5ff, 0x8fc7ff, 0xaed7ff, // accent
+            0x151c22, 0x1b252c, 0x10161a, 0x0d1115, 0x0f1419, // grounds, dark ink
+            0xc8d6df, 0x98b1c3, 0x7395ad, // inks
+            0x283a4a, 0x5784a7, 0x35597c, // haze, glows
+            0x212c36, 0x2f3f4d, 0x222d37, 0x24303b, 0x171f25, 0x0a0d10, 0x070a0c, 0x0b0f13, 0x364b5e,
+        ],
+    },
+    // Sakura: soft charcoal with cherry blossom and cream.
+    Skin {
+        id: "sakura",
+        name: "launcher.skin.sakura",
+        colours: [
+            0xffc3d6, 0xffafc8, 0xffd3e1, 0xffe2c4, 0xffeed9, // accent
+            0x1a1617, 0x252022, 0x141112, 0x0f0d0e, 0x131011, // grounds, dark ink
+            0xdbcdd0, 0xbaa0a7, 0xa27e87, // inks
+            0x372d30, 0xbb778f, 0x5f4a58, // haze, glows
+            0x2d2628, 0x3a3134, 0x2a2325, 0x2c2628, 0x1c1819, 0x0c0a0b, 0x090808, 0x0e0c0d, 0x514348,
+        ],
+    },
+    // Espresso: dark roast with caramel and milk foam.
+    Skin {
+        id: "espresso",
+        name: "launcher.skin.espresso",
+        colours: [
+            0xe3b98c, 0xdcab77, 0xeecaa4, 0xf4e0c6, 0xfbeedd, // accent
+            0x1f1611, 0x33241b, 0x18110d, 0x130d0a, 0x16100c, // grounds, dark ink
+            0xdfd3c8, 0xc3ac98, 0xad8e73, // inks
+            0x452e1f, 0x976033, 0x54331f, // haze, glows
+            0x3d2c21, 0x463226, 0x32241b, 0x35261d, 0x221812, 0x0f0b08, 0x0b0806, 0x110c09, 0x634530,
+        ],
+    },
+    // Terminal: the black of an old screen with phosphor green.
+    Skin {
+        id: "terminal",
+        name: "launcher.skin.terminal",
+        colours: [
+            0x74f58c, 0x4df06c, 0x95fba8, 0xb8ff9a, 0xd0ffba, // accent
+            0x0b120c, 0x121e14, 0x080e09, 0x060b07, 0x080d09, // grounds, dark ink
+            0xc9decc, 0x9ac19f, 0x75ab7d, // inks
+            0x152a19, 0x1c8a38, 0x0f4a22, // haze, glows
+            0x162518, 0x18291b, 0x111d13, 0x121f15, 0x0c140d, 0x050906, 0x040604, 0x060a07, 0x34603b,
+        ],
+    },
+    // Cyberpunk: everything yellow on a blue that is almost black, cyan beside it. (The launcher
+    // draws its angular lines over it: `window/cyber.rs`.)
+    Skin {
+        id: "cyberpunk",
+        name: "launcher.skin.cyberpunk",
+        colours: [
+            0xfcee0a, 0xf9e900, 0xfff65a, 0xfff200, 0xfffa7d, // accent
+            0x050a1a, 0x0b1531, 0x040815, 0x03060f, 0x070a12, // grounds, dark ink
+            0xf0e98e, 0x74cfdd, 0x4aa3b4, // inks
+            0x0a1f52, 0x8f8600, 0x00a9c4, // haze, glows
+            0x101d42, 0x13214a, 0x0b1531, 0x0c1735, 0x080f24, 0x030611, 0x02040c, 0x040713, 0x6e680f,
+        ],
+    },
 ];
+
+/// The launcher's mudskipper in each theme, in [`ALL`]'s order: the colours of its back, its middle
+/// and its belly, chosen by eye. (Dusk's are for an accent of the player's own alone: without one
+/// the picture stays as it is painted.)
+const FISH: [[u32; 3]; ALL.len()] = [
+    [0x3f35c8, 0xff3f98, 0xff9e5c], // dusk
+    [0x2340b0, 0x2fa4ff, 0x4fe6cf], // ocean
+    [0x4a1fb8, 0xff3fa8, 0x4fd8ff], // neon
+    [0x3a3f4b, 0x979eac, 0xf0f1f4], // graphite
+    [0x14614a, 0x43c07c, 0xd3e06a], // mangrove
+    [0x8a2410, 0xf97316, 0xffc04d], // ember
+    [0x8a2a72, 0xff5f95, 0xffb27f], // sunset
+    [0x1b4fa0, 0x22c8e8, 0xffe81f], // overdrive
+    [0x4436c0, 0x4fd6ee, 0xff8fe2], // vaporwave
+    [0x6236c4, 0x1fc4ae, 0x98f6c4], // aurora
+    [0x8a2a5e, 0xff7a60, 0xffd58e], // reef
+    [0x1f6b3a, 0xa2f01c, 0xf2f04a], // toxic
+    [0x6a1410, 0xf03a1e, 0xffc9b5], // redline
+    [0x6e4a12, 0xdca838, 0xfaeac0], // gold
+    [0x2f28b0, 0x9468ff, 0x74b4ff], // ultraviolet
+    [0x245382, 0x7dbcf8, 0xe4f5ff], // glacier
+    [0x8a4468, 0xff9dbd, 0xffe6cc], // sakura
+    [0x5c3519, 0xc98d55, 0xf4e0c6], // espresso
+    [0x0f5c28, 0x38d85a, 0xc8ff9a], // terminal
+    [0x6e5a08, 0xf7e41c, 0xfffbb4], // cyberpunk
+];
+
+/// The mudskipper's back, middle and belly on skin `skin`; an accent of the player's own takes the
+/// middle's place and its lighter one the belly's. Nothing where the picture stays as it is
+/// painted: on Dusk without such an accent.
+pub fn fish(skin: usize, own: Option<[u8; 3]>) -> Option<[u32; 3]> {
+    let skin = skin.min(ALL.len() - 1);
+    match own {
+        Some(own) => {
+            let own = own_colours(own, skin);
+            Some([FISH[skin][0], own[ACCENT], own[SECOND]])
+        }
+        None => (skin != 0).then_some(FISH[skin]),
+    }
+}
 
 /// The files the launcher keeps the choice in, in its own folder: the skin's id, and an accent of
 /// the player's own (`#rrggbb`; no file where there is none).

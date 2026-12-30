@@ -210,7 +210,7 @@ const RUNTIME_ONLY_MINIXS_213: [&str; 2] = ["CMAC_CORES", "CMAC_CORES_BG"];
 /// wait for the disk, never what a pipeline is described as. Ours, 2026-12-11: the Mudskipper launcher
 /// sets it to 0 for its preload passes only (`apps/mudskipper` `launcher/cmac.rs`, v1.3.1), so the pass
 /// and the game each threw the other's manifest away ("made under another build, driver or another
-/// setting"): the user's runs with that launcher skipped no description (`manifest_skipped=0`, 92 to 115 s
+/// setting"): runs with that launcher skipped no description (`manifest_skipped=0`, 92 to 115 s
 /// translating) where the runs before skipped some 81,900. Kept apart from [`RUNTIME_ONLY`] so that list
 /// merges as it is.
 const RUNTIME_ONLY_ROUND5: [&str; 1] = ["CMAC_PIPELINE_BLOB_QUEUE_MB"];
@@ -710,11 +710,12 @@ const RUNTIME_ONLY_VODKA9_DRAW: [&str; 13] = [
     "CMAC_PIPELINE_FLAGS",
 ];
 /// Another port lists its own names in `RUNTIME_ONLY` too.
-const RUNTIME_ONLY_VODKA090_EXPERIMENTS: [&str; 9] = [
+const RUNTIME_ONLY_VODKA090_EXPERIMENTS: [&str; 10] = [
     "CMAC_SAFECOPY_SSE2_CUTOFF",
     "CMAC_INDIRECT_ADAPTIVE_SPLIT",
     "CMAC_CLAMP_HOIST",
     "CMAC_BLANK_UNFILLED",
+    "CMAC_DISPATCH_CAP",
     "CMAC_RT_COMPACT_MOST",
     "CMAC_RT_SCOPED_BARRIERS",
     "CMAC_REFLEX_PAIRED_MARKS",
@@ -824,8 +825,9 @@ const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PR
 /// The title's stages on the processor, timed (`crate::stagetimes`), how many of its job workers
 /// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`), and how many run at a higher
 /// priority, and at which, while the frame waits for it (`cmac-hle` `placement/raise.rs`; 2026-12-30).
-const RUNTIME_ONLY_PROCESSOR: [&str; 4] =
-    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL"];
+/// And whether its idle threads run below normal instead (`cmac-hle` `placement.rs`).
+const RUNTIME_ONLY_PROCESSOR: [&str; 5] =
+    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL", "CMAC_IDLE_LIFT"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
@@ -2009,10 +2011,18 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
     Ok(*hash.finalize().as_bytes())
 }
 
+/// Mud-Vision's master switch, and with `_` behind it the start of all its others.
+const MUD_VISION: &str = "CMAC_AMD_MUDVISION";
+
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("CMAC_") || key.starts_with("VKD3D_"))
+        // Mud-Vision's switches: frames between the title's own, no pipeline of the title. The
+        // settings set some of them in a play run and not in the preparation, so counting them
+        // would throw the prepared list away.
+        && key != MUD_VISION
+        && !key.strip_prefix(MUD_VISION).is_some_and(|rest| rest.starts_with('_'))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_VODKA_ROUND3.contains(&key.as_str())
         && !RUNTIME_ONLY_MINIXS_213.contains(&key.as_str())
@@ -2358,6 +2368,7 @@ mod tests {
             ("CMAC_TRAFFIC_DENSITY", "0.75"),
             ("CMAC_DRAW_SCALE", "0.8"),
             ("CMAC_TEXTURE_DETAIL", "1"),
+            ("CMAC_TEXTURE_DETAIL", "up2"),
             ("CMAC_DLSS_PRESET", "auto"),
             ("CMAC_DISPLAY_MODE", "borderless"),
         ] {
@@ -2868,6 +2879,15 @@ mod tests {
         // manifest, and the preparation finds the pipelines to make.)
         assert!(affects_blobs(OsStr::new("CMAC_ANISO")));
         assert!(affects_blobs(OsStr::new("CMAC_MIP_BIAS")));
+    }
+
+    /// Choosing Mud-Vision in the menu keeps the prepared list.
+    #[test]
+    fn mud_visions_switches_keep_the_manifest() {
+        for key in ["CMAC_AMD_MUDVISION", "CMAC_AMD_MUDVISION_SLIDES", "CMAC_PRESENT_QUEUE"] {
+            assert!(!affects_blobs(OsStr::new(key)), "{key}");
+        }
+        assert!(affects_blobs(OsStr::new("CMAC_AMD_MUDVISIONS")), "another name");
     }
 
     /// A run with its data, captures and input script somewhere else (as a

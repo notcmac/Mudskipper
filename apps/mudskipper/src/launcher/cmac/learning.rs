@@ -620,8 +620,8 @@ mod tests {
         assert_eq!(cache_folder(&with("CMAC_CACHE_DIR=   "), home), normal, "spaces only: as untyped");
         assert_eq!(cache_folder(&with("CMAC_CACHE_DIR=\"\""), home), normal, "quotes only: as untyped");
         assert_eq!(
-            cache_folder(&with("CMAC_CARD_TIMES=0; CMAC_CACHE_DIR=D:\\stagec\\cc-off-1"), home),
-            (PathBuf::from("D:\\stagec\\cc-off-1"), CacheFrom::Typed)
+            cache_folder(&with("CMAC_CARD_TIMES=0; CMAC_CACHE_DIR=D:\\cache-a"), home),
+            (PathBuf::from("D:\\cache-a"), CacheFrom::Typed)
         );
         assert_eq!(
             cache_folder(&with("cmac_cache_dir = \"D:\\my cache\" "), home),

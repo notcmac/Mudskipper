@@ -555,6 +555,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     }
                     return None;
                 };
+                // (Mud-Vision's STEADY `masks` part, AMD only: the reactive and transparency masks copied for its
+                // stash while they are in the runtime's read layouts; nothing recorded otherwise.)
+                crate::gdfg::mudvision::masks::at_dispatch(list, [(named[4], host[4]), (named[5], host[5])]);
                 let mut d = title;
                 d.header.next = std::ptr::null_mut();
                 d.command_list = list.list.as_raw();
