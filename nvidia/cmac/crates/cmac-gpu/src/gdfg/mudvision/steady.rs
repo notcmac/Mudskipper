@@ -782,7 +782,11 @@ mod tests {
             // (GLASS without N's depth held: the stash's test, as before.)
             let (unheld, _) = window_wrong(&old.slide(a, BASE | flag::ALL), a);
             eprintln!("glass a {a}: window wrong without GLASS {on} (REVEAL on), {off} (REVEAL off); with it {after}, not held {unheld}; of {k}");
-            assert!(on >= k / 2 && off >= 1, "a {a}: the scene shows the holes ({on}, {off})");
+            // (Without REVEAL and GLASS the scene shows the holes. With REVEAL on, its same-mover check (6af37fe5, the
+            // review of C1) already keeps this classed car's window, as N's stash there moved with the car: GLASS is
+            // then what keeps an unclassed window, or one whose stash point is another motion's.)
+            assert!(off >= 1, "a {a}: the scene shows the holes ({on}, {off})");
+            assert!(on <= off, "a {a}: REVEAL made the window worse ({on} > {off})");
             assert_eq!(after, 0, "a {a}");
             assert_eq!(unheld, on, "a {a}: not held is the stash's test");
             // (The body around it as it is, and the road the car left behind it is the road.)
