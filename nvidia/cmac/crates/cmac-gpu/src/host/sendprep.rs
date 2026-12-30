@@ -25,6 +25,7 @@ use std::time::Instant;
 use crate::object::This;
 
 pub(crate) mod dry;
+mod front;
 
 const OFF: u8 = 0;
 const REPORT: u8 = 1;
@@ -732,15 +733,20 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     }
     // 2026-12-15: one snapshot for the cheap rejection and the full plan.
     // The dry report, explicit limits and every dependency test keep their meaning.
-    let (threshold, groups) = if m == LIVE {
+    let (mut threshold, mut groups) = if m == LIVE {
         // 2026-12-15: only adjust admission, never change legal cut points.
         crate::rev4::split(trial_weight(min_weight()), parts())
     } else {
         (min_weight(), parts())
     };
-    if quick_weight(lists, threshold) < threshold {
-        add(UNDER_WEIGHT, 1);
-        return false;
+    let light = quick_weight(lists, threshold) < threshold;
+    if light {
+        // (`CMAC_SEND_READY_FRONT`, a trial, off unless set: in two while the card has no work.)
+        if m != LIVE || !front::may_go(host) {
+            add(UNDER_WEIGHT, 1);
+            return false;
+        }
+        (threshold, groups) = front::CUT;
     }
     // This tree's (2026-12-10): the sweep `Host::submit` runs ahead of its
     // lock, run here once for the call, since the groups are submitted
@@ -771,6 +777,9 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     let groups = plan.bounds.len() - 1;
     if groups == 1 {
         return false;
+    }
+    if light {
+        front::went();
     }
     let _clear = Clear;
     if m == REPORT {
@@ -1013,6 +1022,7 @@ fn line_due() {
         }
     }
     say(&d, frames, &format!("last {secs:.0} s"));
+    front::line(frames);
 }
 
 fn say(d: &[u64; N], frames: f64, when: &str) {
