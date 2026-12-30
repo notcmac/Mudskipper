@@ -295,22 +295,26 @@ fn by_keys(stage: &Stage) {
     switch_page(stage.0, Page::Settings);
 }
 
-/// The ground of every theme tried on is made once while the list is open, and only that of the
-/// one in use is kept once it is closed.
+/// The grounds of the last six themes tried on are kept while the list is open, each made once, and
+/// only that of the one in use once it is closed.
 fn grounds(stage: &Stage) {
     let shown = || {
         stage.paint();
         FRAMES.with_borrow(|f| f.as_ref().unwrap().grounds.iter().map(|(of, layer)| (*of, layer.dc as usize)).collect::<Vec<_>>())
     };
     stage.open(0);
-    let first: Vec<_> = (0..skin::ALL.len()).map(|n| {
+    for n in 0..skin::ALL.len() {
         list::light(stage.0, n);
-        *shown().last().unwrap()
-    }).collect();
-    list::light(stage.0, 4);
-    assert_eq!(shown(), first, "each made once");
+        let kept = shown();
+        assert!(kept.len() <= 6 && kept.last().unwrap().0 == skin::look());
+    }
+    let kept = shown();
+    assert_eq!(kept.len(), 6);
+    list::light(stage.0, skin::ALL.len() - 4);
+    assert_eq!(shown(), kept, "each made once");
     stage.key(27);
-    assert_eq!(shown(), first[..1], "the one in use alone");
+    let left = shown();
+    assert!(left.len() == 1 && left[0].0 == skin::look(), "the one in use alone");
 }
 
 /// The name the folder of [`theme_list_pressed`] begins with.

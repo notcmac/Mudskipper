@@ -2288,6 +2288,10 @@ unsafe fn render(target: HDC, w: i32, h: i32, tables: &mut Tables, now: u64, wha
         }
         if !f.grounds.iter().any(|(of, _)| *of == look) {
             made = true;
+            // (Six at most, the oldest goes: one is 33 MB on a full 4K window.)
+            if f.grounds.len() >= 6 {
+                f.grounds.remove(0);
+            }
             // (No memory for one more: those of the skins tried on go.)
             let ground = Layer::new(w, h).or_else(|| {
                 f.grounds.clear();
