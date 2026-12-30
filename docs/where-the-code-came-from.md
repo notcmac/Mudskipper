@@ -2117,6 +2117,10 @@ LARP More Better (LMB), v0.8.1, commit 82a3657. GPL-3.0-or-later.
 - A list bound as a constant buffer starts at a multiple of 256 bytes, in such a run alone.
 - The new translations and their pipelines are entries of their own, so going back finds the old ones whole.
 
+## Not from another project: found by studying the title's program (2026-12-11 and 2026-12-12)
+
+- `CMAC_CLEAR_NATIVE` and `CMAC_CLWB_SKIP` are our own code. What they do was found by reading a decompiled copy of the title's program, which is not in the repository.
+
 ## Mudskipper's first engine (retired on 2026-12-22)
 
 Until 2.1 Mudskipper had an engine of its own, first for every card and later for AMD cards. It is no longer in the repository; its history is. These projects were read up to 2026-11-25, and each commit that took something names its source.
