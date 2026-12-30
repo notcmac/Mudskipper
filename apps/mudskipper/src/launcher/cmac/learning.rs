@@ -381,7 +381,7 @@ pub(crate) fn launch_line(extra: &str, maker: crate::launcher::choices::Maker) -
     // (The pixel tuning has no row: "Tune my PC" on a Radeon card turns it on in the engine,
     // 2026-12-24; a typed one is said as typed.)
     let draws = if test_build::session_takes_draws(extra, Some(maker)) {
-        " · pixel tuning on (Tune my PC)".to_owned()
+        " · pixel tuning on (Tune my card)".to_owned()
     } else {
         super::typed(extra).get(test_build::TUNE_DRAWS).map(|v| format!(" · pixel tuning {v} (typed)")).unwrap_or_default()
     };
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn the_launch_line_says_the_pixel_tuning() {
         use crate::launcher::choices::Maker;
-        assert!(launch_line(TUNE_SESSION, Maker::Amd).ends_with(" · pixel tuning on (Tune my PC)"));
+        assert!(launch_line(TUNE_SESSION, Maker::Amd).ends_with(" · pixel tuning on (Tune my card)"));
         assert!(!launch_line(TUNE_SESSION, Maker::NvidiaRtx).contains("pixel tuning"));
         assert!(!launch_line("", Maker::Amd).contains("pixel tuning"));
         assert!(launch_line(&format!("{TUNE_SESSION};CMAC_TUNE_DRAWS=0"), Maker::Amd).ends_with(" · pixel tuning 0 (typed)"));

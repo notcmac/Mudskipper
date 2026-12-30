@@ -813,7 +813,7 @@ impl Run {
 
     fn whole_frame(&mut self, kept: &[(u64, VariantId)], dropped: &[(u64, VariantId)]) {
         if self.mode != Mode::Session {
-            tracing::debug!("tuning: a whole-frame result outside a Tune my PC run is not used (the owner's Q4)");
+            tracing::debug!("tuning: a whole-frame result outside a Tune my card run is not used");
             return;
         }
         for &(p, v) in kept {

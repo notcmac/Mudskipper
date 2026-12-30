@@ -5011,7 +5011,7 @@ mod hold_tests {
     #[test]
     fn only_a_pause_for_free_memory_holds_pipelines() {
         const GIB: u64 = 1 << 30;
-        assert!(paused_for_ram(false, true, 41 * GIB), "257 MB free, 41 GiB of headroom: the owner's runs");
+        assert!(paused_for_ram(false, true, 41 * GIB), "257 MB free, 41 GiB of headroom");
         assert!(paused_for_ram(true, true, 6 * GIB));
         assert!(!paused_for_ram(true, true, 5 * GIB), "the commit keeps it paused too");
         assert!(!paused_for_ram(false, true, 3 * GIB), "a commit pause");

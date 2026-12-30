@@ -2353,7 +2353,7 @@ fn tune_now(window: HWND, c: &Choices) {
         variants: Vec::new(),
         mods: None,
     };
-    tracing::info!("learning: Tune my PC, {minutes} min on track {}", learning::TUNE_TRACK);
+    tracing::info!("learning: Tune my card, {minutes} min on track {}", learning::TUNE_TRACK);
     learning::forget();
     if benchmark::start(window, tuned, plan) {
         switch_page(window, Page::Benchmark);

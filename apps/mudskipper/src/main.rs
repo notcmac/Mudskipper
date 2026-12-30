@@ -53,7 +53,7 @@ enum Command {
     /// What the launcher makes of this PC, in plain words: the graphics card
     /// and which engine plays on it, the game it would play, the NVIDIA
     /// engine's files, and anything in the saved choices that will not work
-    /// here, with its fix. For a friend's PC: `mudskipper.exe doctor`.
+    /// here, with its fix. For a PC that is not at hand: `mudskipper.exe doctor`.
     #[cfg(windows)]
     Doctor {
         /// Look for the game and cmac's files as if this program were in
