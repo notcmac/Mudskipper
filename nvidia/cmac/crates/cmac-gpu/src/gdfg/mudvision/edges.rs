@@ -73,10 +73,13 @@ pub(crate) mod twin {
         /// `CMAC_AMD_MUDVISION_STEADY`'s chase (the ahead pass's ext.w bit 8 with `reveal`, the mending pass's
         /// prm.w bit 4 with `dilate`): a chase camera's subject still on the picture over a streaming background.
         pub chase: bool,
+        /// `CMAC_AMD_MUDVISION_STEADY`'s fill (the ahead pass's ext.w bit 16 with `chase`): a wide reveal band takes
+        /// the background mirrored about the chase walk's edge, not the edge's texel stretched over it.
+        pub fill: bool,
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true };
+    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, fill: false };
+    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, fill: true };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -460,6 +463,11 @@ pub(crate) mod twin {
     const CHASE_STILL: f32 = 1.0;
     /// `MV_CHASE_MOST`: the chase walk's most texels.
     const CHASE_MOST: i32 = 64;
+    /// `MV_FILL_NARROW`, `MV_FILL_MARGIN`, `MV_FILL_REFINE`: FILL where s |vb| is over the first (texels), that many
+    /// texels past the edge, refined by that many halvings.
+    const FILL_NARROW: f32 = 3.0;
+    const FILL_MARGIN: f32 = 1.0;
+    const FILL_REFINE: i32 = 4;
 
     fn len(v: [f32; 2]) -> f32 {
         (v[0] * v[0] + v[1] * v[1]).sqrt()
@@ -720,15 +728,45 @@ pub(crate) mod twin {
                 if parts.chase && lv > CHASE_MOVER {
                     let q0 = sub(x, xs(vb, s));
                     let stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
-                    let most = ((s * lv).ceil() as i32 + 2).min(CHASE_MOST);
+                    let need = (s * lv).ceil() as i32 + 2;
+                    // (FILL: a band longer than CHASE_MOST texels walked whole in that many longer steps.)
+                    let h = if parts.fill && need > CHASE_MOST { need as f32 / CHASE_MOST as f32 } else { 1.0 };
+                    let most = need.min(CHASE_MOST);
+                    let along = |d: f32| [q0[0] + d * stp[0], q0[1] + d * stp[1]];
+                    let mut hit = -1;
                     for k in 0..=most {
-                        let q = [q0[0] + k as f32 * stp[0], q0[1] + k as f32 * stp[1]];
+                        let q = along(k as f32 * h);
                         if !inside(q) {
                             break;
                         }
                         if at_b(q)[2] < nb {
                             bp = q;
+                            hit = k;
                             break;
+                        }
+                    }
+                    // (FILL: a wide band takes the background mirrored about the walk's edge, refined to a
+                    // sixteenth of a texel, FILL_MARGIN texels out; that point and a texel to each side farther, else
+                    // the edge point FILL_MARGIN out, else the walk's point.)
+                    if parts.fill && hit > 0 && s * lv > FILL_NARROW {
+                        let ok = |q: [f32; 2]| inside(q) && at_b(q)[2] < nb;
+                        let (mut lo, mut hi) = ((hit - 1) as f32 * h, hit as f32 * h);
+                        for _ in 0..FILL_REFINE + 8 {
+                            if hi - lo > 1.0 / 16.0 + 1e-4 {
+                                let mid = 0.5 * (lo + hi);
+                                if ok(along(mid)) {
+                                    hi = mid;
+                                } else {
+                                    lo = mid;
+                                }
+                            }
+                        }
+                        let m = along(2.0 * hi + FILL_MARGIN);
+                        let e = along(hi + FILL_MARGIN);
+                        if ok(m) && ok(sub(m, stp)) && ok([m[0] + stp[0], m[1] + stp[1]]) {
+                            bp = m;
+                        } else if ok(e) {
+                            bp = e;
                         }
                     }
                 }

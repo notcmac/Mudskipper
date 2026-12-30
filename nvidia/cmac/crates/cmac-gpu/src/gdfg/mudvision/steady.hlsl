@@ -126,6 +126,26 @@
 //   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
 //   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
 //   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
+// - FILL (bit 15, the free bit below NEEDLE; with CHASE): the player running in a circle under a turning camera (the
+//   user's 12-30 clip 16:37:35, quads 316/364/384): where a limb swung away, every pixel of a row of the revealed band
+//   walked to the same first free texel and took it, one texel stretched along the motion line (horizontal stripes, the
+//   texel at the limb's edge, often the shirt's or the skin's colour: a second copy of the arm, up to 150 pixels wide on
+//   slide 2 at 4K). With this bit, where the band is wide (a |bm| over MV_STEADY_FILL_NARROW render texels; a
+//   narrower band keeps the stretch), the edge found by the walk is refined to a sixteenth of a texel (bisection on the
+//   same depth test) and the background is taken mirrored about it, MV_STEADY_FILL_MARGIN texels out: src = was +
+//   (2 d + margin) along the walk, d the distance to the edge. Each point under the occluder takes a different point
+//   past it: the texture kept, moving with the background, and continuous with the background beside the edge (a
+//   shifted copy past both exits jumps there by the occluder's width). The mirrored point and one texel to each side
+//   of it along the line must pass the walk's own test (the landed depth, not the subject, not BEHIND); else the edge
+//   point MV_STEADY_FILL_MARGIN out (clear of the subject's soft edge in N's picture), else the walk's point as before.
+//   And a band longer than MV_STEADY_CHASE_MOST texels (the road under a chased pickup in the user's 16:47:27 drive,
+//   quad 355, moving about 135 render texels a frame) is walked whole in MV_STEADY_CHASE_MOST longer steps: cut short
+//   at 64, the band's far end found no ground, the 4 to 32 pixel search none either, and took `was` carried on, under
+//   the car: a copy of the tailgate below it on slide 2 (it matches N shifted down 202 pixels at 4K).
+#define MV_FLAG_STEADY_FILL (1u << 15)
+#define MV_STEADY_FILL_NARROW 3.0
+#define MV_STEADY_FILL_MARGIN 1.0
+#define MV_STEADY_FILL_REFINE 4
 #define MV_FLAG_STEADY_NEEDLE (1u << 16)
 #define MV_STEADY_NEEDLE_GAP 2
 #define MV_FLAG_STEADY_CHASE (1u << 17)
@@ -412,25 +432,56 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
 // MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
 // own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
 // covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
+// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
+bool mv_steady_chase_at(float2 t, float2 bm, float bn, float limit, bool behind, bool own) {
+    bool in_pic = all(t >= 0.0) && all(t <= 1.0);
+    bool at_depth = own ? mv_steady_own_near(t) <= bn * MV_STEADY_NEARER + 1e-6
+                        : mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
+    return in_pic && at_depth;
+}
 bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, out float2 src) {
     src = was;
     float2 mt = bm * render_size;
     float l = length(mt);
     bool got = false;
+    int hit = 0;
+    float h = 1.0;
+    float2 stp = float2(0.0, 0.0);
+    bool fill = mv_has(MV_FLAG_STEADY_FILL);
     if (l > MV_STEADY_CHASE_MOVER) {
-        float2 stp = -mt / l / render_size;
-        int most = min((int)ceil(a * l) + 2, MV_STEADY_CHASE_MOST);
+        stp = -mt / l / render_size;
+        int need = (int)ceil(a * l) + 2;
+        // (FILL: a band longer than MV_STEADY_CHASE_MOST texels walked in MV_STEADY_CHASE_MOST longer steps, all of
+        // it: cut short, its far end found nothing and took `was` carried on, the subject itself (a chased car's
+        // tailgate pasted below it on slide 2).)
+        if (fill && need > MV_STEADY_CHASE_MOST) h = float(need) / float(MV_STEADY_CHASE_MOST);
+        int most = min(need, MV_STEADY_CHASE_MOST);
         [loop] for (int k = 1; k <= most; k++) {
-            float2 t = was + float(k) * stp;
+            float2 t = was + (float(k) * h) * stp;
             if (any(t < 0.0) || any(t > 1.0)) break;
-            bool at_depth = own ? mv_steady_own_near(t) <= bn * MV_STEADY_NEARER + 1e-6
-                                : mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
-            if (at_depth) {
+            if (mv_steady_chase_at(t, bm, bn, limit, behind, own)) {
                 src = t;
                 got = true;
+                hit = k;
                 break;
             }
         }
+    }
+    // (FILL: the edge between steps hit - 1 (covered) and hit (free) to a sixteenth of a texel, the mirror about it.)
+    if (got && fill && a * l > MV_STEADY_FILL_NARROW) {
+        float lo = float(hit - 1) * h, hi = float(hit) * h;
+        [loop] for (int i = 0; i < MV_STEADY_FILL_REFINE + 8; i++) {
+            if (hi - lo > 1.0 / 16.0 + 1e-4) {
+                float mid = 0.5 * (lo + hi);
+                if (mv_steady_chase_at(was + mid * stp, bm, bn, limit, behind, own)) hi = mid;
+                else lo = mid;
+            }
+        }
+        float2 m = was + (2.0 * hi + MV_STEADY_FILL_MARGIN) * stp;
+        float2 e = was + (hi + MV_STEADY_FILL_MARGIN) * stp;
+        if (mv_steady_chase_at(m, bm, bn, limit, behind, own) && mv_steady_chase_at(m - stp, bm, bn, limit, behind, own)
+            && mv_steady_chase_at(m + stp, bm, bn, limit, behind, own)) src = m;
+        else if (mv_steady_chase_at(e, bm, bn, limit, behind, own)) src = e;
     }
     return got;
 }
