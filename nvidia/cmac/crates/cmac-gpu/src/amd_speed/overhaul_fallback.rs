@@ -1,4 +1,4 @@
-//! The next plan's translator overhaul in play (`research/next-plan/PLAN.md` 4a scale-7 and 4c
+//! The next plan's translator overhaul in play (scale-7 and
 //! scale-8, wave N1, 2026-12-27): the black box's events for it and its automatic fallback.
 //!
 //! - Event 938 `amd.overhaul_armed` ([`armed_event`]): once at the host's start, when

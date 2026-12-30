@@ -1,4 +1,4 @@
-//! sc-diagnostics-06 (PLAN.md F0056): streamed geometry's large buffers committed whole take the
+//! sc-diagnostics-06 (F0056): streamed geometry's large buffers committed whole take the
 //! first fit, with no chunk bookkeeping (`CMAC_AMD_WHOLE_FIRST_FIT`, AMD cards only, off by default).
 //!
 //! A large buffer of pieces (`crate::pieces`) is a reserved one where the host can, its memory

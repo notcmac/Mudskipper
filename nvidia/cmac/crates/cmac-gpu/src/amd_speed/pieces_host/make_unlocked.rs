@@ -1,4 +1,4 @@
-//! sc-streaming-06 (PLAN.md F0054): a new large geometry buffer of pieces (`crate::pieces`, 256 MiB)
+//! sc-streaming-06 (F0054): a new large geometry buffer of pieces (`crate::pieces`, 256 MiB)
 //! made with the pieces' lock let go, and one spare made ahead on a worker
 //! (`CMAC_AMD_PIECES_MAKE_UNLOCKED`, AMD cards only, off by default).
 //!

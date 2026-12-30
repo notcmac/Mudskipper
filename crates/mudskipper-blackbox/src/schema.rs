@@ -807,8 +807,7 @@ pub mod reserved_events {
     /// texture-ahead step.
     pub const LIBRARY: Range<u16> = 897..910;
 
-    /// The AMD speed plan's coding lanes (registry step 0, 2026-12-26;
-    /// `research/speed-plan/exec/lanes.md` section 3): each records its own
+    /// The AMD speed plan's coding lanes (registry step 0, 2026-12-26): each records its own
     /// kinds with codes of its ranges alone (`cmac-gpu`'s `amd_speed::event`),
     /// and the registry names them in [`super::EventKind`] at the end (named at
     /// the hook pass, 2026-12-26: every code a lane used, 704-978). The

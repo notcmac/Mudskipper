@@ -166,8 +166,7 @@ fn poll_key() {
         // F3 is Mudskipper's own key for the panel). This read F9 alone, so
         // while F3 was held it said "not held" and the title's next report
         // counted the same press again: F3 showed the panel and took it
-        // away at once (2026-12-11, the user: (words left out)
-        //).
+        // away at once (2026-12-11).
         // SAFETY: as above.
         let down = |vk: u8| vk != 0 && unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
         key(KEYS.load(Ordering::Relaxed).to_le_bytes().into_iter().any(down));
@@ -872,7 +871,7 @@ mod sampler {
     const GENERATED: [u8; 3] = [132, 204, 148];
 
     // (The card's memory by the layer's pools, a row and a bar for each, and their colours were
-    // taken out on 2026-12-08, the user's word: the VRAM row alone, see Sampler::panel.)
+    // taken out on 2026-12-08: the VRAM row alone, see Sampler::panel.)
 
     /// The rate of our presents over the last samples of their count.
     fn presents_rate(presents: &VecDeque<(Instant, u64)>) -> Option<f64> {
@@ -1072,9 +1071,7 @@ mod sampler {
             let shown = if n > 0 { super::shown_fg_fps(f64::from(n as f32 * 1000.0 / sum), presented, each, streamline) } else { None };
             // Set, with a rate of presents known, and none shown: it stands aside.
             let paused = each > 1 && n > 0 && presented.is_some() && shown.is_none();
-            // Mudskipper's look (2026-12-08, the user: (words left out)
-            // 
-            //):
+            // Mudskipper's look (2026-12-08, the same figures as before):
             // a title band with the name in rose and what upscales and makes
             // frames at the right, the rate with "FPS" in rose as
             // Mudskipper's HUD has it, rules between the sections, and the
@@ -1110,7 +1107,7 @@ mod sampler {
             // The last minute's frames: its average and the slowest hundredth and thousandth of
             // them (each the mean of those frames' times, at least one frame) side by side, a
             // tile each with the rate large and the time under it, then its longest frame
-            // (2026-12-08, the user: the F3 menu (words left out); they
+            // (2026-12-08; they
             // were a row each, under a rule).
             let (lows, average) = (self.record.lows(), self.record.average());
             rows.push(Row {
@@ -1156,9 +1153,7 @@ mod sampler {
             // use (below).
             rows.push(line("Commit", format!("{:.1} GB", gb(crate::host::private_bytes())), Tone::Value));
             // The card's memory: what the game uses of what Windows gives it, and one bar of
-            // that (2026-12-08, the user: (words left out)
-            // 
-            //).
+            // that (2026-12-08).
             // It was used / the layer's target / the budget, a row and a bar for each of the
             // layer's pools under it, and the PC's memory shared with the card.
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {

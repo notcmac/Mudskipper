@@ -87,7 +87,7 @@ pub const fn outcome(tried_before: bool, before_world: bool, made: bool) -> Outc
 }
 
 /// `crate::pipeline::make::wait_until_all_made`, at the first build's fence, beside
-/// `crate::drivercache::warm_at_startup` (the hook, `exec/hooks/draw-indirect.md`): with the switch
+/// `crate::drivercache::warm_at_startup` (the hook): with the switch
 /// on, starts the worker once a run and returns at once. Off: one switch read, nothing else.
 pub fn at_fence() {
     static BEGUN: AtomicBool = AtomicBool::new(false);

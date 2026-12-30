@@ -16,7 +16,7 @@
 //! made exactly as before and no translation changes (the translator counts only once the host
 //! has said the slot is kept).
 //!
-//! 2026-12-26 (the WSK fix, `research/speed-plan/exec/wsk-fix.md`). The first counting flight
+//! 2026-12-26 (the WSK fix). The first counting flight
 //! read 0 waves at every site with a53a running. [`start`] now says the slot is kept, at the host's
 //! start, before any pipeline is made: until then it was said only when the first view heap was
 //! made ([`fixed_slots`]), and compute pipelines are made before that heap [measured: 57 to 256 of

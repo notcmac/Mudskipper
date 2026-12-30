@@ -3,7 +3,7 @@
 //! `CMAC_AMD_KEPT_MIPS_DEFAULT` ([`super::kept_default`]) picks the store's 4096 MiB ceiling once a
 //! session, from the card's size. On the C4 flights that ceiling held about 4.0 GB more of the
 //! card (used 14528 -> 18543 MB) while Windows' budget fell 23748 -> 22103 MB, so the room left
-//! fell from about 9.2 to about 3.5 GB (`research/speed-plan/exec/c4-full.md`). Another program,
+//! fell from about 9.2 to about 3.5 GB. Another program,
 //! or a heavier scene, can take that room.
 //!
 //! `CMAC_AMD_KEPT_MIPS_LIVE` (off by default; AMD cards only, [`super::super::Switch`]; it acts

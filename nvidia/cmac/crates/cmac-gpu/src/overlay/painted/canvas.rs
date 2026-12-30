@@ -1,5 +1,5 @@
 // Ported from the author's own panel.
-//! Our F3 panel as the user drew it: two translucent bars over the picture, Windows'
+//! Our F3 panel: two translucent bars over the picture, Windows'
 //! own fonts (Segoe UI, and a narrow Bahnschrift where asked for, smoothed), drawn into a premultiplied RGBA picture on the processor and
 //! blended over the swap chain's buffer by a small pixel program (the panel of `hud.rs` used to
 //! be copied over the picture, which cannot be translucent).
@@ -30,7 +30,7 @@ pub(crate) enum Face {
     Plain,
     Names,
     /// Segoe UI, the body face of Mudskipper's menu and launcher (2026-12-08: the panels' labels
-    /// in Mudskipper's fonts, the user's word; `super::super::mud`).
+    /// in Mudskipper's fonts; `super::super::mud`).
     Body,
 }
 
@@ -58,7 +58,7 @@ impl Canvas {
             h,
             px: vec![0; (w * h * 4) as usize],
             // Segoe UI, Mudskipper's menu's body face, for the small panel's labels too (was
-            // Verdana, cmac's; 2026-12-08, the user: the F3 menu's font (words left out)).
+            // Verdana, cmac's, until 2026-12-08).
             face: Face::Body,
             k: 1.0,
         }

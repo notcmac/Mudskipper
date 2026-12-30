@@ -16,7 +16,7 @@
 //! - A texture whose `Shows` waits is not the handle's entry yet (`texevents::handle_shows`: an
 //!   unsent texture waits behind the entry), so makings go on showing the older texture, whose
 //!   copies are ahead of every list: the picture shows the older level a submission longer, never
-//!   an unfilled texture. This is why the item "may change the picture in motion" (PLAN.md 3,
+//!   an unfilled texture. This is why the item "may change the picture in motion" (the plan's
 //!   timing items) and needs the moving flip-book compare before it can be a default.
 //! - The ops hold their textures and upload buffers (`Arc<Hosted>`, the buffer, the card piece's
 //!   scratch hold), so nothing they name is freed while they wait. A loaded handle's level read
@@ -30,8 +30,7 @@
 //! list): lists N, bytes moved X MB, ops moved O, shows moved S, sent whole after K cuts W` on the
 //! session watch's flicker line. "shows moved" counts each exchange held back a submission: the
 //! mip/pop-in count the moving flip-book compare reads. The lane's codes 817-824 are all used
-//! (p17-a1, p15-a1), so this is a meta, not an event (a spare code is asked of the registry,
-//! `research/speed-plan/exec/hooks/mips.md`).
+//! (p17-a1, p15-a1), so this is a meta, not an event (a spare code is asked of the registry).
 //!
 //! Off (unset, or any card not AMD's) `take` is as it was: one cached read, the whole queue taken,
 //! no counter written, nothing said, the recorded commands byte for byte the same.

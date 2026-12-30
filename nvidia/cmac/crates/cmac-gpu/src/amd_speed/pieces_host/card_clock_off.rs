@@ -1,4 +1,4 @@
-//! sc-barriers-21 (PLAN.md F0039): the card's clock (`host.rs` `CardClock`) left out, for one
+//! sc-barriers-21 (F0039): the card's clock (`host.rs` `CardClock`) left out, for one
 //! optional low-priority A/B on the Potato preset (`CMAC_AMD_CARD_CLOCK_OFF`, AMD cards only, off by
 //! default, so the clock stays on).
 //!
@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// This item's black-box code (the lane's 764-771): `card_clock_off`.
 pub const CODE: u16 = 767;
 
-/// The switch. (PLAN.md proposed `CMAC_AMD_CARD_CLOCK=0` with the clock on by default; the speed
+/// The switch. (The plan proposed `CMAC_AMD_CARD_CLOCK=0` with the clock on by default; the speed
 /// plan's switches are off by default and on with an on word, so the switch names the off.)
 pub const SWITCH: &str = "CMAC_AMD_CARD_CLOCK_OFF";
 

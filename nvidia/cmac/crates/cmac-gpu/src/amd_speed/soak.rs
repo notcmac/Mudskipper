@@ -2,7 +2,7 @@
 //!
 //! `CMAC_AMD_SOAK` (AMD cards only, off by default) marks a run as a soak: one 15-minute Benchmark
 //! flown with `CMAC_D3D12_DRED=hw` before any area-2 or list-shape default is turned on. DRED costs
-//! about 0.8 ms a frame [estimate, PLAN.md 4a], so a soak's times are never judged; it answers one
+//! about 0.8 ms a frame [estimate], so a soak's times are never judged; it answers one
 //! question: does the card stay up, and if not, what was it doing.
 //!
 //! While on, the run keeps (nothing changes in what is recorded or bound):
@@ -19,7 +19,7 @@
 //! At the black box's stop with no loss: meta `soak.result` = `no device loss over M min`.
 //! At its start: meta `soak.mode` (the DRED mode and a warning where it is not `hw`).
 //!
-//! # The attribution rule (risk-3; R9 and stop rule 5 of PLAN.md section 7)
+//! # The attribution rule (risk-3; R9 and stop rule 5 of the plan)
 //!
 //! 1. A crash (not a lost card) is matched first against the known title fault (risk-4's
 //!    `known title fault:` line in the crash report). A match is the title's, never a switch's.

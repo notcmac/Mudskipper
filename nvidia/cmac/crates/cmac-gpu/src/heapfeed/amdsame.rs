@@ -17,7 +17,7 @@
 //! no cut epoch (`heapfeed::cut` stays off, `direct::wanted()` is false).
 //!
 //! **Every way bytes reach the card copy, and what keeps the hashes true** [read in code;
-//! audit `research/wastehunt/heap-writers.md` A1-A12, B1-B13]:
+//! the audit's A1-A12, B1-B13]:
 //! - A1 the first fill (`heapfeed::fill`): one whole `Feed::queue`, outside `Same`; every
 //!   block starts unknown (entry 0), so nothing is left out until a send of ours hashed it.
 //! - A2/A3 the feed's own lock (unsharded): this switch needs the shards

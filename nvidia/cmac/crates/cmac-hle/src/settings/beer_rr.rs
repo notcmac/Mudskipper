@@ -7,7 +7,7 @@
 //! (`crate::rrtitle`) read. It is all or nothing, as in the source: both are set
 //! where DLSS is the upscaler and Ray Reconstruction is on, else neither, and the
 //! run says in one line why it is not used. On by default (the source has it off;
-//! the owner's word, 2026-12-22): only the row at Off, or `CMAC_RR_RAW=0`, sets nothing.
+//! 2026-12-22): only the row at Off, or `CMAC_RR_RAW=0`, sets nothing.
 //!
 //! Beside the source: the launcher hands its own row over under the same name
 //! (`CMAC_RR_RAW=1`), so that value is a request like the row's and passes the

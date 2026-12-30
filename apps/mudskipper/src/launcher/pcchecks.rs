@@ -983,7 +983,7 @@ fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, fr
         }
         Paging::Custom(first, most) => {
             let all = (ram + (most << 20)) / GB;
-            // 2026-12-18 ("says it changed but does not"): the setting is
+            // 2026-12-18 (it was said to be changed too soon): the setting is
             // what Windows makes at its next start; where the page file in
             // use is still smaller, it is said so, not passed.
             if first >= PAGE_FLOOR_MB && now > 0 && (now >> 20) + 1024 < first {

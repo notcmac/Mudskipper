@@ -59,8 +59,7 @@
 //! **2026-12-27 (the speed plan's Stage C).** a53a and 71883e are back with the word `0x9400008`
 //! (place one dword, wave-uniform reads, split joins per lane), taken on their indirect dispatches
 //! through `CMAC_AMD_INDIRECT_SIBLINGS` (now an AMD default too): a53a 0.200 -> 0.122 ms and
-//! 71883e 0.080 -> 0.062 ms a frame in C2-T, C3 and C4, pictures the same and looked at
-//! (`research/speed-plan/exec/c4-result.md`).
+//! 71883e 0.080 -> 0.062 ms a frame in C2-T, C3 and C4, pictures the same and looked at.
 
 use super::VariantId;
 

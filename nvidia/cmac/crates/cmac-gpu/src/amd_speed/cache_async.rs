@@ -1,4 +1,4 @@
-//! The AMD speed plan's `cache-async` lane (`research/speed-plan/exec/lanes.md` section 4, row 12):
+//! The AMD speed plan's `cache-async` lane:
 //! its black-box codes 742-749 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].

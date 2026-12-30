@@ -56,8 +56,8 @@
 //! only, never a learned value (a test pins it).
 //!
 //! Switch: none of its own. `CMAC_CONST_LEARN` (held in `NOT_YET_ON_AMD` and
-//! `NOT_YET_ON_NVIDIA`; Gate 0 judged C1 no-go by its 2 ms cap, and the owner chose to build it
-//! as written) turns the part on; it is folded into `CMAC_TUNE` once both makers have it on, or
+//! `NOT_YET_ON_NVIDIA`; Gate 0 judged C1 no-go by its 2 ms cap, and it was built as written
+//! all the same) turns the part on; it is folded into `CMAC_TUNE` once both makers have it on, or
 //! removed with this file if Gate C drops C1 (plan §2.2).
 
 use super::{Bin, Cast, Const, Module, Op, Term, TypeDef, V, for_each_operand};

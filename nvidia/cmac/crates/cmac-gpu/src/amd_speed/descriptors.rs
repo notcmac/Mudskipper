@@ -1,4 +1,4 @@
-//! The AMD speed plan's `descriptors` lane (`research/speed-plan/exec/lanes.md` section 4, row 9):
+//! The AMD speed plan's `descriptors` lane:
 //! its black-box codes 841-848 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].

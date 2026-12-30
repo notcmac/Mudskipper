@@ -49,7 +49,7 @@ pub const SWITCH: &str = "CMAC_AMD_TERMINAL_KEEP";
 pub const BB_TERMINAL_KEEP: u16 = 798;
 
 /// Whether `dlssfg.rs`'s and `texture.rs`'s marks and `host/carrying.rs`'s carrier stop are in
-/// this build (`research/speed-plan/exec/hooks/barrier-tally.md`, sc-gpu-08). The registry sets
+/// this build (sc-gpu-08). The registry sets
 /// it to `true` when it applies them; until then the switch keeps nothing.
 pub(crate) const HOOKS_APPLIED: bool = true;
 

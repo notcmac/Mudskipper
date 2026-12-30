@@ -1,6 +1,5 @@
-//! The saves the next Play starts with (2026-12-12, the to-do list: "have an
-//! option to pick your save in settings before you play - make it a check
-//! that you click (one for fresh game) or one for (import game)").
+//! The saves the next Play starts with (2026-12-12): a fresh game
+//! or an imported one.
 //!
 //! Two switches under Settings > Game & tools > Saves, one at a time, each for
 //! the next Play only (the launcher turns it off again as that Play starts):

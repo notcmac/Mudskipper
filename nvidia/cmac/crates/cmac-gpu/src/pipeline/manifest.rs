@@ -386,8 +386,7 @@ const RUNTIME_ONLY_UP7: [&str; 2] = ["CMAC_CRASH_DUMP", "CMAC_RENDER_LIT_CAP"];
 /// Nor do the CMAC speed pack's (ours, 2026-12-12): the pack's own switch, the title's render-context clear done
 /// natively (a CPU detour) and copies moved back to the card's memory (where they live). `CMAC_TIGHT_ALIGNMENT`,
 /// the pack's third, is listed with the above. Before, turning the pack on threw the warm manifest away and the
-/// next start described every drawn pipeline again, which cost the first-run time the user asked to lower ((words left out)
-///).
+/// next start described every drawn pipeline again, which made the preparation before play longer.
 // (`CMAC_CLWB_SKIP` too since 2026-12-12: the title's cache write-backs, which make no pipeline.)
 const RUNTIME_ONLY_SPEED_PACK: [&str; 4] = ["CMAC_SPEED_PACK", "CMAC_CLEAR_NATIVE", "CMAC_PLACE_MOVE", "CMAC_CLWB_SKIP"];
 /// None reaches a pipeline's description; kept apart so the lists above merge as they are.

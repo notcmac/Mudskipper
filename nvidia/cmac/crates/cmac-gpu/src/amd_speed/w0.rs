@@ -1,4 +1,4 @@
-//! The speed plan's counters (PLAN.md 2b, W0): on only with `CMAC_AMD_W0_COUNTERS` on an AMD card
+//! The speed plan's counters (W0): on only with `CMAC_AMD_W0_COUNTERS` on an AMD card
 //! (vendor 0x1002). Off, a [`Counter`] does no work (no atomic write) and no lane records a command
 //! for a count, so the recorded commands are as they were.
 

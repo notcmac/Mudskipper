@@ -17,7 +17,7 @@
 //! group that fails is recorded piece by piece as before, and counted.
 //!
 //! The two `host.rs` lines (the grouped flag and the retirement) are ONE hook request
-//! (`research/speed-plan/exec/hooks/mips.md`, p15-a3): the switch must not be flown before both are
+//! (p15-a3): the switch must not be flown before both are
 //! in, because the ranges order with the old retirement (one hold per buffer) would free a piece's
 //! range before its submission finished.
 //!

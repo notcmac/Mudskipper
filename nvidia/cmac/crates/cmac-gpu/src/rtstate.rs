@@ -1,7 +1,7 @@
 //! `CMAC_RT_STATE_LOG=1` (off unless set; 2026-12-23, lane rtstate): a
 //! measurement of how the title's textures stand where the post effects and
-//! water render phases read them, for the question of the post/water queue
-//! (`research/one-engine/perf/post-water-queue.md` Q1/Q2): are render
+//! water render phases read them, for the question of the post/water
+//! queue: are render
 //! targets read in the widened read layout (`crate::barriers` `side`:
 //! SHADER_RESOURCE becomes GENERIC_READ with COPY_SOURCE), and do castable
 //! lists or resource flags take AMD's target compression (DCC/HTILE) off

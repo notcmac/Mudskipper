@@ -1,4 +1,4 @@
-//! The AMD speed plan's sc-everything-13 (`research/speed-plan/PLAN.md`, the loader-title lane).
+//! The AMD speed plan's sc-everything-13 (the loader-title lane).
 //!
 //! The direct reads' commit ([`super::commit`]) took 1785 ms at the start of a run, never split
 //! into its phases. Asked for by the app ([`set_tls_plan`], which `cmac_gpu::amd_speed::loader_title`

@@ -1,10 +1,7 @@
-//! The picture over the black screen before the world (2026-12-26). The user: (words left out)
-//! 
-//!.
+//! The picture over the black screen before the world (2026-12-26), which stood
+//! for 5 to 10 seconds: a full screen background with the name and "Loading the world".
 //!
-//! Seen by the user that night: (words left out)
-//! 
-//!. So it never shows while pipelines are prepared (their own
+//! It never shows while pipelines are prepared (their own
 //! panel tells how far they are), and it carries the launcher's logo ([`super::logo`]).
 //!
 //! From then on the title's picture is looked at five times a second ([`look`]): the back buffer is

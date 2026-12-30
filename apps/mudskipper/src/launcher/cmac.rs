@@ -1,6 +1,5 @@
 //! The CMAC Engine: how the launcher starts it, on every card. It started from CNF-Larp
-//! and is built from its own source in `nvidia/cmac` (its own workspace; see
-//! `nvidia/cmac-port-notes.md`).
+//! and is built from its own source in `nvidia/cmac` (its own workspace).
 //!
 //! One engine since 2026-12-22 (PR #15): NVIDIA cards played it from 2026-12-05,
 //! every other card but AMD's from 2026-12-06, and AMD cards played Mudskipper's
@@ -18,13 +17,12 @@
 //! `%LOCALAPPDATA%\mudskipper\cmac`: the saves are copied from Mudskipper's
 //! the first time ([`seed_saves`]), and Mudskipper's are never written.
 //!
-//! CMAC Engine (2026-12-12, the user asked for CMAC wherever the launcher named
+//! CMAC Engine (2026-12-12, CMAC wherever the launcher named
 //! the engine by its old name): what this module writes to the run's log and
 //! the console names the engine CMAC. Later the same day the rest took the
 //! name too: the exe (`cmac.exe`), its folders under `%LOCALAPPDATA%\mudskipper`,
 //! the `CMAC_` switches and the marker files (`super::legacy` moves what an
-//! older launcher kept). `mudskipper.exe` keeps its name (the user: (words left out)
-//!).
+//! older launcher kept). `mudskipper.exe` keeps its name.
 //!
 //! Before play, cmac's pipelines are made in passes of their own process
 //! ([`preload`]): NVIDIA's shader compiler keeps what it took for each one
@@ -128,14 +126,13 @@ pub(super) mod pack;
 /// not, where none is complete.
 ///
 /// The built-in cmac first since 2026-12-07 (it came after the two folders
-/// before). The user's PC still had a `cmac\cmac.exe` of 2026-12-06 beside
+/// before). One PC still had a `cmac\cmac.exe` of 2026-12-06 beside
 /// the launcher, from when cmac was copied into the game's folder by hand;
 /// it was found first, so every new launcher ran that old cmac. It has no
 /// play-while-compiling, so with "Always compile pipelines before playing"
 /// off the launcher passed `CMAC_PLAY_COMPILE=1` and the old cmac ignored it,
-/// holding the pad at the start screen until every pipeline was made ("i
-/// still cant click player when im in game and compiling piplines with the
-/// toggle off"). The cmac built with this launcher always goes with it now;
+/// holding the pad at the start screen until every pipeline was made.
+/// The cmac built with this launcher always goes with it now;
 /// `MUD_CMAC_EXE` still names another one.
 pub(super) fn find(here: &Path) -> Result<Cmac, String> {
     let mut looked = Vec::new();
@@ -202,8 +199,8 @@ fn complete(exe: PathBuf) -> Result<Cmac, String> {
 }
 
 /// Cmac's frame-rate cap for the launcher's cap, and why: the same (30, 40,
-/// 60), else `uncapped`, the default where cmac plays (the user,
-/// 2026-12-06: no frame cap on NVIDIA, as an option). Merged 2026-12-06 from
+/// 60), else `uncapped`, the default where cmac plays (2026-12-06:
+/// no frame cap on NVIDIA, as an option). Merged 2026-12-06 from
 /// both sides: Mudskipper(1)'s function with cmac's own word `uncapped`
 /// (ours wrote `none`, which cmac's settings do not take, so the title's own
 /// cap stayed), and ours' default of no cap where Mudskipper(1) had 60.
@@ -646,16 +643,15 @@ pub(super) mod learning;
 mod twins;
 
 /// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
-/// 13d's promoted candidate (`trial16`), the owner's play build on this
-/// branch. `MUD_NV_TRIAL` names another, from the environment (the trial
+/// 13d's promoted candidate (`trial16`). `MUD_NV_TRIAL` names another, from the environment (the trial
 /// selector) or Extra settings; `MUD_NV_TRIAL=off` is the ordinary launch
 /// with the saved settings alone, as before this default.
 ///
 /// 2026-12-19: "r16-play", 13d's candidate without the switches that change
-/// what its programs read (`trial16::PROMOTED_PICTURE`; the owner's shimmer
+/// what its programs read (`trial16::PROMOTED_PICTURE`; a shimmer
 /// on lit surfaces indoors). `MUD_NV_TRIAL=r16-promoted` runs 13d whole.
 ///
-/// 2026-12-19, later: back to "r16-promoted". The owner's two runs on
+/// 2026-12-19, later: back to "r16-promoted". Two runs on
 /// "r16-play" were GPU-bound at about 35% fewer fps at the same draws (33-40 fps
 /// at about 10,000 draws a frame against 50-59 before), and DLSS Ray
 /// Reconstruction now runs to clean ray-traced noise. `MUD_NV_TRIAL=r16-play`
@@ -686,7 +682,7 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
             ("object_detail_distance", "1.5"),
             ("grass_lod", "1.5"),
             ("tree_quality", "high"),
-            // 2026-12-20 (the owner: (words left out), the card at 92-97%): the
+            // 2026-12-20 (trees still popped in, the card at 92-97%): the
             // far stand-ins and the textures' sharpening rate at Ultra's, which add no draws.
             ("imposter_quality", "ultra"),
             ("vehicle_hd_count", "4"),
@@ -717,7 +713,7 @@ const PLAY_REV9: &str = "demand,lead";
 
 /// 2026-12-19. The default mode's memory switches that another port has no counterpart
 /// of. Its MEMORY group's other two match the defaults, as do the alias pool's sharing,
-/// tiles and overlap rules, which the launcher leaves to the engine. The owner's priority
+/// tiles and overlap rules, which the launcher leaves to the engine. The priority
 /// is no square blocks in shadows on RTX 4060 and 4070 class cards, and the rig (a 16 GB
 /// RTX 50) cannot show an Ada driver's faults, so a card that is not a large RTX 50 runs
 /// the layout. Runtime only: no pipeline or shader changes. A named benchmark mode still
@@ -725,9 +721,8 @@ const PLAY_REV9: &str = "demand,lead";
 const OWN_MEMORY_TRIALS: &[&str] = &["CMAC_BIND_SPARE_TRIM"];
 
 /// Whether the card (name, dedicated bytes) keeps [`OWN_MEMORY_TRIALS`]: none since
-/// 2026-12-19 (the owner: (words left out)
-///). Blocks were seen on 12 GB and sometimes 16 GB cards, so
-/// every card runs the memory layout. (Since 2026-12-20, the owner: (words left out):
+/// 2026-12-19. Blocks were seen on 12 GB and sometimes 16 GB cards, so
+/// every card runs the memory layout. (Since 2026-12-20
 /// a card with 16 GB or more, which reports a little under 16 GiB, keeps them and the
 /// packed local-light shadow traces, [`PLAY_REV9`]'s `shadows`, as the 2.0-era runs had;
 /// the blocks were seen mostly on 12 GB cards.)
@@ -785,7 +780,7 @@ fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
 
 // 2026-12-17. The selector only overrides a single RTX Play. The
 // active label must not follow the user into an ordinary launch.
-// 2026-12-21: the release's own version in front (the owner: it said 2.1 on 2.1.3).
+// 2026-12-21: the release's own version in front (it said 2.1 on 2.1.3).
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx { return None; }
     match trial_mode(c)?.as_str() {
@@ -867,8 +862,7 @@ fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'sta
 
 /// The frame generator handed to CMAC while frame generation is on, and why: DLSS's where the card runs
 /// it and its DLL is there, else GDFG, Mudskipper's own (an AMD card, an RTX 20 or 30 card, a GTX or
-/// Intel card, no `nvngx_dlssg.dll`). Never FSR's (2026-12-22, the user: (words left out)
-///); CMAC_FRAME_GENERATOR=fsr in Extra still names it.
+/// Intel card, no `nvngx_dlssg.dll`). Never FSR's (2026-12-22); CMAC_FRAME_GENERATOR=fsr in Extra still names it.
 fn frame_generator(dlss_g: bool, amd: bool, rtx: bool, has_dll: bool) -> (&'static str, &'static str) {
     if dlss_g {
         ("dlss", "DLSS frame generation")
@@ -941,7 +935,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
     // Intel XeSS where it is chosen and Ready Check installed it; never on an AMD card
-    // (2026-12-29, the user: an old saved XeSS upscaler there is FSR, `window::xess_sr_for`).
+    // (2026-12-29: an old saved XeSS upscaler there is FSR, `window::xess_sr_for`).
     let by_xess = upscales && c.xess_sr && !amd && super::addons::installed("xess").is_some();
     let by_dlss = upscales && !by_xess && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
@@ -976,10 +970,10 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "CMAC_UPSCALER_SCALE", "the upscaler profile chosen");
     }
-    // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the user's
+    // NVIDIA: DLSS frame generation, GDFG where DLSS's cannot run (the
     // rule: DLSS-G on NVIDIA; never FSR's, 2026-12-22).
     // Intel XeSS frame generation, the frame generation row's other generator on an AMD or
-    // Intel card (2026-12-29, the user): only one runs. Where it is chosen GDFG is off and
+    // Intel card (2026-12-29): only one runs. Where it is chosen GDFG is off and
     // `CMAC_XESS_FG` is handed ([`menu_component_choices`]); where GDFG or Off is, it is 0.
     let xess_main = c.xess_fg_main() && upscales;
     let generates = c.framegen && upscales && !xess_main;
@@ -996,8 +990,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         // (FSR's there.)
         let card_runs_it = this_card_runs_dlss_g();
         let dlss_g = has_dll && card_runs_it;
-        // (Never FSR's frame generation since 2026-12-22, the user: (words left out)
-        //: GDFG wherever DLSS's cannot run, [`frame_generator`].)
+        // (Never FSR's frame generation since 2026-12-22:
+        // GDFG wherever DLSS's cannot run, [`frame_generator`].)
         let (generator, why) = frame_generator(dlss_g, amd, rtx, has_dll);
         to_menu("frame_generator", generator, "CMAC_FRAME_GENERATOR", why);
     }
@@ -1015,8 +1009,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
     to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "CMAC_SHARPENING", "the sharpening chosen");
-    // Detail distance (2026-12-19, players on RTX 40 cards: "lots of pop in
-    // ... trees and foliage ... cars", shadows loading in beside a fast
+    // Detail distance (2026-12-19, players on RTX 40 cards saw trees, foliage and cars
+    // pop in, shadows loading in beside a fast
     // car): the game's own distances, or further ([`draw_settings`]).
     for (key, value) in draw_settings(c.draw) {
         to_menu(key, value, "", "the detail distance chosen");
@@ -1026,8 +1020,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // one in the components' `dlss` folder (searched by NGX), the openNR one for RTX 20
     // to 40 in `dlss-nr-compat`. The runtimes' folders go to CMAC on any RTX card where
     // they are installed, whatever is chosen here: F1 can turn DLSS 5 on mid-game, and
-    // NGX only searches the folders it is given at start (2026-12-19, the owner's 2.1
-    // run, where turning it on in F1 found no DLSS 5).
+    // NGX only searches the folders it is given at start (2026-12-19: in a 2.1
+    // run turning it on in F1 found no DLSS 5).
     let neural = NEURAL[c.neural.min(NEURAL.len() - 1)].0;
     let neural_on = by_dlss && neural != "off";
     for (switch, dir, what) in neural_folders(rtx, &super::addons::root()) {
@@ -1101,13 +1095,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "CMAC_GRAPHICS_PRESET", "the game-graphics preset chosen");
     menu.extend(menu_component_choices(c, &parts, upscales, by_dlss));
     // A card of under 10.5 GB (an RTX 4060 of 8 GB with an i7-13700KF and
-    // 32 GB, 2026-12-06; the user: account for less card memory with
+    // 32 GB, 2026-12-06; less card memory is met with
     // optimisations, not presets): ray tracing off unless chosen, so no
     // structures and no 512 MB pool of positions on the card (`CMAC_RT=off`:
     // every ray misses). The title's streamed memory is lowered on the
     // command line ([`stream_budget`]).
-    // Ray tracing by the launcher's level since 2026-12-06 (the user: (words left out)
-    //): Off is cmac's `CMAC_RT=off` on any
+    // Ray tracing by the launcher's level since 2026-12-06: Off is cmac's `CMAC_RT=off` on any
     // card (an unsaved choice is Off below 10.5 GB and High above, as
     // `Choices::read` has it, so a large card keeps the rays it had); Low
     // and Medium set the game's own ray tracing settings in cmac's settings
@@ -1134,12 +1127,12 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             // settings changed nothing). Cmac's guide's fix for "coarse
             // square shadow blocks on sunlit surfaces" on NVIDIA and for
             // blocky shadows above 1080p: both at low ([`NVIDIA_RT_SHADOWS`]).
-            // Cheaper too: the frame rate the user also asked for. The level
+            // Cheaper too. The level
             // still sets moving objects' and distant lights' shadows, and the
             // game's F1 menu can raise them after.
             // (The same low on every card for the console presets, 2026-12-24: Low, Medium and
-            // High were their consoles; Low and Medium since the owner's (words left out)
-            //.)
+            // High were their consoles; Low and Medium alone since High has Medium ray
+            // tracing.)
             let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
                 Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "CMAC's fix for blocky shadows on NVIDIA: the console's own"),
                 Some(&(_, low)) if console_rays(c) => (low, "the console preset's own"),
@@ -1156,9 +1149,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             });
         }
     }
-    // The sun's shadows on an NVIDIA card (2026-12-08, the user: (words left out)
-    // 
-    //): cmac's own documented workaround for coarse square shadow
+    // The sun's shadows on an NVIDIA card (2026-12-08, all shadows
+    // were blocky): cmac's own documented workaround for coarse square shadow
     // blocks on sunlit surfaces on NVIDIA cards (its troubleshooting guide,
     // upstream #1003), [`SUN_SHADOW_FIX`]. The run's log showed every other
     // cause it lists already ruled out: the shadow-cascade fix loaded (its
@@ -1178,8 +1170,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
     }
     // Scrub of the acid-green specks stale light probes leave on the edges of leaves and
-    // hair (2026-12-08, the user's screenshots at sunset with ray tracing on: (words left out)
-    //). Cmac's own switch, off by default there; on for every cmac run here,
+    // hair (2026-12-08, seen at sunset with ray tracing on).
+    // Cmac's own switch, off by default there; on for every cmac run here,
     // with rays on too since cmac's scrub pass of that day (`cmac-gpu`
     // `light::scrub_after`). `CMAC_LIGHT_AMBIENT_CHROMA_SCRUB=0` in Extra turns it off.
     set("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB", "1".to_owned(), "Darner's scrub of the green specks on leaves and hair");
@@ -1225,9 +1217,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // (Cmac's small-card protection, `CMAC_SMALL_CARD=1` on a card of 10 GB
     // or less unless `MUD_CMAC_SMALL_CARD=0`, and the RAM tier's settings,
     // `MUD_RAM_TIER=1` on 16 GB of memory or less, are no longer handed to
-    // cmac since 2026-12-08, the user's word: (words left out)
-    // 
-    //. A friend's RTX 3060 Ti of 8 GB showed every texture flat;
+    // cmac since 2026-12-08: they starved the game and ruined its
+    // textures. An RTX 3060 Ti of 8 GB showed every texture flat;
     // the protection's 2 GB texture level pool and its 5 GB of the card
     // counted on held the textures down. Typed in Extra, they still go.)
     // 2026-12-15: keep per-run comparisons out of the stored Extra field.
@@ -1517,8 +1508,7 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
 /// (High was `default`, the game's own value, until 2026-12-08: on the
 /// console graphics that is the sun's and local lights' shadows at low,
 /// lower than Medium, so High gave the blockiest shadows ("rt_directional_
-/// shadows medium (the title's low)" in the run's log). The user: (words left out)
-///. Distant
+/// shadows medium (the title's low)" in the run's log). Distant
 /// lights stay off, the console's own, for the frame rate.)
 /// Cmac's workaround for blocky sun shadows on NVIDIA cards, from its
 /// troubleshooting guide (upstream #1003, 2026-12-06): the sun's screen-space
@@ -1539,9 +1529,9 @@ const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"),
 /// `Choices::preset`): their ray-traced sun and local-light shadows are the console's own low
 /// ([`NVIDIA_RT_SHADOWS`]) on every card, not the Ray tracing level's. (Potato traces no rays;
 /// Ultra is LARP More Better's preset as it is. High is the PS5 Pro with Medium rays, its
-/// shadows the level's: the owner, 2026-12-24, (words left out).)
+/// shadows the level's, 2026-12-24.)
 ///
-/// On an AMD card (2026-12-28, the owner's (words left out)): not, unless
+/// On an AMD card (2026-12-28): not, unless
 /// [`AMD_CONSOLE_RT_SHADOWS`] is typed in Extra. Low and Medium's sun and local-light shadows
 /// then follow the Ray tracing level chosen, as High's do. NVIDIA and other cards as before.
 fn console_rays(c: &Choices) -> bool {
@@ -1616,7 +1606,7 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
 // on a card under 10.5 GB to what the memory plan found, 1.5 to 2.5 GB, and
 // `MUD_CMAC_STREAM_BUDGET`; `small_card`, `small_ram` and
 // `small_card_asked`: taken out 2026-12-08 with the card safety feature
-// and the tier system, at the user's word. The game streams by its own
+// and the tier system. The game streams by its own
 // budget on every card; cmac's own `stream_budget` option still sets one.)
 
 /// What one of the graphics presets (2026-12-22, `more_better`) sets on F1's rows beside
@@ -1852,7 +1842,7 @@ pub(super) fn presets_row(key: &str) -> bool {
     picked_rows().any(|k| k == key)
 }
 
-/// A preset picked in the launcher, or Reset pressed (2026-12-29, the owner: picking the same
+/// A preset picked in the launcher, or Reset pressed (2026-12-29: picking the same
 /// preset again left what F1 had changed): the next start writes all of its settings, whatever
 /// was written before ([`hand_to_menu`]). `on`: said, or taken back (another profile). What it
 /// was. `home` is the launcher's folder. (Taken back it is kept as such until the next start:
@@ -2506,10 +2496,7 @@ fn written_last(own: &Path) -> BTreeMap<String, String> {
 }
 
 /// The launcher's choices and the game's F1 menu as one setting each where
-/// cmac plays (2026-12-11, the user: (words left out)
-/// 
-///; then, the same evening, "the fps cap in the f1
-/// menu doesnt work needs to be same switch as launcher": F1 had turned frame
+/// cmac plays (2026-12-11: F1's frame cap superseded the launcher's, and F1 had turned frame
 /// generation off while the launcher still showed 2x, so the game ran at about
 /// 33 frames a second where a cap of 60 had made 60 with 2x before). Before, a
 /// choice changed in F1 stayed in the game while the launcher kept showing its
@@ -3115,15 +3102,13 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // pipelines before playing" off, as on Mudskipper: `job_env`), cmac's
     // play-while-compiling (`CMAC_PLAY_COMPILE`, S2.3): its menu is not held and the pad
     // answers at once, the rest made beside the game, paused over 85% of the memory
-    // commit (2026-12-07, the user's word: X did nothing at the start screen until every
-    // pipeline was made). A `CMAC_PLAY_COMPILE` in Extra still wins. Since 2026-12-13
-    // (the user: (words left out)
-    //): with "Always compile pipelines before
+    // commit (2026-12-07: X did nothing at the start screen until every
+    // pipeline was made). A `CMAC_PLAY_COMPILE` in Extra still wins. Since 2026-12-13, with "Always compile pipelines before
     // playing" on, the rest is never made beside the game, PLAY NOW or not, and the start
     // screen's input is held until every pipeline is made; a press there shows the
     // engine's "compile all" notice (`cmac_gpu::pipeline::start_pressed_while_held`).
-    // Off, as before. Either one in Extra still wins. 2026-12-19, the owner: (words left out)
-    // Beside the game (`CMAC_PLAY_COMPILE`) only after an
+    // Off, as before. Either one in Extra still wins. 2026-12-19: no
+    // pipelines are compiled in the game. Beside it (`CMAC_PLAY_COMPILE`) only after an
     // explicit Play now; after the passes (or Fast, or passes that could make no more)
     // whatever is left is made before the world with every worker, the title waiting at
     // its render phases ([`start_switch`]).
@@ -3189,7 +3174,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let pipelines = pipelines_dir(c, &own);
     manifest_now_for(&pipelines, &format!("{}-{}", preparation::stamp(c, true), preparation::effects(c, &own)));
     // Open while the game runs, closed when it ends: the same as on
-    // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
+    // Mudskipper (`super::window::playing`, 2026-12-07).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
     super::window::playing(window, child.id());
     // Until it ends, by itself or by Stop (2026-12-22, `super::stop`).
@@ -3231,15 +3216,12 @@ fn engine_command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTree
         cmd.args(["--console", console]);
     }
     // (`--stream-budget` from the memory plan on a small card: gone
-    // 2026-12-08, the card safety feature removed at the user's word.)
+    // 2026-12-08, the card safety feature removed.)
     // `-- -skipToIIS` (cmac's own package passes it) sends the title straight
-    // to loading. Since 2026-12-07, at the user's word ((words left out)
-    // 
-    //), only with `MUD_SKIP_INTRO=1`: the game
+    // to loading. Since 2026-12-07 only with `MUD_SKIP_INTRO=1`: the game
     // starts at its start screen, a press plays its intro video, then it
-    // loads, as on Mudskipper's engine, which never passed it. On 6 Dec a
-    // friend's RTX 4060 sat at that screen waiting for a press ((words left out)
-    //), so the launcher now says to press X, A or Enter there
+    // loads, as on Mudskipper's engine, which never passed it. On 6 Dec
+    // an RTX 4060 PC sat at that screen waiting for a press, so the launcher now says to press X, A or Enter there
     // (`launcher.status.press_start`).
     if execute && super::choices::skip_intro(c) {
         cmd.args(["--", "-skipToIIS"]);
@@ -3273,7 +3255,7 @@ static HEAP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// 512 MiB: `cmac.exe nv-profile --mb 2048` (1024 on a card under 10 GB, as
 /// cmac's own notes say), run with an administrator's rights, so Windows
 /// asks the player once; the driver keeps it in its profile for `cmac.exe`
-/// from then on. Added 2026-12-08: a friend's RTX 5080 run ended at 7.5
+/// from then on. Added 2026-12-08: an RTX 5080 run ended at 7.5
 /// minutes with the device removed (`0x887A0005`, card memory 13.1 of
 /// 14.7 GB) with the heap at 512 MiB; cmac's log said so and its own
 /// release notes name that crash and that fix (its v1.2.6-rc.2). The doctor
@@ -3417,9 +3399,7 @@ const PRELOAD_ROOM: u64 = 14 << 30;
 /// playing" ([`play`]): off, the rest is made beside the game, its controls
 /// not held (`CMAC_PLAY_COMPILE=1`, 2026-12-07); on, the start screen's input
 /// is held until every pipeline is made (`CMAC_STARTUP_INPUT=0`) and a press
-/// there shows the engine's "compile all" notice (2026-12-13, the user: (words left out)
-/// 
-///). The Mudskipper engine's are
+/// there shows the engine's "compile all" notice (2026-12-13). The Mudskipper engine's are
 /// `super::compile_switch`'s, the same on both engines.
 pub(super) fn compile_switch(compile_first: bool) -> (&'static str, &'static str) {
     if compile_first { ("CMAC_STARTUP_INPUT", "0") } else { ("CMAC_PLAY_COMPILE", "1") }
@@ -3478,8 +3458,8 @@ pub(super) fn expected(cmac: &Cmac, c: &Choices, home: &Path) -> (f64, bool) {
 /// written by every pass and every game for the switches it ran with (the
 /// engine's `pipeline/manifest.rs`). So after Play on profile A, then B,
 /// A's mark still covered A while the manifest was B's, and A's game threw
-/// it away and described every listed pipeline again at its menu (a
-/// friend's 83,548 in four and a half minutes, 2026-12-18).
+/// it away and described every listed pipeline again at its menu
+/// (83,548 in four and a half minutes, 2026-12-18).
 const MANIFEST_PROFILE: &str = "warm-manifest-profile.txt";
 
 /// A pipeline mark's file name, which names its profile.
@@ -3769,8 +3749,7 @@ fn preload(
     )?;
     // The passes' output in a file of its own in the logs folder,
     // `run-<date>_<time>-prepare.txt`, and `preload.log` a second name of it
-    // (2026-12-12, the to-do list: "launcher output keeps overridings logs
-    // not making new standalone logs"; every Play wrote over `preload.log`).
+    // (2026-12-12; before, every Play wrote over `preload.log`).
     let logs = own.parent().map_or_else(|| own.join("logs"), |home| home.join("logs"));
     let log_path = super::start_log(&logs, "prepare", &own.join("preload.log"));
     let log = std::fs::File::create(&log_path)?;
@@ -3789,8 +3768,7 @@ fn preload(
     // "always" went with it on 2026-12-11.)
     super::PLAY_NOW_FITS.store(false, Ordering::Release);
     // The time left on the bar, from the recent rate across the passes
-    // (2026-12-11, the user's note: (words left out)
-    //; `super::compile::Eta`).
+    // (2026-12-11, `super::compile::Eta`).
     let mut eta = super::compile::Eta::default();
     let mut stage_eta = super::compile::StageEta::new(own, false, 0);
     let passes_began = std::time::Instant::now();
@@ -3853,7 +3831,7 @@ fn preload(
             }
             // The count cmac prints (`PROGRESS preload <made> <of>`) in the
             // launcher's bar: how many of the PC's listed pipelines are
-            // ready (2026-12-06, "it shows you ... how many are available").
+            // ready (2026-12-06).
             // 2026-12-17. A long discovery log is read in full only once at
             // completion. Progress needs the most recent complete record.
             let tail = log.metadata().map_or(from, |m| m.len().saturating_sub(32768).max(from));
@@ -3905,8 +3883,7 @@ fn preload(
         // pipelines made and started the game again (on this PC at 04:13 a
         // pass closed after 35 s, 0 made, was logged "every listed pipeline
         // made"); a pass that ended short started the next, the game's
-        // window opening again each time: "when you exit it relaunches the
-        // game and recompiles the pipelines again ... don't do this".
+        // window opening again each time.
         let said = said_since(&log_path, from);
         if offline && said.lines().any(|line| line.trim() == "PROGRESS discover") {
             if attempted {
@@ -4012,9 +3989,8 @@ pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     (listed / LISTED_EACH).saturating_sub(blobs)
 }
 
-/// Cmac's own cache for the launcher's cache line on NVIDIA (2026-12-08, the
-/// user: (words left out)
-///). The line read Mudskipper's cache,
+/// Cmac's own cache for the launcher's cache line on NVIDIA (2026-12-08).
+/// The line read Mudskipper's cache,
 /// which cmac never uses (cleared that day as unused), so it said cold while
 /// cmac's own was full. Now: cmac's translated shaders, the title's listed
 /// pipelines (about one a [`LISTED_EACH`]) and how many are still to make
@@ -4126,10 +4102,9 @@ const LISTED_EACH: u64 = 630;
 /// replaces it and a new driver refuses the old blobs), the list's size and
 /// the blobs on disk then.
 ///
-/// Changed 2026-12-06 ("huge amount of complaints about the length of time
-/// it takes to compile / preload pipelines"): cmac was told by its size and
-/// time, and each launcher unpacks its cmac anew, so every launcher sent to
-/// the friends ran the passes again although cmac had not changed: now by
+/// Changed 2026-12-06 (preparing the pipelines took too long): cmac was told by its size and
+/// time, and each launcher unpacks its cmac anew, so every new launcher
+/// ran the passes again although cmac had not changed: now by
 /// its size and a hash of its bytes (`hashed`; a mark written before is
 /// taken by size). And the list grows with every play (the title's new
 /// pipelines, about a hundred a session), which asked for passes on the
@@ -4286,10 +4261,7 @@ fn driver_cache_check() -> bool {
 /// creating its set, prints none).
 ///
 /// The time left is `eta`'s, fed the count at `now` (seconds since the passes
-/// began) since 2026-12-11 (the user's note: (words left out)
-/// 
-/// 
-///): it was the pipelines left at the average rate since the pass
+/// began) since 2026-12-11: it was the pipelines left at the average rate since the pass
 /// began, which the fast first seconds made far too short, so it climbed for
 /// the whole compile. Now from the recent rate, steady, and "estimating"
 /// until it can tell (`super::compile::Eta`).
@@ -4298,10 +4270,8 @@ fn preload_progress(said: &str, pass: u32, secs: u64, eta: &mut super::compile::
     let mut numbers = line["PROGRESS preload ".len()..].split_whitespace().map(|n| n.trim().parse::<usize>());
     let (Some(Ok(made)), Some(Ok(of))) = (numbers.next(), numbers.next()) else { return None };
     // Since 2026-12-12 the engine also says the programs translated and those
-    // its list needs (`super::compile::Eta::update_programs`, the user: (words left out)
-    //); an engine that does not, two numbers.
-    // No time left is shown (2026-12-19, the owner: (words left out)
-    //); the estimate is still made for the log.
+    // its list needs (`super::compile::Eta::update_programs`); an engine that does not, two numbers.
+    // No time left is shown (2026-12-19, it was not reliable); the estimate is still made for the log.
     let _ = match (numbers.next(), numbers.next()) {
         (Some(Ok(translated)), Some(Ok(programs))) => eta.update_programs(now, made as u64, of as u64, translated as u64, programs as u64),
         _ => eta.update(now, made as u64, of as u64),
@@ -4810,7 +4780,7 @@ mod tests {
         assert_eq!(frame_rate("25.000").0, "40");
         assert_eq!(frame_rate("16.667").0, "60");
         assert_eq!(frame_rate("0.000").0, "uncapped");
-        // No cap by default where cmac plays (the user, 2026-12-06).
+        // No cap by default where cmac plays (2026-12-06).
         assert_eq!(frame_rate("12").0, "uncapped");
         // 90, 120 and 144 too (2026-12-08): every cap the launcher offers
         // is one of cmac's, by its rate.
@@ -4995,22 +4965,20 @@ mod tests {
         assert_eq!(cache("CMAC_CACHE_DIR=D:\\stagec\\cc-off-1"), (Some(typed.clone()), typed));
     }
 
-    /// No card safety and no tier is handed to cmac (2026-12-08, the user's
-    /// word: (words left out)): no
+    /// No card safety and no tier is handed to cmac (2026-12-08): no
     /// small-card protection, no RAM tier's pool, no lowered stream budget.
     #[test]
     fn no_card_safety_is_handed_to_cmac() {
         let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         // The switches that asked for it went with it (2026-12-08): typed
-        // in Extra they do nothing, so an old note to a friend cannot bring
+        // in Extra they do nothing, so an old note cannot bring
         // the starved textures, animations, sound and menus back.
         c.extra = ["MUD_CMAC_SMALL_CARD", "MUD_CMAC_STREAM_BUDGET", "MUD_RAM_TIER"].map(|k| format!("{k}=1")).join(";");
         let dir = std::env::temp_dir();
         let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
         // Every graphics level and output the launcher offers, at its default
         // and at each other: nothing that holds the textures or the card's
-        // memory down goes to cmac unless typed in Extra (the user: (words left out)
-        //).
+        // memory down goes to cmac unless typed in Extra.
         for graphics in 0..GRAPHICS.len() {
             for output in 0..OUTPUTS.len() {
                 let c = Choices { graphics, output, ..c.clone() };
@@ -5280,7 +5248,7 @@ mod tests {
 
     /// The launcher's frame cap follows one the game's F1 menu changed since
     /// the launcher last wrote one, and then a cap changed in the launcher is
-    /// written again (2026-12-11, the user: (words left out)).
+    /// written again (2026-12-11).
     #[test]
     fn the_launchers_frame_cap_follows_f1s() {
         let home = tempfile::tempdir().unwrap();
@@ -5544,8 +5512,7 @@ mod tests {
     }
 
     /// The other choices the launcher shares with cmac's F1 menu follow it
-    /// too (2026-12-11, the user: (words left out)
-    ///: F1 had turned frame generation
+    /// too (2026-12-11: F1 had turned frame generation
     /// off while the launcher still showed 2x); one the launcher cannot hold
     /// is left.
     #[test]
@@ -5890,8 +5857,8 @@ mod tests {
             assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
             assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
         }
-        // 2026-12-24: Low and Medium keep the console's own low on every card but AMD's (2026-12-28,
-        // the owner: (words left out)); High (Medium rays, the owner), Custom, Ultra and
+        // 2026-12-24: Low and Medium keep the console's own low on every card but AMD's
+        // (2026-12-28); High (Medium rays), Custom, Ultra and
         // Potato go by the level as before.
         for maker in [Maker::Amd, Maker::Other, Maker::NvidiaRtx] {
             for (preset, low) in [("low", true), ("medium", true), ("high", false), ("ultra", false), ("potato", false), ("", false)] {
@@ -5907,7 +5874,7 @@ mod tests {
         }
     }
 
-    /// 2026-12-28 (the owner: (words left out)): on an AMD card Low and Medium's ray-traced
+    /// 2026-12-28: on an AMD card Low and Medium's ray-traced
     /// sun and local-light shadows are each Ray tracing level's own, as High's are, and say so in
     /// the launch lines; `MUD_AMD_CONSOLE_RT_SHADOWS=1` gives back the console's low. NVIDIA and
     /// other cards keep exactly what they had.
@@ -6093,7 +6060,7 @@ mod tests {
         // (The ordinary launch: the default NVIDIA mode sets Reflex itself, 2026-12-18.)
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
         let (_, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
-        // (Reflex on by default again with the CMAC profile, 2026-12-20, the owner's word.)
+        // (Reflex on by default again with the CMAC profile, 2026-12-20.)
         assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
@@ -6169,7 +6136,7 @@ mod tests {
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
     }
 
-    /// 2026-12-29, the user: Intel XeSS frame generation as the frame generation row's other
+    /// 2026-12-29: Intel XeSS frame generation as the frame generation row's other
     /// generator on an AMD card, one generator at a time. XeSS chosen: GDFG off, `CMAC_XESS_FG`
     /// at 2 (Intel's cap on another maker's card, whatever was kept) and the packed files'
     /// folder named; GDFG or Off chosen: `CMAC_XESS_FG=0`. Never FSR's. An NVIDIA card's
@@ -6222,7 +6189,7 @@ mod tests {
         }
     }
 
-    /// 2026-12-22 (the user): DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's
+    /// 2026-12-22: DLSS's frame generation where the card runs it, GDFG everywhere else, FSR's
     /// nowhere.
     #[test]
     fn the_frame_generator_is_dlss_or_gdfg_never_fsr() {

@@ -37,7 +37,7 @@ pub struct Item {
     pub built: bool,
 }
 
-/// The area-5 barrier and order items of PLAN.md (risk-7's list), and the barrier items built
+/// The area-5 barrier and order items of the plan (risk-7's list), and the barrier items built
 /// today whose flights failed or are owed (twin-narrow: E_INVALIDARG, c2tg; twin-batch: C8).
 ///
 /// 2026-12-27 (N2 area 5): the two items built in that wave, so their flights can name them too

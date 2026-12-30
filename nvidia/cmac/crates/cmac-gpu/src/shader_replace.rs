@@ -2702,7 +2702,7 @@ const LOCAL_LIGHT_MARCH: &str = "6697dff15287e544";
 /// Whether `CMAC_RETIRE_LOCAL_LIGHT_MARCH` retires [`LOCAL_LIGHT_MARCH`] (read once; 2026-12-12).
 ///
 /// On an AMD card still off unless `1`, `on`, `true` or `yes` (2026-12-28, the in-dev-2.2.5 merge:
-/// the owner keeps the replacement on AMD for now, to test the club smoke fix on its own later), so
+/// the replacement stays on AMD for now, the club smoke fix is tested on its own later), so
 /// the replacement and the replacements' identity on AMD are what they were; NVIDIA and other cards
 /// as upstream ([`asked_unless_amd`]). Said in the black box as `speed.CMAC_RETIRE_LOCAL_LIGHT_MARCH`.
 fn local_light_march_retired() -> bool {

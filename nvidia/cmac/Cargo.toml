@@ -93,8 +93,8 @@ debug = "line-tables-only"
 # hot path; it was `thin`. A profile setting only: `Cargo.lock` is unchanged,
 # and release builds take longer to link.
 lto = "fat"
-# One code generation unit a crate (CMAC Engine, 2026-12-12, the user: "im
-# expecting performance to be better"): the optimiser sees each crate whole,
+# One code generation unit a crate (CMAC Engine, 2026-12-12, for more
+# performance): the optimiser sees each crate whole,
 # so more is inlined and laid out together on the hot path; it was the
 # default 16. A profile setting only: release builds take longer, nothing
 # else changes. Not measured in game here (the game is never run by us).

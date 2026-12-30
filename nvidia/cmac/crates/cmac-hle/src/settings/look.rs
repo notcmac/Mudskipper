@@ -43,8 +43,7 @@ pub(super) struct Place {
     /// Asking whether to reset the page's options to their defaults.
     ask_reset: bool,
     /// The names of the settings changed since the menu opened that wait for
-    /// a restart, asked about as it closes (2026-12-09, the user: (words left out)
-    ///).
+    /// a restart, asked about as it closes, restart now or later (2026-12-09).
     ask_restart: Option<Vec<String>>,
     /// Those settings' values when the menu opened ([`restart_values`]).
     at_open: Vec<(String, String, String, bool)>,
@@ -87,7 +86,7 @@ const CHEAT_SECTIONS: [(&str, &[usize]); 4] = [
     ("look.section.spawn", &[9]),
 ];
 
-/// Mudskipper's Tools buttons on cmac (2026-12-07, the user's word:
+/// Mudskipper's Tools buttons on cmac (2026-12-07:
 /// Mudskipper's F1 menu items ported into cmac's menu, one menu on both
 /// engines): the row's key, as Mudskipper's (`menu.tool.<key>.*` words, shared
 /// by both engines' catalog), in Mudskipper's Tools tab's order.
@@ -207,9 +206,7 @@ pub(super) enum Item {
     /// A figure of the Performance group: its section and its row there
     /// (`super::perftab`). Only shown, never changed.
     Stat(usize, usize),
-    /// The frame-rate cap typed as a number (2026-12-12, the to-do list:
-    /// "fps cap, allow user input in f1 settings under frame rate cap in
-    /// display"): Enter opens it for typing, the digits and Backspace edit,
+    /// The frame-rate cap typed as a number (2026-12-12): Enter opens it for typing, the digits and Backspace edit,
     /// Enter sets, Esc leaves; the arrows step by 5; Space or X off
     /// (`menu::set_typed_cap`).
     TypedCap,
@@ -268,8 +265,7 @@ struct Part {
     stats: Vec<cmac_gpu::overlay::perfpage::Section>,
 }
 
-// 2026-12-26: the launcher's pages, by the launcher's names, in its order (the owner: (words left out)
-//). They were the four F10 pages since
+// 2026-12-26: the launcher's pages, by the launcher's names, in its order. They were the four F10 pages since
 // 2026-12-18, the first of them a list of 45 rows.
 struct PageDef {
     name: &'static str,
@@ -404,12 +400,10 @@ fn waits_for_restart(key: &str) -> bool {
 }
 
 /// Whether a row is shown: not one the menu no longer shows (the shared
-/// table's `HIDDEN`), and not the FSR version on an NVIDIA card (2026-12-09,
-/// the user: (words left out)), nor AMD Anti-Lag 2 there
+/// table's `HIDDEN`), and not the FSR version on an NVIDIA card (2026-12-09), nor AMD Anti-Lag 2 there
 /// (2026-12-10: an AMD card's, so NVIDIA's menu stays as it was).
 ///
-/// Since 2026-12-11 (the user: (words left out)
-///), each card maker's rows for that maker's card only: the AMD
+/// Since 2026-12-11, each card maker's rows for that maker's card only: the AMD
 /// ones (FSR version, Anti-Lag 2) on an AMD card alone, so not on an Intel
 /// card either, and the NVIDIA ones ([`NVIDIA_ONLY`]) on an NVIDIA card alone.
 fn shown_key(key: &str) -> bool {
@@ -600,7 +594,7 @@ fn other_parts(s: &State) -> Vec<Part> {
                 .collect(),
         });
     }
-    // Mudskipper's Tools buttons with the page's other rows few need (2026-12-07, the user's word:
+    // Mudskipper's Tools buttons with the page's other rows few need (2026-12-07:
     // Mudskipper's menu items in cmac's menu), a row of the same section after them.
     if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Tools && p.name == rows::MORE_NAME) {
         let mut own = std::mem::take(&mut part.sections);
@@ -729,8 +723,7 @@ fn default_on(opt: &super::Opt) -> Option<bool> {
 }
 
 /// Where such an option stands: a row of it is a switch, off on the left and on on the right, and
-/// its default no third place among them (2026-12-26, the owner: (words left out)
-///; at its default it was a list of three before).
+/// its default no third place among them (2026-12-26; at its default it was a list of three before).
 fn switch_at(opt: &super::Opt) -> Option<bool> {
     if off_or_on(opt) { opt.wanted.map(|i| i == 1).or_else(|| default_on(opt)) } else { None }
 }
@@ -1488,9 +1481,7 @@ fn console_name(series_s: bool) -> &'static str {
 }
 
 /// The value an option stands for at its default, named as a game's menu
-/// names it (2026-12-09, the user: (words left out)
-/// 
-///): the game's own value by its choice's name ("High"), the engine's
+/// names it, not "game (2)" (2026-12-09): the game's own value by its choice's name ("High"), the engine's
 /// by its own ("DLSS or FSR"); "Game's choice" until the game's is known.
 fn default_name(opt: &super::Opt) -> String {
     // 2026-12-18: the compact F1 value and its checked option must show
@@ -1538,8 +1529,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         // cursor, else the cap set, else off (the cap's choice above applies).
         Item::TypedCap => {
             let typed = typed_cap(s);
-            // (In an input box since 2026-12-12 evening, the user: (words left out)
-            //: the digits typed with a caret in a lit frame, else what is
+            // (In an input box since 2026-12-12 evening: the digits typed with a caret in a lit frame, else what is
             // set. Mudskipper's menu draws the same box.)
             let value = match (&s.menu.look.typing, typed) {
                 (Some(text), _) => text.clone(),
@@ -2151,8 +2141,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 }
 
 /// Whether the menu is the animated painter's: wherever that can paint and the card can place
-/// its parts. No choice since 2026-12-23 (the owner: (words left out)
-///): the "Menu animations" row, whose Off brought back the menu from before, is gone, and
+/// its parts. No choice since 2026-12-23: the "Menu animations" row, whose Off brought back the menu from before, is gone, and
 /// a `menu_motion` kept in the menu's own file has no say.
 pub(super) fn motion() -> bool {
     super::sheet::able()
@@ -2830,7 +2819,7 @@ pub(super) mod tests {
         });
     }
 
-    /// 2026-12-26, the owner: (words left out).
+    /// 2026-12-26: off on the left and on on the right.
     /// An option of off and on alone is a switch wherever its default is known: two places in the
     /// row and on the card, one press from the one to the other, and its default back by a reset.
     #[test]

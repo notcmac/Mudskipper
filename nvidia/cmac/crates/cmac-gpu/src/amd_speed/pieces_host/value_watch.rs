@@ -1,4 +1,4 @@
-//! sc-barriers-12 (PLAN.md F0059, step 1 only): how often the memory value watcher
+//! sc-barriers-12 (F0059, step 1 only): how often the memory value watcher
 //! (`crate::queue::watch_values`, thread "cmac-value-wait") is the one that finds a queue's value
 //! wait met, and how long from the queues first standing at an unmet value (`stands_at_value(true)`,
 //! "armed") to that find.
@@ -13,7 +13,7 @@
 //! - met elsewhere: arms that ended (the queues no longer stand at a value) with no watcher find;
 //! - polls: the watcher's 100 µs reads.
 //!
-//! Only a measurement: the watcher's `try_lock`s stay as they are (PLAN.md: do not make them
+//! Only a measurement: the watcher's `try_lock`s stay as they are (do not make them
 //! blocking, the lock holder already looks at the queues), and no wait, sleep or order changes. The
 //! AMD-only spin (`CMAC_AMD_VALUE_SPIN`, proposed) is not built: it waits on these counts being
 //! above 0 at Normal.

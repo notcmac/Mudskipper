@@ -1,7 +1,6 @@
 //! Mudskipper's look for the panels in the output's corner (F3's performance panel), at its top
 //! (the pipelines' progress) and in its top right corner (F5's specs, F2's recording). Written
-//! 2026-12-08, the user: (words left out)
-//!.
+//! 2026-12-08, to tell them from cmac's own by font and layout.
 //!
 //! The rows are the grid's ([`Panel`]). They are painted with the fonts of Mudskipper's menu
 //! (`mudskipper_menu` `paint.rs`: Bahnschrift SemiBold Condensed for titles and figures, Segoe UI
@@ -183,9 +182,7 @@ fn shows(place: Place, epoch: u64, what: What, painted_for: (u32, u32), picture:
 
 // The layout, in pixels of an output 1080 high (times the panels' scale from the menu).
 const REF_H: f32 = 1080.0;
-/// All of it a little smaller (2026-12-08, the user: (words left out)
-/// 
-///): F3's panel, the pipelines' bar and F5's specs.
+/// All of it a little smaller, to cover less of the screen (2026-12-08): F3's panel, the pipelines' bar and F5's specs.
 const SMALLER: f32 = 0.85;
 
 /// Reference pixels to the output's, for an output `height` high: the panels' own size, a little

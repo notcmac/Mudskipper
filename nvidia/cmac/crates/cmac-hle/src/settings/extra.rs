@@ -65,7 +65,7 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_D3D12_BG_MODE"),
     },
     // Old files of the pipeline cache deleted at the end of a preparation (`cmac_gpu`
-    // `cache_gc.rs`): on since 2026-12-22 (the owner).
+    // `cache_gc.rs`): on since 2026-12-22.
     Start {
         key: "cache_cleanup",
         store: Store::Menu,
@@ -138,7 +138,7 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("auto", "menu.choice.auto"), ("on", "menu.choice.on"), ("off", "menu.choice.off")],
         first: Some("CMAC_DS_PS5_FEEL"),
     },
-    // (Off first since 2026-12-23: phone calls came out of the owner's controller unasked.)
+    // (Off first since 2026-12-23: phone calls came out of the controller unasked.)
     Start { key: "ds_speaker", store: Store::Menu, values: OFF_ON, first: Some("CMAC_DS_SPEAKER") },
     Start {
         key: "ds_speaker_gain",
@@ -312,7 +312,7 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_RT_QUALITY"),
     },
     // Beer RR (Raw Reflections), 2026-12-22: the reflection rays go to DLSS Ray Reconstruction
-    // as they are traced. On, the default (off there; the owner's word, 2026-12-22):
+    // as they are traced. On, the default (off there; 2026-12-22):
     // `super::beer_rr` sets its two variables at the next start, and only with DLSS and Ray
     // Reconstruction on. Off sets nothing.
     Start { key: "rr_raw", store: Store::Menu, values: ON_OFF, first: Some("CMAC_RR_RAW") },
@@ -353,8 +353,8 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("CMAC_PANEL_CORNER"),
     },
-    // F3's card stays on while F1 is open where the menu leaves it room. Off by default: that
-    // F1 takes the panels away is the owner's rule of 2026-12-09.
+    // F3's card stays on while F1 is open where the menu leaves it room. Off by default:
+    // F1 takes the panels away since 2026-12-09.
     Start { key: "panel_beside", store: Store::Menu, values: OFF_ON, first: Some("CMAC_PANEL_BESIDE") },
     Start {
         key: "panel_opacity",
@@ -416,7 +416,7 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_THIN_THREADS"),
     },
     // The title's recording and render threads before its job workers (`modules::placement::roles`;
-    // review, 2026-12-22). On first, as another port has it (the owner, 2026-12-22: everything on);
+    // review, 2026-12-22). On first, as another port has it (2026-12-22);
     // not measured on this engine yet, so it is a row.
     Start { key: "thread_roles", store: Store::Menu, values: ON_OFF, first: Some("CMAC_THREAD_ROLES") },
     // Mudskipper's rows on cmac (2026-12-07, plan UI-7): the pipeline wait and
@@ -469,8 +469,7 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("CMAC_DLSS_PRESET"),
     },
     // (The Cheats tab's start row, `cheats`, is gone with the tab:
-    // F1 has no Cheats section, 2026-12-11, the user: (words left out)
-    //. The F11 mod menu that had them went on 2026-12-18.)
+    // F1 has no Cheats section, 2026-12-11. The F11 mod menu that had them went on 2026-12-18.)
     Start { key: "show_vars", store: Store::Menu, values: OFF_ON, first: Some("CMAC_MENU_VARS") },
     Start {
         key: "stream_budget",
@@ -507,7 +506,7 @@ pub(super) const STARTS: &[Start] = &[
 /// Whether F1 shows the Cheats tab (a start row until 2026-12-11; 2026-12-07, plan
 /// UI-7, the twin of Mudskipper's `MUD_CHEATS`).
 pub(super) fn cheats_tab() -> bool {
-    // Never since 2026-12-11 (the user: (words left out)):
+    // Never since 2026-12-11:
     // F1 has no Cheats section on any engine (the F11 mod menu that had
     // them went on 2026-12-18; VISE's menu is the mod menu now).
     false
@@ -687,7 +686,7 @@ fn gain_index(o: &Start, db: f32) -> usize {
 }
 
 /// The places of a row's values in the order the menu shows them: Off on the left, On on the
-/// right (2026-12-26, the owner: (words left out)). [`STARTS`] keeps each row's
+/// right (2026-12-26, for every setting). [`STARTS`] keeps each row's
 /// own list, whose first value is mostly the one it has with nothing kept.
 pub(super) fn shown_order(o: &Start) -> Vec<usize> {
     let words: Vec<&str> = o.values.iter().map(|v| v.1).collect();

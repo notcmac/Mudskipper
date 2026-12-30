@@ -3,7 +3,7 @@
 //! `CMAC_AMD_TWIN_OUT_SKIP` (an AMD default since 2026-12-28, the phase 3 bundle, `=0` off; on
 //! another card only as a trial typed by hand,
 //! [`super::super::Switch`]). It replaces the plan row's proposed `CMAC_AMD_TWIN_REDIRECT`: C1 found
-//! no reads to redirect (`research/speed-plan/exec/r2-p04s3-design.md`).
+//! no reads to redirect.
 //!
 //! Today [read in code]: a title barrier that takes a one-plane depth texture out of unordered
 //! access records, right ahead of it, one `CopyResource` from its colour twin into it. For the 4K

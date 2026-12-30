@@ -36,7 +36,7 @@
 //! [`defer`] answers false at its first load, nothing is ever held, and every `at_*` returns at one
 //! atomic load with nothing: the recorded commands are today's.
 
-// (The entries are called once the registry applies the hook requests, exec/hooks/twin-frame.md
+// (The entries are called once the registry applies the hook requests,
 // p04-a1; drop this line then.)
 #![allow(dead_code)]
 

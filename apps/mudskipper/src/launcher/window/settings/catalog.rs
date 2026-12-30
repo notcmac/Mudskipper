@@ -37,7 +37,7 @@ pub(in super::super) enum Group {
     Advanced,
     Experimental,
     // (The four switches for whole groups of new engine work had a group here on 2026-12-22
-    // and 23; the owner: (words left out).)
+    // and 23: the features stay, with no switch for them.)
 }
 
 impl Group {
@@ -70,8 +70,7 @@ impl Group {
 }
 
 /// The heading a setting stands under on its tab, and the heading's place
-/// there from the top (2026-12-23, the owner: (words left out)
-///): the settings that belong together stand
+/// there from the top (2026-12-23, easier to skim): the settings that belong together stand
 /// together, whatever their order in [`entries`]. (A catalog key, or a
 /// product's own name.)
 pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
@@ -89,8 +88,7 @@ pub(in super::super) fn heading(e: &Entry) -> (u8, &'static str) {
         },
         Group::Quality => match e.id {
             Id::Row(What::MediumGraphics) => (0, "look.section.preset"),
-            // (All of it, 2026-12-26, the owner: (words left out)
-            //.)
+            // (All of it, Beer RR and Crisp too, 2026-12-26.)
             Id::Row(What::RayTracing | What::RtParts) | Id::Start("full_reflections") | Id::Mine(Mine::BeerRr) | Id::Key(BEER) => (1, "look.section.ray_tracing"),
             Id::Ini(key) if is_ray_tracing(key) => (1, "look.section.ray_tracing"),
             Id::Key(key) if key.starts_with("CMAC_RT_") || key == "CMAC_RR_DENOISER" => (1, "look.section.ray_tracing"),
@@ -144,10 +142,7 @@ fn is_ray_tracing(key: &str) -> bool {
     key.starts_with("rt_") || matches!(key, "ray_reconstruction" | "global_illumination_quality" | "reflection_quality" | "bvh_quality")
 }
 
-/// The page's main settings (2026-12-24, the owner: (words left out)
-/// 
-/// 
-///; for every preset since 2026-12-25): the settings a game's own graphics
+/// The page's main settings (2026-12-24; for every preset since 2026-12-25): the settings a game's own graphics
 /// menu has, by section, from the rows there already are. "Show all" shows every setting there
 /// is ([`entries`]). Each with its section's place and name; a row this card has not is left out
 /// by [`entries`].
@@ -352,8 +347,7 @@ pub(in super::super) struct KeyRow {
     pub values: &'static [(&'static str, &'static str)],
 }
 
-// On or off, no Auto (2026-12-20, the owner: (words left out)
-//): not set shows as what the engine does then.
+// On or off, no Auto (2026-12-20): not set shows as what the engine does then.
 const OFF_ON: &[(&str, &str)] = &[("", "launcher.value.off"), ("1", "launcher.value.on")];
 const ON_OFF: &[(&str, &str)] = &[("", "launcher.value.on"), ("0", "launcher.value.off")];
 const DENSITY: &[(&str, &str)] = &[
@@ -950,7 +944,7 @@ pub(in super::super) fn mine_on(m: Mine) -> usize {
 }
 
 /// The places of `all`, a row's values as [`listed`] has them, in the order the page shows them:
-/// Off on the left, On on the right (2026-12-26, the owner: (words left out)).
+/// Off on the left, On on the right (2026-12-26, for every setting).
 fn order(all: &[String]) -> Vec<usize> {
     mudskipper_menu::order::off_first(all, t("launcher.value.off"), t("launcher.value.on"), t("menu.choice.auto"))
 }
@@ -1001,7 +995,7 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
         Id::Ini(key) => {
             let Some(f) = experimental::field(key) else { return (Vec::new(), 0) };
             let kept = profiles::extra(c, &format!("{}{key}", experimental::PREFIX)).unwrap_or("").to_ascii_lowercase();
-            // No Auto (2026-12-20, the owner: (words left out)): not set
+            // No Auto (2026-12-20): not set
             // shows what F1 holds now ([`ini_shown`]).
             let at = f.values.iter().position(|v| *v == kept).unwrap_or_else(|| ini_shown(key, c));
             // (On, Off and the levels in the launcher's language, the rest with a capital, 2026-12-23.)
@@ -1692,8 +1686,7 @@ mod tests {
 
     /// Every optional component's row stands on an RTX card where cmac
     /// plays, and the search finds it by the component's name (2026-12-19,
-    /// the add-ons audit: the owner, (words left out)
-    ///).
+    /// the add-ons audit).
     #[test]
     fn every_add_on_row_is_shown_and_found() {
         let (c, cmac) = with(Maker::NvidiaRtx);
@@ -2020,8 +2013,7 @@ mod tests {
         assert!(about.contains("farther") && about.contains("Off costs no frame rate"), "{about}");
     }
 
-    /// 2026-12-26, the owner: (words left out)
-    ///. Every setting there is, on each maker's card, with DLSS 5's rows and without:
+    /// 2026-12-26: Off on the left and On on the right. Every setting there is, on each maker's card, with DLSS 5's rows and without:
     /// where it has Off, Off is first; where it has On beside it, On is last (but Reflex's boost
     /// and such, which are more than On). What is chosen and the default are the same values as
     /// in the row's own list, and each value picked is the one that is then shown.
@@ -2052,8 +2044,7 @@ mod tests {
         assert!(switches > 60, "{switches}");
     }
 
-    /// 2026-12-26, the owner: (words left out)
-    ///: one heading on the Quality tab holds every row of it, in both views.
+    /// 2026-12-26: one heading on the Quality tab holds every row of it, in both views.
     #[test]
     fn every_ray_tracing_setting_stands_under_ray_tracing() {
         let c = Choices::default().for_maker(Maker::NvidiaRtx);

@@ -1,4 +1,4 @@
-//! The AMD speed plan's `translator-tune` lane (`research/speed-plan/exec/lanes.md` section 4, row 14):
+//! The AMD speed plan's `translator-tune` lane:
 //! its black-box codes 721-728 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].
@@ -537,7 +537,7 @@ pub struct OverhaulStart {
     pub setting: oh::Setting,
     pub armed: Vec<u64>,
     pub unread: Vec<String>,
-    /// The rollout rung (scale-8, `PLAN.md` 4c).
+    /// The rollout rung (scale-8).
     pub rung: oh::Rung,
     /// The hand transforms switched on (wave N2, `oh::HAND`): they run in the armed programs alone.
     pub hand: Vec<&'static str>,

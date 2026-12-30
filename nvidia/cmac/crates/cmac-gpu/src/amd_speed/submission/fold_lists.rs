@@ -19,7 +19,7 @@
 //!   list of ours with that wait alone (`host`'s `sync_list`), right ahead of its prelude when it
 //!   has one. With the switch on the wait is recorded at the start of the prelude instead (the
 //!   same barrier, at the same place in the call), and the sync list is not sent. A hook in
-//!   `host.rs` (exec/hooks/submission.md); without it this part does nothing.
+//!   `host.rs`; without it this part does nothing.
 //!
 //! On only with the switch set on an AMD card (vendor 0x1002, [`super::super::Switch`]). Off,
 //! and on every other card, the placing and the lists are as before, nothing is counted and

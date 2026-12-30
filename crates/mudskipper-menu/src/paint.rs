@@ -30,8 +30,7 @@ pub(crate) const TRACK_PICKED: Rgb = (176, 162, 194);
 pub(crate) const TRACK: Rgb = (112, 96, 130);
 pub(crate) const DIALOG: Rgb = (70, 32, 68);
 
-// 2026-12-11, the user's note (words left out): (words left out), with (words left out)
-//: the titles, tabs, pages, groups, headings and the
+// 2026-12-11, one font for all menus: the titles, tabs, pages, groups, headings and the
 // foot's words are Segoe UI Semibold, the body's face at its semibold weight,
 // in place of Bahnschrift SemiBold Condensed, so every menu this painter draws
 // (the F1 menu's both looks and the mod menu, on all three engines) reads in

@@ -800,8 +800,7 @@ const TOOLS_END: f32 = LIST_X1 - 282.0;
 /// The middle of the header's second line.
 const SECOND: f32 = 75.0;
 
-/// The search's bar under a page's name, from its top to its bottom (2026-12-28, the owner: (words left out)
-///; a small "/" with a word beside it was all there was to see of it).
+/// The search's bar under a page's name, from its top to its bottom (2026-12-28; a small "/" with a word beside it was all there was to see of it).
 const BAR: (f32, f32) = (57.0, 89.0);
 const BAR_MID: f32 = (BAR.0 + BAR.1) / 2.0;
 
@@ -1302,8 +1301,7 @@ fn rows(c: &mut Canvas, g: Geo, s: &Scene, p: &Pose) {
                 let mark = s.marks.get(i).copied().unwrap_or(Mark::None);
                 let (pulse, badge) = p.pulse.filter(|x| x.0 == i).map_or((0.0, 0.0), |x| (x.1, x.2));
                 // When a change takes effect, and whether this is the default, are said on the row
-                // one is on, and where a change waits (2026-12-26, the owner: (words left out)
-                //; each row said both).
+                // one is on, and where a change waits (2026-12-26, easier to read; each row said both).
                 let look = mark_look(s, mark, *pending).filter(|_| on || *pending || badge > 0.0);
                 let accent = look.map_or(FOCUS, |l| if l.0 == DIM { PEACH } else { l.0 });
                 if pulse > 0.0 {

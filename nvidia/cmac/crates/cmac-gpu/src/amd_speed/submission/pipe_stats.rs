@@ -1,7 +1,7 @@
 //! p07-s1 counter (speed plan section 2b, W0; 2026-12-26): the card's pipeline statistics per
 //! render phase of the title and per list stretch, with the `OPTIONS9` mesh-statistics check.
 //!
-//! The question it answers (PLAN.md 2b row p07-s1, the p07-s2 gate of p07-s3): how many of the
+//! The question it answers (plan row p07-s1, the p07-s2 gate of p07-s3): how many of the
 //! primitives the translated mesh shaders export in each G-buffer phase (65-77) reach the
 //! rasterizer and are rendered? The gap between primitives exported (`MSPrimitives`) and
 //! primitives rendered (`CPrimitives`) is the share an early cull (p07-s3, `SV_CullPrimitive`)
@@ -75,7 +75,7 @@ const MS_PRIMITIVES: usize = 13;
 /// The first word of a slot, put there by the close: a slot that still holds it was not run.
 const UNWRITTEN: u64 = u64::MAX;
 
-/// The G-buffer phases, each with its own line (PLAN.md p07-s1; `cardzones` AREA_PHASES 65-77).
+/// The G-buffer phases, each with its own line (p07-s1; `cardzones` AREA_PHASES 65-77).
 pub const GBUFFER: std::ops::RangeInclusive<u8> = 65..=77;
 /// The aux of the other phases' line and of the whole line.
 pub const AUX_OTHERS: u16 = 256;
@@ -271,7 +271,7 @@ fn phase_now() -> u8 {
 /// `crate::draw`'s `bind_variant`): a stretch of another phase begins here. Nothing unless
 /// [`w0::on`].
 #[inline]
-// (Called from `crate::draw` once the registry applies the hook in `exec/hooks/submission.md`.)
+// (Called from `crate::draw` once the registry applies the hook.)
 #[allow(dead_code)]
 pub(crate) fn bind(list: &crate::host::HostList) {
     if !w0::on() {

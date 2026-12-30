@@ -41,7 +41,7 @@
 //! Frame generation is not touched.
 //!
 //! `crate::texevents` is the texture-upload lane's file: its three call sites are hook requests
-//! (`research/speed-plan/exec/hooks/mips.md`, sc-streaming-07).
+//! (sc-streaming-07).
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;

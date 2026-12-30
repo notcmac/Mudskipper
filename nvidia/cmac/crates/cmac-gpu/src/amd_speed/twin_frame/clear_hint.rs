@@ -302,8 +302,8 @@ thread_local! {
     static PENDING: Cell<Option<[u32; 5]>> = const { Cell::new(None) };
 }
 
-/// `crate::resource`'s `host_texture`, before it makes a host texture (hook request in
-/// `exec/hooks/twin-frame.md`): the clear value to make it with, `given` the title's (format first,
+/// `crate::resource`'s `host_texture`, before it makes a host texture:
+/// the clear value to make it with, `given` the title's (format first,
 /// `None` for none). Off, and for a texture that is no target: `given` as it is, after one load.
 #[allow(clippy::too_many_arguments)] // (the host description's own fields)
 #[allow(dead_code)] // (called once the registry applies this lane's hook)

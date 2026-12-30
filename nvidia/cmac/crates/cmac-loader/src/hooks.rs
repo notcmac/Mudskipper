@@ -156,8 +156,8 @@ pub(crate) struct FaultFacts {
 }
 
 /// 2026-12-26 (the AMD speed plan's flights): a fault of the title whose cause was read from its
-/// code and dumps, and that no switch makes (`research/speed-plan/exec/crash-xkw.md`,
-/// `crash-w0pf.md`). Not a user-facing end ([`KnownEnd`]): it tags the report, so a crash there
+/// code and dumps, and that no switch makes.
+/// Not a user-facing end ([`KnownEnd`]): it tags the report, so a crash there
 /// is not blamed on a switch.
 pub(crate) struct KnownFault {
     pub rva: usize,

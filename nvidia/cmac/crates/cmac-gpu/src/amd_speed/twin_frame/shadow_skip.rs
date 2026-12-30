@@ -42,7 +42,7 @@
 //! included) [`arm`] answers false at its first load, nothing is ever kept aside, [`bound`] and
 //! [`sort`] return what they are given at one load: the recorded commands are today's.
 
-// (The entries are called once the registry applies the hook requests, exec/hooks/twin-frame.md
+// (The entries are called once the registry applies the hook requests,
 // p09-a4(ii); drop this line then.)
 #![allow(dead_code)]
 

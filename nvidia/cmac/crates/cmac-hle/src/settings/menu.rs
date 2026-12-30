@@ -349,7 +349,7 @@ pub(crate) fn save_at_exit() {
 
 /// Whether the plain text panel stands in for the menu: only where the menu
 /// could not be painted here at all ([`show`]). It is no choice any more
-/// (2026-12-23, the owner: (words left out)): a `style` kept in the menu's
+/// (2026-12-23): a `style` kept in the menu's
 /// file from before has no say.
 pub(super) fn classic(s: &State) -> bool {
     s.menu.text_only
@@ -436,8 +436,7 @@ pub(super) fn pick(index: usize) -> Pick {
 /// never left out, so the row shows what the file says until another is chosen. No
 /// switch: the layer never renders that choice there.
 ///
-/// Since 2026-12-11 (the user: (words left out)
-///), the upscaler's and frame generator's choices are one maker's
+/// Since 2026-12-11, the upscaler's and frame generator's choices are one maker's
 /// for that maker's card ([`Card`]): DLSS on an NVIDIA card only; on an
 /// NVIDIA card, FSR only where DLSS cannot do that job (a GTX card's
 /// upscaling, an RTX 20 or 30 card's frame generation), so those cards keep
@@ -449,8 +448,8 @@ pub(super) fn hidden_choice(def: &cmac_game::settings::Setting, index: usize, se
     let other_makers = matches!(def.target, Target::Upscaler | Target::FrameGenerator)
         && pick(index).and_then(|i| def.choices.get(i)).is_some_and(|c| match c.text {
             "dlss" => !card.nvidia,
-            // (FSR's frame generation is offered on no card since 2026-12-22, the user: (words left out)
-            //; reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
+            // (FSR's frame generation is offered on no card since 2026-12-22;
+            // reachable by `CMAC_FRAME_GENERATOR=fsr` or the file alone.)
             "fsr" => !matches!(def.target, Target::Upscaler) || (card.nvidia && card.dlss_upscales),
             _ => false,
         });
@@ -542,8 +541,7 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
 }
 
 /// Each card maker's upscaler and frame generator for that maker's card
-/// (2026-12-11, the user: (words left out)
-///).
+/// (2026-12-11).
 #[cfg(test)]
 #[test]
 fn each_makers_choices_are_offered_on_that_makers_card() {
@@ -818,9 +816,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if pressed & TOGGLE != 0 {
         if s.menu.open {
             // With changes that wait for a restart the menu asks first,
-            // restart now or later; F1 again is "later" (2026-12-09, the user:
-            // (words left out)
-            //).
+            // restart now or later; F1 again is "later" (2026-12-09).
             if super::look::may_close(s) {
                 close(s);
             } else {
@@ -1281,9 +1277,7 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// The file's value of option `o` becomes `to`: written to the file after a
 /// short pause (2026-12-22, [`flush`]; at once with the menu closed), and
 /// given to the title at once or at the next start.
-/// The menu's own file's key of the typed frame-rate cap (2026-12-12, the
-/// to-do list: "fps cap, allow user input in f1 settings under frame rate cap
-/// in display").
+/// The menu's own file's key of the typed frame-rate cap (2026-12-12).
 pub(super) const TYPED_CAP_KEY: &str = "frame_cap_typed";
 /// The caps that can be typed, in frames a second: from the lowest of the cap's choices
 /// to 500, under the title's own "no limit" of 1000 or more.

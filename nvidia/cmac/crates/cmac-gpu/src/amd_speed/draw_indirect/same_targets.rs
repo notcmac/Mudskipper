@@ -16,8 +16,8 @@
 //! - `State::set_again` (a new host list after a cut, after NGX/FSR/sharpen or any foreign work,
 //!   after the depth plane's twin pass) forgets first, so it always sets;
 //! - `State::settle_inherited` and `set_again`'s set of no targets forget, and bump the epoch;
-//! - the twin pass (`HostList::twin_out`, host.rs) bumps the epoch through p08-s2's hook request
-//!   (`research/speed-plan/exec/hooks/draw-indirect.md`). Until that hook is applied the pass is
+//! - the twin pass (`HostList::twin_out`, host.rs) bumps the epoch through p08-s2's hook
+//!   request. Until that hook is applied the pass is
 //!   still safe: it raises `pass_state`, and the next draw or dispatch calls `set_again`, which sets
 //!   the title's targets for real before anything is drawn.
 //! - a new recording (`State::clear`) knows nothing.
@@ -25,7 +25,7 @@
 //! Picture: D3D12 reads the views at the call, so a left-out set leaves the very same views bound;
 //! no picture change is expected (judged by picdiff, must be identical). What it saves is the
 //! driver's per-call target work: 0-0.10 ms a frame, only if p08-s2 counts ≥300 identical sets a
-//! frame [estimate, PLAN.md p08-s4].
+//! frame [estimate, p08-s4].
 //!
 //! Off (the default, and always on another card): `targets_viewed` reads [`SWITCH`] once (one
 //! atomic load) and does what it did: every set made, no word kept, nothing counted, no line, no

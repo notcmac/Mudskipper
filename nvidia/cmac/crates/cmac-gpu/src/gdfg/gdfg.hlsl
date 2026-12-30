@@ -995,8 +995,7 @@ void vectors(uint3 di : SV_DispatchThreadID) {
         bool exact = false;
         // What the UI layer covers (its alpha over the 3 x 3 around the point)
         // is never moved by the scene's motion: there the UI laid as the
-        // composite lays it, or else this frame's point as it is (2026-12-12,
-        // the user: (words left out)).
+        // composite lays it, or else this frame's point as it is (2026-12-12).
         bool covered = false;
         if (more.x > 0.5) {
             float4 U = T5.SampleLevel(lin, u, 0);

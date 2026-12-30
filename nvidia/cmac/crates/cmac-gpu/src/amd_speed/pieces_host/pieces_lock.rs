@@ -1,4 +1,4 @@
-//! sc-barriers-17 (PLAN.md F0055): the pieces' lock (`crate::pieces` `STATE`) measured, and the
+//! sc-barriers-17 (F0055): the pieces' lock (`crate::pieces` `STATE`) measured, and the
 //! address lookups moved off it to a read lock (`CMAC_AMD_PIECES_RWLOCK`, AMD cards only, off by
 //! default).
 //!

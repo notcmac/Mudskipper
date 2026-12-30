@@ -18,7 +18,7 @@
 //! free pages. It says so once, then counts. Over the floor nothing
 //! changes.
 //!
-//! Paced since 2026-12-13 ([`let_go_due`], [`next_wait_ms`]): a friend's RTX 5080
+//! Paced since 2026-12-13 ([`let_go_due`], [`next_wait_ms`]): an RTX 5080
 //! benchmark (a 49 GB commit limit, 32 GB of RAM and a small page file; about 1.4 to 3.9
 //! GB left in play) had the valve engaged for the rest of the session, and each sweep's
 //! let-go gave back 0 to 16 MB while the title made every host list, draw state and send
@@ -29,14 +29,12 @@
 //! at the last let-go, one is made at once.
 //!
 //! And the room the page files can still grow into counts as left since
-//! 2026-12-13 ([`grow_room`]): the friend's page file was Windows' to size
+//! 2026-12-13 ([`grow_room`]): that PC's page file was Windows' to size
 //! (its default; the launcher read the setting as such), so 49 GB was only
 //! its size of the moment and Windows grows it as commit nears the limit, up
 //! to three times the PC's memory (a tenth of 8 of its disk at most). The
-//! valve read 3.6 GB left as danger where tens of GB more could be had; the
-//! user's own PC, with a 128 GB page file set, never came near the line. The
-//! user: (words left out)
-//!. A page file of a set largest size counts up to that size; none, or
+//! valve read 3.6 GB left as danger where tens of GB more could be had; a
+//! PC with a 128 GB page file set never came near the line. A page file of a set largest size counts up to that size; none, or
 //! one of one fixed size, adds nothing, as before. The disk's free space
 //! (less 2 GiB) caps it.
 
@@ -50,7 +48,7 @@ const MIB: u64 = 1 << 20;
 /// since the 2026-12-06 evening merge, plan rule 1).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    // On by default again, as in the previous build (Mudskipper(1)): the previous build's switch settings are kept on both engines (2026-12-07).
     *ON.get_or_init(|| std::env::var_os("CMAC_COMMIT_VALVE").is_none_or(|v| v != "0"))
 }
 
@@ -79,7 +77,7 @@ const FIRST_WAIT_MS: u64 = 2_000;
 /// The longest wait between let-goes that give back little.
 const MOST_WAIT_MS: u64 = 300_000;
 /// A let-go that gave back at least this much keeps the sweep's pace (the
-/// friend's gave back 0 to 16 MB).
+/// benchmark's gave back 0 to 16 MB).
 const GAVE_ENOUGH: u64 = 64 << 20;
 /// This much less left than at the last let-go makes the next due at once.
 const FELL: u64 = 512 << 20;
@@ -384,7 +382,7 @@ mod tests {
         assert!(!next_pressed(true, 6 * GIB, floor));
     }
 
-    /// The friend's benchmark of 2026-12-13: engaged for the session, each
+    /// The RTX 5080 benchmark of 2026-12-13: engaged for the session, each
     /// let-go gave back 0 to 16 MB and cost a frame of 66 to 103 ms every
     /// second. A let-go that gives back little waits longer each time, up to
     /// 5 min; one that gives back enough keeps the sweep's pace.
@@ -402,10 +400,10 @@ mod tests {
     }
 
     /// The page files' setting read as the launcher reads it, and the room
-    /// they can grow into (2026-12-13): the friend's PC (32 GB, Windows
+    /// they can grow into (2026-12-13): the benchmark's PC (32 GB, Windows
     /// sizing its page file, a commit limit of 49 GB) had tens of GB to grow
     /// into where the valve saw 3.6 GB left; a page file of one fixed size
-    /// (the user's 128 GB) or none adds nothing.
+    /// (128 GB, say) or none adds nothing.
     #[test]
     fn the_room_a_page_file_can_grow_into_counts_as_left() {
         let managed = PageFile { drive: '?', most_mib: None };
@@ -422,7 +420,7 @@ mod tests {
         assert_eq!(page_file_most(managed, ram, 2048 * GIB), 3 * ram);
         assert_eq!(page_file_most(managed, ram, 400 * GIB), 50 * GIB);
         assert_eq!(page_file_most(managed, GIB, 2048 * GIB), 4 * GIB);
-        // The friend's: 17.4 GB now, 93 GB most, 200 GB free: about 76 GB to grow into.
+        // The benchmark's: 17.4 GB now, 93 GB most, 200 GB free: about 76 GB to grow into.
         let now = 49_209 * MIB - ram;
         let room = room_of(page_file_most(managed, ram, 2048 * GIB), now, 200 * GIB);
         assert!(room > 70 * GIB && room < 80 * GIB, "{room}");
@@ -440,7 +438,7 @@ mod tests {
     fn a_let_go_is_due_after_the_wait_in_danger_or_after_a_fall() {
         let floor = 4 * GIB;
         let left = 3 * GIB + 600 * MIB;
-        // The friend's case: 3.6 GB left, 3.6 GB left at the last one, 30 s to wait.
+        // The benchmark's case: 3.6 GB left, 3.6 GB left at the last one, 30 s to wait.
         assert!(!let_go_due(left, floor, 10_000, 40_000, left));
         assert!(let_go_due(left, floor, 40_000, 40_000, left), "the wait is over");
         assert!(let_go_due(GIB - 1, floor, 10_000, 40_000, left), "under a quarter of the floor");

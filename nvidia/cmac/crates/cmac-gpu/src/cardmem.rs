@@ -228,7 +228,7 @@ fn look() -> (Option<Figures>, u64) {
         // The system's budget, or the launch's where lower, on every card
         // since 2026-12-08: an 8 GB card with `CMAC_SMALL_CARD=1` was held
         // to 5 GB here, so the guard and the caches went by 4.25 to 4.7 GB
-        // and the textures were starved ("game looks like ps1", an RTX
+        // and the textures were starved (an RTX
         // 3060 Ti; `crate::smallcard`'s comment).
         budget: crate::hwinfo::budget(if asked == 0 { system } else { system.min(asked) }),
         system,
@@ -286,10 +286,9 @@ const MOST_TEXTURE_DROP: u32 = 2;
 /// chooses. The player's choice alone since 2026-12-08: the card memory
 /// guard that took levels off by itself (`guard`, `AUTO_DROP`,
 /// `CMAC_MEMORY_GUARD`, added 2026-12-06 after an RTX 4060 of 8 GB ran past
-/// its budget with ray tracing on) was taken out at the user's word, (words left out)
-/// 
-///: on a friend's RTX 3060 Ti of 8 GB it held every
-/// streamed texture two levels coarser for good (flat, (words left out)).
+/// its budget with ray tracing on) was taken out: on
+/// an RTX 3060 Ti of 8 GB it held every
+/// streamed texture two levels coarser for good (flat).
 /// The texture detail row (`cmac_game` settings, F10) still lowers them
 /// when a player chooses to.
 pub fn texture_drop() -> u32 {
@@ -489,7 +488,7 @@ static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
 ///
-/// Taken 2026-12-10 behind this switch: the user's rule since 2026-12-08 is that nothing
+/// Taken 2026-12-10 behind this switch: since 2026-12-08 nothing
 /// lowers the textures by itself for the card's size (the memory guard that dropped
 /// texture levels was removed then).
 ///
@@ -821,7 +820,7 @@ mod placement_tests {
 /// waterline (green, red and magenta on edges and corners of objects in front of water,
 /// worse up close and at native than at DLSS Balanced) that cmac's players report on the
 /// cards it shares on, and that went away for them with sharing off (cmac issue 1816).
-/// The user saw them on a 16 GB card here and asked for the fix. A card with 10 GB or
+/// They were seen on a 16 GB card here too. A card with 10 GB or
 /// more has the room: about 0.7 to 1.3 GB more on it.
 ///
 /// Beer RR (`crate::rrraw`, 2026-12-22) is not armed with the pool shared

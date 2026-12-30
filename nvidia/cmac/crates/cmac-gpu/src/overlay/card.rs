@@ -1,5 +1,5 @@
 //! F3's performance card: the medium panel since 2026-12-22, and the FPS counter (its first line
-//! alone). The user: the F3 panel (words left out).
+//! alone).
 //!
 //! Its ideas and measurements only: no code was copied. The painter below is Mudskipper's own,
 //! for its software canvas (`super::painted::canvas`), in its own colours and faces; that HUD is

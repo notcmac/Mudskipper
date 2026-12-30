@@ -279,9 +279,8 @@ pub fn propose(hw: &Hardware, heap: Option<Option<u32>>) -> Proposal {
         // (cmac's texture lines, "1 level down" on 8 GB and "2 levels down"
         // on 6 GB or less, are left out here, 2026-12-09: in Mudskipper
         // nothing lowers the textures by the card's size, not even as a
-        // suggestion. A friend's 8 GB card showed flat textures from a lowered
-        // level on 2026-12-08, and the user: (words left out)
-        //.)
+        // suggestion. An 8 GB card showed flat textures from a lowered
+        // level on 2026-12-08.)
         // Frame generation, the built-in one, where the base rate carries it.
         if tier >= Tier::Gb12 && matches!(family, Family::Rtx40 | Family::Rtx50 | Family::Rdna2 | Family::Rdna3 | Family::Rdna4) {
             lines.push(line(Settings, "frame_generation", "2x", Is("default"), "recommend.why.fg_2x", "settings-by-spec: 6 reports (RTX 4070, 4070 Super, 4070 Ti Super, 4090, RX 6700, RX 9070 XT); on 8 GB cards 2 reports of a lower base rate, so not there"));

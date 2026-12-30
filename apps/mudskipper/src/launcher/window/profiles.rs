@@ -77,13 +77,9 @@ pub(super) enum Action {
     Shape(u8),
 }
 
-/// The presets, then Custom ([`CUSTOM`]); saved profiles follow. Since 2026-12-24 (the
-/// owner: (words left out)
-/// 
-///): each preset is its console ([`preset`]). Since 2026-12-25 they are named for
-/// what a player gets (Potato, Performance, Balanced, Quality, Best picture; the owner:
-/// (words left out), then "keep potatoe
-/// mode"), and every setting can be changed in each of them: Custom is no choice beside
+/// The presets, then Custom ([`CUSTOM`]); saved profiles follow. Since 2026-12-24
+/// each preset is its console ([`preset`]). Since 2026-12-25 they are named for
+/// what a player gets (Potato, Performance, Balanced, Quality, Best picture), and every setting can be changed in each of them: Custom is no choice beside
 /// them any more, only what settings that are no preset's and no saved profile's are
 /// called.
 pub(super) const CHOICES: [&str; 6] = [
@@ -224,23 +220,21 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
     c.extra = parts.join("; ");
 }
 
-// The presets of 2026-12-24 (the owner: (words left out)
-//). Each starts from
+// The presets of 2026-12-24: each its console, with no other settings. Each starts from
 // the console's own picture ([`console_base`]): every layer the launcher can put
 // over the game's own levels taken off, the card's own upscaler (DLSS on an
 // NVIDIA RTX card, FSR elsewhere) and its own frame generation (DLSS's or GDFG;
 // never FSR's: `cmac::frame_generator`). Then:
 // - Potato: every graphics setting off or at its lowest ([`potato`]), with frame
-//   generation on at 4x (the owner, the same evening);
+//   generation on at 4x;
 // - Low: the Series S console mode (`--console series-s`), FSR or DLSS Performance, rays at Low
 //   and [`PERFORMANCE_KEYS`] (2026-12-29: it was Balanced's picture on the Series S);
 // - Medium: the Series X console mode, the game's own, Balanced, rays at Medium;
 // - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Quality;
 // - Ultra: another port's "PS5 Pro" preset (`mudskipper_menu::lmb_presets`,
-//   `more_better::choose`), with Quality. (2026-12-26, the owner: the upscaler's mode goes
-//   by the preset's name, (words left out), and Balanced, Quality and Best
-//   picture have "beer reflections and all those nice reflections and crisp":
-//   [`fine_reflections`].) The output, the window and the game's place are never a
+//   `more_better::choose`), with Quality. (2026-12-26: the upscaler's mode goes
+//   by the preset's name, and Balanced, Quality and Best
+//   picture have Beer RR and Crisp: [`fine_reflections`].) The output, the window and the game's place are never a
 //   preset's.
 
 /// The Extra settings a preset takes off: each puts something over the game's
@@ -282,8 +276,8 @@ const POTATO_KEYS: [(&str, &str); 9] = [
     ("CMAC_HEAT_HAZE", "0"),
 ];
 
-/// Potato's levels of the game's own settings: every one of them off or at its lowest (the
-/// owner, 2026-12-24: (words left out)), but those of
+/// Potato's levels of the game's own settings: every one of them off or at its lowest
+/// (2026-12-24), but those of
 /// [`POTATO_LEFT`].
 const POTATO_LEVELS: [(&str, &str); 72] = [
     ("ambient_lighting_quality", "low"),
@@ -390,8 +384,7 @@ const POTATO_LEFT: [&str; 13] = [
 const QUALITY: usize = 1;
 const BALANCED: usize = 2;
 const ULTRA_PERFORMANCE: usize = 6;
-/// The frames shown for each drawn one in Potato (the owner, 2026-12-24: (words left out)
-///). The card's own frame
+/// The frames shown for each drawn one in Potato (2026-12-24). The card's own frame
 /// generation makes them: GDFG has 4x on every card; DLSS's makes what the card
 /// and its driver give (4x on an RTX 50, 2x on an RTX 40).
 pub(super) const POTATO_FRAMES: u8 = 4;
@@ -399,7 +392,7 @@ const PERFORMANCE: usize = 3;
 /// Performance's Ray tracing level (2026-12-29): Low of [`RT_LEVELS`], no ray-traced shadows of
 /// moving things.
 const LOW_RT: usize = 1;
-/// What Performance has below Balanced beside its upscaler and rays (2026-12-29, the owner: the
+/// What Performance has below Balanced beside its upscaler and rays (2026-12-29: the
 /// two felt the same): textures a step down, the sun's shadow maps at medium (the game's own is
 /// high), no motion blur and no depth of field.
 const PERFORMANCE_KEYS: [(&str, &str); 4] =
@@ -489,8 +482,8 @@ fn large_card() -> bool {
     }
 }
 
-/// The sun's shadow maps at Ultra where the card has the memory for them. (2026-12-26, a player:
-/// "the shadows here like build as i drive or move as i drive": the step from the first map to
+/// The sun's shadow maps at Ultra where the card has the memory for them. (2026-12-26, shadows seen to
+/// build and move while driving: the step from the first map to
 /// the next, coarser one, which travels ahead of the car. At High the shadow's edge past it is
 /// smeared and streaky, at Ultra it is sharp. Measured on an RTX 5070 Ti: a tenth of a
 /// millisecond a frame and about 550 MB of card memory, which a full 12 GB card does not have.)
@@ -563,8 +556,8 @@ fn potato(c: &mut Choices) {
     }
 }
 
-/// Potato on an AMD card (2026-12-29, the user: improve Potato's look without costing fps;
-/// flights research/potato/flights-2026-12-28.md, each measured free on the card): the
+/// Potato on an AMD card (2026-12-29: a better look without costing fps,
+/// each part measured free on the card): the
 /// textures at the Series S console's own (the full texture detail, `CMAC_TEXTURE_DETAIL`
 /// not set, and the texture levels of [`AMD_POTATO_LEFT`] left to the game), variable-rate
 /// shading off, the water's reflections at the game's own size (512x256), and the upscaled
@@ -620,8 +613,7 @@ fn potato_levels(amd: bool) -> impl Iterator<Item = (&'static str, &'static str)
 
 /// Ray Reconstruction with raw reflections (Beer RR, on by itself with it) where the card is quick
 /// enough for it and traces rays (`recommend::ray_reconstruction_suits`), and with `crisp` the
-/// ray tracing quality that traces reflections half as far again. (2026-12-26, the owner:
-/// (words left out); the
+/// ray tracing quality that traces reflections half as far again. (2026-12-26: the
 /// three together took 8 to 10 frames a second from an RTX 4070 Ti at 3440x1440.)
 fn fine_reflections(c: &mut Choices, crisp: bool) {
     if c.maker != Maker::NvidiaRtx || !c.ray_tracing || !crate::launcher::recommend::ray_reconstruction_suits() {
@@ -665,8 +657,7 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
             c.fsr = QUALITY;
             console(c, 2);
             fine_reflections(c, true);
-            // Ray tracing at Medium (2026-12-24, the owner: (words left out)
-            //), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
+            // Ray tracing at Medium (2026-12-24), its sun shadows the level's, not the Pro's low (`cmac::console_rays`
             // holds Low and Medium only, and not on an AMD card since 2026-12-28, where they follow
             // the level too; an NVIDIA card keeps its own low, `NVIDIA_RT_SHADOWS`).
             if c.ray_tracing {
@@ -696,8 +687,7 @@ fn levels() -> impl Iterator<Item = (&'static str, &'static str)> {
         .filter(|(k, _)| k.starts_with("ini.") && *k != "ini.sync_interval" && !more_better::is_ray_reconstructions(k))
 }
 
-/// A new profile (2026-12-21, the owner: (words left out); kept 2026-12-24, the owner:
-/// old behavior): each of [`levels`]' settings at the CMAC profile's level where `c` has none
+/// A new profile (2026-12-21; kept 2026-12-24): each of [`levels`]' settings at the CMAC profile's level where `c` has none
 /// chosen. Whether any was set.
 fn with_levels(c: &mut Choices) -> bool {
     let mut any = false;
@@ -1173,8 +1163,7 @@ fn asks_renew(l: &List, c: &Choices, index: usize, day: &str) -> bool {
 }
 
 /// The profile `index` put into `c`. Custom changes nothing: it starts from the
-/// settings in use, whichever preset or profile they came from (2026-12-24, the
-/// owner: (words left out)).
+/// settings in use, whichever preset or profile they came from (2026-12-24).
 fn put(l: &List, c: &mut Choices, index: usize) {
     match index {
         n if n < CUSTOM => preset(c, n),
@@ -1294,7 +1283,7 @@ pub(super) fn refresh() {
 
 /// The profile in use, and whether its settings were changed since it was
 /// picked or saved. One picked stays the one in use while its settings are
-/// changed (2026-12-21, the owner: (words left out)); with
+/// changed (2026-12-21); with
 /// none picked, the one the settings are to the letter, else Custom. (A preset an earlier
 /// launcher kept is not said to be changed before [`renew`] has looked at it, 2026-12-30: what
 /// differs may be the preset's own change.)
@@ -1499,7 +1488,7 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
 
 /// The presets, a card each, side by side: the name, how fast and how good it is in small bars,
 /// and the cards it is for. The one in use is lit, with its settings changed since or not. (None is
-/// marked as the recommended one: 2026-12-26, the owner.) `least` is the width they have with the
+/// marked as the recommended one: 2026-12-26.) `least` is the width they have with the
 /// left panel in. Returns their height.
 pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], least: i32, enabled: bool) -> i32 {
     const BETWEEN: i32 = 10;
@@ -1553,7 +1542,7 @@ pub(super) const TOOLS_H: i32 = 34;
 
 /// Under the presets (2026-12-21, slimmer since 2026-12-25): what is in use in one line where no
 /// card says it (one's own settings, a saved profile) and, amber, once it is changed (nothing for
-/// a preset as it is: 2026-12-26, the owner); beside it only what can be done now: a changed preset put back as it
+/// a preset as it is: 2026-12-26); beside it only what can be done now: a changed preset put back as it
 /// is, the changes kept as a profile (a saved one's in itself, else in a new one), and Undo while
 /// a preset can be taken back. The saved profiles have a page of their own ([`page`]). Returns its
 /// buttons, from the right.
@@ -1620,7 +1609,7 @@ fn holds(l: &List, c: &Choices, index: usize) -> String {
     [What::Fsr, What::RayTracing, What::FramegenLevel].into_iter().filter_map(word).collect::<Vec<_>>().join("   \u{b7}   ")
 }
 
-/// Settings > My profiles (2026-12-25, the owner: (words left out); behind a small menu
+/// Settings > My profiles (2026-12-25; behind a small menu
 /// until then): a button for a new one, the way in and out for a file, and each saved profile
 /// with what it holds and what can be done with it, in use or not. Returns its height.
 pub(super) fn page(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
@@ -1740,7 +1729,7 @@ fn saved_or_why(l: &List, index: usize) -> std::result::Result<&Named, String> {
         .ok_or_else(|| tf("launcher.profile.built_in", &[&title(l, index), &t("launcher.hub.create")]))
 }
 /// The name of the profile in use once the saved profile at `gone` is
-/// deleted (2026-12-22, the owner: a clear answer to (words left out)).
+/// deleted (2026-12-22: a clear answer to "what is used now").
 /// The settings stay as they are, so it is another saved profile or a
 /// preset where they are one to the letter, else Custom: what [`in_use`]
 /// finds with none picked.
@@ -1754,7 +1743,7 @@ fn title_after_delete(l: &List, c: &Choices, gone: &Path) -> String {
 const NAME_MOST: usize = 32;
 /// The characters Windows lets no file's name hold. A profile's file has a
 /// name of the launcher's own making ([`create`]), so its name is a caption
-/// only; they are refused all the same (2026-12-22, the owner's list for
+/// only; they are refused all the same (2026-12-22, for
 /// Rename and Copy), so that a profile's name can always be a file's too.
 const NAME_NOT: &str = "\\ / : * ? \" < > |";
 
@@ -1850,8 +1839,8 @@ pub(super) fn copy_box(of: &str) -> ask::Popup {
     ask::Popup::question(tf("launcher.pop.name.copy_title", &[&of])).icon(Icon::Copy).ok(t("launcher.pop.name.copy_go")).cancel(t("launcher.pop.cancel"))
 }
 
-/// Delete (2026-12-22, the owner: never a silent loss, and a clear answer to
-/// (words left out)): the profile by its name, that it cannot be brought
+/// Delete (2026-12-22: never a silent loss, and a clear answer to
+/// "what is used now"): the profile by its name, that it cannot be brought
 /// back, that the settings stay, and which profile is in use afterwards
 /// (`then`). Enter and the controller start on Keep it.
 pub(super) fn delete_box(name: &str, then: &str) -> ask::Popup {
@@ -2079,7 +2068,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             // (Its name checked like a renamed one's, 2026-12-22: [`ask_name`].)
             let Some(name) = ask_name(window, save_box(), "", None) else { return Ok(()) };
             // (With the CMAC profile's levels where none is chosen, 2026-12-21: [`with_levels`];
-            // kept 2026-12-24, the owner: old behavior.)
+            // kept 2026-12-24.)
             let before = c.clone();
             if with_levels(&mut c) {
                 keep_for_undo(&before);
@@ -2430,9 +2419,8 @@ mod tests {
         c
     }
 
-    /// 2026-12-24, the owner: (words left out)
-    ///.
-    /// Each is its console and nothing else, from whatever was there, on an NVIDIA and an AMD card
+    /// 2026-12-24: Potato has everything off or at its lowest, Low is the Series S, Medium the
+    /// Series X, High and Ultra the PS5 Pro. Each is its console and nothing else, from whatever was there, on an NVIDIA and an AMD card
     /// alike, each with the card's own upscaler and frame generation.
     #[test]
     fn each_preset_is_its_console_and_nothing_else() {
@@ -2512,8 +2500,8 @@ mod tests {
         assert!(PRO.contains(&("vrs_enabled", "off")));
     }
 
-    /// Potato: every graphics setting off or at its lowest, and frame generation at 4x (the
-    /// owner, 2026-12-24: (words left out)).
+    /// Potato: every graphics setting off or at its lowest, and frame generation at 4x
+    /// (2026-12-24).
     #[test]
     fn potato_is_the_lowest_of_everything_with_frame_generation_at_4x() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
@@ -2569,8 +2557,7 @@ mod tests {
             }
             assert_eq!((extra(&c, "CMAC_TEXTURE_DETAIL"), c.sharpen), (Some("2"), 0), "{maker:?}: as before");
         }
-        // 2026-12-29, the user: improve Potato's look without costing fps (flights
-        // research/potato/flights-2026-12-28.md). On an AMD card the textures are the Series S
+        // 2026-12-29: a better look for Potato without costing fps. On an AMD card the textures are the Series S
         // console's (full detail, the texture levels the game's own), variable-rate shading
         // off, the water's reflections at the game's size, and sharpening at 0.5.
         let mut c = layered(Maker::Amd);
@@ -2637,9 +2624,7 @@ mod tests {
         SMALL_FOR_TEST.set(false);
     }
 
-    /// Custom starts from the settings in use, whichever preset gave them (the owner: (words left out)
-    /// 
-    ///); a preset in use is said to be, Custom and a saved profile are not.
+    /// Custom starts from the settings in use, whichever preset gave them; a preset in use is said to be, Custom and a saved profile are not.
     #[test]
     fn custom_carries_the_presets_settings() {
         let list = List::default();
@@ -3455,7 +3440,7 @@ mod tests {
             assert!(!c.series_s, "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), Some("ps5pro"), "{card:?}");
             assert_eq!(row(&h, &["CMAC_UPSCALER_SCALE", "upscaler_mode"]), Some(scale(QUALITY).as_str()), "{card:?}");
-            // (Its sun shadows the Medium level's, the owner's (words left out);
+            // (Its sun shadows the Medium level's;
             // an RTX card keeps CMAC's low.)
             for (k, v) in PRO.iter().filter(|(k, _)| *k != "rt_directional_shadows") {
                 assert_eq!(row(&h, &[k]), Some(*v), "{card:?}: {k}");
@@ -3660,8 +3645,7 @@ mod tests {
         use_for_test(None, None);
     }
 
-    /// A new profile (2026-12-21, the owner: (words left out); kept 2026-12-24, the
-    /// owner: old behavior): the CMAC profile's levels where none is chosen, a choice kept.
+    /// A new profile (2026-12-21; kept 2026-12-24): the CMAC profile's levels where none is chosen, a choice kept.
     #[test]
     fn a_new_profile_takes_the_cmac_levels() {
         let mut q = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
@@ -3782,7 +3766,7 @@ mod tests {
             .collect()
     }
 
-    /// 2026-12-29 (the owner: Performance and Balanced felt the same): each preset differs from
+    /// 2026-12-29 (Performance and Balanced felt the same): each preset differs from
     /// the next in four values or more of the engine's own settings files, counted in what a
     /// start really writes there, after every rule on the way (`NVIDIA_RT_SHADOWS`,
     /// `console_rays`), and by the value in effect: no row against `default` or against the

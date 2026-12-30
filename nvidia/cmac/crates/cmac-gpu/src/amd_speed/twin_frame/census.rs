@@ -66,7 +66,7 @@ const RENDER_TARGET: u32 = 1;
 const DEPTH_STENCIL: u32 = 2;
 
 /// How a target's host copy was made (`crate::resource`'s `host_texture`).
-#[allow(dead_code)] // (made by the resource.rs hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (made by the resource.rs hook)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Made {
     /// Not seen made (made before the census, or not a target).
@@ -249,7 +249,7 @@ fn note_made(c: &mut Census, key: usize, depth: bool, format: u32, width: u64, h
 /// `CMAC_TWIN_READERS` on as well, a big 10-bit target is watched for its readers
 /// (`crate::twinreaders::watch`, p04-a6's gate). Off: one load.
 #[allow(clippy::too_many_arguments)] // the made texture's own facts
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn made(texture: usize, format: u32, flags: u32, width: u64, height: u32, clear: Option<&[u32; 5]>, how: Made, casts: usize) {
     // (p09-s3, `CMAC_AMD_CLEAR_HINT`: whether this target was made with a learned clear value.)
     super::clear_hint::made(texture, flags);
@@ -288,7 +288,7 @@ pub(crate) fn clear(texture: usize, clear: Clear, width: u64, height: u32) {
 
 /// [`clear`] of a colour target as `crate::list` has it: the host texture, its view's format (0:
 /// the texture's), the colour, rectangles or not.
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn clear_colour(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, view_format: u32, colour: &[f32; 4], rects: bool) {
     let hint = super::clear_hint::on();
     if !w0::on() && !hint {
@@ -311,7 +311,7 @@ pub(crate) fn clear_colour(texture: &windows::Win32::Graphics::Direct3D12::ID3D1
 
 /// [`clear`] of a depth target as `crate::list` has it: the host texture, its view's format (0: the
 /// texture's), the flags (1 depth, 2 stencil), depth, stencil, rectangles or not.
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn clear_depth(
     texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     view_format: u32,
@@ -348,7 +348,7 @@ pub(crate) fn clear_depth(
 /// Whether a dispatch of program `hash` is the depth copy's (the hook then looks up its
 /// destination). Off: one load.
 #[inline]
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn depth_copy(hash: &str) -> bool {
     w0::on() && hash.eq_ignore_ascii_case(DEPTH_COPY)
 }
@@ -381,7 +381,7 @@ fn note_cover(c: &mut Census, key: CoverKey) {
 /// `crate::draw`'s dispatch of the depth copy program ([`depth_copy`]): its groups, its thread-group
 /// size, and its unordered destination's host texture (`dest` its pointer, 0 none known; from the
 /// draw's own look-up, alive while the dispatch is recorded).
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn depth_copy_dispatched(dest: usize, groups: [u32; 3], threads: Option<[u32; 3]>) {
     if !w0::on() {
         return;
@@ -409,7 +409,7 @@ static PHASE_ALL: w0::Counter = w0::Counter::new();
 /// phase first (then `in_phase`, which says it only while lists take timestamps). Counted when it
 /// is said. Off: one load, false, and the stream is as it was.
 #[inline]
-#[allow(dead_code)] // (called once the registry applies this lane's hook, exec/hooks/twin-frame.md)
+#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn phase_all() -> bool {
     let on = w0::on();
     if on && crate::cardzones::phased() {
