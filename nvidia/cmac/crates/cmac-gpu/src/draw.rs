@@ -11664,8 +11664,7 @@ impl State {
         });
         // Beer RR: how many groups run is known on the card alone, and what the raw chain adds must run on the same count.
         let raw_gate = raw.as_ref().zip(counter.as_ref()).and_then(|(raw, (counter, at))| {
-            // (A program followed for `CMAC_RR_RAW_SKIP_RESOLVE` alone gets no work of the chain's behind it.)
-            crate::rrraw::state::role_of(raw.program).filter(|&role| role != crate::rrraw::state::Role::Reader)?;
+            crate::rrraw::state::role_of(raw.program)?;
             Some(if crate::rrraw::indirect::supported(raw.program) {
                 crate::rrraw::indirect::prepare(list, &counter.buffer, counter.offset(*at))
             } else {
@@ -11676,18 +11675,12 @@ impl State {
             Some(Ok(gate)) => (Some(gate.buffer()), 0),
             _ => (counter.as_ref().map(|(s, _)| &s.buffer), counter.as_ref().map_or(0, |(s, at)| s.offset(*at))),
         };
-        // (`CMAC_RR_RAW_SKIP_RESOLVE`: the title's opaque resolve is left out where Beer RR's own pass stands in its place.)
-        let left_out = raw.as_ref().is_some_and(|raw| {
-            crate::rrraw::skip::left_out(list, raw.program, raw.boot, counter.is_some(), &|slot, dwords| self.raw_view(true, slot, dwords))
-        });
         // (`CMAC_THIN_HITCH_MS`: the driver's call or calls.)
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
-            if left_out {
-                // Nothing of the title's: `raw_dispatched` below sets its state again.
-            } else if let Some(((param, dword), signature)) = &parts {
+            if let Some(((param, dword), signature)) = &parts {
                 for part in 0..running {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
