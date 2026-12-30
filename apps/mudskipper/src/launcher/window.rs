@@ -1,9 +1,8 @@
 //! The launcher's window, drawn by us (GDI+ for artwork, translucent dusk-plum
 //! layers, and vector shapes; GDI for ClearType text). Styled after the game's
 //! native Settings & Pause UI: Mudskipper's logo in the middle of Home with
-//! the PC's hardware as detected on the left and the next run's settings on
-//! the right, the logo again in the top-left corner, and a persistent bottom
-//! launch dock with Play on the right.
+//! PLAY under it, the logo again in the top-left corner, and a slim panel
+//! down the left with PLAY on every other page.
 
 
 use std::path::Path;
@@ -40,7 +39,7 @@ use mudskipper_core::i18n::{format as tf, text as t};
 // (`AMD_ENGINES` went with CMAC for AMD, 2026-12-11.)
 use super::choices::{
     ANTILAG, CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS,
-    RT_PARTS, SHARPEN, fsr_label, profiles_for, screen, shown,
+    RT_PARTS, SHARPEN, fsr_label, profiles_for, shown,
 };
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, Progress, TITLE, cancel, compile, compile_question,
@@ -77,7 +76,7 @@ mod page_achievements;
 mod page_benchmark;
 // The Marketplace page (2026-12-28).
 mod page_market;
-/// The window's frame: the top bar, the left panel, the bottom bar and what stands behind
+/// The window's frame: the top bar, the left panel, PLAY and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
 // 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
@@ -89,7 +88,7 @@ pub(super) mod profiles;
 mod controls;
 /// The launcher's five skins (2026-12-18, the launcher revamp).
 mod skin;
-/// Play settings, beside PLAY: how the next start goes (2026-12-18).
+/// Play settings, the list under PLAY: how the next start goes (2026-12-18).
 mod play_menu;
 /// A setting's values as a list over the page.
 mod drop_down;
@@ -133,23 +132,18 @@ const MARKET_SEARCH: i32 = 104;
 // smaller than that at its scale (1366 x 768 at 100%, 1920 x 1080 at 150%)
 // the whole window is drawn smaller to fit ([`fit_dpi`]). The top bar with
 // the pages' tabs across the whole width (the window is dragged by its
-// empty parts), a slim panel down the left, the bottom bar across the
-// whole width, and the open page in the rest.
+// empty parts), a slim panel down the left, and the open page in the rest
+// (a bar along the bottom until 2026-12-30).
 const WIDTH: i32 = 1260;
 const HEIGHT: i32 = 760;
 const TOP_H: i32 = 52;
-// 240 since 2026-12-11 (200 before): the left panel holds "Next run" under
-// "Your PC", a name and its value on one line where they fit.
+/// The left panel: as wide as its buttons need in the longest language
+/// (Spanish; it slid out of the way until 2026-12-30, `shell::left_panel`).
 const SIDE_W: i32 = 240;
-const BOTTOM_H: i32 = 80;
-// (At the window's own size: `bottom_y` and `page_area` are the layout's as
-// it is now, the screen's where the window fills it, 2026-12-11. These two
-// are the tests' and the pictures'.)
+/// The open page's area at the window's own size, for the tests and the
+/// pictures ([`page_area`] is the layout's as it is now).
 #[cfg(test)]
-const BOTTOM_Y: i32 = HEIGHT - BOTTOM_H;
-/// The open page's area.
-#[cfg(test)]
-const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
+const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, HEIGHT - TOP_H];
 
 // Where cmac plays (an NVIDIA card's, or any but AMD's), 2026-12-08: only
 // the settings its engine uses. Each engine and card has its own rows on the Settings page
@@ -231,13 +225,13 @@ enum Page {
     Benchmark,
     /// PC Checks (`page_checks.rs`).
     Checks,
-    /// Shown as "Components" (`page_runtimes.rs`). No tab since 2026-12-11: the bottom bar's Engine and
-    /// upscaler chips open it, where their files are missing.
+    /// Shown as "Components" (`page_runtimes.rs`). No tab since 2026-12-11: the Engine and
+    /// upscaler chips under PLAY open it, where their files are missing.
     Runtimes,
     /// Every setting, by topic (`settings.rs`).
     Settings,
     /// What the game and the launcher print (`page_console.rs`): not a tab,
-    /// Home's Console button opens it (2026-12-23; a Settings sub-tab from 2026-12-11 until then).
+    /// the left panel's button opens it (Home's from 2026-12-23 to 2026-12-30).
     Console,
     /// Info (`page_info.rs`): not a tab, the left panel's button opens it.
     Info,
@@ -334,11 +328,6 @@ impl Trail {
     fn tab(&self, page: Page) -> Page {
         std::iter::once(page).chain(self.behind.iter().rev().copied()).find(|p| Page::TABS.contains(p)).unwrap_or(Page::Home)
     }
-
-    /// Whether there is anywhere to go back to from `page`.
-    fn leads_back(&self, page: Page) -> bool {
-        page != Page::Home || !self.behind.is_empty()
-    }
 }
 
 /// The window's own clickable things, registered while they are drawn
@@ -349,7 +338,7 @@ enum Own {
     /// 2026-12-17. Shared actions are kept distinct from page-local row ids.
     Hub(hub::Action),
     Answer(i32),
-    /// A page's tab in the top bar, or the left panel's Info button.
+    /// A page's tab in the top bar, or the left panel's Console and Info buttons.
     Nav(Page),
     Minimize,
     /// The window's maximise button: fills the screen or comes back (2026-12-11).
@@ -359,7 +348,7 @@ enum Own {
     Play,
     /// PLAY NOW beside CANCEL while the pipelines are compiled before play.
     PlayNow,
-    /// Play settings beside PLAY: opens or closes its menu (2026-12-18).
+    /// The arrow at PLAY's right end: opens or closes the Play settings menu (2026-12-18).
     PlaySettings,
     /// One of the Play settings menu's choices (`play_menu`).
     PlayChoice(u8),
@@ -367,16 +356,11 @@ enum Own {
     /// (`drop_down`).
     Drop(settings::Id),
     DropRow(u16),
-    /// A readiness chip in the bottom bar, by its place ([`shell::readiness`]).
+    /// A readiness check that is not good, under PLAY, by its place ([`shell::readiness`]).
     Chip(u8),
     /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
     Problem,
     Discord,
-    /// "Change" on the left panel's "Next run" card: opens Settings
-    /// (2026-12-11; Home's card's before).
-    NextRun,
-    /// The left panel's handle: slides it in or out (2026-12-12).
-    Panel,
     /// The top bar's arrow: one step back (2026-12-23, [`go_back`]).
     Back,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
@@ -528,7 +512,7 @@ enum What {
     Github,
     /// "Check for updates".
     UpdateCheck,
-    // The bottom bar
+    // Under the fish, and in the left panel
     Play,
 }
 
@@ -582,7 +566,7 @@ struct State {
     /// The pages before it, for a step back (2026-12-23; the page before
     /// Info alone until then).
     trail: Trail,
-    // (Whether the engine was in place, for the bottom bar's "Engine", was
+    // (Whether the engine was in place, for the "Engine" chip, was
     // kept here until 2026-12-10, the shell's joins: the chip now follows
     // the Components page's engine row, `runtimes::level_of`.)
     /// What the bars show of the pages and the PC in place of the real
@@ -600,9 +584,6 @@ struct State {
     progress: Option<Progress>,
     /// The compile-before-play question and PLAY NOW (2026-12-06).
     compile: CompileUi,
-    /// The left panel (Your PC, Next run) is slid in (2026-12-12): out at every
-    /// start, its handle slides it in and out ([`Own::Panel`]).
-    panel: bool,
 }
 
 /// The pages' summaries and the Components page's rows the chips follow,
@@ -615,8 +596,7 @@ struct Sample {
     /// The colours of the engine's row and the upscaler's (`shell::rows`;
     /// whether DLSS's files were there until 2026-12-10, the shell's joins).
     rows: [Option<super::runtimes::Level>; 2],
-    /// The graphics card's name and its memory in GB, for "Your PC".
-    card: &'static str,
+    /// The graphics card's memory in GB, for Settings.
     vram: &'static str,
 }
 
@@ -775,39 +755,11 @@ fn lh() -> i32 {
     LAYOUT[1].load(Ordering::Relaxed)
 }
 
-/// The bottom bar's top now: [`BOTTOM_Y`] at the window's own size.
-fn bottom_y() -> i32 {
-    lh() - BOTTOM_H
-}
-
 /// The open page's area now: [`PAGE`] at the window's own size, the room
-/// between the bars and the left panel where the window fills the screen
-/// (2026-12-11), beside the panel as far as it is slid in (2026-12-12,
-/// [`SIDE_NOW`]).
+/// under the top bar beside the left panel where the window fills the screen
+/// (2026-12-11).
 fn page_area() -> Rect {
-    page_area_at(SIDE_NOW.load(Ordering::Relaxed))
-}
-
-/// The open page's area beside a left panel `side` wide (2026-12-12).
-fn page_area_at(side: i32) -> Rect {
-    [side, TOP_H, lw() - side, bottom_y() - TOP_H]
-}
-
-// The left panel slides in and out (2026-12-12): out of the way when the launcher
-// opens, so the page has the whole width; a handle on its edge slides it in
-// and out, and the open page makes room as it comes (the text boxes, real
-// controls, follow their rows).
-
-/// How wide the left panel stands in the last paint, layout units: 0 slid
-/// out, [`SIDE_W`] in. For the mouse (the wheel's page, the drag by the
-/// panel's empty parts); the paint works it out from [`State::panel`].
-static SIDE_NOW: AtomicI32 = AtomicI32::new(0);
-/// How long the panel takes to slide, ms.
-const PANEL_MS: u32 = 300;
-
-/// The panel's slide's animation.
-fn panel_key() -> u64 {
-    kit::key("panel.slide", 0)
+    [SIDE_W, TOP_H, lw() - SIDE_W, lh() - TOP_H]
 }
 
 /// Whether the window is full screen (F11).
@@ -1461,7 +1413,7 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
 
 /// What the launcher found of the PC (`mudskipper_gpu::maker`, as a run
 /// finds it), in a line with the card's and the processor's names (in
-/// English: it goes to the log; [`found_rows`] are the rows people read).
+/// English: it goes to the log).
 pub(super) struct Found {
     pub line: String,
 }
@@ -1483,58 +1435,6 @@ pub(super) fn found() -> &'static Found {
 /// (2026-12-23, `session::PICTURE`).
 pub(super) fn picture_line(c: &Choices) -> String {
     format!("{}{}", session::PICTURE, profiles::look_word(c))
-}
-
-/// The Home screen's "Detected hardware" rows: name, value, colour (in the
-/// display language, made when drawn).
-///
-/// Where cmac plays (2026-12-08): the card, its memory, the
-/// processor, its cores, the memory, the screen and the DLSS files (an RTX
-/// card's) or the upscaler; not the makers (the names say them) nor the
-/// E-cores, which Mudskipper's engine's thread placement alone reads. On
-/// every engine since 2026-12-10.
-fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    use crate::launcher::pc::{self as maker, gigabytes};
-    let pc = maker::pc();
-    let mut rows: Vec<(String, String, u32)> = Vec::new();
-    match &pc.card {
-        Some((_, name, memory)) => {
-            rows.push((t("launcher.row.graphics_card").into(), name.clone(), INK));
-            // The card's memory alone since 2026-12-08: the "game aim"
-            // beside it (85% of what Windows gives a game) was the card
-            // safety feature's figure, taken out with it.
-            rows.push((t("launcher.row.video_memory").into(), format!("{} GB", gigabytes(*memory)), INK));
-        }
-        None => rows.push((t("launcher.row.graphics_card").into(), t("launcher.found.none").into(), AMBER)),
-    }
-    rows.push((t("launcher.row.processor").into(), short_cpu(&pc.cpu_name), INK));
-    if let Some((cores, threads)) = pc.cores {
-        rows.push((t("launcher.row.cores").into(), tf("launcher.found.cores", &[&cores, &threads]), INK));
-    }
-    if let Some(ram) = pc.ram {
-        // (What is fitted since 2026-12-22, `pcchecks::memory_gb`: 32 GB stood here as 31.)
-        let fitted = super::pcchecks::memory_gb(ram, super::pcchecks::fitted_memory_kb());
-        rows.push((t("launcher.row.memory").into(), format!("{fitted} GB"), INK));
-    }
-    if let Some((w, h, hz)) = screen() {
-        let size = if hz > 0 { tf("launcher.found.screen_hz", &[&w, &h, &hz]) } else { format!("{w} \u{d7} {h}") };
-        rows.push((t("launcher.row.screen").into(), size, INK));
-    }
-    // The card's own upscaling last: whether DLSS's files are in place on an
-    // RTX card (2026-12-08), the FSR versions it has on any other.
-    if c.maker == Maker::NvidiaRtx {
-        let (ready, _, _) = dlss_files();
-        let (state, colour) = if ready { (t("launcher.dlss.in_place"), TEAL) } else { (t("launcher.dlss.missing_tools"), AMBER) };
-        rows.push((t("launcher.row.dlss_files").into(), state.into(), colour));
-    } else {
-        let upscalers = match Maker::of_this_pc() {
-            Maker::Amd => "FSR 4, FSR 3.1",
-            Maker::NvidiaRtx => "DLSS, FSR 3.1",
-            Maker::Other => "FSR 3.1",
-        };
-        rows.push((t("launcher.row.upscalers").into(), upscalers.into(), INK));
-    }
-    rows
 }
 
 /// A processor's brand string without its filler ("AMD Ryzen 7 9800X3D
@@ -1561,7 +1461,8 @@ fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
     }
 }
 
-/// The Home screen's "Current settings" rows for `c`: what the next run gets
+/// What the next run gets with the choices `c`, as the first setup says it
+/// under each preset: a name, a value and its colour each
 /// (2026-12-08 where cmac plays, on every engine since 2026-12-10): the upscaler with what upscales in one, frame generation, the
 /// cap, Reflex on an RTX card or Anti-Lag 2 on an AMD one, the output, ray
 /// tracing and the graphics; the console only when it is the Series S.
@@ -1664,42 +1565,6 @@ fn passes(c: &Choices) -> String {
 // `runtimes::pick_folder` since 2026-12-10), and `engine_tag`,
 // `version`, `DISCORD_URL` and `INFO_KEYS` (safe anywhere).
 
-// (`HEADLINE`, the bottom bar's line kept for Home's line of state, went
-// with that line, 2026-12-11.)
-
-/// Home: what the launcher found of this PC, one row each: its name, its
-/// value, and the value's colour (`0xRRGGBB`). Safe in `draw`.
-// (For the Home page.)
-#[allow(dead_code)]
-fn pc_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    found_rows(c)
-}
-
-/// "Next run": what the next run gets, one row each: its name, its value,
-/// and the value's colour (`0xRRGGBB`). Safe in `draw`. (For the left
-/// panel since 2026-12-11; Home's before.)
-fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    let mut rows = settings_rows(c);
-    // 2026-12-17. Reflect the short-lived RTX selector in Next run. The
-    // persistent Settings page remains editable independently. Where a
-    // manual override is present, flag it instead of promising a value.
-    // (2026-12-18: a named mode alone; the default one takes the player's
-    // Settings for these, `cmac::trial_pins`.)
-    if super::cmac::trial_pins(c) {
-        let mode = super::cmac::trial_mode(c).unwrap_or_default();
-        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted" | "r16-play") { "Off" } else { "On" };
-        let extra = c.extra.to_ascii_uppercase();
-        for (row, (value, key)) in rows.iter_mut().zip([
-            (if c.uses_dlss() { "DLSS Quality K" } else { "Quality" }, "CMAC_UPSCALER"),
-            ("Off", "CMAC_FRAME_GENERATION"), ("Uncapped", "CMAC_FRAME_RATE"), (reflex, "CMAC_REFLEX")
-        ]) {
-            row.1 = if extra.contains(key) { "Extra".into() } else { value.into() };
-            row.2 = TEAL;
-        }
-    }
-    rows
-}
-
 /// Whether the game is chosen: its executable is there. Safe in `draw`.
 // (For the Home page.)
 #[allow(dead_code)]
@@ -1709,9 +1574,6 @@ fn game_chosen(c: &Choices) -> bool {
 
 // (`EngineChoice`, `engine_choice` and `choose_engine`, the engine choice an
 // AMD card had on Home, went with CMAC for AMD on 2026-12-11.)
-
-// (`headline_now`, the bottom bar's line for Home's line of state, went
-// with that line, 2026-12-11.)
 
 /// The logo's picture, for `ui.c.image(logo(), at)` (square). Safe in `draw`.
 // (For the Home and Info pages.)
@@ -1847,13 +1709,9 @@ fn help_text(what: What, cmac: bool) -> String {
     }
 }
 
-// (`dlss_ready`, the bottom bar's own look at DLSS's files, went on
-// 2026-12-10, the shell's joins: the chip follows the Components page.)
-
-
 /// The whole window, through the kit (2026-12-10, the launcher rework):
 /// what stands behind, the open page, the top bar with the tabs, the left
-/// panel, the bottom bar, the toasts, and a box over it all (`ask`).
+/// panel, the toasts, and a box over it all (`ask`).
 // (The window itself draws all but the ground since 2026-12-11, `render`:
 // the whole is the pictures' and the tests'.)
 #[cfg(test)]
@@ -1877,22 +1735,22 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // no alpha of its own: a sheet of the ground's colour over the page,
     // thinner and thinner, is the fade.
     let shown = ui.anim(page_key(), 1.0, kit::PAGE_MS);
-    // How far the left panel is slid in (2026-12-12): the page beside it.
-    let side = (SIDE_W as f32 * ui.anim(panel_key(), if s.panel { 1.0 } else { 0.0 }, PANEL_MS)).round() as i32;
-    SIDE_NOW.store(side, Ordering::Relaxed);
     // (The page's area as large as the layout is now: 2026-12-11.)
     // (Less the first setup's quiet offer under Home, 2026-12-22.)
-    let whole_page = page_area_at(side);
+    let whole_page = page_area();
     let page = setup::offer_room(s.page, whole_page);
     let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
     ui.bound(page);
-    // The readiness checks, once for this paint: the bottom bar's. (No page
-    // asks for its line since Home's line of state went, 2026-12-11.)
+    // The readiness checks, once for this paint: the line's under PLAY.
     let checks = shell::readiness(&shell::seen(s));
-    // (The progress banner over the page went on 2026-12-18: the bottom bar
-    // shows the same progress.)
+    // (The progress banner over the page went on 2026-12-18: what stands under
+    // PLAY shows the same progress.)
     match s.page {
-        Page::Home => page_home::draw(ui, area, &s.choices),
+        // (PLAY in the middle of Home; on every other page it is the left panel's.)
+        Page::Home => {
+            let [play, state] = page_home::draw(ui, area, &s.choices);
+            shell::large_play(ui, s, &checks, play, state);
+        }
         Page::Saves | Page::Mods => library::draw(ui, area, s),
         Page::Market => page_market::draw(ui, area, s),
         Page::Achievements => page_achievements::draw(ui, area),
@@ -1915,17 +1773,20 @@ fn draw_over(ui: &mut Ui, s: &State) {
     if shown < 1.0 {
         s.edits.set(NO_EDITS);
     }
-    shell::top_bar(ui, s, side);
-    // (The handle first: the panel covers its inner end, 2026-12-12.)
-    shell::panel_handle(ui, s, side);
-    shell::left_panel(ui, s, side);
-    shell::bottom_bar(ui, s, &checks);
+    shell::top_bar(ui, s);
+    shell::left_panel(ui, s, &checks);
     toasts_over(ui, s);
     // The Play settings menu over it all while it is open (2026-12-18):
-    // only its choices answer the mouse and the keys.
+    // only its choices answer the mouse and the keys. (Gone with the arrow
+    // that opens it, where a job has begun meanwhile.)
     if play_menu::is_open() && !ask::modal() {
-        ui.cover();
-        play_menu::draw(ui);
+        match play_menu::place(ui) {
+            Some(at) => {
+                ui.cover();
+                play_menu::draw(ui, at);
+            }
+            None => close_play_menu(),
+        }
     }
     drop_down::draw(ui, s);
     over_all(ui, s);
@@ -2718,13 +2579,6 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         }
         Own::Discord => act(window, What::Discord),
         Own::Problem => bug_report(window),
-        // (2026-12-11: "Next run" is the left panel's.)
-        Own::NextRun => open_settings(window, Tab::Start),
-        // The left panel slides in or out (2026-12-12).
-        Own::Panel => {
-            with(|s| s.panel = !s.panel);
-            again(window);
-        }
         // A scroll view's thumb is taken hold of: it follows the mouse until
         // the button is let go (`WM_MOUSEMOVE`, `WM_LBUTTONUP`).
         Own::Thumb(key) => {
@@ -2801,7 +2655,7 @@ pub(super) fn progress(window: HWND, p: Option<Progress>) {
 }
 
 pub(super) fn cache_updated(window: HWND, health: CacheHealth) {
-    // (The bottom bar's "Engine" was looked for here too until 2026-12-10,
+    // (The "Engine" check was looked for here too until 2026-12-10,
     // the shell's joins: it follows the Components page's engine row now,
     // which looks without unpacking anything.)
     with(|s| s.cache = health);
@@ -3074,7 +2928,7 @@ fn update_checked(window: HWND, asked: bool) {
     let asked = UPDATE_ASKED.swap(false, Ordering::Relaxed) || asked;
     match super::update::seen() {
         Seen::Newer(release) => {
-            // (A state that lasts: it stays in the bottom bar and on Home.)
+            // (A state that lasts: it stays under PLAY and in Home's updater.)
             status(window, &tf("launcher.update.later", &[&release.version]));
             ask::toast_gone(window, "update");
         }
@@ -3268,7 +3122,7 @@ fn update_pressed(window: HWND) {
 
 /// The update was not put in place (2026-12-10): said, and nothing changed.
 pub(super) fn update_failed(window: HWND, why: &str) {
-    // (The bottom bar counted the download: nothing is on its way any more.)
+    // (The line under PLAY counted the download: nothing is on its way any more.)
     status(window, t("launcher.status.ready"));
     let popup = ask::Popup::trouble(t("launcher.pop.update.not_installed")).text(t("launcher.pop.update.not_installed_text"));
     ask::tell(window, popup.details(why).ok(t("launcher.pop.close")));
@@ -4099,8 +3953,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
                 // (Not in full screen, nor from the night around the launcher
                 // where it fills the screen, 2026-12-11.)
-                // (The panel as far as it is slid in, 2026-12-12.)
-                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..bottom_y()).contains(&y) && (y < TOP_H || x < SIDE_NOW.load(Ordering::Relaxed)) => {
+                // (By the first setup's list too, which stands in the panel's place.)
+                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..lh()).contains(&y) && (y < TOP_H || x < if setup::open() { setup::RAIL_W } else { SIDE_W }) => {
                     // SAFETY: standard Win32 title-bar drag initiation for our window.
                     unsafe {
                         ReleaseCapture();
@@ -4197,7 +4051,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
-            // What is typed is the choice at once: the bottom bar's "Game"
+            // What is typed is the choice at once: the "Game" check
             // follows the game's place as it is typed, and the boxes' text
             // is what the page draws under them (2026-12-10: the overrides
             // and the target rate too, which were read when Play was pressed).
@@ -4616,8 +4470,6 @@ pub(super) fn run() -> Result<()> {
         cache: CacheHealth::Checking,
         progress: None,
         compile: CompileUi::default(),
-        // (Slid out at the start, 2026-12-12.)
-        panel: false,
     });
     read_motion();
     let class = wide("MudskipperLauncher");
@@ -4687,7 +4539,7 @@ pub(super) fn run() -> Result<()> {
         show(window, first.clone());
         refresh_cache(window);
         // The pages' own looks at this PC begin as the window opens: the
-        // side bar's numbers and the bottom bar's checks fill in as each is
+        // tabs' numbers and the checks under PLAY fill in as each is
         // done (2026-12-10, the launcher rework).
         super::pcchecks::look(window, &first, false);
         super::runtimes::look(window, &first, false);
@@ -4738,6 +4590,8 @@ mod tests {
     mod popups;
     /// The Quick setup's cards and list, at every size and in every language.
     mod quick_setup;
+    /// PLAY and the left panel in every window, state and language.
+    mod frame;
     /// The theme's list: how it opens, is gone through, and is left.
     mod drop_down;
 
@@ -5104,7 +4958,7 @@ mod tests {
     }
 
     #[test]
-    fn the_home_screen_says_what_was_found_and_chosen() {
+    fn the_rows_of_the_next_run_say_what_was_chosen() {
         assert_eq!(short_cpu("AMD Ryzen 7 9800X3D 8-Core Processor"), "AMD Ryzen 7 9800X3D");
         assert_eq!(short_cpu("Intel(R) Core(TM) i9-14900KF"), "Intel Core i9-14900KF");
         assert_eq!(short_cpu("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz"), "Intel Core i7-8700K");
@@ -5119,18 +4973,13 @@ mod tests {
             assert_eq!((value("Upscaler").as_str(), value("Frame generation").as_str()), ("FSR 4 Balanced", "On, 2x"));
             assert_eq!(value("Anti-Lag 2"), "On");
             assert!(rows.iter().all(|r| !matches!(r.0.as_str(), "Renderer" | "Game threads" | "Console" | "Upscaled by" | "Reflex")));
-            assert!(rows.len() <= 8, "{} rows fit the panel", rows.len());
+            assert!(rows.len() <= 8, "{} rows fit", rows.len());
             let fsr3 = settings_rows(&Choices { fsr4: false, ..c.clone() });
             assert_eq!(fsr3.iter().find(|r| r.0 == "Upscaler").unwrap().1, "FSR 3.1 Balanced");
             assert!(settings_rows(&Choices { series_s: true, ..c.clone() }).len() <= 8);
-            let rows = found_rows(&c);
-            assert!(rows.len() <= 8 && rows.iter().all(|r| !matches!(r.0.as_str(), "Card maker" | "CPU maker" | "E-cores" | "DLSS files")));
         }
         let own = settings_rows(&Choices { fsr: 0, ..Choices::default() });
         assert_eq!(own.iter().find(|r| r.0 == "Upscaler").unwrap().1, "Game's own");
-        // This PC's rows: a card or none, a processor, and nothing empty.
-        let rows = found_rows(&Choices::default());
-        assert!(rows.iter().any(|r| r.0 == "Processor") && rows.iter().all(|r| !r.1.is_empty()));
         // Where cmac plays (2026-12-08): DLSS's name with the profile, Reflex,
         // no renderer or threads, the console only on the Series S; eight
         // rows at most, as its panels hold.
@@ -5141,7 +4990,6 @@ mod tests {
         assert_eq!((value("Upscaler").as_str(), value("Reflex").as_str()), ("DLSS Balanced", "On"));
         assert!(rows.iter().all(|r| r.0 != "Renderer" && r.0 != "Game threads" && r.0 != "Console"));
         assert!(settings_rows(&Choices { series_s: true, ..nv.clone() }).len() <= 8);
-        assert!(found_rows(&nv).len() <= 8);
     }
 
     /// The upscaler and frame generation as a Series S (2026-12-12): usable where
@@ -5165,6 +5013,8 @@ mod tests {
     /// The regions the paint registered are left in `tables`.
     fn picture(name: &str, tables: &mut Tables, what: impl FnOnce(&mut Ui)) {
         let dump_dir = std::env::var_os("MUD_LAUNCHER_SHOTS").map(std::path::PathBuf::from);
+        // (The window's own size, but for the tests of others, `frame`.)
+        let (width, height) = (lw(), lh());
         // SAFETY: render into a 32-bit DIB section via our exact `draw()` path.
         unsafe {
             let screen = GetDC(null_mut());
@@ -5172,8 +5022,8 @@ mod tests {
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: WIDTH,
-                    biHeight: -HEIGHT,
+                    biWidth: width,
+                    biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB,
@@ -5205,7 +5055,7 @@ mod tests {
                 // a paint may come sixty times a second while something moves.)
                 eprintln!("{name}: drawn in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
                 let _ = std::fs::create_dir_all(dir);
-                let raw = std::slice::from_raw_parts(bits as *const u8, (WIDTH * HEIGHT * 4) as usize);
+                let raw = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
                 let _ = std::fs::write(dir.join(format!("{name}.bgra")), raw);
             }
             SelectObject(dc, old);
@@ -5225,14 +5075,13 @@ mod tests {
     #[test]
     fn a_step_back_goes_the_way_the_pages_were_opened() {
         let (mut trail, mut page) = (Trail::default(), Page::Home);
-        assert!(!trail.leads_back(page) && trail.back(page).is_none(), "nowhere to go back to at the start");
+        assert!(trail.back(page).is_none(), "nowhere to go back to at the start");
         for to in [Page::Settings, Page::Checks, Page::Info] {
             trail.leave(page);
             page = to;
         }
         assert_eq!(trail.tab(page), Page::Checks, "Info is no tab");
         for to in [Page::Checks, Page::Settings, Page::Home] {
-            assert!(trail.leads_back(page));
             page = trail.back(page).unwrap();
             assert_eq!(page, to);
         }
@@ -5300,15 +5149,13 @@ mod tests {
             choices: c,
             page,
             trail: Trail::default(),
-            sample: Some(Sample { checks: good, runtimes: good, rows: [Some(super::super::runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 5070 Ti", vram: "16" }),
+            sample: Some(Sample { checks: good, runtimes: good, rows: [Some(super::super::runtimes::Level::Good); 2], vram: "16" }),
             tab: Tab::Upscaling,
             edits: std::cell::Cell::new(NO_EDITS),
             status: t("launcher.status.ready").into(),
             cache: CacheHealth::Checking,
             progress: None,
             compile: CompileUi::default(),
-            // (The panel in, as the timings were taken, 2026-12-12.)
-            panel: true,
         }
     }
 
@@ -5648,20 +5495,15 @@ mod tests {
             // (S1.3b's flag, 2026-12-06: not lost.)
             ..Default::default()
         });
-        // "Your PC" in the pictures: a card of the sample's maker.
-        let pc_of = |c: &Choices| if c.maker == Maker::NvidiaRtx { ("NVIDIA GeForce RTX 5070 Ti", "16") } else { ("AMD Radeon RX 9070 XT", "16") };
         // The chips' rows of the Components page (2026-12-10, the shell's
         // joins): the engine's and the upscaler's, all green.
         let green = [Some(super::super::runtimes::Level::Good); 2];
-        let sample_of = |c: &Choices, checks: Summary, runtimes: Summary, rows| {
-            let (card, vram) = pc_of(c);
-            Some(Sample { checks, runtimes, rows, card, vram })
-        };
+        let sample_of = |checks: Summary, runtimes: Summary, rows| Some(Sample { checks, runtimes, rows, vram: "16" });
         let state_of = |c: &Choices, page: Page| State {
             choices: c.clone(),
             page,
             trail: Trail::default(),
-            sample: sample_of(c, good, good, green),
+            sample: sample_of(good, good, green),
             tab: Tab::Upscaling,
             edits: std::cell::Cell::new(NO_EDITS),
             // (In the display language, as the window starts with it: the
@@ -5671,21 +5513,18 @@ mod tests {
             cache: warm,
             progress: None,
             compile: CompileUi::default(),
-            // (The panel slid in, as the pictures were before 2026-12-12; the
-            // panel out has its own pictures below.)
-            panel: true,
         };
 
         // Every page, for the NVIDIA sample and the AMD one, all green.
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             for page in Page::ALL {
                 let tables = shot(&format!("{prefix}-{page:?}").to_ascii_lowercase(), &state_of(c, page));
-                // The three tabs and the Info button, the window's three
-                // buttons (maximise since 2026-12-11), Discord, PLAY and the
-                // five checks are there to click on every page (Components
-                // and Console have no tab since 2026-12-11).
-                for page in Page::TABS.into_iter().chain([Page::Info]) {
-                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(page))), "{prefix} {page:?}");
+                // The tabs, the window's three
+                // buttons (maximise since 2026-12-11), PLAY with its arrow, and the
+                // left panel's Console, Info and links are there to click on every
+                // page (Components has no tab since 2026-12-11), each once.
+                for page in Page::TABS.into_iter().chain([Page::Console, Page::Info]) {
+                    assert_eq!(tables.regions().iter().filter(|r| r.hit == Hit::Own(Own::Nav(page))).count(), 1, "{prefix} {page:?}");
                 }
                 assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Runtimes))), "{prefix} {page:?}: no Components tab");
                 // (The tabs end before the window's three buttons begin.)
@@ -5694,9 +5533,13 @@ mod tests {
                 }
                 // (The GitHub link too since 2026-12-12 late evening, the
                 // repository public.)
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Problem, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::PlaySettings, Own::Problem, Own::Discord, Own::Do(What::Github)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
+                // (All is well: no check has a chip. PLAY is in the left panel but on Home.)
+                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "{prefix} {page:?}");
+                let play = tables.regions().iter().find(|r| r.hit == Hit::Own(Own::Play)).unwrap().at;
+                assert_eq!(play[0] + play[2] <= SIDE_W, page != Page::Home, "{prefix} {page:?}: {play:?}");
                 // Nothing clickable lies outside the window.
                 for r in tables.regions() {
                     let [x, y, w, h] = r.at;
@@ -5722,9 +5565,6 @@ mod tests {
                 shot(&format!("{prefix}-skin-{}-settings", skin.id), &tools);
             }
             skin::set(0);
-            // Play settings beside PLAY, and its menu open over the bottom
-            // bar (2026-12-18): only its four choices answer the mouse then,
-            // and they stand inside the window, above the bar.
             // A question in the middle of the window, its answers inside it.
             // (All the boxes have their pictures in `tests::popups`, 2026-12-22.)
             ask::open_for_test(Some(hub::restart_box()), None, false, "");
@@ -5734,18 +5574,31 @@ mod tests {
             assert_eq!(answers.len(), 2, "{prefix}: the dialog's answers");
             let (left, right) = (answers.iter().map(|a| a[0]).min().unwrap_or(0), answers.iter().map(|a| a[0] + a[2]).max().unwrap_or(0));
             assert!(left > WIDTH / 3 && right < WIDTH - 200, "{prefix}: the dialog in the middle: {left}..{right}");
-            let tables = shot(&format!("{prefix}-play-settings"), &state_of(c, Page::Home));
-            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{prefix}: Play settings");
-            play_menu::set_open(true);
-            let tables = shot(&format!("{prefix}-play-menu"), &state_of(c, Page::Home));
-            play_menu::set_open(false);
-            let choices: Vec<_> = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::PlayChoice(_)))).collect();
-            assert_eq!(choices.len(), 4, "{prefix}: the menu's choices");
-            for r in &choices {
-                let [x, y, w, h] = r.at;
-                assert!(x >= 0 && y >= TOP_H && x + w <= WIDTH && y + h <= bottom_y(), "{prefix}: {r:?}");
+            // The Play settings menu open from PLAY's arrow (2026-12-18), on Home
+            // and from the left panel: only its four choices answer the mouse
+            // then, and they stand inside the window, clear of PLAY.
+            for page in [Page::Home, Page::Mods] {
+                let state = state_of(c, page);
+                let name = format!("{prefix}-play-menu-{page:?}").to_ascii_lowercase();
+                let play = shot(&format!("{name}-shut"), &state).regions().iter().find(|r| r.hit == Hit::Own(Own::Play)).unwrap().at;
+                play_menu::set_open(true);
+                let tables = shot(&name, &state);
+                assert!(play_menu::is_open(), "{name}");
+                let choices: Vec<_> = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::PlayChoice(_)))).collect();
+                assert_eq!(choices.len(), 4, "{name}: the menu's choices");
+                for r in &choices {
+                    let [x, y, w, h] = r.at;
+                    assert!(x >= 0 && y >= TOP_H && x + w <= WIDTH && y + h <= HEIGHT, "{name}: {r:?}");
+                    assert!(y + h <= play[1] || y >= play[1] + play[3], "{name}: {r:?} over PLAY {play:?}");
+                }
+                assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "{name}: PLAY is under the menu");
+                // A job begins meanwhile: PLAY has no arrow, and the menu is gone.
+                let job = Progress { step: 1, steps: 1, title: "Preparing".into(), done: 1, total: 2, detail: String::new() };
+                let busy = State { progress: Some(job), compile: CompileUi { first: true }, ..state_of(c, page) };
+                let tables = shot(&format!("{name}-busy"), &busy);
+                assert!(!play_menu::is_open() && !tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::PlayChoice(_)))), "{name}: gone");
+                play_menu::set_open(false);
             }
-            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "{prefix}: PLAY is under the menu");
             // Mods and Saves: nothing there, then mods on, off and with warnings, VISE,
             // other installs and backups, then an import waiting for Play.
             for n in 0..3 {
@@ -5778,23 +5631,13 @@ mod tests {
             }
             page_market::sample(0);
 
-            // The left panel slid out, as at the start (2026-12-12): the page
-            // has the whole width, the handle stands at the left edge, and
-            // Your PC and Next run are gone until it is slid in.
-            for page in [Page::Home, Page::Settings] {
-                let out = State { panel: false, ..state_of(c, page) };
-                let tables = shot(&format!("{prefix}-{page:?}-panel-out").to_ascii_lowercase(), &out);
-                let handle = tables.regions().iter().find(|r| r.hit == Hit::Own(Own::Panel)).map(|r| r.at);
-                assert!(handle.is_some_and(|[x, y, ..]| x == 0 && y >= TOP_H), "{prefix} {page:?}: {handle:?}");
-                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::NextRun | Own::Discord))), "{prefix} {page:?}: the panel is out");
-                for r in tables.regions() {
-                    let [x, y, w, h] = r.at;
-                    assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{prefix} {page:?}: {r:?}");
-                }
-            }
-            // Slid in, the handle stands on the panel's edge.
-            let tables = shot(&format!("{prefix}-home-panel-in"), &state_of(c, Page::Home));
-            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Panel) && r.at[0] == SIDE_W), "{prefix}: the handle on the edge");
+            // The left panel's foot, from the top down (2026-12-30): the Console,
+            // Report a problem, Discord, the GitHub link and Info, all inside the
+            // panel and clear of each other, at the window's bottom.
+            let tables = shot(&format!("{prefix}-foot"), &state_of(c, Page::Home));
+            let foot = [Own::Nav(Page::Console), Own::Problem, Own::Discord, Own::Do(What::Github), Own::Nav(Page::Info)].map(|own| tables.regions().iter().find(|r| r.hit == Hit::Own(own)).unwrap().at);
+            assert!(foot.iter().all(|at| at[0] >= 0 && at[0] + at[2] <= SIDE_W), "{prefix}: {foot:?}");
+            assert!(foot.windows(2).all(|p| p[0][1] + p[0][3] <= p[1][1]) && foot[4][1] + foot[4][3] <= HEIGHT - 8, "{prefix}: {foot:?}");
             // The Console with a run, then read further up a long run:
             // Auto-scroll off, and its button back to the newest line
             // (2026-12-10). Open logs folder and Bug report are in its toolbar.
@@ -5845,12 +5688,11 @@ mod tests {
             // The game not chosen yet: red, and "Choose your game".
             let none = State { choices: Choices { exe: String::new(), ..c.clone() }, status: t("launcher.status.choose").into(), ..state_of(c, Page::Home) };
             shot(&format!("{prefix}-state-no-game"), &none);
-            // Things to look at: the side bar's numbers, amber and red checks.
+            // Things to look at: the tabs' numbers, amber and red checks.
             let attention = State {
                 // (DLSS's files missing where DLSS is chosen: amber, as its
                 // row on the Components page.)
                 sample: sample_of(
-                    c,
                     Summary { known: true, problems: 1, recommended: 2 },
                     Summary { known: true, problems: 0, recommended: 1 },
                     [green[0], Some(if c.uses_dlss() { super::super::runtimes::Level::Recommended } else { super::super::runtimes::Level::Good })],
@@ -5867,10 +5709,17 @@ mod tests {
                 status: "Logs: D:\\Games\\mudskipper\\logs".into(),
                 ..state_of(c, Page::Checks)
             };
-            shot(&format!("{prefix}-state-attention"), &attention);
+            // Under PLAY on Home each has its chip, which opens its page; in the
+            // left panel the line itself is the way there.
+            let chips = |tables: &Tables| tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))).count();
+            assert_eq!(chips(&shot(&format!("{prefix}-state-attention"), &attention)), 1, "{prefix}");
+            let wrong = shell::readiness(&shell::seen(&attention)).iter().filter(|c| matches!(c.tone, Tone::Bad | Tone::Warn)).count();
+            assert!(wrong > 0, "{prefix}");
+            let attention = State { page: Page::Home, ..attention };
+            assert_eq!(chips(&shot(&format!("{prefix}-state-attention-home"), &attention)), wrong, "{prefix}");
             // Still being looked at: grey checks.
             let checking = State {
-                sample: sample_of(c, Summary::default(), Summary::default(), [None; 2]),
+                sample: sample_of(Summary::default(), Summary::default(), [None; 2]),
                 cache: CacheHealth::Checking,
                 ..state_of(c, Page::Runtimes)
             };
@@ -5890,10 +5739,15 @@ mod tests {
         let tables = shot("state-progress", &running);
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "CANCEL is PLAY's place");
         assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "the progress stands where the checks were");
-        // Compiling before play: PLAY NOW beside CANCEL (2026-12-06).
-        let first = State { compile: CompileUi { first: true }, ..State { progress: Some(warming), ..state_of(&nv_sample, Page::Home) } };
-        let tables = shot("state-play-now", &first);
-        assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlayNow)));
+        // Compiling before play: PLAY NOW beside CANCEL (2026-12-06), on every page.
+        for page in [Page::Home, Page::Settings] {
+            let first = State { compile: CompileUi { first: true }, progress: Some(warming.clone()), ..state_of(&nv_sample, page) };
+            let tables = shot(&format!("state-play-now-{page:?}").to_ascii_lowercase(), &first);
+            for own in [Own::PlayNow, Own::Play] {
+                assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{page:?}: {own:?}");
+            }
+            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{page:?}: no arrow while a job runs");
+        }
 
         // While the game is played (2026-12-22, `launcher::stop`): STOP in
         // PLAY's place where the NVIDIA engine plays; "Closing..." with
@@ -5908,6 +5762,8 @@ mod tests {
             shell::playing_for_test(Some(Shown::Running));
             let tables = shot("state-stop", &home(&nv_sample, ready()));
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "STOP is in PLAY's place");
+            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "no arrow while the game runs");
+            shot("state-stop-settings", &state_of(&nv_sample, Page::Settings));
             shell::playing_for_test(Some(Shown::Closing(7)));
             let tables = shot("state-stop-closing", &home(&nv_sample, tf("launcher.status.closing_game", &[&7])));
             assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "nothing to press while it closes");
@@ -5915,7 +5771,7 @@ mod tests {
             shot("state-playing", &home(&sample, ready()));
             shell::playing_for_test(None);
             shot("state-stop-closed", &home(&nv_sample, t("launcher.status.game_closed").to_owned()));
-            // (Ended after the wait: the bottom line and, whole, a toast.)
+            // (Ended after the wait: the line under PLAY and, whole, a toast.)
             let forced = tf("launcher.status.game_forced", &[&10]);
             ask::toasts_for_test(&[(Tone::Warn, forced.as_str())]);
             let tables = shot("state-stop-forced", &home(&nv_sample, forced.clone()));
@@ -5944,7 +5800,7 @@ mod tests {
                 for (tab, there) in [(Tab::Quality, What::RayTracing), (Tab::Upscaling, What::Fsr), (Tab::Display, What::Output)] {
                     settings::look_as("", false, None);
                     let name = format!("{prefix}-settings-preset-{n}-{tab:?}").to_ascii_lowercase();
-                    let state = State { tab, panel: false, ..state_of(&p, Page::Settings) };
+                    let state = State { tab, ..state_of(&p, Page::Settings) };
                     let mut tables = shot(&name, &state);
                     controls_lie_clear(&tables, &name);
                     assert!(row_of(&tables, there), "{name}: {there:?}");
@@ -5962,10 +5818,10 @@ mod tests {
                 }
                 // The Quick setup: every preset, and under them the quick settings alone (2026-12-28), with
                 // no star and no word on what they do: no setting's line of its own page.
-                for panel in [false, true] {
+                {
                     settings::look_as("", false, None);
-                    let name = format!("{prefix}-settings-start-{n}{}", if panel { "-narrow" } else { "" });
-                    let state = State { tab: Tab::Start, panel, ..state_of(&p, Page::Settings) };
+                    let name = format!("{prefix}-settings-start-{n}");
+                    let state = State { tab: Tab::Start, ..state_of(&p, Page::Settings) };
                     let mut tables = shot(&name, &state);
                     controls_lie_clear(&tables, &name);
                     for b in 0..profiles::CUSTOM {
@@ -5994,7 +5850,7 @@ mod tests {
             settings::advanced_as(true);
             for tab in Tab::ALL {
                 settings::look_as("", false, None);
-                let state = State { tab, panel: false, ..state_of(c, Page::Settings) };
+                let state = State { tab, ..state_of(c, Page::Settings) };
                 let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
                 let mut tables = shot(&name, &state);
                 controls_lie_clear(&tables, &name);
@@ -6003,26 +5859,26 @@ mod tests {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                 }
                 // (Its first control stands high on the page, right of the places.)
-                let first = tables.regions().iter().filter(|r| r.at[1] > TOP_H && r.at[0] > 260 && r.at[1] < bottom_y()).map(|r| r.at[1]).min();
+                let first = tables.regions().iter().filter(|r| r.at[1] > TOP_H && r.at[0] > SIDE_W + 240).map(|r| r.at[1]).min();
                 assert!(first.is_some_and(|y| y < 160), "{name}: {first:?}");
                 kit::scroll_to(settings::ROWS, 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
                 controls_lie_clear(&tables, &name);
                 kit::scroll_to(settings::ROWS, 0);
             }
-            // With the left panel slid in: the narrowest the page gets.
+            // A setting explained in the strip under the rows.
             settings::look_as("", false, Some(Id::Row(What::Fsr)));
             let name = format!("{prefix}-settings-narrow");
             controls_lie_clear(&shot(&name, &state), &name);
             // Every output size open under its setting.
             settings::look_as("", false, Some(Id::Row(What::Output)));
             let name = format!("{prefix}-settings-sizes");
-            controls_lie_clear(&shot(&name, &State { tab: Tab::Display, panel: false, ..state_of(c, Page::Settings) }), &name);
+            controls_lie_clear(&shot(&name, &State { tab: Tab::Display, ..state_of(c, Page::Settings) }), &name);
             // The other engine chosen: the top bar and Home name it, where a card has it.
             let other = Choices { native_engine: true, ..c.clone() };
             assert_eq!(engine_tag(&other) == crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::offered(&other), "{prefix}");
             for (page, name) in [(Page::Settings, "settings"), (Page::Home, "home")] {
-                shot(&format!("{prefix}-engine-{name}"), &State { tab: Tab::Game, panel: false, ..state_of(&other, page) });
+                shot(&format!("{prefix}-engine-{name}"), &State { tab: Tab::Game, ..state_of(&other, page) });
             }
             // The keys on a setting: it is the one explained.
             settings::look_as("", false, None);
@@ -6067,14 +5923,14 @@ mod tests {
             pro.rt_level = RT_LEVELS.len() - 1;
             settings::look_as("", false, None);
             let tables = shot(&format!("{prefix}-settings-undo-pro"), &State { tab: Tab::Start, ..state_of(&pro, Page::Settings) });
-            controls_lie_clear(&shot(&format!("{prefix}-settings-over"), &State { tab: Tab::Quality, panel: false, ..state_of(&pro, Page::Settings) }), "over");
+            controls_lie_clear(&shot(&format!("{prefix}-settings-over"), &State { tab: Tab::Quality, ..state_of(&pro, Page::Settings) }), "over");
             controls_lie_clear(&tables, "undo-pro");
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Undo)))), "{prefix}: Undo");
             // 2026-12-24: a preset changed (by the in-game menu) can be put back, and is
             // never saved over; a saved profile changed, with its buttons.
             let has = |tables: &Tables, a: profiles::Action| tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(a))));
             super::profiles::use_for_test(Some(super::profiles::MEDIUM), None);
-            let tables = shot(&format!("{prefix}-settings-profile-changed"), &State { tab: Tab::Start, panel: false, ..state_of(&pro, Page::Settings) });
+            let tables = shot(&format!("{prefix}-settings-profile-changed"), &State { tab: Tab::Start, ..state_of(&pro, Page::Settings) });
             controls_lie_clear(&tables, "profile changed");
             assert!(has(&tables, profiles::Action::Use(super::profiles::MEDIUM)) && !has(&tables, profiles::Action::Save), "{prefix}");
             // My profiles (2026-12-25): each with what can be done with it, in use or not, and the
@@ -6082,9 +5938,9 @@ mod tests {
             super::profiles::use_for_test(None, Some((c, "Rainy night drive")));
             super::profiles::add_for_test(&pro, "Benchmarks");
             let (first, second) = (profiles::CUSTOM + 1, profiles::CUSTOM + 2);
-            for panel in [true, false] {
-                let name = format!("{prefix}-settings-profile-saved{}", if panel { "" } else { "-out" });
-                let tables = shot(&name, &State { tab: Tab::Profiles, panel, ..state_of(&pro, Page::Settings) });
+            {
+                let name = format!("{prefix}-settings-profile-saved");
+                let tables = shot(&name, &State { tab: Tab::Profiles, ..state_of(&pro, Page::Settings) });
                 controls_lie_clear(&tables, &name);
                 assert!(has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Use(first)) && !has(&tables, profiles::Action::Duplicate(first)), "{name}");
                 assert!(has(&tables, profiles::Action::Pick(second)) && has(&tables, profiles::Action::Duplicate(second)), "{name}");
@@ -6092,10 +5948,10 @@ mod tests {
                     assert!(has(&tables, profiles::Action::Rename(n)) && has(&tables, profiles::Action::Delete(n)), "{name}: {n}");
                 }
             }
-            let tables = shot(&format!("{prefix}-settings-profile-same"), &State { tab: Tab::Profiles, panel: false, ..state_of(c, Page::Settings) });
+            let tables = shot(&format!("{prefix}-settings-profile-same"), &State { tab: Tab::Profiles, ..state_of(c, Page::Settings) });
             assert!(!has(&tables, profiles::Action::Save) && has(&tables, profiles::Action::Duplicate(first)), "{prefix}: nothing changed");
             super::profiles::use_for_test(None, None);
-            let tables = shot(&format!("{prefix}-settings-profile-none"), &State { tab: Tab::Profiles, panel: false, ..state_of(c, Page::Settings) });
+            let tables = shot(&format!("{prefix}-settings-profile-none"), &State { tab: Tab::Profiles, ..state_of(c, Page::Settings) });
             assert!(has(&tables, profiles::Action::Create) && has(&tables, profiles::Action::Import) && has(&tables, profiles::Action::Export), "{prefix}");
             super::profiles::forget_undo();
             // 2026-12-22: Beer RR's one click and its row around Ray Reconstruction's:

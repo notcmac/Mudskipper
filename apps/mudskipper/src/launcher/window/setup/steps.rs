@@ -699,7 +699,7 @@ fn how_long() -> String {
     }
 }
 
-/// The running job's bar, the same as the bottom bar's (one bar for the whole
+/// The running job's bar, the same as the one under PLAY (one bar for the whole
 /// job, `Ui::glide`): how far it is, in words too, and whether it is done.
 fn job(ui: &mut Ui, s: &State) -> (Option<f32>, String, bool, String) {
     let Some(p) = &s.progress else {

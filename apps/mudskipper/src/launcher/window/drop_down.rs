@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetDlgItem;
 
 use super::kit::{self, FAINT, Hit, INK, Icon, LINE, ROSE, Rect, SUBTEXT, Ui, mix, with_alpha};
 use super::settings::{Id, Mine, catalog};
-use super::{Choices, DPI, EDITS, Own, State, TOP_H, again, ask, bottom_y, controls, frame_border, kit_tables, lh, lw, now_ms, profiles, skin};
+use super::{Choices, DPI, EDITS, Own, State, TOP_H, again, ask, controls, frame_border, kit_tables, lh, lw, now_ms, profiles, skin};
 
 /// The list's scroll view.
 pub(super) const VIEW: &str = "drop.list";
@@ -287,8 +287,8 @@ fn place(anchor: Rect, w: i32, count: usize, [wide, top, bottom]: [i32; 3]) -> (
     ([x, y.min(bottom - h).max(top), w, h], lines as usize)
 }
 
-/// The open list over everything drawn so far, which stops answering the mouse. The bars stay in
-/// sight: they show the theme tried on best.
+/// The open list over everything drawn so far, which stops answering the mouse. The top bar and
+/// PLAY in the left panel stay in sight: they show the theme tried on best.
 pub(super) fn draw(ui: &mut Ui, s: &State) {
     if ask::modal() {
         return;
@@ -308,7 +308,7 @@ pub(super) fn draw(ui: &mut Ui, s: &State) {
             };
             o.anchor = Some((anchor, room));
             let w = anchor[2].max(control_w(ui, o.id, &o.names) + BAR_W);
-            (o.frame, o.lines) = place(anchor, w, count, [room.0, TOP_H + EDGE, bottom_y() - EDGE]);
+            (o.frame, o.lines) = place(anchor, w, count, [room.0, TOP_H + EDGE, room.1 - EDGE]);
             // It opens with the value in use in sight, in the middle where it can be.
             ui.scroll_put(VIEW, (o.tried as i32 - o.lines as i32 / 2) * ROW_H, (count - o.lines) as i32 * ROW_H);
         }
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn a_list_opens_to_the_side_with_more_room() {
         for (wide, high) in [(1260, 760), (1920, 1080), (3840, 1600)] {
-            let (top, bottom) = (TOP_H + EDGE, high - super::super::BOTTOM_H - EDGE);
+            let (top, bottom) = (TOP_H + EDGE, high - EDGE);
             for count in [1, 2, 19, 60] {
                 for y in (top..bottom - 32).step_by(7) {
                     for x in [0, 300, wide - 200] {

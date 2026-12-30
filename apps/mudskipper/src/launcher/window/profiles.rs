@@ -1488,20 +1488,17 @@ fn meter(ui: &mut Ui, [x, y, w]: [i32; 3], label: &str, n: u8, rgb: u32) {
 
 /// The presets, a card each, side by side: the name, how fast and how good it is in small bars,
 /// and the cards it is for. The one in use is lit, with its settings changed since or not. (None is
-/// marked as the recommended one: 2026-12-26.) `least` is the width they have with the
-/// left panel in. Returns their height.
-pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], least: i32, enabled: bool) -> i32 {
+/// marked as the recommended one: 2026-12-26.) Returns their height.
+pub(super) fn cards(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> i32 {
     const BETWEEN: i32 = 10;
     const IN: i32 = 12;
     let count = CUSTOM as i32;
-    let card_of = |w: i32| (w - (count - 1) * BETWEEN) / count;
-    let card_w = card_of(w);
+    let card_w = (w - (count - 1) * BETWEEN) / count;
     let text_w = card_w - 2 * IN;
     let (now, changed) = LIST.with_borrow(|l| in_use(l, c));
-    // (Every card as high as the one with the most lines, and that as narrow as they get, so that
-    // they stay as they are when the left panel comes in; low, so that the Quick setup's twelve
+    // (Every card as high as the one with the most lines; low, so that the Quick setup's twelve
     // rows fit under them.)
-    let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), card_of(least.min(w)) - 2 * IN, 12, 400)).max().unwrap_or(0);
+    let for_h = ABOUT.iter().map(|who| ui.c.text_height(t(who), text_w, 12, 400)).max().unwrap_or(0);
     let h = 5 + 20 + 1 + 15 + 15 + 4 + for_h + 5;
     if !ui.visible(y, h) {
         return h;

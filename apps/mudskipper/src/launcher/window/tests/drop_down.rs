@@ -16,8 +16,8 @@ fn line(n: usize) -> Hit {
     Hit::Own(Own::DropRow(n as u16))
 }
 
-fn page(panel: bool) -> State {
-    State { tab: Tab::Launcher, panel, ..timed_state(Page::Settings) }
+fn page() -> State {
+    State { tab: Tab::Launcher, ..timed_state(Page::Settings) }
 }
 
 fn place_of(tables: &Tables, hit: Hit) -> Option<Rect> {
@@ -41,7 +41,7 @@ fn check(name: &str, n: usize, state: &State) -> usize {
     for r in tables.regions() {
         assert!(matches!(r.hit, Hit::Own(Own::DropRow(_) | Own::Thumb(list::VIEW))), "{name}: under the list, {:?} answers the mouse", r.hit);
         let [x, y, w, h] = r.at;
-        assert!(x >= 0 && y >= TOP_H && w > 0 && h > 0 && x + w <= WIDTH && y + h <= BOTTOM_Y, "{name}: {r:?} is not in the window");
+        assert!(x >= 0 && y >= TOP_H && w > 0 && h > 0 && x >= SIDE_W && x + w <= WIDTH && y + h <= HEIGHT, "{name}: {r:?} is not in the window beside the left panel");
         assert!(kit::meet(r.at, anchor).is_none(), "{name}: {r:?} lies on the box");
         lines += usize::from(matches!(r.hit, Hit::Own(Own::DropRow(_))));
     }
@@ -54,7 +54,7 @@ fn check(name: &str, n: usize, state: &State) -> usize {
 fn the_themes_open_as_a_list_in_the_window() {
     gdiplus();
     for (n, skin) in skin::ALL.iter().enumerate() {
-        let lines = check(&format!("drop-{}", skin.id), n, &page(false));
+        let lines = check(&format!("drop-{}", skin.id), n, &page());
         assert!(lines >= 10, "{}: {lines} lines", skin.id);
     }
 }
@@ -98,7 +98,7 @@ impl Stage {
         // SAFETY: Windows' own class, texts that end in 0 and outlive the call.
         let window = unsafe { CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(), WS_POPUP, 0, 0, 200, 100, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
         assert!(!window.is_null());
-        *STATE.lock().unwrap() = Some(page(false));
+        *STATE.lock().unwrap() = Some(page());
         kit_tables().instant = true;
         let stage = Stage(window);
         stage.paint();
@@ -163,7 +163,7 @@ impl Stage {
     fn closed(&self, n: usize, what: &str) {
         assert!(!list::is_open(), "{what}");
         assert_eq!(skin::current(), n, "{what}");
-        assert_eq!(with(|s| (s.page, s.tab, s.panel)), Some((Page::Settings, Tab::Launcher, false)), "{what}: the page behind it");
+        assert_eq!(with(|s| (s.page, s.tab)), Some((Page::Settings, Tab::Launcher)),"{what}: the page behind it");
         assert!(self.at(BOX).is_some(), "{what}: the page answers again");
     }
 }
@@ -187,9 +187,9 @@ fn by_mouse(stage: &Stage) {
     stage.mouse(WM_LBUTTONDOWN, stage.at(line(5)).unwrap());
     stage.closed(5, "a line pressed");
     // A press anywhere else gives back what was in use, and does not go through: on another
-    // page's tab, a place of the Settings, PLAY, the box itself and the empty bottom.
-    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Panel), Hit::Own(Own::Play), BOX];
-    for at in nav.map(|hit| stage.at(hit).unwrap_or_else(|| panic!("{hit:?}"))).into_iter().chain([(600, BOTTOM_Y + 4)]) {
+    // page's tab, a place of the Settings, the Console, PLAY, the box itself and the empty bottom.
+    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Play), BOX];
+    for at in nav.map(|hit| stage.at(hit).unwrap_or_else(|| panic!("{hit:?}"))).into_iter().chain([(600, HEIGHT - 4)]) {
         for message in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
             stage.open(5);
             stage.mouse(WM_MOUSEMOVE, stage.at(line(7)).unwrap());
@@ -360,10 +360,8 @@ fn theme_list_everywhere() {
         mudskipper_core::i18n::set_language(tag);
         for percent in crate::launcher::comfort::SIZES.map(|p| if p == 0 { 200 } else { p }) {
             DPI.store(96 * percent / 100, Ordering::Relaxed);
-            for panel in [false, true] {
-                for n in [0, 9, skin::ALL.len() - 1] {
-                    check(&format!("{tag}, {percent} %, panel {panel}, theme {n}"), n, &page(panel));
-                }
+            for n in [0, 9, skin::ALL.len() - 1] {
+                check(&format!("{tag}, {percent} %, theme {n}"), n, &page());
             }
         }
     }
@@ -389,7 +387,7 @@ fn the_theme_list_fits_in_every_language_and_size() {
 fn theme_times() {
     gdiplus();
     settings::look_as("", false, None);
-    let state = page(false);
+    let state = page();
     for percent in [100, 200] {
         DPI.store(96 * percent / 100, Ordering::Relaxed);
         list::open(THEME, &state.choices);
