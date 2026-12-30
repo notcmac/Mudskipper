@@ -188,6 +188,12 @@ pub(crate) fn lift(awake: bool) {
     LIFT.store(awake, Relaxed);
 }
 
+/// The lift as things stand: asked for ([`lift`]), or the clocks of Boost while
+/// our own wait has its ticks ([`own::keeps_clocks`]).
+fn lift_now() -> bool {
+    LIFT.load(Relaxed) || own::keeps_clocks()
+}
+
 /// One thread at a time gives the driver a mode ([`give`], [`give_lift`]).
 static GIVING: Mutex<()> = Mutex::new(());
 
@@ -277,7 +283,7 @@ fn api() -> Option<&'static Api> {
     if stale(wanted) {
         give(wanted);
     }
-    if LIFT.load(Relaxed) != GIVEN_LIFT.load(Relaxed) && GIVEN.load(Relaxed) != NONE {
+    if lift_now() != GIVEN_LIFT.load(Relaxed) && GIVEN.load(Relaxed) != NONE {
         give_lift();
     }
     if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
@@ -349,7 +355,7 @@ fn give(wanted: u8) {
 #[cold]
 fn give_lift() {
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    let lift = LIFT.load(Relaxed);
+    let lift = lift_now();
     if GIVEN_LIFT.swap(lift, Relaxed) == lift || crate::xefg::reserves_latency() {
         return;
     }
@@ -362,7 +368,12 @@ fn give_lift() {
     } else {
         driver_mode(!streamline && active && !cpubound::paused(), boost)
     };
-    tracing::info!(awake = lift, ?status, "the card's clocks: kept up while the title draws next to nothing (CMAC_CARD_AWAKE)");
+    let why = if own::keeps_clocks() {
+        "kept up as Boost asks while our own wait stands in (CMAC_TICK_PACE=boost)"
+    } else {
+        "kept up while the title draws next to nothing (CMAC_CARD_AWAKE)"
+    };
+    tracing::info!(awake = lift, ?status, "the card's clocks: {why}");
 }
 
 /// Gives the driver itself its low latency mode `on`, with `boost`: its

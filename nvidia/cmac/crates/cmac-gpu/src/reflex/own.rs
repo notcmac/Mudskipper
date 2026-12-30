@@ -12,6 +12,10 @@
 //! Everywhere else Reflex works as before. While it stands in, the driver's
 //! mode is off, as with Reflex off.
 //!
+//! 2026-12-30. `CMAC_TICK_PACE=boost` lets it stand in at Boost too. Of the
+//! driver's Boost only the sleep goes: the card's clocks stay up as Boost asks
+//! ([`keeps_clocks`]). Unset, Boost is the driver's alone, as before.
+//!
 //! Its authors measured 62.0 frames a second instead of 56.7 in the city on an RTX 5080
 //! at 2560x1440; the figures of our engine are in the change's notes.
 //!
@@ -120,6 +124,8 @@ enum Choice {
     Never,
     /// In place of the driver's sleep, where the driver has one.
     InPlace,
+    /// `boost`: as [`Choice::InPlace`], and with Reflex at Boost too.
+    Boost,
     /// `1`: also on a card whose driver has no Reflex (for trials).
     Always,
 }
@@ -128,8 +134,15 @@ fn choice_by(value: Option<&str>) -> Choice {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0" | "off" | "false" | "no") => Choice::Never,
         Some("1" | "on" | "true" | "always") => Choice::Always,
+        Some("boost") => Choice::Boost,
         _ => Choice::InPlace,
     }
+}
+
+/// Whether our wait may have the ticks at the mode asked for (`wanted`): at On,
+/// and at Boost where the choice names it.
+const fn on_at(choice: Choice, wanted: u8) -> bool {
+    wanted == Mode::On as u8 || (wanted == Mode::Boost as u8 && matches!(choice, Choice::Boost))
 }
 
 fn choice() -> Choice {
@@ -139,7 +152,7 @@ fn choice() -> Choice {
         tracing::info!(
             ?choice,
             "low latency: our own wait before a game tick in place of the driver's sleep, without generated frames, a \
-             frame cap or VSync (CMAC_TICK_PACE; 0: the driver's sleep alone)"
+             frame cap or VSync (CMAC_TICK_PACE; 0: the driver's sleep alone; boost: at Reflex's Boost too)"
         );
         choice
     })
@@ -148,7 +161,7 @@ fn choice() -> Choice {
 /// What decides whether our wait stands in.
 #[derive(Clone, Copy, Debug)]
 struct Now {
-    /// Reflex is asked to be on, and not at Boost: that one is the driver's.
+    /// Reflex is asked to be at a mode our wait may have ([`on_at`]).
     on: bool,
     /// The driver has Reflex.
     driver: bool,
@@ -163,7 +176,7 @@ struct Now {
 const fn ours(choice: Choice, now: Now) -> bool {
     let offered = match choice {
         Choice::Never => false,
-        Choice::InPlace => now.driver,
+        Choice::InPlace | Choice::Boost => now.driver,
         Choice::Always => true,
     };
     offered && now.on && !now.generating && !now.held && now.timed
@@ -178,7 +191,7 @@ pub(crate) fn stands_in() -> bool {
     ours(
         choice,
         Now {
-            on: WANTED.load(Relaxed) == Mode::On as u8,
+            on: on_at(choice, WANTED.load(Relaxed)),
             driver: API.get().is_some_and(Result::is_ok),
             generating: crate::dlssfg::asked_count() != 0
                 || crate::dlssfg::generator_effective()
@@ -192,6 +205,13 @@ pub(crate) fn stands_in() -> bool {
             timed: cardpace::able(),
         },
     )
+}
+
+/// Whether our wait stands in at Boost now (`CMAC_TICK_PACE=boost`): the
+/// driver's mode is off then, and only the clocks of its Boost are asked for
+/// (`super::lift_now`).
+pub(super) fn keeps_clocks() -> bool {
+    choice() == Choice::Boost && WANTED.load(Relaxed) == Mode::Boost as u8 && stands_in()
 }
 
 static TICKS: LazyLock<Mutex<(Law, Option<Instant>)>> = LazyLock::new(|| Mutex::new((Law::new(), None)));
@@ -211,7 +231,14 @@ pub(super) fn before_tick() {
     if STANDING.swap(on, Relaxed) != on {
         tracing::info!(
             "low latency: {}",
-            if on { "our own wait stands in for the driver's sleep" } else { "the driver's sleep, no wait of ours" }
+            if !on {
+                "the driver's sleep, no wait of ours"
+            } else if keeps_clocks() {
+                "our own wait stands in for the driver's sleep at Boost, the driver's low latency mode off and the \
+                 card's clocks kept up meanwhile (CMAC_TICK_PACE=boost)"
+            } else {
+                "our own wait stands in for the driver's sleep"
+            }
         );
         *TICKS.lock().unwrap_or_else(PoisonError::into_inner) = (Law::new(), None);
     }
@@ -254,6 +281,15 @@ pub(super) fn line() {
          there {spare:.1} ms before the card asked for it",
         waited_us as f64 / 1e3 / ticks as f64,
     );
+    if keeps_clocks() {
+        let wanted = TICKS.lock().unwrap_or_else(PoisonError::into_inner).0.wanted;
+        tracing::info!(
+            "  Low latency, our own wait at Boost: it adds {:.1} ms of input delay (so long a frame's last list lay \
+             ready before the card asked for it, on average); it aims at {:.1} ms now",
+            spare.max(0.0),
+            wanted.max(0) as f64 / 1e3,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +305,16 @@ mod tests {
             assert_eq!(choice_by(Some(on)), Choice::Always, "{on:?}");
         }
         assert_eq!([None, Some(""), Some("auto")].map(choice_by), [Choice::InPlace; 3]);
+        assert_eq!([Some("boost"), Some(" Boost ")].map(choice_by), [Choice::Boost; 2]);
+    }
+
+    #[test]
+    fn boost_is_the_drivers_unless_the_choice_names_it() {
+        let [off, on, boost] = [Mode::Off, Mode::On, Mode::Boost].map(|mode| mode as u8);
+        for choice in [Choice::Never, Choice::InPlace, Choice::Always] {
+            assert_eq!([off, on, boost].map(|mode| on_at(choice, mode)), [false, true, false], "{choice:?}");
+        }
+        assert_eq!([off, on, boost].map(|mode| on_at(Choice::Boost, mode)), [false, true, true]);
     }
 
     #[test]
@@ -277,15 +323,18 @@ mod tests {
         assert!(ours(Choice::InPlace, free));
         assert!(!ours(Choice::Never, free));
         for (what, now) in [
-            ("off or Boost", Now { on: false, ..free }),
+            ("another mode", Now { on: false, ..free }),
             ("generated frames", Now { generating: true, ..free }),
             ("a cap or VSync", Now { held: true, ..free }),
             ("no timestamps", Now { timed: false, ..free }),
         ] {
-            assert!(!ours(Choice::InPlace, now) && !ours(Choice::Always, now), "{what}");
+            for choice in [Choice::InPlace, Choice::Boost, Choice::Always] {
+                assert!(!ours(choice, now), "{what}, {choice:?}");
+            }
         }
+        assert!(ours(Choice::Boost, free));
         let amd = Now { driver: false, ..free };
-        assert!(!ours(Choice::InPlace, amd), "nothing changes on a card without Reflex");
+        assert!(!ours(Choice::InPlace, amd) && !ours(Choice::Boost, amd), "nothing changes on a card without Reflex");
         assert!(ours(Choice::Always, amd), "but for a trial");
     }
 
