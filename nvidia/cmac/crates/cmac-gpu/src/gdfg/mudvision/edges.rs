@@ -463,10 +463,12 @@ pub(crate) mod twin {
     const CHASE_STILL: f32 = 1.0;
     /// `MV_CHASE_MOST`: the chase walk's most texels.
     const CHASE_MOST: i32 = 64;
-    /// `MV_FILL_NARROW`, `MV_FILL_MARGIN`, `MV_FILL_REFINE`: FILL where s |vb| is over the first (texels), that many
-    /// texels past the edge, refined by that many halvings.
+    /// `MV_FILL_NARROW`, `MV_FILL_PAST`, `MV_FILL_RUN`, `MV_FILL_REFINE`: FILL where s |vb| is over the first
+    /// (texels), mirrored about a pivot that many texels past the edge, the edge the first of that many farther
+    /// texels in a row, refined by that many halvings.
     const FILL_NARROW: f32 = 3.0;
-    const FILL_MARGIN: f32 = 1.0;
+    const FILL_PAST: f32 = 1.5;
+    const FILL_RUN: i32 = 3;
     const FILL_REFINE: i32 = 4;
 
     fn len(v: [f32; 2]) -> f32 {
@@ -507,11 +509,12 @@ pub(crate) mod twin {
                 let mut best = c;
                 let mut bq = (x as i32, y as i32);
                 let mut nb = nc * (1.0 + DILATE_NEARER);
+                let hole = chase && chase_hole(stash, (x as i32, y as i32), nc, size);
                 for j in -1..=1 {
                     for i in -1..=1 {
                         let q = ((x as i32 + i).clamp(0, stash.w as i32 - 1), (y as i32 + j).clamp(0, stash.h as i32 - 1));
                         let t = stash.load(q.0, q.1);
-                        if t[2] > nb && !(chase && chase_still_over(t, c, size)) {
+                        if t[2] > nb && !(chase && !hole && chase_still_over(t, c, size)) {
                             nb = t[2];
                             best = t;
                             bq = q;
@@ -531,6 +534,24 @@ pub(crate) mod twin {
     /// mover's distance from it.
     fn chase_still_over(t: [f32; 4], c: [f32; 4], size: [f32; 2]) -> bool {
         len(mul([t[0], t[1]], size)) < CHASE_STILL && len(mul(sub([c[0], c[1]], [t[0], t[1]]), size)) > CHASE_MOVER
+    }
+
+    /// CHASE's hole (`mend`'s `hole`): the nearer still surface on both sides of p along a row or a column, within 2
+    /// texels each way, the two sides at one depth (within `HOLE_DEPTH`): p a hole 1 or 2 texels wide in it
+    /// (alpha-tested hair's depth), never its outline (the surface on one side only) nor a corner's ground.
+    fn chase_hole(stash: &Img, (x, y): (i32, i32), nc: f32, size: [f32; 2]) -> bool {
+        let side = |t: [f32; 4]| t[2] > nc * (1.0 + DILATE_NEARER) && len(mul([t[0], t[1]], size)) < CHASE_STILL;
+        let pair = |a: [f32; 4], b: [f32; 4]| (a[2] - b[2]).abs() <= HOLE_DEPTH * a[2].max(b[2]).max(1e-30);
+        let mut hole = false;
+        for (dx, dy) in [(1, 0), (0, 1)] {
+            let s0 = stash.load(x - dx, y - dy);
+            let s1 = stash.load(x + dx, y + dy);
+            let s2 = stash.load(x - 2 * dx, y - 2 * dy);
+            let s3 = stash.load(x + 2 * dx, y + 2 * dy);
+            let (h0, h1, h2, h3) = (side(s0), side(s1), side(s2), side(s3));
+            hole = hole || (h0 && h1 && pair(s0, s1)) || (h0 && h3 && pair(s0, s3)) || (h2 && h1 && pair(s2, s1));
+        }
+        hole
     }
 
     /// `mv_mend_xy`: the holes walk at texel (x, y), whose stash value is c (c's own motion without `holes`).
@@ -733,22 +754,45 @@ pub(crate) mod twin {
                     let h = if parts.fill && need > CHASE_MOST { need as f32 / CHASE_MOST as f32 } else { 1.0 };
                     let most = need.min(CHASE_MOST);
                     let along = |d: f32| [q0[0] + d * stp[0], q0[1] + d * stp[1]];
-                    let mut hit = -1;
-                    for k in 0..=most {
+                    // (FILL's wide band: the walk's exit the first of FILL_RUN farther texels in a row, past a gap of
+                    // a texel or two in the subject; none such, the first farther.)
+                    let wide = parts.fill && s * lv > FILL_NARROW;
+                    let last = if wide { most + FILL_RUN - 1 } else { most };
+                    let (mut hit, mut first, mut run) = (-1, -1, 0);
+                    for k in 0..=last {
                         let q = along(k as f32 * h);
                         if !inside(q) {
                             break;
                         }
                         if at_b(q)[2] < nb {
-                            bp = q;
-                            hit = k;
-                            break;
+                            if first < 0 {
+                                first = k;
+                            }
+                            if run == 0 {
+                                hit = k;
+                            }
+                            run += 1;
+                            if !wide || run >= FILL_RUN {
+                                break;
+                            }
+                        } else {
+                            run = 0;
+                            if k >= most {
+                                break;
+                            }
                         }
                     }
+                    if run < if wide { FILL_RUN } else { 1 } {
+                        hit = first;
+                    }
+                    if hit >= 0 {
+                        bp = along(hit as f32 * h);
+                    }
                     // (FILL: a wide band takes the background mirrored about the walk's edge, refined to a
-                    // sixteenth of a texel, FILL_MARGIN texels out; that point and a texel to each side farther, else
-                    // the edge point FILL_MARGIN out, else the walk's point.)
-                    if parts.fill && hit > 0 && s * lv > FILL_NARROW {
+                    // sixteenth of a texel, about a pivot FILL_PAST texels out (clear of the subject's soft upscaled
+                    // edge and the cubic's reach); that point and a texel to each side farther, else the pivot, else
+                    // the walk's point.)
+                    if wide && hit > 0 {
                         let ok = |q: [f32; 2]| inside(q) && at_b(q)[2] < nb;
                         let (mut lo, mut hi) = ((hit - 1) as f32 * h, hit as f32 * h);
                         for _ in 0..FILL_REFINE + 8 {
@@ -761,8 +805,8 @@ pub(crate) mod twin {
                                 }
                             }
                         }
-                        let m = along(2.0 * hi + FILL_MARGIN);
-                        let e = along(hi + FILL_MARGIN);
+                        let m = along(2.0 * (hi + FILL_PAST));
+                        let e = along(hi + FILL_PAST);
                         if ok(m) && ok(sub(m, stp)) && ok([m[0] + stp[0], m[1] + stp[1]]) {
                             bp = m;
                         } else if ok(e) {
@@ -1752,6 +1796,217 @@ mod tests {
             assert!(lo * 10 >= hi * 9, "len {len}: marked from {lo} to {hi} by speed and light: {row:?}");
             // (Its rows whose texel is not yet half dark, at the rectangle's ends, are never marked.)
             assert!(row.iter().all(|t| t.2 * 10 >= t.3 * 6), "len {len}: the shadow marked: {row:?}");
+        }
+    }
+
+    // ---- The gap path's chase faults (the 2026-12-30 clips' slides 0-1): white specks in the player's hair, the
+    // subject's soft edge colour carried into the reveal band, the driving clip's long bands below the car.
+
+    /// A still subject over streaming ground, in render texels: `boxes` the subject (colour `k`, nearness 0.5),
+    /// `holes` texel boxes inside it where its depth is the ground's (alpha-tested hair: the picture still shows the
+    /// subject there, the upscaler blended it over time), the ground (nearness 0.2, hash noise 0.3 to 0.7, half a
+    /// texel a cell) moving `flow` texels a frame. The picture 2 pixels a texel, 4 samples a pixel; within `soft`
+    /// pixels of the subject 50/50 its colour and the ground's (the upscaler's soft, jittered edge); the stash the
+    /// nearest of 3 x 3 (the stash pass).
+    struct Held {
+        render: [usize; 2],
+        boxes: Vec<[f32; 4]>,
+        holes: Vec<[f32; 4]>,
+        flow: [f32; 2],
+        soft: f32,
+        k: f32,
+    }
+
+    impl Held {
+        fn out(&self) -> [usize; 2] {
+            [self.render[0] * 2, self.render[1] * 2]
+        }
+        fn in_boxes(bs: &[[f32; 4]], p: [f32; 2]) -> bool {
+            bs.iter().any(|b| p[0] >= b[0] && p[0] < b[1] && p[1] >= b[2] && p[1] < b[3])
+        }
+        /// How far p lies outside the subject (texels; 0 inside).
+        fn gap(&self, p: [f32; 2]) -> f32 {
+            self.boxes
+                .iter()
+                .map(|b| {
+                    let (dx, dy) = ((b[0] - p[0]).max(p[0] - b[1]).max(0.0), (b[2] - p[1]).max(p[1] - b[3]).max(0.0));
+                    (dx * dx + dy * dy).sqrt()
+                })
+                .fold(f32::MAX, f32::min)
+        }
+        fn noise(g: [f32; 2]) -> f32 {
+            let (x, y) = ((g[0] * 2.0).floor() as i32 as u32, (g[1] * 2.0).floor() as i32 as u32);
+            let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ 0x2545_F491;
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            0.3 + 0.4 * (h & 0xFFFF) as f32 / 65535.0
+        }
+        fn colour(&self, p: [f32; 2], t: f32) -> f32 {
+            if Self::in_boxes(&self.boxes, p) {
+                return self.k;
+            }
+            let g = Self::noise([p[0] - t * self.flow[0], p[1] - t * self.flow[1]]);
+            if self.gap(p) * 2.0 < self.soft { 0.5 * (self.k + g) } else { g }
+        }
+        fn picture(&self, t: f32) -> Img {
+            let [w, h] = self.out();
+            Img::new(w, h, |x, y| {
+                let mut c = 0.0;
+                for (i, j) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    c += self.colour([(x as f32 + i) * 0.5, (y as f32 + j) * 0.5], t);
+                }
+                [c / 4.0, c / 4.0, c / 4.0, 1.0]
+            })
+        }
+        fn stash(&self) -> Img {
+            let [w, h] = self.render;
+            let raw = Img::new(w, h, |x, y| {
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                if Self::in_boxes(&self.boxes, p) && !Self::in_boxes(&self.holes, p) {
+                    [0.0, 0.0, 0.5, 1.0]
+                } else {
+                    [self.flow[0] / w as f32, self.flow[1] / h as f32, 0.2, 1.0]
+                }
+            });
+            Img::new(w, h, |x, y| {
+                let mut best = raw.load(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw.load(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// The revealed band at s: picture pixels clear of the subject and its soft edge (and the cubic's reach) whose
+        /// ground point at N lay under the subject's depth in the stash (the subject and the stash pass's ring a
+        /// texel round it): the fill's. `seam`: those whose ground point N showed, but within its soft edge (the
+        /// landing's, N's own tinted pixels carried on).
+        fn band(&self, s: f32, seam: bool) -> Vec<usize> {
+            let [w, h] = self.out();
+            (0..w * h)
+                .filter(|&i| {
+                    let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
+                    let g = [p[0] - s * self.flow[0], p[1] - s * self.flow[1]];
+                    let hid = self.gap(g) < 1.0;
+                    let tinted = !hid && self.gap(g) * 2.0 < self.soft + 1.0;
+                    self.gap(p) * 2.0 >= self.soft + 1.0 && if seam { tinted } else { hid }
+                })
+                .collect()
+        }
+    }
+
+    /// The subject's colour in the reveal band at s (`seam`: the band's tinted seam, [`Held::band`]): the slide with
+    /// the subject 0.95 less the slide with it 0 (the same stash), over 0.95: (band pixels over a tenth of it, the most
+    /// of it, the band's pixels, stretched: pixels equal within 0.005 to those 2 and 4 on along the flow (a texel
+    /// stretched over the band)).
+    fn subject_in_band(scene: &Held, s: f32, parts: Parts, seam: bool) -> (usize, f32, usize, usize) {
+        let stash = scene.stash();
+        let lit = twin::slide(&stash, &Held { k: 0.95, ..clone_held(scene) }.picture(0.0), s, parts);
+        let dark = twin::slide(&stash, &Held { k: 0.0, ..clone_held(scene) }.picture(0.0), s, parts);
+        let band = scene.band(s, seam);
+        let w = scene.out()[0] as i32;
+        let d = if scene.flow[0].abs() >= scene.flow[1].abs() { [1, 0] } else { [0, 1] };
+        let (mut over, mut most, mut stretched) = (0, 0.0f32, 0);
+        for &i in &band {
+            let wgt = (lit.px[i][0] - dark.px[i][0]) / 0.95;
+            most = most.max(wgt);
+            if wgt > 0.1 {
+                over += 1;
+            }
+            let (x, y) = ((i as i32) % w, (i as i32) / w);
+            let g = dark.px[i][0];
+            let near = |k: i32| (dark.load(x + k * d[0], y + k * d[1])[0] - g).abs() <= 0.005;
+            if (near(2) && near(4)) || (near(-2) && near(-4)) || (near(-2) && near(2)) {
+                stretched += 1;
+            }
+        }
+        (over, most, band.len(), stretched)
+    }
+
+    fn clone_held(h: &Held) -> Held {
+        Held { render: h.render, boxes: h.boxes.clone(), holes: h.holes.clone(), flow: h.flow, soft: h.soft, k: h.k }
+    }
+
+    /// The white specks in the hair (the running clip, slides 0-1): alpha-tested hair, still on the picture, with
+    /// depth holes 3 and 4 texels wide (1 and 2 after the stash pass's 3 x 3, as 1 x 1, 2 x 2 and 1 x 4, 2 x 4
+    /// slivers), over the road streaming right 8 to 15 texels a frame. At a hole x the stash keeps the road, and the
+    /// landing x - s v on the road beside the hair took the road's colour into the hair; CHASE's still guard kept the
+    /// mending pass's dilation from closing the hole. A hole of the still surface (it on both sides along a row or a
+    /// column, within 2 texels) is dilated: no road colour inside the hair.
+    #[test]
+    fn hair_holes_take_no_road_colour() {
+        let holes = vec![
+            [31.0, 34.0, 10.0, 13.0],
+            [33.0, 37.0, 16.0, 20.0],
+            [31.0, 34.0, 22.0, 28.0],
+            [36.0, 40.0, 9.0, 15.0],
+            [40.0, 43.0, 22.0, 25.0],
+            [55.0, 59.0, 14.0, 18.0],
+        ];
+        for flow in [8.0f32, 12.0, 15.0] {
+            let scene = Held { render: [100, 40], boxes: vec![[30.0, 70.0, 6.0, 34.0]], holes: holes.clone(), flow: [flow, 0.0], soft: 0.0, k: 0.05 };
+            let (stash, pic) = (scene.stash(), scene.picture(0.0));
+            let [w, _] = scene.out();
+            for s in [0.25f32, 0.5] {
+                let got = twin::slide(&stash, &pic, s, twin::ALL);
+                // (The hair's pixels 2 texels in from its outline: any of the road's light there is a speck.)
+                let specks = (0..got.px.len())
+                    .filter(|&i| {
+                        let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
+                        (32.0..68.0).contains(&p[0]) && (8.0..32.0).contains(&p[1]) && got.px[i][0] > 0.2
+                    })
+                    .count();
+                let plain = twin::slide(&stash, &pic, s, Parts { chase: false, ..twin::ALL });
+                let unchased = (0..plain.px.len()).filter(|&i| {
+                    let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
+                    (32.0..68.0).contains(&p[0]) && (8.0..32.0).contains(&p[1]) && plain.px[i][0] > 0.2
+                });
+                eprintln!("hair flow {flow} s {s}: specks {specks} (without CHASE {})", unchased.count());
+                assert_eq!(specks, 0, "flow {flow} s {s}: road colour in the hair");
+            }
+        }
+    }
+
+    /// The subject's soft edge colour in the reveal band (the running and driving clips' stripes, slides 0-1): a still
+    /// subject over the road streaming right (or down) 12 to 90 texels a frame (the driving clip's 150-180 pixels a
+    /// frame at 4K: bands of 45-127 pixels), its colour 50/50 with the road's 2 and 4 pixels round it (the upscaler's
+    /// soft, jittered edge: as wide as the stash pass's ring of its depth, and twice that); and a torso and arm with a
+    /// 3 texel gap between them (1 in the stash). The fill carries none of the subject's colour into the band, and a
+    /// wide band is no texel stretched. (Its seam, the ground N showed within the soft edge, the landing carries on as
+    /// N had it: printed only.)
+    #[test]
+    fn the_fill_carries_no_edge_colour() {
+        for soft in [2.0f32, 4.0] {
+            for (render, boxes, flow) in [
+                ([120usize, 40usize], vec![[20.0f32, 60.0, -1.0, 99.0]], [12.0f32, 0.0]),
+                ([120, 40], vec![[20.0, 60.0, -1.0, 99.0]], [40.0, 0.0]),
+                ([120, 40], vec![[10.0, 40.0, -1.0, 99.0], [43.0, 47.0, -1.0, 99.0]], [24.0, 0.0]),
+                ([40, 260], vec![[-1.0, 99.0, 20.0, 140.0]], [0.0, 75.0]),
+                ([40, 260], vec![[-1.0, 99.0, 20.0, 140.0]], [0.0, 90.0]),
+            ] {
+                let scene = Held { render, boxes, holes: Vec::new(), flow, soft, k: 0.95 };
+                let l = flow[0].abs().max(flow[1].abs());
+                // (Without the mending pass's dilation too: the stash's 1 texel gap then left open for the walk.)
+                for (s, parts) in [0.25f32, 0.5].into_iter().flat_map(|s| [(s, twin::ALL), (s, Parts { dilate: false, ..twin::ALL })]) {
+                    let (over, most, band, stretched) = subject_in_band(&scene, s, parts, false);
+                    let (so, sm, sb, _) = subject_in_band(&scene, s, parts, true);
+                    let dl = parts.dilate;
+                    eprintln!(
+                        "edge colour soft {soft} flow {flow:?} s {s} dilate {dl}: over a tenth {over}, most {most:.3}, band {band}, stretched {stretched}; seam over {so} most {sm:.3} of {sb}"
+                    );
+                    assert!(band > 0, "soft {soft} flow {flow:?} s {s} dilate {dl}: a band");
+                    // (A narrow band, s |v| 3 texels or under, keeps CHASE's stretch as before: printed only.)
+                    if s * l > 3.0 {
+                        assert_eq!(over, 0, "soft {soft} flow {flow:?} s {s} dilate {dl}: the subject's colour in the band (most {most:.3})");
+                        assert!(stretched * 8 <= band, "soft {soft} flow {flow:?} s {s} dilate {dl}: stretched {stretched} of {band}");
+                    }
+                }
+            }
         }
     }
 

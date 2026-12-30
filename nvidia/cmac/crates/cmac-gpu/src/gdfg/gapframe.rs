@@ -826,10 +826,13 @@ const EDGE_EDITS: [(&str, &str); 4] = [
 #define MV_CHASE_MOVER 2.0
 #define MV_CHASE_STILL 1.0
 #define MV_CHASE_MOST 64
-// (STEADY's FILL: the reveal walk mirrors the background where s |vb| is over MV_FILL_NARROW texels, MV_FILL_MARGIN
-// texels past the edge refined by MV_FILL_REFINE halvings; `mudvision::steady`'s MV_STEADY_FILL_*.)
+// (STEADY's FILL: the reveal walk mirrors the background where s |vb| is over MV_FILL_NARROW texels, about a pivot
+// MV_FILL_PAST texels past the edge refined by MV_FILL_REFINE halvings, the edge the first of MV_FILL_RUN farther
+// texels in a row; `mudvision::steady`'s MV_STEADY_FILL_*, the pivot farther out: the stash's edge is one texel
+// out of the subject (the stash pass), its soft upscaled colour up to two, the cubic's reach one more.)
 #define MV_FILL_NARROW 3.0
-#define MV_FILL_MARGIN 1.0
+#define MV_FILL_PAST 1.5
+#define MV_FILL_RUN 3
 #define MV_FILL_REFINE 4
 float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1.0 - z); }
 // (FILL: q in the picture and farther than nb; a macro, as at_b comes after this text.)
@@ -931,17 +934,31 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
             float h = 1.0;
             if ((mv_bits & 16u) != 0u && need > MV_CHASE_MOST) h = float(need) / float(MV_CHASE_MOST);
             int most = min(need, MV_CHASE_MOST);
-            int hit = -1;
-            [loop] for (int k = 0; k <= most; k++) {
+            // (FILL's wide band: the walk's exit the first of MV_FILL_RUN farther texels in a row, past a gap of a
+            // texel or two in the subject (between arm and torso, hair strands); none such, the first farther.)
+            bool wide = (mv_bits & 16u) != 0u && s * lv > MV_FILL_NARROW;
+            int last = wide ? most + MV_FILL_RUN - 1 : most;
+            int hit = -1, first = -1, run = 0;
+            [loop] for (int k = 0; k <= last; k++) {
                 float2 q = q0 + (float(k) * h) * stp;
                 if (any(q < 0.0) || any(q > 1.0)) break;
-                if (mv_nearness(at_b(q).z) < nb) { bp = q; hit = k; break; }
+                if (mv_nearness(at_b(q).z) < nb) {
+                    if (first < 0) first = k;
+                    if (run == 0) hit = k;
+                    run++;
+                    if (!wide || run >= MV_FILL_RUN) break;
+                } else {
+                    run = 0;
+                    if (k >= most) break;
+                }
             }
+            if (run < (wide ? MV_FILL_RUN : 1)) hit = first;
+            if (hit >= 0) bp = q0 + (float(hit) * h) * stp;
             // (STEADY's FILL, as `steady.hlsl`'s: a wide band (s |vb| over MV_FILL_NARROW texels) takes the background
-            // mirrored about the walk's edge (refined to a sixteenth of a texel), MV_FILL_MARGIN texels out, not the
-            // edge's texel stretched over every pixel of the row; that point and a texel to each side of it farther,
-            // else the edge point MV_FILL_MARGIN out, else the walk's point.)
-            if ((mv_bits & 16u) != 0u && hit > 0 && s * lv > MV_FILL_NARROW) {
+            // mirrored about the walk's edge (refined to a sixteenth of a texel) MV_FILL_PAST texels out, clear of
+            // the subject's soft upscaled edge and the cubic's reach, not the edge's texel stretched over every pixel
+            // of the row; that point and a texel to each side of it farther, else the pivot, else the walk's point.)
+            if (wide && hit > 0) {
                 float lo = float(hit - 1) * h, hi = float(hit) * h;
                 [loop] for (int i = 0; i < MV_FILL_REFINE + 8; i++) {
                     if (hi - lo > 1.0 / 16.0 + 1e-4) {
@@ -950,8 +967,8 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
                         else lo = mid;
                     }
                 }
-                float2 m = q0 + (2.0 * hi + MV_FILL_MARGIN) * stp;
-                float2 e = q0 + (hi + MV_FILL_MARGIN) * stp;
+                float2 m = q0 + (2.0 * (hi + MV_FILL_PAST)) * stp;
+                float2 e = q0 + (hi + MV_FILL_PAST) * stp;
                 if (mv_fill_ok(m, nb) && mv_fill_ok(m - stp, nb) && mv_fill_ok(m + stp, nb)) bp = m;
                 else if (mv_fill_ok(e, nb)) bp = e;
             }
@@ -1009,6 +1026,15 @@ float2 mv_mend_xy(int2 p, float4 c) {
     if (ud) return 0.5 * (hit[2] + hit[3]);
     return c.xy;
 }
+// CHASE's hole test: t a side of a hole at a texel of nearness nc (nearer by over 2 %, still on the picture); two
+// sides at one depth (within MV_HOLE_DEPTH).
+bool mv_hole_side(float4 t, float nc) {
+    return mv_nearness(t.z) > nc * (1.0 + MV_DILATE_NEARER) && length(t.xy * sz.xy) < MV_CHASE_STILL;
+}
+bool mv_hole_pair(float4 a, float4 b) {
+    float na = mv_nearness(a.z), nb = mv_nearness(b.z);
+    return abs(na - nb) <= MV_HOLE_DEPTH * max(max(na, nb), 1e-30);
+}
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void mend(uint3 di : SV_DispatchThreadID) {
@@ -1023,14 +1049,30 @@ void mend(uint3 di : SV_DispatchThreadID) {
         float4 best = c;
         int2 bq = p;
         float nb = nc * (1.0 + MV_DILATE_NEARER);
+        // (CHASE's hole: the nearer still surface on both sides of p along a row or a column, within 2 texels each
+        // way, the two sides at one depth: p a hole 1 or 2 texels wide in it (alpha-tested hair's depth), never its
+        // outline (the surface on one side only) nor a corner's ground.)
+        bool hole = false;
+        if ((bits & 4u) != 0u) {
+            int2 axes[2] = { int2(1, 0), int2(0, 1) };
+            [unroll] for (int a = 0; a < 2; a++) {
+                float4 s0 = T0.Load(int3(clamp(p - axes[a], int2(0, 0), m), 0));
+                float4 s1 = T0.Load(int3(clamp(p + axes[a], int2(0, 0), m), 0));
+                float4 s2 = T0.Load(int3(clamp(p - 2 * axes[a], int2(0, 0), m), 0));
+                float4 s3 = T0.Load(int3(clamp(p + 2 * axes[a], int2(0, 0), m), 0));
+                bool h0 = mv_hole_side(s0, nc), h1 = mv_hole_side(s1, nc);
+                bool h2 = mv_hole_side(s2, nc), h3 = mv_hole_side(s3, nc);
+                hole = hole || (h0 && h1 && mv_hole_pair(s0, s1)) || (h0 && h3 && mv_hole_pair(s0, s3)) || (h2 && h1 && mv_hole_pair(s2, s1));
+            }
+        }
         [unroll] for (int j = -1; j <= 1; j++)
             [unroll] for (int i = -1; i <= 1; i++) {
                 int2 q = clamp(p + int2(i, j), int2(0, 0), m);
                 float4 t = T0.Load(int3(q, 0));
                 float nt = mv_nearness(t.z);
                 // (STEADY's CHASE, bit 4: never a surface still on the picture over a texel whose motion is a
-                // mover's distance from it: a chase camera's subject over its streaming ground.)
-                bool still_over = (bits & 4u) != 0u && length(t.xy * sz.xy) < MV_CHASE_STILL && length((c.xy - t.xy) * sz.xy) > MV_CHASE_MOVER;
+                // mover's distance from it: a chase camera's subject over its streaming ground; but its holes.)
+                bool still_over = (bits & 4u) != 0u && !hole && length(t.xy * sz.xy) < MV_CHASE_STILL && length((c.xy - t.xy) * sz.xy) > MV_CHASE_MOVER;
                 if (nt > nb && !still_over) { nb = nt; best = t; bq = q; }
             }
         if (any(bq != p)) best.xy = mv_mend_xy(bq, best);
