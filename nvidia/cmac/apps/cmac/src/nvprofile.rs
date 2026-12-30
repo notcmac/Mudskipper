@@ -23,6 +23,32 @@ pub const SHADER_DISK_CACHE_UNLIMITED: u32 = u32::MAX;
 pub const MIN_DXCACHE_MB: u32 = 4096;
 /// Maximum finite shader disk-cache cap accepted when configuring a profile (MiB).
 pub const MAX_DXCACHE_MB: u32 = 1_048_576;
+/// The driver settings for Resizable BAR per game (2026-12-30). NVIDIA's header does not list them
+/// and the driver gives no name for them; checked on driver 616.92 by the predefined profiles
+/// that hold them: 16 of the 17 games on NVIDIA's first Resizable BAR list have the first at 1.
+/// Whether the driver uses the BAR for the game (`DWORD`: 1 on, 0 off).
+pub const DRIVER_BAR_FEATURE_SETTING: u32 = 0x000F_00BA;
+/// Further options of it (`DWORD`; only two of NVIDIA's profiles have it). Shown, never set.
+pub const DRIVER_BAR_OPTIONS_SETTING: u32 = 0x000F_00BB;
+/// Its size limit in bytes (64 bits). Shown, never set.
+pub const DRIVER_BAR_SIZE_SETTING: u32 = 0x000F_00FF;
+const DRIVER_BAR_SETTINGS: [(u32, &str); 3] = [
+    (DRIVER_BAR_FEATURE_SETTING, "feature"),
+    (DRIVER_BAR_OPTIONS_SETTING, "options"),
+    (DRIVER_BAR_SIZE_SETTING, "size limit"),
+];
+
+/// `cmac nv-profile --driver-bar`: the feature in our own profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum DriverBar {
+    /// The driver uses Resizable BAR for the game.
+    On,
+    /// The driver does not use it.
+    Off,
+    /// Take our entries away: the driver decides again.
+    Default,
+}
+
 /// Our profile's name (the CMAC Engine's since 2026-12-12).
 pub const PROFILE: &str = "CMAC (shader heap)";
 
@@ -38,7 +64,12 @@ pub const SIZES_MB: [u32; 2] = [1024, 2048];
 /// Fits inside `NvMemMapStoragex.dll`'s 256-unit buffer with room for `\<16-hex-id>.nvph` + NUL under `MAX_PATH`.
 const MAX_DXCACHE_DIR_UTF16: usize = 230;
 const NVDRS_DWORD_TYPE: u32 = 0;
+const NVDRS_BINARY_TYPE: u32 = 1;
 const NVDRS_WSTRING_TYPE: u32 = 3;
+/// What driver 616.92 gives the BAR's size limit as.
+const NVDRS_QWORD_TYPE: u32 = 4;
+/// `NVDRS_CURRENT_PROFILE_LOCATION`: the value is the asked profile's own, not an inherited one.
+const NVDRS_OWN_LOCATION: u32 = 0;
 const DRIVE_FIXED: u32 = 3;
 const DRIVE_RAMDISK: u32 = 6;
 
@@ -145,6 +176,18 @@ fn decode_wstring(src: &[u8; 4100]) -> Option<String> {
         .take_while(|&u| u != 0)
         .collect();
     (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+}
+
+/// The number in a Resizable BAR setting: 32 bits, 64 bits, or 8 bytes after their length.
+fn bar_number(kind: u32, value: &[u8; 4100]) -> Result<u64> {
+    let dword = u32::from_le_bytes(value[..4].try_into().expect("4 bytes"));
+    let qword = |at: usize| u64::from_le_bytes(value[at..at + 8].try_into().expect("8 bytes"));
+    match kind {
+        NVDRS_DWORD_TYPE => Ok(u64::from(dword)),
+        NVDRS_QWORD_TYPE => Ok(qword(0)),
+        NVDRS_BINARY_TYPE if dword == 8 => Ok(qword(4)),
+        _ => bail!("driver BAR setting has unexpected type {kind}"),
+    }
 }
 
 /// Parses `--dxcache-mb`: finite `4096..=1048576` MiB or `unlimited`.
@@ -392,6 +435,8 @@ struct Api {
     set_setting: unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32,
     get_setting: unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32,
     get_profile_info: unsafe extern "C" fn(Session, Handle, *mut Profile) -> i32,
+    get_base_profile: unsafe extern "C" fn(Session, *mut Handle) -> i32,
+    delete_profile_setting: unsafe extern "C" fn(Session, Handle, u32) -> i32,
 }
 
 impl Api {
@@ -446,6 +491,8 @@ impl Api {
                 set_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32>(get(0x577D_D202, "NvAPI_DRS_SetSetting")?),
                 get_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32>(get(0x73BF_8338, "NvAPI_DRS_GetSetting")?),
                 get_profile_info: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Profile) -> i32>(get(0x61CD_6FD6, "NvAPI_DRS_GetProfileInfo")?),
+                get_base_profile: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, *mut Handle) -> i32>(get(0xDA84_66A0, "NvAPI_DRS_GetBaseProfile")?),
+                delete_profile_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, u32) -> i32>(get(0xE4A2_6362, "NvAPI_DRS_DeleteProfileSetting")?),
             })
         }
     }
@@ -518,6 +565,27 @@ impl Drs {
         Ok(from_unicode(&info.name))
     }
 
+    fn base_profile(&self) -> Result<Handle> {
+        let mut handle: Handle = std::ptr::null_mut();
+        // SAFETY: `self.session` is live and loaded, and `handle` is a valid out-pointer.
+        match unsafe { (self.api.get_base_profile)(self.session, &mut handle) } {
+            OK => Ok(handle),
+            status => bail!("NvAPI_DRS_GetBaseProfile failed ({status})"),
+        }
+    }
+
+    /// The setting of whatever type the driver gives it.
+    fn read_setting(&self, profile: Handle, id: u32, what: &str) -> Result<Option<Box<Setting>>> {
+        let mut setting = zeroed::<Setting>();
+        setting.version = version::<Setting>(1);
+        // SAFETY: `self.session` is live, `profile` is a valid handle from this session, and `setting` is zeroed with version 1 set.
+        match unsafe { (self.api.get_setting)(self.session, profile, id, &mut *setting) } {
+            OK => Ok(Some(setting)),
+            SETTING_NOT_FOUND => Ok(None),
+            status => bail!("NvAPI_DRS_GetSetting({what}) failed ({status})"),
+        }
+    }
+
     fn get_setting(
         &self,
         profile: Handle,
@@ -525,21 +593,31 @@ impl Drs {
         expected_kind: u32,
         what: &str,
     ) -> Result<Option<Box<Setting>>> {
-        let mut setting = zeroed::<Setting>();
-        setting.version = version::<Setting>(1);
-        // SAFETY: `self.session` is live, `profile` is a valid handle from this session, and `setting` is zeroed with version 1 set.
-        match unsafe { (self.api.get_setting)(self.session, profile, id, &mut *setting) } {
-            OK => {
-                if setting.kind != expected_kind {
-                    bail!(
-                        "NVIDIA setting {what} (0x{id:08X}) has unexpected type {} (expected {expected_kind})",
-                        setting.kind
-                    );
-                }
-                Ok(Some(setting))
-            }
-            SETTING_NOT_FOUND => Ok(None),
-            status => bail!("NvAPI_DRS_GetSetting({what}) failed ({status})"),
+        let setting = self.read_setting(profile, id, what)?;
+        if let Some(setting) = &setting
+            && setting.kind != expected_kind
+        {
+            bail!(
+                "NVIDIA setting {what} (0x{id:08X}) has unexpected type {} (expected {expected_kind})",
+                setting.kind
+            );
+        }
+        Ok(setting)
+    }
+
+    /// `profile`'s own value of a Resizable BAR setting; an inherited one counts as none.
+    fn own_bar(&self, profile: Handle, id: u32) -> Result<Option<u64>> {
+        self.read_setting(profile, id, "driver BAR")?
+            .filter(|s| s.location == NVDRS_OWN_LOCATION)
+            .map(|s| bar_number(s.kind, &s.current))
+            .transpose()
+    }
+
+    fn delete_setting(&self, profile: Handle, id: u32) -> Result<()> {
+        // SAFETY: `self.session` is live and `profile` is a valid handle from this session.
+        match unsafe { (self.api.delete_profile_setting)(self.session, profile, id) } {
+            OK => Ok(()),
+            status => Err(write_failed("NvAPI_DRS_DeleteProfileSetting", status)),
         }
     }
 
@@ -681,6 +759,12 @@ trait DrsBackend {
     fn set_dxcache_cap(&mut self, profile: Self::ProfileHandle, mb: u32) -> Result<()>;
     fn dxcache_cap(&self, profile: Self::ProfileHandle) -> Result<Option<u32>>;
     fn global_dxcache_cap(&self) -> Result<Option<u32>>;
+    /// `profile`'s own value of one of [`DRIVER_BAR_SETTINGS`].
+    fn own_bar(&self, profile: Self::ProfileHandle, id: u32) -> Result<Option<u64>>;
+    fn set_bar_feature(&mut self, profile: Self::ProfileHandle, on: bool) -> Result<()>;
+    fn delete_bar(&mut self, profile: Self::ProfileHandle, id: u32) -> Result<()>;
+    /// The profiles every program inherits from, nearest first.
+    fn inherited_profiles(&self) -> Result<Vec<(Self::ProfileHandle, &'static str)>>;
     fn save(&mut self) -> Result<()>;
 }
 
@@ -733,6 +817,22 @@ impl DrsBackend for Drs {
 
     fn global_dxcache_cap(&self) -> Result<Option<u32>> {
         Drs::dxcache_cap(self, Drs::global_profile(self)?)
+    }
+
+    fn own_bar(&self, profile: Handle, id: u32) -> Result<Option<u64>> {
+        Drs::own_bar(self, profile, id)
+    }
+
+    fn set_bar_feature(&mut self, profile: Handle, on: bool) -> Result<()> {
+        self.set_dword(profile, DRIVER_BAR_FEATURE_SETTING, u32::from(on))
+    }
+
+    fn delete_bar(&mut self, profile: Handle, id: u32) -> Result<()> {
+        self.delete_setting(profile, id)
+    }
+
+    fn inherited_profiles(&self) -> Result<Vec<(Handle, &'static str)>> {
+        Ok(vec![(self.global_profile()?, "global"), (self.base_profile()?, "base")])
     }
 
     fn save(&mut self) -> Result<()> {
@@ -871,7 +971,103 @@ pub fn status(extra: &[String]) -> Result<()> {
         |exe| report_heap(&drs, exe, HeapReport::Status).map(drop),
         |row| println!("{row}"),
     );
+    // (2026-12-30) After the lines the launcher reads, and never a failure of the command: the
+    // launcher takes a failed one for "the driver's profiles cannot be read".
+    for exe in &names {
+        match bar_lines(&drs, exe) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(error) => println!("driver BAR: could not be read ({error:#})"),
+        }
+    }
     global.and(applications)
+}
+
+fn describe_bar(id: u32, value: Option<u64>) -> String {
+    match value {
+        None => "not set".to_owned(),
+        Some(bytes) if id == DRIVER_BAR_SIZE_SETTING => format!("{} MiB (0x{bytes:X})", bytes >> 20),
+        Some(0) if id == DRIVER_BAR_FEATURE_SETTING => "off (0)".to_owned(),
+        Some(1) if id == DRIVER_BAR_FEATURE_SETTING => "on (1)".to_owned(),
+        Some(value) => format!("0x{value:X}"),
+    }
+}
+
+/// Each Resizable BAR setting as `exe` gets it, and which profile gives it.
+fn bar_lines<B: DrsBackend>(drs: &B, exe: &str) -> Result<Vec<String>> {
+    let mut chain = Vec::new();
+    if let Some((profile, name)) = drs.profile_of(exe)? {
+        let whose = if name == PROFILE { "ours" } else { "another's" };
+        chain.push((profile, format!("{whose}, \"{name}\"")));
+    }
+    for (profile, whose) in drs.inherited_profiles()? {
+        chain.push((profile, format!("{whose}, \"{}\"", drs.profile_name(profile)?)));
+    }
+    let label = exe.rsplit('\\').next().unwrap_or(exe);
+    let mut lines = Vec::new();
+    for (id, what) in DRIVER_BAR_SETTINGS {
+        let mut said = describe_bar(id, None);
+        for (profile, from) in &chain {
+            if let Some(value) = drs.own_bar(*profile, id)? {
+                said = format!("{} (profile: {from})", describe_bar(id, Some(value)));
+                break;
+            }
+        }
+        lines.push(format!("{label} driver BAR {what} (0x{id:08X}): {said}"));
+    }
+    Ok(lines)
+}
+
+/// `cmac nv-profile --driver-bar` (2026-12-30, for measuring; nothing else calls it): writes the
+/// feature in [`PROFILE`] alone, or takes our entries out of it. Nothing is kept if any step fails.
+fn driver_bar_with<B: DrsBackend>(drs: &mut B, want: DriverBar, exes: &[String]) -> Result<()> {
+    let ours = drs.find_profile(PROFILE)?;
+    if want == DriverBar::Default && ours.is_none() {
+        println!("there is no profile \"{PROFILE}\": nothing to take back");
+        return Ok(());
+    }
+    let mut unassigned = Vec::new();
+    if want != DriverBar::Default {
+        for exe in exes {
+            match drs.profile_of(exe)? {
+                Some((_, name)) if name == PROFILE => {}
+                Some((_, name)) => bail!(
+                    "{exe} belongs to the NVIDIA profile \"{name}\"; `--driver-bar` only changes \"{PROFILE}\", which would not count for it"
+                ),
+                None => unassigned.push(exe),
+            }
+        }
+    }
+    for (id, what) in DRIVER_BAR_SETTINGS {
+        let old = ours.map(|profile| drs.own_bar(profile, id)).transpose()?.flatten();
+        println!("before: \"{PROFILE}\" driver BAR {what} (0x{id:08X}): {}", describe_bar(id, old));
+    }
+    let profile = match ours {
+        Some(profile) => profile,
+        None => drs.create_profile(PROFILE)?,
+    };
+    if want == DriverBar::Default {
+        for (id, _) in DRIVER_BAR_SETTINGS {
+            if drs.own_bar(profile, id)?.is_some() {
+                drs.delete_bar(profile, id)?;
+            }
+        }
+    } else {
+        drs.set_bar_feature(profile, want == DriverBar::On)?;
+    }
+    for exe in unassigned {
+        drs.add_app(profile, exe)?;
+        println!("{exe}: added to \"{PROFILE}\"");
+    }
+    drs.save()?;
+    for (id, what) in DRIVER_BAR_SETTINGS {
+        println!("now: \"{PROFILE}\" driver BAR {what} (0x{id:08X}): {}", describe_bar(id, drs.own_bar(profile, id)?));
+    }
+    println!("Start the game again for it to apply; `cmac nv-profile --driver-bar default` takes it back.");
+    Ok(())
+}
+
+pub fn driver_bar(want: DriverBar, exes: &[String]) -> Result<()> {
+    driver_bar_with(&mut Drs::open()?, want, exes)
 }
 
 fn report_global_dxcache(drs: &Drs) -> Result<()> {
@@ -1317,6 +1513,8 @@ mod tests {
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
     struct FakeStore {
         profiles: Vec<FakeProfile>,
+        /// (profile, setting, value)
+        bars: Vec<(usize, u32, u64)>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1346,7 +1544,7 @@ mod tests {
 
     impl FakeDrs {
         fn new(profiles: Vec<FakeProfile>) -> Self {
-            let store = FakeStore { profiles };
+            let store = FakeStore { profiles, bars: Vec::new() };
             Self {
                 persisted: store.clone(),
                 staged: store,
@@ -1455,6 +1653,27 @@ mod tests {
             Ok(self.global_cap)
         }
 
+        fn own_bar(&self, profile: usize, id: u32) -> Result<Option<u64>> {
+            Ok(self.staged.bars.iter().find(|b| (b.0, b.1) == (profile, id)).map(|b| b.2))
+        }
+
+        fn set_bar_feature(&mut self, profile: usize, on: bool) -> Result<()> {
+            self.mutations += 1;
+            self.staged.bars.retain(|b| (b.0, b.1) != (profile, DRIVER_BAR_FEATURE_SETTING));
+            self.staged.bars.push((profile, DRIVER_BAR_FEATURE_SETTING, u64::from(on)));
+            Ok(())
+        }
+
+        fn delete_bar(&mut self, profile: usize, id: u32) -> Result<()> {
+            self.mutations += 1;
+            self.staged.bars.retain(|b| (b.0, b.1) != (profile, id));
+            Ok(())
+        }
+
+        fn inherited_profiles(&self) -> Result<Vec<(usize, &'static str)>> {
+            Ok(self.find_profile("Base Profile")?.into_iter().map(|p| (p, "base")).collect())
+        }
+
         fn save(&mut self) -> Result<()> {
             self.save_calls += 1;
             if self.fail_on == Some(FailWrite::Save) {
@@ -1464,6 +1683,93 @@ mod tests {
             self.saved = true;
             Ok(())
         }
+    }
+
+    fn bar_store() -> FakeDrs {
+        let ours = FakeProfile {
+            name: PROFILE.to_owned(),
+            apps: names(&["cmac.exe"]),
+            heap_bytes: Some(bytes_of(2048)),
+            dxcache_dir: Some(r"C:\cmac-cache\nv-dxcache".to_owned()),
+            dxcache_cap: Some(16384),
+        };
+        let other = |name: &str, app: &str| FakeProfile {
+            name: name.to_owned(),
+            apps: names(&[app]),
+            ..FakeProfile::default()
+        };
+        let mut drs = FakeDrs::new(vec![other("Base Profile", ""), other("Other Game", "other.exe"), ours]);
+        // The base profile's and another game's own values, which must never change.
+        drs.staged.bars = vec![(0, DRIVER_BAR_FEATURE_SETTING, 0), (1, DRIVER_BAR_FEATURE_SETTING, 1), (1, DRIVER_BAR_SIZE_SETTING, 1 << 30)];
+        drs.persisted = drs.staged.clone();
+        drs
+    }
+
+    #[test]
+    fn driver_bar_changes_only_its_own_entry_in_our_profile_and_goes_back_whole() {
+        let mut drs = bar_store();
+        let before = drs.persisted.clone();
+        for (want, value) in [(DriverBar::On, 1), (DriverBar::Off, 0)] {
+            driver_bar_with(&mut drs, want, &names(&["cmac.exe"])).unwrap();
+            assert_eq!(drs.persisted.profiles, before.profiles, "{want:?}: the three settings stay");
+            let mut bars = before.bars.clone();
+            bars.push((2, DRIVER_BAR_FEATURE_SETTING, value));
+            assert_eq!(drs.persisted.bars, bars, "{want:?}");
+        }
+        // The other two, put in our profile by hand, go with it.
+        drs.staged.bars.extend([(2, DRIVER_BAR_OPTIONS_SETTING, 1), (2, DRIVER_BAR_SIZE_SETTING, 1 << 30)]);
+        driver_bar_with(&mut drs, DriverBar::Default, &names(&["cmac.exe"])).unwrap();
+        assert_eq!(drs.persisted, before);
+    }
+
+    #[test]
+    fn a_later_heap_install_keeps_the_driver_bar_entry() {
+        let mut drs = bar_store();
+        driver_bar_with(&mut drs, DriverBar::On, &names(&["cmac.exe"])).unwrap();
+        let bars = drs.persisted.bars.clone();
+        install_with(&mut drs, &full_opts(false), &names(&["cmac.exe"])).unwrap();
+        assert_eq!(drs.persisted.bars, bars);
+    }
+
+    #[test]
+    fn driver_bar_makes_our_profile_when_missing_and_refuses_another_ones_program() {
+        let mut drs = FakeDrs::new(Vec::new());
+        driver_bar_with(&mut drs, DriverBar::Default, &names(&["cmac.exe"])).unwrap();
+        assert_eq!((drs.mutations, drs.save_calls), (0, 0));
+        driver_bar_with(&mut drs, DriverBar::On, &names(&["cmac.exe"])).unwrap();
+        assert_eq!(drs.persisted_profile(PROFILE).unwrap().apps, ["cmac.exe"]);
+        assert_eq!(drs.persisted.bars, [(0, DRIVER_BAR_FEATURE_SETTING, 1)]);
+
+        let mut drs = bar_store();
+        let error = driver_bar_with(&mut drs, DriverBar::On, &names(&["cmac.exe", "other.exe"])).unwrap_err();
+        assert!(error.to_string().contains("Other Game"), "{error}");
+        assert_eq!((drs.mutations, drs.save_calls), (0, 0));
+    }
+
+    #[test]
+    fn driver_bar_lines_say_which_profile_gives_the_value() {
+        let mut drs = bar_store();
+        let lines = bar_lines(&drs, "cmac.exe").unwrap();
+        assert_eq!(lines[0], "cmac.exe driver BAR feature (0x000F00BA): off (0) (profile: base, \"Base Profile\")");
+        assert_eq!(lines[2], "cmac.exe driver BAR size limit (0x000F00FF): not set");
+        // The launcher reads the first line that starts with this for the heap.
+        assert!(lines.iter().all(|line| !line.starts_with("cmac.exe:")));
+        driver_bar_with(&mut drs, DriverBar::On, &names(&["cmac.exe"])).unwrap();
+        assert!(bar_lines(&drs, "cmac.exe").unwrap()[0].ends_with("on (1) (profile: ours, \"CMAC (shader heap)\")"));
+        assert!(bar_lines(&drs, "other.exe").unwrap()[2].contains("1024 MiB (0x40000000) (profile: another's"));
+    }
+
+    #[test]
+    fn driver_bar_numbers_are_read_in_each_type() {
+        let mut value = [0u8; 4100];
+        value[..8].copy_from_slice(&0x1_4000_0000u64.to_le_bytes());
+        assert_eq!(bar_number(NVDRS_QWORD_TYPE, &value).unwrap(), 0x1_4000_0000);
+        assert_eq!(bar_number(NVDRS_DWORD_TYPE, &value).unwrap(), 0x4000_0000);
+        assert!(bar_number(NVDRS_WSTRING_TYPE, &value).is_err());
+        assert!(bar_number(NVDRS_BINARY_TYPE, &value).is_err());
+        value[..4].copy_from_slice(&8u32.to_le_bytes());
+        value[4..12].copy_from_slice(&(1u64 << 30).to_le_bytes());
+        assert_eq!(bar_number(NVDRS_BINARY_TYPE, &value).unwrap(), 1 << 30);
     }
 
     #[test]
