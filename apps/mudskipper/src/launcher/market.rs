@@ -838,15 +838,32 @@ fn open(run: &Run, from: &Path, dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     }
 }
 
-/// How large `dir` is by now.
-fn weight(dir: &Path) -> u64 {
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    entries.filter_map(|e| std::fs::symlink_metadata(e.path()).ok().map(|m| if m.is_dir() { weight(&e.path()) } else { m.len() })).sum()
+/// The most files and folders a 7z or RAR may unpack to, as a ZIP's.
+const MOST_FILES: usize = 4_000;
+
+/// How large `dir` is by now, and how many files and folders it holds.
+fn weight(dir: &Path) -> (u64, usize) {
+    let mut all = (0, 0);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let (bytes, files) = if meta.is_dir() { weight(&entry.path()) } else { (meta.len(), 0) };
+        all = (all.0 + bytes, all.1 + files + 1);
+        if all.0 > FILE_LIMIT || all.1 > MOST_FILES {
+            break;
+        }
+    }
+    all
+}
+
+/// Whether `dir` is more than a mod may be.
+fn too_much(dir: &Path) -> bool {
+    let (bytes, files) = weight(dir);
+    bytes > FILE_LIMIT || files > MOST_FILES
 }
 
 /// Unpacks a 7z or RAR file into the new folder `to` with Windows' own `tar`,
-/// which keeps what it unpacks inside; stopped where it grows too large or the
-/// install is called off.
+/// which keeps what it unpacks inside; stopped where it grows too large, has too
+/// many files or the install is called off.
 fn unpack(run: &Run, from: &Path, to: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt as _;
     use std::process::{Command, Stdio};
@@ -862,7 +879,7 @@ fn unpack(run: &Run, from: &Path, to: &Path) -> Result<()> {
             ensure!(end.success(), "{}", t("launcher.market.no_7z"));
             return Ok(());
         }
-        let fault = run.at(Step::Placing).err().or_else(|| (weight(to) > FILE_LIMIT).then(|| anyhow::anyhow!("{}", t("launcher.mods.import.large"))));
+        let fault = run.at(Step::Placing).err().or_else(|| too_much(to).then(|| anyhow::anyhow!("{}", t("launcher.mods.import.large"))));
         if let Some(e) = fault {
             let _ = child.kill();
             let _ = child.wait();
@@ -1102,6 +1119,21 @@ mod tests {
         }];
         assert_eq!(kept_of(&kept_text(&kept)), kept);
         assert!(kept_of("one\ttwo\n\n").is_empty());
+    }
+
+    #[test]
+    fn an_archive_of_too_many_files_is_too_much() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("a").join("b");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("one"), b"12345").unwrap();
+        assert_eq!(weight(dir.path()), (5, 3));
+        for n in 0..MOST_FILES - 3 {
+            std::fs::write(inside.join(n.to_string()), b"").unwrap();
+        }
+        assert!(!too_much(dir.path()));
+        std::fs::write(dir.path().join("more"), b"").unwrap();
+        assert!(too_much(dir.path()));
     }
 
     #[test]

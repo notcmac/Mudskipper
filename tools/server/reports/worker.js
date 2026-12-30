@@ -10,6 +10,7 @@
 // How to set it up: README.md beside this file.
 
 const MOST = 10_000_000;            // bytes of the zip (Discord takes 10 MB)
+const MOST_UNPACKED = 300_000_000;  // bytes of the zip's files, unpacked
 const MOST_MESSAGE = 1990;          // signs of the message (Discord takes 2,000)
 const APART = 10 * 60;              // seconds between two reports of one sender
 const DAY = 24 * 60 * 60;
@@ -218,13 +219,14 @@ export function rude(text, list = LIST) {
 // ---- What may stand in the file ---------------------------------------------------------------------------------------------
 
 // Whether `bytes` are a zip of plain text files alone, as the launcher packs them: read from its list at the end, and the end is the end.
+// Each file's own header has to say what the list says, one file right behind the other: some programs read the one, some the other.
 export function plainZip(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = bytes.length - 22;
   if (end < 0 || view.getUint32(end, true) !== 0x06054b50 || view.getUint16(end + 20, true) !== 0) return false;
   const count = view.getUint16(end + 10, true), from = view.getUint32(end + 16, true);
   if (count > 200 || from + view.getUint32(end + 12, true) !== end) return false;
-  let at = from;
+  let at = from, file = 0, unpacked = 0;
   for (let n = 0; n < count; n++) {
     if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) return false;
     const [name, extra, comment] = [28, 30, 32].map((o) => view.getUint16(at + o, true));
@@ -232,9 +234,19 @@ export function plainZip(bytes) {
     const text = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + name));
     const kind = text.split(".").pop().toLowerCase();
     if (!/^[\w./ ()+-]+$/.test(text) || text.includes("..") || text.startsWith("/") || !KINDS.includes(kind)) return false;
+    // (What stands in the list: flags, how it is packed, checksum, both sizes and where the file is; in its own header 2 bytes earlier.)
+    const [flags, method] = [8, 10].map((o) => view.getUint16(at + o, true));
+    const [packed, size, offset] = [20, 24, 42].map((o) => view.getUint32(at + o, true));
+    if ((flags & ~0x0800) !== 0 || (method !== 8 && (method !== 0 || packed !== size))) return false;
+    if (offset !== file || file + 30 + name > from || view.getUint32(file, true) !== 0x04034b50) return false;
+    for (let o = 8; o < 30; o++) if (bytes[at + o] !== bytes[file + o - 2]) return false;
+    for (let o = 0; o < name; o++) if (bytes[at + 46 + o] !== bytes[file + 30 + o]) return false;
+    file += 30 + name + view.getUint16(file + 28, true) + packed;
+    unpacked += size;
+    if (unpacked > MOST_UNPACKED) return false;
     at += 46 + name + extra + comment;
   }
-  return at === end;
+  return at === end && file === from;
 }
 
 // ---- Who sent how much ------------------------------------------------------------------------------------------------------
@@ -242,6 +254,18 @@ export function plainZip(bytes) {
 async function code(text, salt) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", UTF8.encode(`${salt}\n${text}`)));
   return [...digest.slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// An address as far as it stands for one sender: of an IPv6 address the first 64 bits, for the rest changes by itself and as its owner likes.
+export function net(address) {
+  if (!address.includes(":")) return address;
+  const v4 = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (v4) return v4[1];
+  const [front, back] = address.toLowerCase().split("::");
+  const groups = (part) => (part ? part.split(":") : []);
+  const [first, last] = [groups(front), groups(back)];
+  const all = back === undefined ? first : [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill("0"), ...last];
+  return all.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
 }
 
 // Notes the report if it may go now: its row, or null. One statement, so two at the same time cannot both pass.
@@ -301,7 +325,7 @@ export default {
       return say(400, "not a report");
     }
     if (typeof file !== "object" || file === null || file.size > MOST) return say(400, "not a report");
-    const sender = await code(request.headers.get("cf-connecting-ip") ?? "", env.SALT);
+    const sender = await code(net(request.headers.get("cf-connecting-ip") ?? ""), env.SALT);
     if ((env.BLOCKED ?? "").split(/\s+/).includes(sender)) return say(403, "this sender may not send reports");
     const report = checked(payload, sender);
     if (report.bad) return say(400, report.bad);
