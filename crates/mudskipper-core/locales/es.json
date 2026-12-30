@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "Con ellos abiertos, estos ajustes necesitan más de lo que la tarjeta puede dar. Sin ellos caben.",
     "launcher.doctor.start_size.fix": "Pon la salida en Por defecto del juego. O elige Personalizado en la página Ajustes y luego Calidad, Equilibrado o Rendimiento en Gráficos, Modo del escalador.",
     "launcher.doctor.start_size.issue": "El juego se detuvo al empezar por el tamaño de la salida.",
-    "launcher.doctor.unpack.fix": "Libera unos 100 MB en la unidad C: e inícialo otra vez.",
+    "launcher.doctor.unpack.fix": "Libera al menos {0} GB en la unidad {1}: e inícialo otra vez. Ahí se guardan los archivos del motor y los sombreadores que prepara.",
     "launcher.doctor.unpack.issue": "No se pudieron extraer los archivos del motor.",
     "launcher.doctor.watchdog.fix": "Inícialo otra vez. Lo que se creó se conserva, y sigue desde ahí.",
     "launcher.doctor.watchdog.issue": "El juego estuvo parado 30 segundos y se detuvo solo. Suele pasar la primera vez, mientras crea sus sombreadores.",

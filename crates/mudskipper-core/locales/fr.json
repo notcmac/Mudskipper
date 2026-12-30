@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "Avec eux, ces réglages demandent plus que ce que la carte peut donner. Sans eux, ils tiennent.",
     "launcher.doctor.start_size.fix": "Réglez la résolution de sortie sur Défaut du jeu. Ou choisissez Personnalisé sur la page Réglages, puis Qualité, Équilibré ou Performance sous Graphismes, Mode upscaler.",
     "launcher.doctor.start_size.issue": "Le jeu s'est arrêté au démarrage à cause de la taille de sortie.",
-    "launcher.doctor.unpack.fix": "Libérez environ 100 Mo sur le lecteur C: et relancez-le.",
+    "launcher.doctor.unpack.fix": "Libérez au moins {0} Go sur le lecteur {1}: et relancez-le. Les fichiers du moteur et les shaders qu'il prépare y sont gardés.",
     "launcher.doctor.unpack.issue": "Les fichiers du moteur n'ont pas pu être extraits.",
     "launcher.doctor.watchdog.fix": "Relancez-le. Ce qui a été préparé est gardé, et il reprend de là.",
     "launcher.doctor.watchdog.issue": "Le jeu est resté figé 30 secondes et s'est arrêté lui-même. Cela arrive surtout la première fois, pendant qu'il prépare ses shaders.",

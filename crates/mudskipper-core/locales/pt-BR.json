@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "Com eles abertos, estes ajustes precisam de mais do que a placa pode dar. Sem eles, cabem.",
     "launcher.doctor.start_size.fix": "Coloque a Saída em Padrão do jogo. Ou escolha Personalizado na página Configurações e depois Qualidade, Equilibrado ou Desempenho em Gráficos > Modo do upscaler.",
     "launcher.doctor.start_size.issue": "O jogo parou ao abrir por causa do tamanho da saída.",
-    "launcher.doctor.unpack.fix": "Libere cerca de 100 MB na unidade C: e abra de novo.",
+    "launcher.doctor.unpack.fix": "Libere pelo menos {0} GB na unidade {1}: e abra de novo. Os arquivos do motor e os shaders que ele prepara ficam ali.",
     "launcher.doctor.unpack.issue": "Não foi possível extrair os arquivos do motor.",
     "launcher.doctor.watchdog.fix": "Abra de novo. O que foi criado fica guardado, e ele continua dali.",
     "launcher.doctor.watchdog.issue": "O jogo ficou parado por 30 segundos e se encerrou. Isso acontece mais na primeira vez, enquanto ele cria os shaders.",

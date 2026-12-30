@@ -1231,7 +1231,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let (mut found, _) = doctor::before_play(&c, card);
     found.extend(doctor::sharing(&c, card, users.as_deref().unwrap_or_default()));
     // The page file and the disk (S3.6, 2026-12-06): always told here; Play
-    // asks about them only with MUD_PREPLAY_SYSTEM=1.
+    // looks at the free space, and at the rest only with MUD_PREPLAY_SYSTEM=1.
     let system = doctor::system_now();
     if system.is_empty() {
         println!("page file/disk nothing to tell");

@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "這些程式開啟時，目前設定所需超過顯示卡所能提供的。關閉後就夠用。",
     "launcher.doctor.start_size.fix": "將輸出解析度設為遊戲預設。或在設定頁面選擇「自訂」，然後在「圖形 > 超分模式」中選擇品質、平衡或效能。",
     "launcher.doctor.start_size.issue": "由於輸出大小的問題，遊戲在啟動時停止。",
-    "launcher.doctor.unpack.fix": "在 C: 磁碟騰出約 100 MB 空間，然後重新啟動。",
+    "launcher.doctor.unpack.fix": "在 {1}: 磁碟騰出至少 {0} GB 空間，然後重新啟動。引擎的檔案和它準備的著色器都存放在那裡。",
     "launcher.doctor.unpack.issue": "無法解壓縮引擎的檔案。",
     "launcher.doctor.watchdog.fix": "重新啟動遊戲。已建立的內容會保留，並從那裡繼續。",
     "launcher.doctor.watchdog.issue": "遊戲停頓了 30 秒後自行停止。這多發生在第一次建立著色器時。",

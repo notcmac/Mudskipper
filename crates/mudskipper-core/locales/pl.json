@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "Gdy są otwarte, te ustawienia wymagają więcej, niż karta może dać. Bez nich się mieszczą.",
     "launcher.doctor.start_size.fix": "Ustaw Wyjście na Domyślne gry. Albo wybierz Niestandardowe na stronie Ustawienia, a potem Jakość, Zrównoważony lub Wydajność w Grafika, Tryb skalera.",
     "launcher.doctor.start_size.issue": "Gra zatrzymała się na starcie z powodu rozmiaru obrazu.",
-    "launcher.doctor.unpack.fix": "Zwolnij około 100 MB na dysku C: i uruchom grę ponownie.",
+    "launcher.doctor.unpack.fix": "Zwolnij co najmniej {0} GB na dysku {1}: i uruchom grę ponownie. Są na nim pliki silnika i shadery, które przygotowuje.",
     "launcher.doctor.unpack.issue": "Nie udało się rozpakować plików silnika.",
     "launcher.doctor.watchdog.fix": "Uruchom ją ponownie. To, co zbudowano, zostaje, i gra rusza dalej od tego miejsca.",
     "launcher.doctor.watchdog.issue": "Gra stała w miejscu przez 30 sekund i sama się zatrzymała. Zdarza się to głównie za pierwszym razem, gdy buduje shadery.",

@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "Onlar açıkken bu ayarlar kartın verebileceğinden fazlasını ister. Onlarsız sığar.",
     "launcher.doctor.start_size.fix": "Çıkış çözünürlüğünü Oyun varsayılanı yap. Ya da Ayarlar sayfasında Özel'i seç, sonra Grafik > Ölçekleyici modu altında Kalite, Dengeli veya Performans'ı seç.",
     "launcher.doctor.start_size.issue": "Oyun, çıkış boyutu yüzünden başlarken durdu.",
-    "launcher.doctor.unpack.fix": "C: sürücüsünde yaklaşık 100 MB yer aç ve yeniden başlat.",
+    "launcher.doctor.unpack.fix": "{1}: sürücüsünde en az {0} GB yer aç ve yeniden başlat. Motorun dosyaları ve hazırladığı gölgelendiriciler orada durur.",
     "launcher.doctor.unpack.issue": "Motorun dosyaları açılamadı.",
     "launcher.doctor.watchdog.fix": "Yeniden başlat. Hazırlananlar saklanır ve oradan devam eder.",
     "launcher.doctor.watchdog.issue": "Oyun 30 saniye donuk kaldı ve kendini durdurdu. Bu en çok ilk seferde, gölgelendiricilerini hazırlarken olur.",

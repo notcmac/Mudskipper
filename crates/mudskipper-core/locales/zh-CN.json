@@ -781,7 +781,7 @@
     "launcher.doctor.sharing.past": "这些程序打开时，当前设置所需超过显卡所能提供的。关闭后就够用。",
     "launcher.doctor.start_size.fix": "将输出设为游戏默认。或在设置页选择“自定义”，然后在“图形 > 超分模式”中选择质量、平衡或性能。",
     "launcher.doctor.start_size.issue": "由于输出大小的问题，游戏在启动时停止。",
-    "launcher.doctor.unpack.fix": "在 C: 盘腾出约 100 MB 空间，然后重新启动。",
+    "launcher.doctor.unpack.fix": "在 {1}: 盘腾出至少 {0} GB 空间，然后重新启动。引擎的文件和它准备的着色器都存放在那里。",
     "launcher.doctor.unpack.issue": "无法解压引擎的文件。",
     "launcher.doctor.watchdog.fix": "重新启动游戏。已构建的内容会保留，并从那里继续。",
     "launcher.doctor.watchdog.issue": "游戏停顿了 30 秒后自行停止。这多发生在第一次构建着色器时。",
