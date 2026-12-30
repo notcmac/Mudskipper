@@ -40,7 +40,10 @@
 //   its trailing band) also kept N's unmoved pixel, the thing drawn twice (a doubled crossarm, a copy of a car's
 //   rear, stair steps at the render texel). With this bit a landed, revealed point takes the reveal search's N
 //   point, as an unclassed one does; one whose search found nothing within 32 pixels (a big window, a big truck)
-//   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1).
+//   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1). A covered
+//   landing whose nearer N surface is classed and moved with the landed one (within a render texel, as STILL) is
+//   that surface with its depth changed (a car pulling away, the view backing off a parked car): not revealed, the
+//   landing taken (review of C1: the car's rim had road pasted over it).
 // - GLASS (bit 27; t5 bound, else slide.rs drops the bit): the covered test compared N's stash, written after the
 //   glass is drawn, with N+1's phase-82 depth, copied before it: a car's window looked covered and took the reveal
 //   search (road pasted from 4 to 32 pixels away, or N's unmoved pixel: black, ragged blocks on moving cars' glass).
@@ -156,6 +159,12 @@ float mv_steady_own_near(float2 uv) {
 bool mv_steady_glass(float2 was, float2 bm, float bn) {
     float2 d = (mv_stash_at(was).xy + bm) * render_size;
     return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < MV_STEADY_STILL_TEXELS;
+}
+// REVEAL: N's nearer surface at `was` is classed and moved with the landed one (bm, N+1's backward motion) to within
+// a render texel over the frame: the same mover, nearer in N (it receded), nothing it covered.
+bool mv_steady_same_mover(float2 was, float2 bm) {
+    float4 st = mv_stash_at(was);
+    return (mv_class_of(st.w) & stencil_mask) != 0u && length((st.xy + bm) * render_size) < MV_STEADY_STILL_TEXELS;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.

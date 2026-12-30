@@ -882,4 +882,37 @@ mod tests {
             }
         }
     }
+
+    /// (Review of C1) The classed car driving off left is also pulling away: N+1's nearness on it 0.26 against N's
+    /// 0.3 (13 % farther, past the covered test's 10 %). Its own pixels are that car, receded, not something it
+    /// covered: never the road pasted into its rim; its trailing band still the road.
+    #[test]
+    fn a_receding_classed_car_keeps_its_own_pixels() {
+        let (car_near, car_next) = (0.3f32, 0.26f32);
+        let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: car_near, vel: -4.0, span: Some((16.0, 24.0)), tex: car }];
+        let mut s = layered(&layers);
+        s.stash = Img::new(RW, RH, |x, y| {
+            let mut v = s.stash.at(x, y);
+            if v[2] == car_near {
+                v[3] = 8.0;
+            }
+            v
+        });
+        s.depth = Img::new(RW, RH, |x, y| {
+            let mut v = s.depth.at(x, y);
+            if v[0] == car_near {
+                v[0] = car_next;
+            }
+            v
+        });
+        for a in [0.5f32, 0.75] {
+            let (left, from) = ((16.0 - 8.0 * a) as u32 + 1, (24.0 - 8.0 * a).ceil() as u32);
+            let lost = |img: &Img| (left..from - 1).filter(|&x| img.at(x, 12)[0] < 0.95).count();
+            let all = s.slide(a, BASE | flag::ALL);
+            let off = s.slide(a, BASE | (flag::ALL & !flag::REVEAL));
+            eprintln!("receding car a {a}: car pixels lost {} with every part, {} without REVEAL, of {}", lost(&all), lost(&off), from - 1 - left);
+            assert_eq!(lost(&all), 0, "a {a}: road pasted into the receding car");
+            assert_eq!((from..24).filter(|&x| all.at(x, 12)[0] > 0.8).count(), 0, "a {a}: a copy of its rear");
+        }
+    }
 }
