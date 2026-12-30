@@ -834,7 +834,7 @@
     "launcher.framegen_times.help": "2x：在遊戲每一幀後插入一個中間幀（10 fps 顯示為 20）。3x：插入兩個，以遊戲幀時間的三分之一均勻間隔顯示（10 fps 顯示為 30）。4x：插入三個（10 fps 顯示為 40）。遊戲本身的幀率維持不變。可在遊戲中（F1）切換。",
     "launcher.framegen_times.label": "每個遊戲幀的幀數",
     "launcher.framegen_times.short": "遊戲每產生一幀，顯示多少幀。",
-    "launcher.mud_vision.count": "Mud-Vision：每繪製一幀最多額外顯示 3 幀，取決於你的螢幕。2x、3x 或 4x 不會改變這一點。",
+    "launcher.mud_vision.count": "Mud-Vision：每繪製一幀最多額外顯示 3 幀，取決於你的螢幕。2x、3x 或 4x 不會改變這一點。幀率上限只計算繪製的幀。",
     "launcher.mud_vision.needs": "Mud-Vision 僅在由我們的幀生成來產生影格時有效：請開啟幀生成和超解析度，不要使用 Intel XeSS。",
     "launcher.mud_vision.off": "AMD 顯示卡通常使用的幀生成。如需影格外推，請選擇 Mud-Vision。",
     "launcher.mud_vision.on": "由 Mud-Vision 產生額外的影格：真實影格立即顯示，平移影格填補空隙。實驗性功能。",
