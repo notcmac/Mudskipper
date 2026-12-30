@@ -1,7 +1,6 @@
 //! Lane bb3 (2026-12-22, one engine for both makers): the CMAC engine's
 //! submission shape (event 860) and counts (861), so a lost AMD card's report
-//! names its suspects without a bisect (research `audit-queues.md` sections 3
-//! and 4).
+//! names its suspects without a bisect.
 //!
 //! - `submit_suspects` (860): on a session whose card was lost
 //!   (`device_lost_context`, the device-removed data, or `device_present_loss`),
@@ -16,7 +15,7 @@ use crate::payload::unpack_u32x2;
 use crate::schema::{EventKind, EventRec};
 
 /// The submission ports on by default on every card, in the audit's order
-/// (`audit-queues.md` 2a, most likely to lose an RDNA card first). Bit i of
+/// (most likely to lose an RDNA card first). Bit i of
 /// event 860's `live` and `known` is port i.
 pub const PORTS: [&str; 10] = [
     "CMAC_SEND_AS_PREPARED",

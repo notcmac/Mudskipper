@@ -403,8 +403,8 @@ fn first_card_amd() -> bool {
     false
 }
 
-/// Whether this run's card is an AMD one FSR 4 is slower than FSR 3.1 on: any before RDNA 4 (2026-12-26, OnlyMud:
-/// "it costs me 4 fps" on RDNA 3). The launcher has the same rule (`choices.rs` `made_for_fsr4`).
+/// Whether this run's card is an AMD one FSR 4 is slower than FSR 3.1 on: any before RDNA 4 (2026-12-26:
+/// it cost 4 fps on RDNA 3). The launcher has the same rule (`choices.rs` `made_for_fsr4`).
 pub fn amd_card_before_fsr4() -> bool {
     static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     amd_card() && *BEFORE.get_or_init(|| !made_for_fsr4(&first_card_name()))

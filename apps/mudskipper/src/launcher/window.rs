@@ -1371,8 +1371,7 @@ fn pick_folder_tree(window: HWND, title: &str) -> Option<String> {
 /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
 /// A stepper row's choice `at` made in `c` ([`choose`]), as the page's arrows and
 /// segments make it; the Extra box's new text where the choice changed `c.extra`.
-/// (2026-12-22, the user on an RX 7900 XTX: PS5 Pro (words left out). The Console
-/// row's Pro writes its levels into `extra`, and [`saved`] reads `extra` back from
+/// (2026-12-22: PS5 Pro could not be picked. The Console row's Pro writes its levels into `extra`, and [`saved`] reads `extra` back from
 /// the Extra box: the box still held the old text, so the levels went and the row
 /// showed the Series X again, on every card.) The console row is one of Undo's, as
 /// on the profile menu's path.
@@ -4976,11 +4975,11 @@ mod tests {
         assert!(!values(What::FsrVersion, &c).0.iter().any(|n| n == "XeSS"));
     }
 
-    /// 2026-12-22, the user on an RX 7900 XTX: PS5 Pro (words left out). The page's
-    /// pick goes through [`pick`], the Extra box takes what it returns ([`picked`]),
-    /// and [`saved`] keeps the choices with `extra` read back from that box
-    /// ([`chosen`]) into `launcher.txt`. The Pro stays picked after the round trip, on
-    /// both makers; with the box left as it was (before the fix) it was gone.
+    /// 2026-12-22: PS5 Pro could not be picked. The page's pick goes through
+    /// [`pick`], the Extra box takes what it returns ([`picked`]), and [`saved`]
+    /// keeps the choices with `extra` read back from that box ([`chosen`]) into
+    /// `launcher.txt`. The Pro stays picked after the round trip, on both makers;
+    /// with the box left as it was (before the fix) it was gone.
     #[test]
     fn the_ps5_pro_stays_picked_through_the_extra_box_and_launcher_txt() {
         for maker in [Maker::Amd, Maker::NvidiaRtx] {

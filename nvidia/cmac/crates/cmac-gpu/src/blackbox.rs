@@ -1,6 +1,6 @@
 //! The black box in the CMAC Engine (2026-12-22, one engine for both card
-//! makers): Mudskipper's always-on recorder (`mudskipper-blackbox`,
-//! `docs/blackbox.md`) fed from the counters this engine already keeps, so
+//! makers): Mudskipper's always-on recorder (`crates/mudskipper-blackbox`)
+//! fed from the counters this engine already keeps, so
 //! nothing is timed twice. Started once at the run's start ([`start`], from
 //! `apps/cmac` `run`), one frame record a title present ([`frame`], from the
 //! host's frame meter, beside the F2 recording's), F4 marks ([`mark_f4`]),

@@ -170,7 +170,7 @@ fn collapse_known_events() {
         s.header
             .pc
             .iter()
-            .any(|(k, v)| k == "gpu" && v.contains("7900"))
+            .any(|(k, v)| k == "gpu" && v.contains("RX 1000 TEST"))
     );
     // Event ids are 1.. in time order.
     assert!(

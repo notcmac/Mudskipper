@@ -210,7 +210,7 @@ const RUNTIME_ONLY_MINIXS_213: [&str; 2] = ["CMAC_CORES", "CMAC_CORES_BG"];
 /// wait for the disk, never what a pipeline is described as. Ours, 2026-12-11: the Mudskipper launcher
 /// sets it to 0 for its preload passes only (`apps/mudskipper` `launcher/cmac.rs`, v1.3.1), so the pass
 /// and the game each threw the other's manifest away ("made under another build, driver or another
-/// setting"): the user's runs with that launcher skipped no description (`manifest_skipped=0`, 92 to 115 s
+/// setting"): runs with that launcher skipped no description (`manifest_skipped=0`, 92 to 115 s
 /// translating) where the runs before skipped some 81,900. Kept apart from [`RUNTIME_ONLY`] so that list
 /// merges as it is.
 const RUNTIME_ONLY_ROUND5: [&str; 1] = ["CMAC_PIPELINE_BLOB_QUEUE_MB"];

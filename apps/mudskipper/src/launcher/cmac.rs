@@ -267,8 +267,8 @@ pub(super) fn packed_dlss(home: &Path) -> Result<Option<PathBuf>> {
 /// Cmac's upscaler mode (its `upscaler_mode` values) for the launcher's
 /// upscaler profile `fsr` (an index into `PROFILES`): Quality, Balanced,
 /// Performance, Ultra Quality by name (cmac's Ultra Quality renders at 0.77
-/// of each side; offered again where cmac plays since 2026-12-07, the user's
-/// word, `choices::profiles_for`).
+/// of each side; offered again where cmac plays since 2026-12-07,
+/// `choices::profiles_for`).
 pub(super) fn upscaler_mode(fsr: usize) -> &'static str {
     match fsr {
         1 => "quality",
@@ -558,7 +558,7 @@ fn rev7_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
     Some(trial)
 }
 
-// 2026-12-15. Owner's public reference is the official 60 FPS executable.
+// 2026-12-15. The public reference is the official 60 FPS executable.
 // Match its Quality K input, sharpening and cap. Label the two lower
 // internal resolutions as separate experiments, never as reference scores.
 fn rev8_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
@@ -587,7 +587,7 @@ fn rev8_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
     Some(trial)
 }
 
-// 2026-12-16. The owner compares uncapped rendered FPS with the
+// 2026-12-16. Uncapped rendered FPS is compared with the
 // unmodified public reference at 60. Keep the saved cap, scaling, frame
 // generation and ordinary launches unchanged. The primary trial requests
 // the same two-buffer Streamline path as the reference. The Rev 8 paired
@@ -1121,7 +1121,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         for (key, value) in rt_settings(c.rt_level) {
             // On an NVIDIA RTX card the sun's and local lights' ray-traced
             // shadows stay at the console's own low whatever the level
-            // (2026-12-08, the user's screenshots: square blocks along every
+            // (2026-12-08, seen in screenshots: square blocks along every
             // shadow edge, sunlit floor and body, at medium and at high; the
             // shadow-cascade fix loaded and the screen-space and soft shadow
             // settings changed nothing). Cmac's guide's fix for "coarse
@@ -1182,7 +1182,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // command each list stopped at, the program in flight) and the page fault
     // (`cmac-gpu` `host.rs` `removal_data`).
     // 2026-12-23: no longer set for players. A standing check priced it at ~0.8 ms of card
-    // time a frame (19.9 -> 19.1 ms, 46.5 -> 48.0 fps), and the user chose speed: it is off
+    // time a frame (19.9 -> 19.1 ms, 46.5 -> 48.0 fps): it is off
     // on every card unless typed (`CMAC_D3D12_DRED=1`, or `=hw` for the runtime's data only)
     // in the Extra box, for a tester chasing a lost card.
     // The window, which cmac takes at its start from its menu's own file
@@ -1512,17 +1512,16 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
 /// lights stay off, the console's own, for the frame rate.)
 /// Cmac's workaround for blocky sun shadows on NVIDIA cards, from its
 /// troubleshooting guide (upstream #1003, 2026-12-06): the sun's screen-space
-/// shadows off and soft shadows at low (2026-12-08, the user's blocky
-/// shadows). Its third step, ray-traced sun shadows at low, is left to the
-/// launcher's Ray tracing level: the user chose High.
+/// shadows off and soft shadows at low (2026-12-08). Its third step,
+/// ray-traced sun shadows at low, is [`NVIDIA_RT_SHADOWS`].
 const SUN_SHADOW_FIX: [(&str, &str); 2] = [("directional_screen_space_shadow_quality", "0"), ("shadow_soft_shadows", "low")];
 
 /// The ray-traced shadows an NVIDIA RTX card keeps at the console's own low
 /// at any Ray tracing level (2026-12-08): above it they are drawn in square
-/// blocks on NVIDIA (the user's screenshots at medium and high). The third
+/// blocks on NVIDIA (seen in screenshots at medium and high). The third
 /// step of cmac's fix above, and its first for blocky shadows above 1080p.
-/// It replaces, on NVIDIA, the user's earlier (words left out) (2026-12-08,
-/// given while the blocks were taken to come from Medium).
+/// It replaces, on NVIDIA, the earlier High (2026-12-08, set while the
+/// blocks were taken to come from Medium).
 const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"), ("rt_local_shadows", "low")];
 
 /// Whether this start's preset is one of the two Xbox consoles (Low, Medium; 2026-12-24,
@@ -4016,8 +4015,8 @@ pub(super) fn cache_health(cmac: &Cmac, c: &Choices, home: &Path) -> super::Cach
 }
 
 /// Cmac's pipelines made ahead without the game: the launcher's Warm Used
-/// and Warm All on NVIDIA (2026-12-08, the user's buttons that (words left out)
-///: cmac's run passed them over). The same preload passes Play runs
+/// and Warm All on NVIDIA (2026-12-08: the buttons did nothing there,
+/// cmac's run passed them over). The same preload passes Play runs
 /// first ([`preload`]), with the same switches and settings as a start.
 pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
     if !preparation::wait_for_ready(c) {
@@ -4961,8 +4960,8 @@ mod tests {
             assert_eq!(cache(extra), (Some(own.clone()), own.clone()), "{extra:?}: CMAC's own");
         }
         assert_eq!(cache("CMAC_CACHE_DIR=cold"), (Some(home.join("cold")), home.join("cold")));
-        let typed = PathBuf::from("D:\\stagec\\cc-off-1");
-        assert_eq!(cache("CMAC_CACHE_DIR=D:\\stagec\\cc-off-1"), (Some(typed.clone()), typed));
+        let typed = PathBuf::from("D:\\cache-a");
+        assert_eq!(cache("CMAC_CACHE_DIR=D:\\cache-a"), (Some(typed.clone()), typed));
     }
 
     /// No card safety and no tier is handed to cmac (2026-12-08): no
@@ -5179,9 +5178,9 @@ mod tests {
         assert_eq!(pipelines_dir(&of(""), &own), own.join("cache").join("pipelines"));
         assert_eq!(pipelines_dir(&of("CMAC_CACHE_DIR="), &own), own.join("cache").join("pipelines"));
         assert_eq!(pipelines_dir(&of("CMAC_CACHE_DIR=cold"), &own), home.join("cold").join("pipelines"));
-        let typed = of("CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\stagec\\cc-dr-1");
-        assert_eq!(pipelines_dir(&typed, &own), Path::new("D:\\stagec\\cc-dr-1").join("pipelines"));
-        assert_eq!(cache_dir_of(&typed, &own), PathBuf::from("D:\\stagec\\cc-dr-1"));
+        let typed = of("CMAC_AMD_BENCH_DRAIN=1;CMAC_CACHE_DIR=D:\\cache-a");
+        assert_eq!(pipelines_dir(&typed, &own), Path::new("D:\\cache-a").join("pipelines"));
+        assert_eq!(cache_dir_of(&typed, &own), PathBuf::from("D:\\cache-a"));
         assert_eq!(cache_of(&typed, &own).1, learning::CacheFrom::Typed);
         assert_eq!(cache_of(&of(""), &own).1, learning::CacheFrom::Default);
         let cmac = Cmac { exe: home.join("cmac.exe"), shaders: home.join("shaders") };

@@ -1,3 +1,5 @@
+// (Its lists of the AMD builds are for `build.rs` alone.)
+#[allow(dead_code)]
 #[path = "../build_support/shader_sources.rs"]
 mod shader_sources;
 

@@ -1,5 +1,5 @@
-"""overhaul_harness.py: the whole-save off/on harness for a translator-wide change (the next plan's
-wave N1, research/next-plan/PLAN.md 4a/4b/4c: scale-1 with scale-9, scale-5 and scale-8).
+"""overhaul_harness.py: the whole-save off/on harness for a translator-wide change (scale-1
+with scale-9, scale-5 and scale-8, the names the subcommands below go by).
 
 Offline only: it never starts the game. Every heavy step (a translate arm, the opdiff pass, the
 driver sweep) waits while a flight runs (cmac.exe or mudskipper.exe in the task list), holds the
@@ -16,7 +16,7 @@ Subcommands (`py -I overhaul_harness.py <cmd> -h` for the options):
              G0 off vs --ref (the reference save): every reference `.dxil` the same;
              G1 off vs off and on vs on (the two job counts): identical, tuned siblings included;
              G2 off vs on: the changed set C (programs), by stage and kind, against --expect.
-           --off-from DIR reuses an earlier run's off arms (the same exe), as the plan allows.
+           --off-from DIR reuses an earlier run's off arms (the same exe).
   compare  The byte compare of two save folders alone (compare.tsv, changed.txt, summary.json).
   opdiff   G3: opdiff.py on every changed program's `.dxil` (off vs on), in --procs processes,
            against a per-change contract (JSON: classes, allow, verdicts, expect, args).
@@ -176,7 +176,7 @@ G0_KINDS = ("plain", "quad")
 
 
 def g0_maps(run, ref, size):
-    """The files G0 judges (PLAN.md 4b, F16: the stock outputs, plain and `pixel.quad`): both maps
+    """The files G0 judges (the stock outputs, plain and `pixel.quad`): both maps
     cut to those kinds, and the reference's empty files left out (`size(path)` 0). Also the counts
     set aside: every other kind (hand replacements, tuned siblings, lean forms a play save holds)
     by kind and side, and the empty reference files. Pure but for `size`."""
@@ -199,7 +199,7 @@ def g0_verdict(rows, counts=None):
     """G0 against the reference save: every reference file the run made is the same, and none is
     missing; files the reference does not hold (quads the game never drew, tuned siblings) are
     counted, not failed. Rows are (run=a, ref=b), cut by `g0_maps` (whose `counts` are carried:
-    `stock_in_ref` is the count to set against the plan's 24,063)."""
+    `stock_in_ref` is the count to set against 24,063, that of the save it was made for)."""
     differ = sum(1 for r in rows if r[4] == "changed")
     missing = sum(1 for r in rows if r[4] == "only_b")
     extra = sum(1 for r in rows if r[4] == "only_a")
@@ -326,7 +326,7 @@ def passed_set(rows, key, ok):
 
 
 def rungs(target, changed, g3, g5, g6, g7, hot, refs):
-    """The rollout lists (PLAN.md 4c). g3, g6, g7: the sets that passed each gate (None: not run,
+    """The rollout lists. g3, g6, g7: the sets that passed each gate (None: not run,
     so nothing passes it). g5: (passed, failed) of the RGA gate, which runs on hot and C plus a
     sample: rungs 1-2 need a pass, rung 3 needs no failure (and the gate run). refs: one set of
     programs per reference save (rung 4 needs all of them)."""

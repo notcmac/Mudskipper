@@ -119,7 +119,7 @@ pub const SERIAL_PLACE: &str = "CMAC_AMD_SERIAL_PLACE";
 /// serial-chain programs that run only as indirect dispatches (so they need
 /// `CMAC_AMD_INDIRECT_SIBLINGS`, an AMD default): ba8d (ShadeVerify; RGA vm/lgkm waits 1,349 -> 1,190,
 /// heap-clamp sites 300 -> 66, VGPR 168 = 168), cabb (NonLocalLights; 250 -> 211, VGPR 96 = 96) and
-/// 6608 (UpdateParticles; 746 -> 724, VGPR 90 = 90) [measured, next-plan n0\gain5-1.md]. 6608 last:
+/// 6608 (UpdateParticles; 746 -> 724, VGPR 90 = 90) [measured]. 6608 last:
 /// it failed its own wait gate (746 vs the console's 745), so it is the one left out past [`MOST`].
 pub const SERIAL_PLACE_ENTRIES: &str = "ba8d7e9186d13c60=0x400000 cabb87599722e59a=0x400000 660814153af43185=0x400000";
 

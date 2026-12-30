@@ -5892,7 +5892,9 @@ mod fence_tests {
             // The lists ran after all: the count begins anew.
             assert_eq!(change(true, &put_off), Change::Now);
         }
-        (1..PUT_OFF_MOST).for_each(|_| drop(change(false, &put_off)));
+        for _ in 1..PUT_OFF_MOST {
+            assert_eq!(change(false, &put_off), Change::PutOff);
+        }
         assert_eq!(change(false, &put_off), Change::Never);
     }
 

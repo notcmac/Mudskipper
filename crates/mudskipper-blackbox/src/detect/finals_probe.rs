@@ -19,7 +19,7 @@ use crate::payload::{unpack_u16x4, unpack_u32x2};
 use crate::schema::{EventKind, EventRec};
 
 /// The pieces port's gate: window refresh on the arena's GPU chunks, ms a
-/// frame, threads' sum (port-pieces.md, step P0).
+/// frame, threads' sum (step P0).
 pub const PIECES_GATE_MS: f64 = 1.0;
 
 /// The cited events' ids: the first eight.
