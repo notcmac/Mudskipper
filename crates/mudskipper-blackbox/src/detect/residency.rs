@@ -122,7 +122,7 @@ pub fn residency_hitches(view: &View<'_>) -> Vec<Verdict> {
         v.frames = (u64::from(a.frame), u64::from(b.frame));
         v.us = (a.us, b.us);
     }
-    v.next.push("a user drive with MUD_AB naming MUD_RESIDENT_ENQUEUE, then MUD_POOL_SHELF: compare the hitches a minute by phase".into());
+    v.next.push("a drive with MUD_AB naming MUD_RESIDENT_ENQUEUE, then MUD_POOL_SHELF: compare the hitches a minute by phase".into());
     v.next.push("thrash in copies: MUD_SWEEP_KEEP_RECENT=1; in staging blocks: MUD_STAGE_SHELF=1".into());
     v.key = "memory:residency_hitches".into();
     vec![v]

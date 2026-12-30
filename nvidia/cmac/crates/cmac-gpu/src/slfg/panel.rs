@@ -3,7 +3,7 @@
 //! DLSS-G is given the picture without what is laid over it (`super::interface`)
 //! and the finished one, and has to guess from the two what the menu is. Ours
 //! lets the scene through, so with the scene moving behind it the guess took the
-//! menu's text along: a player saw it smeared in every generated frame, and the
+//! menu's text along: it was smeared in every generated frame, and the
 //! performance panel's figures too (2026-12-26). Streamline has a tag that leaves nothing to guess, the
 //! interface's own colour and cover, for which
 //!

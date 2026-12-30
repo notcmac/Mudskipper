@@ -12,7 +12,7 @@
 //! Ours (2026-12-26): on water a ray far brighter than the rays around it is held down to [`HOLD`]
 //! times their mean. The opaque pass weighs such a ray against its neighbours (`super::energy`);
 //! these layers took it as it was, and where one met a small distant lamp the water under a lit
-//! shore flashed white for a single frame (a player's report, seen at night from the high bridge).
+//! shore flashed white for a single frame (seen at night from the high bridge).
 //! An evenly bright patch, a sky or a near lamp's own reflection, stays as it is.
 //! `CMAC_RR_RAW_WATER_HOLD=0`: every ray as it is.
 use std::sync::OnceLock;

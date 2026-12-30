@@ -1518,8 +1518,8 @@ const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 /// turned by a noise, which the upscaler joins over frames as long as each
 /// pixel's noise is its own; given in pairs it can come out as streaks and
 /// grain that follow the camera. The other, `CS_ShadowRenderTiledCascades`,
-/// computes every pixel. (It is not what a player saw as "the shadows build as
-/// I drive": that is the step from the first shadow map to the next, the same
+/// computes every pixel. (It is not why shadows seem to build up while
+/// driving: that is the step from the first shadow map to the next, the same
 /// with both programs.) Both read the same
 /// tables under the same root signature, a thread group for each tile of the
 /// same lists. While it is not made, the title's own choice runs.
