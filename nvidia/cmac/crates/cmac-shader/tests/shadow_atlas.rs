@@ -346,6 +346,44 @@ fn the_tile_figures_are_whole_before_another_lane_reads_them() {
     assert!(!lines[entry..].iter().any(|(_, l)| l.starts_with("_67[0u] =")), "the entry changes after the wait");
 }
 
+/// The two full-resolution tracers run the console's wave of 64 lanes as two of 32: a figure of the
+/// tile is made of both halves', which meet at places every lane of the group comes to.
+#[test]
+fn a_tile_is_judged_by_all_its_pixels() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    for (hash, depth, waits, figures) in [
+        ("07c93bfb77fecebb", 2, 9, &["_13684", "_14803", "_14818", "_14819", "_14820", "_14821", "_14836"][..]),
+        ("4e816e1ef600ddcf", 1, 8, &["_6215", "_6321", "_6329", "_6334"][..]),
+    ] {
+        let text = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+        let lines = body(&text);
+        for figure in figures {
+            let made: Vec<&str> = lines
+                .iter()
+                .map(|&(_, l)| l)
+                .filter(|l| ["uint", "float", "bool"].iter().any(|t| l.starts_with(&format!("{t} {figure} = "))))
+                .collect();
+            let [made] = made[..] else { panic!("{hash}: {figure}: {made:?}") };
+            assert!(made.contains("_wave_pair[0][") && made.contains("_wave_pair[1]["), "{hash}: {made}");
+        }
+        // No wait where a lane may not come: each is at the depth of the ones the program has always had.
+        let at: Vec<usize> = lines.iter().filter(|(_, l)| *l == WAIT).map(|&(d, _)| d).collect();
+        assert_eq!(at.len(), waits, "{hash}");
+        assert!(at.iter().all(|&d| d <= depth), "{hash}: {at:?}");
+        // Between a write of the pair and a read of it there is a wait.
+        let mut wrote = false;
+        for (_, line) in &lines {
+            if *line == WAIT {
+                wrote = false;
+            } else if line.starts_with("_wave_pair[") {
+                wrote = true;
+            } else if line.contains("_wave_pair[") {
+                assert!(!wrote, "{hash}: {line}");
+            }
+        }
+    }
+}
+
 /// Every lane takes the tile's entry from the lane that wrote it.
 #[test]
 fn the_tile_entry_comes_from_the_lane_that_wrote_it() {
