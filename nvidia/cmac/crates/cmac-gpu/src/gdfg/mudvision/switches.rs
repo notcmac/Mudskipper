@@ -39,6 +39,7 @@ pub(crate) const CAPTURE: &str = "CMAC_AMD_MUDVISION_CAPTURE";
 pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
 pub(crate) const RING: &str = "CMAC_AMD_MUDVISION_RING";
 pub(crate) const EDGES: &str = "CMAC_AMD_MUDVISION_EDGES";
+pub(crate) const SHADOW_FOLLOW: &str = "CMAC_AMD_MUDVISION_SHADOW_FOLLOW";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -149,6 +150,10 @@ pub(crate) struct Config {
     /// slides sent one at a time, each once the gates before it have gone, from a ring of 3 frames' pictures.
     pub ring: bool,
     pub edges: Edges,
+    /// Shadows follow their caster in the slides (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 1 under the master;
+    /// `super::edges`): every slide is made along N's own motion through the edge passes, whose mending pass
+    /// gives a mover's dark shadow on the ground the mover's motion. 0: as before.
+    pub shadow_follow: bool,
 }
 
 
@@ -181,12 +186,14 @@ const OFF: Config = Config {
     capture: 0,
     ring: false,
     edges: Edges::NONE,
+    shadow_follow: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 26] = [
+const ALL: [&str; 27] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
+    SHADOW_FOLLOW,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -369,6 +376,7 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         } else {
             Edges::NONE
         },
+        shadow_follow: under(SHADOW_FOLLOW, true),
     }
 }
 
@@ -674,6 +682,14 @@ mod tests {
         assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "dilate")], true).edges, Edges { dilate: true, ..Edges::NONE });
         assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "reveal")], true).edges, Edges { reveal: true, ..Edges::NONE });
         assert_eq!(cfg(&[(MASTER, "1"), (EDGES, "typo")], true).edges, Edges::ALL, "a typo keeps the default");
+    }
+
+    #[test]
+    fn shadow_follow_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).shadow_follow, "on under the master");
+        assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true).shadow_follow);
+        assert!(!cfg(&[(SHADOW_FOLLOW, "1")], true).shadow_follow, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "1")], false).shadow_follow, "nothing on another card");
     }
 
     #[test]

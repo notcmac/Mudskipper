@@ -600,7 +600,8 @@ fn fill_outside(slot: &Mutex<Option<Result<Passes, ()>>>, make: impl FnOnce() ->
 /// passes with `camera`, on the caller's thread, off the pacer and its presenting lock (the first slide used to
 /// build them inside its present: a 1.7-2.4 s stall, 2026-12-29). True once all asked for are built.
 pub(crate) fn mudvision_warm(device: &ID3D12Device, camera: bool) -> bool {
-    let edges = super::mudvision::switches::config().edges.any();
+    let cfg = super::mudvision::switches::config();
+    let edges = cfg.edges.any() || cfg.shadow_follow;
     if edges && !edges_warm(device, camera) {
         return false;
     }
@@ -710,8 +711,9 @@ pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -
 
 /// What the edge passes put in place of their source's text, each found exactly once there (in `SOURCE` and
 /// in `camera_source`'s): the depth helper after `maxc`, the ahead pass's bits (ext.w: 1 reveal), and what a
-/// point no surface lands on takes.
-const EDGE_EDITS: [(&str, &str); 3] = [
+/// point no surface lands on takes; and (shadows, ext.w bit 2) the landing's choice between a shadow that
+/// follows its caster and the ground under it.
+const EDGE_EDITS: [(&str, &str); 4] = [
     (
         "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
         r#"float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
@@ -723,11 +725,47 @@ const EDGE_EDITS: [(&str, &str); 3] = [
 #define MV_HOLE_DEPTH 0.1
 #define MV_DILATE_NEARER 0.02
 float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1.0 - z); }
+
+// Mud-Vision's shadows (`super::mudvision::edges`, shadows): a dark texel of the ground beside a mover, lit
+// ground around it, takes the mover's motion (the mending pass, bit 4) and is marked (its fourth channel
+// MV_SHADOW_MARK); the ahead pass (ext.w bit 2) lets a marked landing win over ground within MV_SHADOW_WIN of
+// its nearness, so the shadow moves over the road. Shares of light are of the picture as stored [estimate].
+#define MV_SHADOW_MARK -1.0
+#define MV_SHADOW_DARK 0.5
+#define MV_SHADOW_RING 40
+#define MV_SHADOW_PLANE 0.03
+#define MV_SHADOW_WIN 0.05
+float mv_lum(float3 c) { return dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722)); }
+// The same motion (shares; size: texels a share): within a texel, or a fifth of the larger.
+bool mv_same(float2 a, float2 b, float2 size) {
+    return length((a - b) * size) <= max(1.0, 0.2 * max(length(a * size), length(b * size)));
+}
+// A mover's motion against the ground's: off by more than 2 texels and half the ground's.
+bool mv_mover(float2 v, float2 ground, float2 size) {
+    return length((v - ground) * size) > max(2.0, 0.5 * length(ground * size));
+}
 "#,
     ),
     (
         "    float s = prm.w;\n",
-        "    float s = prm.w;\n    uint mv_bits = (uint)(ext.w + 0.5);\n",
+        "    float s = prm.w;\n    uint mv_bits = (uint)(ext.w + 0.5);\n    bool mv_bsh = false;\n    float mv_bn = 0.0;\n",
+    ),
+    (
+        "        if (inside && e < 1.0 + 0.05 * length(st.xy * rs * s) && (!found || d > bd)) {\n            found = true;\n            bd = d;\n",
+        r#"        // (Shadows: a landing on a marked shadow against one on the ground under it, by nearness within
+        // MV_SHADOW_WIN, the shadow first; else the nearer, as before.)
+        bool mv_sh = (mv_bits & 2u) != 0u && st.w < -0.5;
+        bool mv_better = !found || d > bd;
+        if (found && mv_sh != mv_bsh) {
+            float mv_n = mv_nearness(st.z);
+            mv_better = mv_sh ? mv_n * (1.0 + MV_SHADOW_WIN) > mv_bn : mv_n > mv_bn * (1.0 + MV_SHADOW_WIN);
+        }
+        if (inside && e < 1.0 + 0.05 * length(st.xy * rs * s) && mv_better) {
+            found = true;
+            bd = d;
+            mv_bsh = mv_sh;
+            mv_bn = mv_nearness(st.z);
+"#,
     ),
     (
         "    if (!found) bp = saturate(x - s * own.xy);\n",
@@ -804,6 +842,7 @@ void mend(uint3 di : SV_DispatchThreadID) {
     if (lr && ud) c.xy = 0.25 * (hit[0] + hit[1] + hit[2] + hit[3]);
     else if (lr) c.xy = 0.5 * (hit[0] + hit[1]);
     else if (ud) c.xy = 0.5 * (hit[2] + hit[3]);
+    bool dilated = false;
     if ((bits & 2u) != 0u) {
         float4 best = c;
         float nb = nc * (1.0 + MV_DILATE_NEARER);
@@ -811,9 +850,82 @@ void mend(uint3 di : SV_DispatchThreadID) {
             [unroll] for (int i = -1; i <= 1; i++) {
                 float4 t = T0.Load(int3(clamp(p + int2(i, j), int2(0, 0), m), 0));
                 float nt = mv_nearness(t.z);
-                if (nt > nb) { nb = nt; best = t; }
+                if (nt > nb) { nb = nt; best = t; dilated = true; }
             }
         c = best;
+    }
+    // (prm.w bit 4) Shadows follow their caster: a shadow has the ground's motion, so the slide left it where
+    // it was until the next real frame. T1 is the frame's picture. The ring of 8 texels MV_SHADOW_RING away:
+    // the ground's motion is the one most of them share; the light of lit ground is the third brightest of
+    // those on the ground; the texel lies on the ground's plane (nearness between an opposite pair, within
+    // MV_SHADOW_PLANE). A texel of the ground, on its plane, darker than MV_SHADOW_DARK of the lit ground, with
+    // a mover within 32 texels (the nearest along 8 directions) and dark (or the mover) half way there, takes
+    // the mover's motion and the mark.
+    if ((bits & 4u) != 0u && !dilated) {
+        int2 ring[8] = { int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1) };
+        float4 rt[8];
+        float rl[8];
+        [unroll] for (int k = 0; k < 8; k++) {
+            int2 q = clamp(p + ring[k] * MV_SHADOW_RING, int2(0, 0), m);
+            rt[k] = T0.Load(int3(q, 0));
+            rl[k] = mv_lum(T1.SampleLevel(lin, (float2(q) + 0.5) * sz.zw, 0).rgb);
+        }
+        int bk = 0;
+        int bn = -1;
+        [unroll] for (int k1 = 0; k1 < 8; k1++) {
+            int n = 0;
+            [unroll] for (int j1 = 0; j1 < 8; j1++) n += mv_same(rt[k1].xy, rt[j1].xy, sz.xy) ? 1 : 0;
+            if (n > bn) { bn = n; bk = k1; }
+        }
+        float2 vg = rt[bk].xy;
+        float l1 = 0.0, l2 = 0.0, l3 = 0.0;
+        int grounds = 0;
+        [unroll] for (int k2 = 0; k2 < 8; k2++) {
+            if (mv_same(rt[k2].xy, vg, sz.xy)) {
+                grounds++;
+                float l = rl[k2];
+                if (l > l1) { l3 = l2; l2 = l1; l1 = l; }
+                else if (l > l2) { l3 = l2; l2 = l; }
+                else if (l > l3) { l3 = l; }
+            }
+        }
+        bool plane = false;
+        [unroll] for (int k3 = 0; k3 < 4; k3++) {
+            float4 ta = rt[k3];
+            float4 tb = rt[7 - k3];
+            if (mv_same(ta.xy, vg, sz.xy) && mv_same(tb.xy, vg, sz.xy)) {
+                float pred = 0.5 * (mv_nearness(ta.z) + mv_nearness(tb.z));
+                if (abs(mv_nearness(c.z) - pred) <= MV_SHADOW_PLANE * max(pred, 1e-30)) plane = true;
+            }
+        }
+        float lp = mv_lum(T1.SampleLevel(lin, (float2(p) + 0.5) * sz.zw, 0).rgb);
+        if (grounds >= 3 && plane && mv_same(c.xy, vg, sz.xy) && lp < MV_SHADOW_DARK * l3) {
+            int radii2[6] = { 2, 4, 8, 16, 24, 32 };
+            float bd = 1e9;
+            float2 vo = float2(0.0, 0.0);
+            int2 bq = p;
+            [unroll] for (int d2 = 0; d2 < 8; d2++) {
+                bool hit2 = false;
+                [unroll] for (int k4 = 0; k4 < 6; k4++) {
+                    int2 q = clamp(p + ring[d2] * radii2[k4], int2(0, 0), m);
+                    float4 t = T0.Load(int3(q, 0));
+                    float dq = length(float2(q - p));
+                    if (!hit2 && mv_mover(t.xy, vg, sz.xy)) {
+                        hit2 = true;
+                        if (dq < bd) { bd = dq; vo = t.xy; bq = q; }
+                    }
+                }
+            }
+            if (bd < 1e8) {
+                int2 h = p + (bq - p) / 2;
+                float4 th = T0.Load(int3(h, 0));
+                float lh = mv_lum(T1.SampleLevel(lin, (float2(h) + 0.5) * sz.zw, 0).rgb);
+                if (mv_mover(th.xy, vg, sz.xy) || lh < MV_SHADOW_DARK * l3) {
+                    c.xy = vo;
+                    c.w = MV_SHADOW_MARK;
+                }
+            }
+        }
     }
     O[id] = c;
 }
@@ -909,20 +1021,26 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
     fill_outside(slot, || build_edges(device, camera))
 }
 
-/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal.
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges) -> f32 {
-    f32::from(u8::from(edges.reveal))
+/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 shadows (a marked shadow wins its landing).
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, shadows: bool) -> f32 {
+    f32::from(u8::from(edges.reveal) + 2 * u8::from(shadows))
 }
 
-/// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate; 0: no mending pass.
-fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges) -> f32 {
-    f32::from(u8::from(edges.holes) + 2 * u8::from(edges.dilate))
+/// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate, 4 shadows; 0: no mending pass.
+fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges, shadows: bool) -> f32 {
+    f32::from(u8::from(edges.holes) + 2 * u8::from(edges.dilate) + 4 * u8::from(shadows))
 }
 
 /// Mud-Vision's slide 1 with the edge parts `edges` (at least one on): [`record_with_camera`]'s gap frame of
 /// `r` (with `camera`, the camera's share of the motion from it) by the edge passes, the stash mended first when
-/// `edges.holes` or `edges.dilate`. False: not made, as [`record`].
-pub(crate) fn record_edges(r: &Request, camera: Option<&CameraOverride>, edges: crate::gdfg::mudvision::switches::Edges) -> bool {
+/// `edges.holes`, `edges.dilate` or `shadows` (shadows follow their caster: the mending pass reads the
+/// HUD-less picture too). False: not made, as [`record`].
+pub(crate) fn record_edges(
+    r: &Request,
+    camera: Option<&CameraOverride>,
+    edges: crate::gdfg::mudvision::switches::Edges,
+    shadows: bool,
+) -> bool {
     let slot = if camera.is_some() { &EDGE_CAMERA_PASSES } else { &EDGE_PASSES };
     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
@@ -951,8 +1069,8 @@ pub(crate) fn record_edges(r: &Request, camera: Option<&CameraOverride>, edges: 
     const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
     let tr = crate::host::transition;
     let words = camera.map(CameraOverride::words);
-    let bits = edge_ahead_bits(edges);
-    let mend_bits = edge_mend_bits(edges);
+    let bits = edge_ahead_bits(edges, shadows);
+    let mend_bits = edge_mend_bits(edges, shadows);
     super::with_stash(list, r.game, |stash| {
         let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
         let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
@@ -980,7 +1098,9 @@ pub(crate) fn record_edges(r: &Request, camera: Option<&CameraOverride>, edges: 
         }
         let raw_in = Some((&stash.tex, F16X4));
         let stash_in = if let Some((m, mend)) = &mended {
-            let table = p.table([raw_in, None, None, None, None], (m, F16X4));
+            // (The shadows' part reads the HUD-less picture as T1; without it T1 is not read.)
+            let picture = shadows.then_some((r.hudless.0, hd.Format));
+            let table = p.table([raw_in, picture, None, None, None], (m, F16X4));
             p.dispatch_with(list, mend, table, used, [stash.share[0], stash.share[1], near, mend_bits], [0.0, depth[0], depth[1], 0.0], words.as_ref());
             // SAFETY: an open list; the mended stash of ours, written then read.
             unsafe { list.ResourceBarrier(&[tr(m, UAV, READ)]) };
@@ -1199,7 +1319,7 @@ mod tests {
                 ahead,
             };
             let made = match edges {
-                Some(e) => record_edges(&request, camera.as_ref(), e),
+                Some(e) => record_edges(&request, camera.as_ref(), e, false),
                 None => record_with_camera(&request, camera.as_ref()),
             };
             assert!(made, "a gap frame recorded");

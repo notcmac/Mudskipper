@@ -75,6 +75,10 @@ pub const TITLE_HELD_WARN_PCT: u64 = 10;
 /// one's slides, slides lost because their pictures were made again, presents that waited for a gate first, and title
 /// presents that went another way with slides still queued.
 pub const PACE_RING: u16 = 3;
+/// 1012's `aux` for the shadows-follow line (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 2026-12-30): slides moved off
+/// N+1's motion onto N's own (where the shadows follow their caster), slides made with the shadows' part, 0, frames.
+/// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
+pub const SHADOW_FOLLOW: u16 = 1;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
 pub const RING_LOST_WARN_PCT: u64 = 2;
 /// 1022's `aux` for the ring's safety line (2026-12-29 night): the swap chain's presentation mode at the window's end
@@ -361,7 +365,8 @@ pub fn inputs_missing(view: &View<'_>) -> Vec<Verdict> {
             cited.extend(target.iter().copied());
         }
     }
-    let shadow = of(view, EventKind::MudvisionShadow);
+    // (aux 1 is the shadows-follow line, not the maps: only aux 0 is summed.)
+    let shadow: Vec<&EventRec> = of(view, EventKind::MudvisionShadow).into_iter().filter(|e| e.aux == 0).collect();
     if sum(&shadow, 3) > 0 && sum(&shadow, 0) == 0 {
         missing.push(format!("shadow maps: none found in {} frames", sum(&shadow, 3)));
         cited.extend(shadow.iter().copied());
@@ -721,6 +726,8 @@ mod tests {
         }
         // (Nothing revealed: nothing to fill.)
         assert!(inputs_missing(&view(&[ev(1, EventKind::MudvisionFill, 0, [0, 0, 300, 0])])).is_empty());
+        // (1012 aux 1 is the shadows-follow line, no maps asked: not read as shadow maps missing.)
+        assert!(inputs_missing(&view(&[ev(1, EventKind::MudvisionShadow, SHADOW_FOLLOW, [200, 600, 0, 300])])).is_empty());
         // (1008 aux 1 is the copy's skips: not summed into the target check.)
         let skips = [
             ev(1, EventKind::MudvisionTarget, 0, [300, 300, 300, 300]),

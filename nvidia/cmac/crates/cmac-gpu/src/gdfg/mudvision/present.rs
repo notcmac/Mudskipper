@@ -464,6 +464,28 @@ fn slide1_line(now: [u64; 4], said: [u64; 4], next_not_made: u64) -> Option<[u64
     d.iter().any(|&v| v != 0).then_some(d)
 }
 
+/// Shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`): slides that had N+1's motion and were made
+/// along N's own instead, and slides made with the shadows' part, since the start; then the same as last said.
+static FOLLOW_COUNTS: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+/// 1012 `mudvision_shadow`'s aux for the follow line: [slides moved off N+1's motion, slides made with the
+/// shadows' part, 0, frames] (the black box's `detect::mudvision::SHADOW_FOLLOW`).
+const SHADOW_FOLLOW: u16 = 1;
+
+fn follow_count(had_next: bool, made: bool) {
+    let mut f = FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    f[0] += u64::from(had_next);
+    f[1] += u64::from(made);
+}
+
+/// The follow line since the last one: (moved off N+1's motion, made); None when nothing happened.
+fn follow_line() -> Option<[u64; 2]> {
+    let mut f = FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = [f[0] - f[2], f[1] - f[3]];
+    f[2] = f[0];
+    f[3] = f[1];
+    d.iter().any(|&v| v != 0).then_some(d)
+}
+
 fn micros(d: Duration) -> u32 {
     u32::try_from(d.as_micros()).unwrap_or(u32::MAX)
 }
@@ -1674,6 +1696,14 @@ fn record_chosen(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) ->
         return false;
     }
     let Some(c) = current().filter(|c| c.index == k) else { return false };
+    // (Shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`: only the edge passes along N's own motion
+    // move them, so every slide is made there; a slide with N+1's motion would put the shadow back where N had
+    // it, a jump back between slides.)
+    if switches::config().shadow_follow {
+        let made = super::slide1::record(list, c.n, src, c.a);
+        follow_count(c.uses_next, made);
+        return made;
+    }
     if !c.uses_next {
         return super::slide1::record(list, c.n, src, c.a);
     }
@@ -1824,6 +1854,9 @@ pub(crate) fn say() {
     }
     if let Some(p) = slide1 {
         events::emit(events::SLIDE1, 0, p);
+    }
+    if let Some([moved, made]) = follow_line() {
+        events::emit(events::SHADOW, SHADOW_FOLLOW, [moved, made, 0, l.spacing[3]]);
     }
     if l.pace.iter().any(|&v| v != 0) {
         // (aux 1: fence mode; 2: the card grid.)
