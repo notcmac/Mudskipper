@@ -102,6 +102,9 @@ pub(super) enum How {
     #[cfg_attr(not(test), expect(dead_code, reason = "no longer offered on the page"))]
     Here,
     Track(usize),
+    /// A track over and over in one game, for about so many minutes (2026-12-29, the command
+    /// line's `--minutes`): to see what grows as the game goes on.
+    Long(usize, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +190,7 @@ const NO_GENERATION: &str = "CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off";
 /// [`settings`] as they are measured by `how`.
 pub(super) fn settings_of(c: &Choices, variant: &Variant, how: How) -> Vec<(&'static str, String)> {
     let mut all = settings(c, variant);
-    if let How::Track(_) = how {
+    if let How::Track(_) | How::Long(..) = how {
         all[FRAME_GENERATION].1 = t("launcher.value.off").to_owned();
     }
     // (Where there is one engine only, nobody is told which.)
@@ -587,6 +590,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
                 How::Here => format!("here {}", plan.seconds),
                 How::Track(at) if tuning(c) => format!("{TUNE_PREFIX}{}", tool::TRACKS[at.min(tool::TRACKS.len() - 1)]),
                 How::Track(at) => tool::TRACKS[at.min(tool::TRACKS.len() - 1)].to_owned(),
+                How::Long(at, asked) => format!("{}{}", if tuning(c) { TUNE_PREFIX } else { "" }, tool::long_name(at, asked)),
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
             card: card.clone(),
@@ -595,13 +599,13 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
         };
         write(&dir, &entry)?;
         let mut choices = applied(c, variant, plan.uncapped);
-        if let How::Track(_) = plan.how {
+        if let How::Track(_) | How::Long(..) = plan.how {
             choices.extra = with_switches(&choices.extra, NO_GENERATION);
         }
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
         let went = match plan.how {
             How::Here => here(window, choices, plan, &dir, &mut entry, &say),
-            How::Track(at) => tool::fly(window, &choices, at, plan, &dir, &mut entry, &say),
+            How::Track(at) | How::Long(at, _) => tool::fly(window, &choices, at, plan, &dir, &mut entry, &say),
         };
         if let Err(e) = &went {
             entry.status = Status::Failed;
@@ -816,6 +820,7 @@ mod tests {
         let c = Choices { framegen: true, ..Choices::default() };
         let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0, 0, 0], how)[FRAME_GENERATION].1.clone();
         assert_eq!((how(How::Here).as_str(), how(How::Track(0)).as_str()), ("3x", t("launcher.value.off")));
+        assert_eq!(how(How::Long(0, 40)), t("launcher.value.off"));
         let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0, 0], true).extra, NO_GENERATION);
         assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
     }
@@ -863,6 +868,10 @@ mod tests {
         let tuned = Entry { how: format!("{TUNE_PREFIX}{}", tool::TRACKS[0]), ..Entry::default() };
         assert!(!tuned.like(&measured) && tuned.like(&tuned.clone()));
         assert!(tuned.how_text().contains(&tool::track_name(tool::TRACKS[0])));
+        // (Nor is a long flight, 2026-12-29, compared with one over the track once.)
+        let long = Entry { how: tool::long_name(0, 40), ..Entry::default() };
+        assert!(!long.like(&measured));
+        assert_eq!(long.how_text(), "Virage Reference 40 Min");
     }
 
     #[test]
