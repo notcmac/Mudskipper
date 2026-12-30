@@ -1867,10 +1867,13 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
+    cmac_gpu::stagetimes::tick_asked();
     #[cfg(windows)]
     cmac_hle::antilag::tick_start();
     cmac_hle::reflex::tick_begin();
+    cmac_gpu::stagetimes::tick_began();
     let result = original(state);
+    cmac_gpu::stagetimes::tick_ended();
     cmac_hle::reflex::tick_end();
     result
 }

@@ -353,6 +353,8 @@ mod texture;
 mod thread_hooks;
 mod titleviews;
 pub mod planes;
+/// `CMAC_STAGE_TIMES`: where a frame's time goes on the title's own threads (a measurement; 2026-12-30).
+pub mod stagetimes;
 mod stall;
 pub mod streamed;
 pub mod tablefill;
