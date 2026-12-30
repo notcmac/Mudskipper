@@ -99,12 +99,98 @@ struct Had {
     sure: bool,
 }
 
+impl Had {
+    /// Whether `line` (none: the table's layout does not name the entry) is the one the entry was
+    /// last worked out by. (An answer found by a record since leaves it as it was: [`Stand`].)
+    /// (No line of an entry is the default one, which no entry has.)
+    #[inline]
+    fn says(&self, line: Option<Line>) -> bool {
+        line.unwrap_or_default() == self.line
+    }
+}
+
+/// What the answers remembered of a table's entries are to the table bound there now. It alone says
+/// whether an entry is left as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stand {
+    /// Found the way this table is gone through: by the lines of a filled one, each for the line it
+    /// was found by; or by the records of this very table, not written since.
+    Same,
+    /// They would pass for that, but were found the other way, from a table bound in between. With
+    /// their place in `Tally::crossed`.
+    Crossed(usize),
+    /// Of another table.
+    Other,
+}
+
+impl Stand {
+    /// Whether an entry with the answer `had` is left as it is. `holds`: what the answer rests on
+    /// stands (the list's slots or its addresses and, by lines, its line).
+    #[inline]
+    fn leaves(self, had: &Had, holds: bool) -> bool {
+        matches!(self, Stand::Same) && holds && had.sure
+    }
+
+    /// [`Self::leaves`] at the entry's turn: counted.
+    #[inline]
+    fn passes(self, had: &Had, holds: bool, tally: &mut Tally) -> bool {
+        let leaves = self.leaves(had, holds);
+        tally.same += u32::from(leaves);
+        if let Stand::Crossed(way) = self
+            && holds
+            && had.sure
+        {
+            tally.crossed[way] += 1;
+        }
+        leaves
+    }
+}
+
 /// A table kept from frame to frame, as its entries were read.
+///
+/// 2026-12-29. A stage can meet such a table and a filled one by turns at one place of a list. What
+/// is remembered of the entries ([`Had`]) is of the table bound last alone: a kept table that comes
+/// back after a filled one, and a filled one with the lines of a fill before a kept one, were each
+/// taken for unchanged, and the stage kept a view of the table in between.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct TableHad {
     table: u64,
     writes: u64,
     sure: bool,
+    /// The entries' answers were found by the lines of a filled table, bound here after this one.
+    lines: bool,
+}
+
+impl TableHad {
+    /// A filled table is gone through by its lines now.
+    #[inline]
+    fn by_lines(&mut self) -> Stand {
+        self.sure = false;
+        if std::mem::replace(&mut self.lines, true) { Stand::Same } else { Stand::Crossed(1) }
+    }
+
+    /// The table at `table` is gone through by its records now. `writes`: the count of the title's
+    /// writes into it; none for a filled one no lines were told of, which nothing makes known again.
+    #[inline]
+    fn by_records(&mut self, table: u64, writes: Option<u64>) -> Stand {
+        let again = writes.is_some_and(|writes| (self.table, self.writes) == (table, writes));
+        let lines = std::mem::take(&mut self.lines);
+        // (No kept table is at 0.)
+        (self.table, self.writes) = writes.map_or((0, 0), |writes| (table, writes));
+        self.sure = false;
+        match (again, lines) {
+            (true, false) => Stand::Same,
+            (true, true) => Stand::Crossed(0),
+            (false, _) => Stand::Other,
+        }
+    }
+
+    /// Whether the kept table at `table`, of `writes` writes, is the one gone through last, with an
+    /// answer for every entry that holds.
+    #[inline]
+    fn whole(&self, table: u64, writes: u64) -> bool {
+        self.sure && !self.lines && (self.table, self.writes) == (table, writes)
+    }
 }
 
 /// What a list remembers of a stage.
@@ -444,10 +530,12 @@ impl State {
     ) -> Result<(), Why> {
         let bound = &mut self.table_slots[usize::from(b.compute)][usize::from(t.slot)];
         let (table, described) = (bound.table, bound.described);
+        // Whether what the list made ready for an entry still stands.
+        let ready = |u: &Use| if u.of.by_address() { b.addresses } else { b.slots };
         if matches!(described, Described::Transient(_)) && !bound.built.told.is_empty() {
             let told = std::mem::take(&mut bound.built.told);
             let same = bound.built.told_under.0 == b.now.moved;
-            kept.sure = false;
+            let stand = kept.by_lines();
             let mut open = None;
             let most = entries_in(b.heap, table);
             // (A table at the heap's very end may hold fewer entries than another with these lines.)
@@ -455,10 +543,7 @@ impl State {
             let each = || -> Result<(), Why> {
                 for (u, had) in uses.iter().zip(had) {
                     let line = line_at(&told, u.entry, &mut had.next);
-                    let holds = if u.of.by_address() { b.addresses } else { b.slots };
-                    // (No line of an entry is the default one, which no entry has.)
-                    if holds && had.sure && whole && line.unwrap_or_default() == had.line {
-                        tally.same += 1;
+                    if stand.passes(had, ready(u) && whole && had.says(line), tally) {
                         b.tell(u, 0);
                         continue;
                     }
@@ -486,9 +571,8 @@ impl State {
         // counts at its end, and it is of draws recorded after this one.)
         if let Described::Persistent(i) = described
             && b.slots
-            && kept.sure
             && (b.addresses || !t.addresses)
-            && (kept.table, kept.writes) == (table, tablefill::writes(i))
+            && kept.whole(table, tablefill::writes(i))
         {
             tally.same += uses.len() as u32;
             if b.checks {
@@ -502,16 +586,13 @@ impl State {
             _ => (None, 0),
         };
         // (Only a table known by its count of writes is known again.)
-        let known = b.slots && matches!(described, Described::Persistent(_)) && (kept.table, kept.writes) == (table, writes);
-        // An entry of the same table that held then: as it was.
-        let stands = |u: &Use, had: &Had| known && had.sure && (b.addresses || !u.of.by_address());
+        let stand = kept.by_records(table, matches!(described, Described::Persistent(_)).then_some(writes));
         let first = b.heap.index(table).ok_or(Why::Heap)?;
         let most = entries_in(b.heap, table);
         let mut sure = true;
         // Those bound by their address: by the records, under the hold of the table.
         for (u, had) in uses.iter().zip(&mut *had).filter(|(u, _)| u.of.by_address()) {
-            if stands(u, had) {
-                tally.same += 1;
+            if stand.passes(had, ready(u), tally) {
                 b.tell(u, 0);
                 continue;
             }
@@ -522,7 +603,7 @@ impl State {
             b.tell(u, 2 - usize::from(had.sure));
             sure &= had.sure;
         }
-        let asked = |u: &Use, had: &Had| !(u.of.by_address() || stands(u, had));
+        let asked = |u: &Use, had: &Had| !(u.of.by_address() || stand.leaves(had, ready(u)));
         if let Some(plan) = t.plan.filter(|_| t.views && uses.iter().zip(&*had).any(|(u, had)| asked(u, had))) {
             let plan = &b.stage.plan.tables[usize::from(plan)];
             let at = match described {
@@ -540,8 +621,7 @@ impl State {
             let mut each = || -> Result<bool, Why> {
                 let mut sure = true;
                 for (u, had) in uses.iter().zip(&mut *had).filter(|(u, _)| !u.of.by_address()) {
-                    if stands(u, had) {
-                        tally.same += 1;
+                    if stand.passes(had, ready(u), tally) {
                         b.tell(u, 0);
                         continue;
                     }
@@ -572,7 +652,7 @@ impl State {
             self.lent = Some(std::mem::replace(self.built_mut(b.compute, at), built));
             sure &= all?;
         }
-        *kept = TableHad { table, writes, sure: sure && matches!(described, Described::Persistent(_)) };
+        kept.sure = sure && matches!(described, Described::Persistent(_));
         Ok(())
     }
 
@@ -966,6 +1046,135 @@ mod tests {
         assert_eq!(line_at(&lines, 2, &mut next), None, "not named");
         assert_eq!(next, 1, "one not there leaves the place");
         assert_eq!(line_at(&[], 1, &mut next), None);
+    }
+
+    /// The line of entry 4 that names view `i`.
+    fn line(i: u32) -> Line {
+        let mut line = Line::bare(4);
+        line.i = i;
+        line
+    }
+
+    /// One entry of a stage at one place of a list, bound to table after table. Whether it is left as
+    /// it is, the code of `State::table_kept` says (`TableHad`, `Stand`). Each bind gives what the
+    /// table has now and answers what the stage is bound to: the same, unless something remembered
+    /// was taken for it.
+    #[derive(Default)]
+    struct Place {
+        table: TableHad,
+        had: Had,
+        tally: Tally,
+    }
+
+    impl Place {
+        fn entry(&mut self, stand: Stand, holds: bool, value: u64) -> u64 {
+            if !stand.passes(&self.had, holds, &mut self.tally) {
+                self.had.value = value;
+                self.had.sure = self.tally.worked(None);
+            }
+            self.had.value
+        }
+
+        /// A filled table, told by its lines.
+        fn filled(&mut self, line: Option<Line>, value: u64) -> u64 {
+            let stand = self.table.by_lines();
+            let value = self.entry(stand, self.had.says(line), value);
+            self.had.line = line.unwrap_or_default();
+            value
+        }
+
+        /// A filled table no lines were told of. (The entry's line stays, as with a kept one.)
+        fn unlined(&mut self, table: u64, value: u64) -> u64 {
+            let stand = self.table.by_records(table, None);
+            self.entry(stand, true, value)
+        }
+
+        fn kept(&mut self, table: u64, writes: u64, value: u64) -> u64 {
+            if self.table.whole(table, writes) {
+                return self.had.value;
+            }
+            let stand = self.table.by_records(table, Some(writes));
+            let value = self.entry(stand, true, value);
+            self.table.sure = self.had.sure;
+            value
+        }
+    }
+
+    /// A kept table, a filled one, and the same kept table again: its own view, not the filled one's.
+    #[test]
+    fn a_kept_table_back_after_a_filled_one_is_read_again() {
+        let mut place = Place::default();
+        assert_eq!(place.kept(0x1000, 3, 10), 10);
+        assert_eq!(place.filled(Some(line(1)), 20), 20);
+        assert_eq!(place.kept(0x1000, 3, 10), 10);
+        assert_eq!(place.tally.crossed, [1, 0], "it was the same table, not written since");
+        // And after more than one filled table.
+        assert_eq!(place.filled(Some(line(1)), 20), 20);
+        assert_eq!(place.filled(Some(line(2)), 21), 21);
+        assert_eq!(place.kept(0x1000, 3, 10), 10);
+        assert_eq!((place.tally.crossed, place.tally.same), ([2, 1], 0));
+    }
+
+    /// A filled table, a kept one, and a filled one with the first one's lines: the view the line
+    /// names, not the kept table's. So too where neither filled table names the entry.
+    #[test]
+    fn a_line_of_before_a_kept_table_is_worked_out_again() {
+        for line in [Some(line(1)), None] {
+            let mut place = Place::default();
+            assert_eq!(place.filled(line, 20), 20);
+            assert_eq!(place.kept(0x1000, 3, 10), 10);
+            assert!(place.had.says(line), "the line alone does not tell: {line:?}");
+            assert_eq!(place.filled(line, 20), 20);
+            // And after more than one kept table.
+            assert_eq!(place.kept(0x1000, 3, 10), 10);
+            assert_eq!(place.kept(0x2000, 0, 11), 11);
+            assert_eq!(place.filled(line, 20), 20);
+            assert_eq!((place.tally.crossed, place.tally.same), ([1, 2], 0));
+        }
+        // With no filled table before: one that does not name the entry.
+        let mut place = Place::default();
+        assert_eq!(place.kept(0x1000, 3, 10), 10);
+        assert_eq!(place.filled(None, 20), 20);
+    }
+
+    /// A filled table no lines were told of is known by nothing: neither it nor what came before it
+    /// is taken for unchanged.
+    #[test]
+    fn a_filled_table_without_lines_is_never_known_again() {
+        let mut place = Place::default();
+        assert_eq!(place.filled(Some(line(1)), 20), 20);
+        assert_eq!(place.unlined(0x3000, 30), 30);
+        assert_eq!(place.filled(Some(line(1)), 20), 20, "a line of before it");
+        assert_eq!(place.tally.crossed, [0, 1]);
+        // At one address again and again; and a kept table there that nothing wrote into.
+        assert_eq!(place.unlined(0x3000, 30), 30);
+        assert_eq!(place.unlined(0x3000, 31), 31);
+        assert_eq!(place.kept(0x3000, 0, 10), 10);
+        // A kept table, one without lines, and the kept one.
+        assert_eq!(place.kept(0x1000, 3, 11), 11);
+        assert_eq!(place.unlined(0x3000, 30), 30);
+        assert_eq!(place.kept(0x1000, 3, 11), 11);
+        assert_eq!((place.tally.crossed, place.tally.same), ([0, 1], 0));
+    }
+
+    /// Tables of one kind after another are known as before: only what changed is worked out.
+    #[test]
+    fn tables_of_one_kind_are_still_known_again() {
+        let mut place = Place::default();
+        for (line_of, value, worked) in [(1, 20, 1), (1, 20, 1), (2, 21, 2), (2, 21, 2)] {
+            assert_eq!(place.filled(Some(line(line_of)), value), value);
+            assert_eq!(place.tally.other, worked);
+        }
+        assert_eq!((place.tally.crossed, place.tally.same), ([0, 0], 2));
+        let mut place = Place::default();
+        for (table, writes, value, worked) in [(0x1000, 3, 10, 1), (0x1000, 3, 10, 1), (0x1000, 4, 12, 2), (0x2000, 4, 13, 3), (0x2000, 4, 13, 3)] {
+            assert_eq!(place.kept(table, writes, value), value);
+            assert_eq!(place.tally.other, worked);
+        }
+        // Another entry of the table holds for one bind alone: this one is still left as it is.
+        place.table.sure = false;
+        assert_eq!(place.kept(0x2000, 4, 13), 13);
+        assert_eq!((place.tally.other, place.tally.same, place.tally.crossed), (3, 1, [0, 0]));
     }
 
     /// What one list left is not taken for the next one's: the number is another each time, and never

@@ -27,6 +27,12 @@
 //! stages that read no list have such a table beside the others: without it `crate::nativedirect`
 //! reached hardly any bind.)
 //!
+//! Where a stage meets a kept table and a filled one by turns at one place, what is remembered is of
+//! the last one alone, and its entries are worked out at every change between the two (2026-12-29).
+//! `crossed_kept` and `crossed_filled` in the log ([`Tally::crossed`]) say how many entries that
+//! was that until then were taken for unchanged. (Read them without `check`, which writes other
+//! lines of its own.)
+//!
 //! The switch: `1` does this; `check` finds everything so, binds the other way, and compares; `0`
 //! leaves it. Unset, it is on with `CMAC_NATIVE` and off without.
 
@@ -339,6 +345,12 @@ pub(crate) struct Tally {
     pub(crate) moved: bool,
     /// Its lists were written.
     pub(crate) wrote: bool,
+    /// Entries that would pass for unchanged, worked out because the answer remembered was found the
+    /// other way, for a table bound in between: of a kept table that came back after a filled one
+    /// told by its lines; and of one told by its lines, with the line of an earlier fill (or the
+    /// entry named by neither), after a table read by its records, a kept one or a filled one no
+    /// lines were told of. (Each is in `other` or in `unsure` as well, by what came of it.)
+    pub(crate) crossed: [u32; 2],
 }
 
 impl Tally {
@@ -353,7 +365,9 @@ impl Tally {
     }
 }
 
-const COUNTED: usize = 7 + WHYS + UNSURE;
+/// The counts of binds by their plan, ahead of those by [`Why`] and by [`Unsure`].
+const PLANNED: usize = 9;
+const COUNTED: usize = PLANNED + WHYS + UNSURE;
 /// Binds a thread counts before it adds them to the run's.
 const TOLD_EVERY: u32 = 1 << 12;
 
@@ -369,7 +383,7 @@ pub(crate) fn counted(not: Option<Why>, tally: Tally) {
     COUNTS.with(|c| {
         let add = |at: usize, n: u32| c[at].set(c[at].get().wrapping_add(n));
         match not {
-            Some(why) => add(7 + why as usize, 1),
+            Some(why) => add(PLANNED + why as usize, 1),
             None => {
                 add(0, 1);
                 add(1, u32::from(tally.new));
@@ -378,8 +392,10 @@ pub(crate) fn counted(not: Option<Why>, tally: Tally) {
                 add(4, u32::from(tally.wrote));
                 add(5, tally.same);
                 add(6, tally.other);
+                add(7, tally.crossed[0]);
+                add(8, tally.crossed[1]);
                 for (k, n) in tally.unsure.into_iter().enumerate().filter(|(_, n)| *n != 0) {
-                    add(7 + WHYS + k, n);
+                    add(PLANNED + WHYS + k, n);
                 }
             }
         }
@@ -400,7 +416,7 @@ fn add_up() {
             *now = sum.fetch_add(n, Relaxed) + n;
         }
     });
-    let [kept, new, emptied, moved, wrote, same, other, heap, not_bound, not_told, no_room, unsure @ ..] = now;
+    let [kept, new, emptied, moved, wrote, same, other, crossed_kept, crossed_filled, heap, not_bound, not_told, no_room, unsure @ ..] = now;
     let [no_line, record, owed, copied, bytes, raw_address, constant_address, ends]: [u64; UNSURE] = unsure;
     // (Told as the count of binds doubles.)
     let all = kept + heap + not_bound + not_told + no_room;
@@ -410,7 +426,7 @@ fn add_up() {
     }
     let [stages, others] = [0, 1].map(|k| LAID[k].load(Relaxed));
     tracing::info!(
-        kept, new, emptied, moved, wrote, same, other, heap, not_bound, not_told, no_room, stages, others,
+        kept, new, emptied, moved, wrote, same, other, crossed_kept, crossed_filled, heap, not_bound, not_told, no_room, stages, others,
         "native keep: binds by what a stage remembered so far, their entries, and why others went the other way"
     );
     tracing::info!(
@@ -596,6 +612,18 @@ mod tests {
         assert!(!tally.worked(Some(Unsure::Copied)) && !tally.worked(Some(Unsure::Copied)));
         assert_eq!((tally.other, tally.unsure[Unsure::Copied as usize]), (1, 2));
         assert_eq!(tally.unsure.iter().sum::<u32>(), 2);
+    }
+
+    /// The entries worked out for a table of the other kind have counts apart from the reasons'.
+    #[test]
+    fn what_crossed_is_counted_apart() {
+        let now = || COUNTS.with(|c| c.each_ref().map(Cell::get));
+        let before = now();
+        counted(None, Tally { crossed: [2, 3], ..Tally::default() });
+        counted(Some(Why::Heap), Tally { crossed: [9, 9], ..Tally::default() });
+        let after = now();
+        let more: Vec<(usize, u32)> = (0..COUNTED).map(|k| (k, after[k] - before[k])).filter(|m| m.1 != 0).collect();
+        assert_eq!(more, [(0, 1), (7, 2), (8, 3), (PLANNED, 1)], "a bind that went the other way counts none");
     }
 
     /// Only a view bound by its address stands while the answers for addresses do.
