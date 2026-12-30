@@ -3,6 +3,8 @@
 //! `cmac-gpu`.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use cmac_gpu::device;
 use cmac_gpu::object::{HRESULT, Iid, Object};
@@ -24,18 +26,45 @@ extern "system" fn create_device(
     device::create(adapter, parameters, iid, out)
 }
 
+/// The longest a thread that fails too waits for the report of the first. That takes a few
+/// seconds, 3 of them at most for a save; after this it stands, perhaps on a lock that a
+/// waiting thread has.
+const REPORT_GRACE: Duration = Duration::from_secs(20);
+
+/// Whether `thread` is the one that reports the failure and ends the process. A lost card
+/// fails several threads at once, and one that came second ended the process while the first
+/// was still writing. It waits here now, where that end takes it along; false once `grace` is
+/// over, or at once for the reporting thread itself, whose report failed in turn.
+fn reports(reporter: &AtomicU32, thread: u32, grace: Duration) -> bool {
+    match reporter.compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => return true,
+        Err(first) if first != thread => std::thread::sleep(grace),
+        Err(_) => {}
+    }
+    false
+}
+
 /// A host GPU failure ends the run like a crash: reported to the crash log,
 /// then the process ends as the console ends a title, after a game save that
 /// is still being written.
 pub(super) fn host_gpu_failed(what: &str) -> ! {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-    super::gameinput::shutdown();
-    cmac_loader::log_crash(&format!("cmac: host GPU failure: {what}"));
-    // The loss into the black box, its session ended and reported (2026-12-22).
-    cmac_gpu::blackbox::failed(what);
-    // The self-tuning shaders' end marker says the card was lost, with what was live: those
-    // variants are never used again (2026-12-23; nothing with the tuning off).
-    cmac_gpu::tune::lost(what);
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
+    static REPORTER: AtomicU32 = AtomicU32::new(0);
+    // SAFETY: a plain query.
+    if reports(&REPORTER, unsafe { GetCurrentThreadId() }, REPORT_GRACE) {
+        // (The process ends also where the report panics.)
+        let _ = std::panic::catch_unwind(|| {
+            super::gameinput::shutdown();
+            cmac_loader::log_crash(&format!("cmac: host GPU failure: {what}"));
+            // The loss into the black box, its session ended and reported (2026-12-22).
+            cmac_gpu::blackbox::failed(what);
+            // The self-tuning shaders' end marker says the card was lost, with what was live: those
+            // variants are never used again (2026-12-23; nothing with the tuning off).
+            cmac_gpu::tune::lost(what);
+        });
+    } else {
+        tracing::error!("the report of a failure is not whole; the run ends without the rest of it ({what})");
+    }
     // A game save still being written is finished first, and no other begins (2026-12-29;
     // `CMAC_SAVE_DRAIN`). At once with none; 3 s at most, whichever thread writes it, this one
     // too. After the reports, so that they are whole should the player end the run meanwhile.
@@ -44,6 +73,30 @@ pub(super) fn host_gpu_failed(what: &str) -> ! {
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };
     unreachable!("the process has ended")
+}
+
+#[cfg(test)]
+#[test]
+fn one_thread_reports_a_failure_and_the_others_wait_for_it_but_not_for_good() {
+    use std::time::Instant;
+    let (reporter, grace) = (AtomicU32::new(0), Duration::from_millis(80));
+    let began = Instant::now();
+    assert!(reports(&reporter, 7, grace));
+    // The report fails in turn, on its own thread: nobody else would end the process.
+    assert!(!reports(&reporter, 7, grace));
+    assert!(began.elapsed() < grace);
+    // The others: only once the first had its time.
+    std::thread::scope(|scope| {
+        for thread in 8..11 {
+            let reporter = &reporter;
+            scope.spawn(move || {
+                let came = Instant::now();
+                assert!(!reports(reporter, thread, grace));
+                assert!(came.elapsed() >= grace);
+            });
+        }
+    });
+    assert_eq!(reporter.load(Ordering::Relaxed), 7);
 }
 
 /// Keeps the host's translations of the title's shaders in `dir` (a
