@@ -15,16 +15,21 @@
 //! - Targets nothing uses any more ([`over_with`]) are ranked last, so that they go first when the card
 //!   is short; the next command that names one gives it its rank back.
 //! - The rest is taken off the card and put back on it (`Evict`, `MakeResident`: contents and addresses
-//!   stay), which has Windows place it on the card again. First the alias pool and the targets of the
-//!   last [`HOT`] frames; and with room under the budget the buffers' heaps and the textures. On a card
-//!   with no room only the first, which then stay in place of colder memory.
+//!   stay), which has Windows place it on the card again. With room under the budget all of it, plain
+//!   textures first, as Windows moves those out first; with little room only the alias pool and the
+//!   targets of the last [`HOT`] frames ([`order`]).
 //!
 //! The card may use nothing of it meanwhile, so each batch ([`BATCH_BYTES`]) waits until the queues are
 //! idle and holds back what is sent to them (`Host::while_idle`): about a frame's time for each. The
-//! batches are [`BETWEEN`] apart and end once nothing worth it lies outside. The frame's threads never
-//! make these calls. A pass that brought nothing back is not made again until more was moved out or
-//! there is more room.
+//! batches are [`BETWEEN`] apart and end once nothing worth it lies outside, or a few of them brought
+//! nothing back ([`Progress`]). The frame's threads never make these calls. A pass that brought nothing
+//! back is not made again until more was moved out or there is more room.
 //!
+//! What stays off the card when the queues go on loses the device with the next list that names it. So one
+//! item at a time is off, and only where the room there is at that moment would hold it once more; and the
+//! queues do not go on before it is back ([`off_and_on`]). A refusal ends the passes for the run.
+//!
+//! Not while frames are generated: that has queues of its own, which `Host::while_idle` does not wait for.
 //! Not under Wine (it has no such counters), nor on a card that shares the PC's memory.
 
 use std::collections::HashSet;
@@ -44,7 +49,7 @@ const EVERY: Duration = Duration::from_secs(3);
 const WORTH_A_WORD: u64 = 64 << 20;
 /// So much outside is brought back where there is [`ROOM`] under the budget.
 const OUTSIDE: u64 = 128 << 20;
-/// So much outside has the targets brought back on a card with no room.
+/// So much outside has the targets brought back on a card with less room.
 const OUTSIDE_FULL: u64 = 256 << 20;
 const ROOM: u64 = 128 << 20;
 /// How long it was so before a pass: the frames have named their targets by then.
@@ -57,10 +62,17 @@ const MORE: u64 = 32 << 20;
 const BATCH_BYTES: u64 = 128 << 20;
 const BATCH_ITEMS: usize = 256;
 const BETWEEN: Duration = Duration::from_millis(250);
-/// How long a batch waits for the queues, and how often in a row that may fail before it is given up for
-/// the run.
-const IDLE_WAIT: Duration = Duration::from_secs(1);
+/// A pass ends after so many batches in a row that did not lower what lies outside by this much.
+const IN_VAIN: u32 = 4;
+const LOWERED: u64 = 16 << 20;
+/// How long a batch waits for the queues, with everything the title sends held back, and how often in a row
+/// that may fail before it is given up for the run.
+const IDLE_WAIT: Duration = Duration::from_millis(100);
 const FAILS: u32 = 3;
+/// Between two tries to put back what was refused, and after how many of them (half a minute) the run
+/// ends with the reason: it can neither go on without it nor stand still for good.
+const AGAIN: Duration = Duration::from_millis(10);
+const TRIES: u32 = 3000;
 
 /// A target is in use that a command named in the last so many frames.
 const HOT: u32 = 300;
@@ -122,6 +134,18 @@ enum Pass {
     All,
 }
 
+/// How a batch ended, and with any but the first the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Moved,
+    /// The queues did not come to rest.
+    Busy,
+    /// Frames are generated.
+    Generating,
+    /// Something could not be taken off the card, or was refused its way back at first.
+    Refused,
+}
+
 #[derive(Default)]
 struct Watch {
     /// Since when [`OUTSIDE`] or more lies outside.
@@ -132,9 +156,9 @@ struct Watch {
 
 impl Watch {
     /// The pass to make at `now`, if any, with `outside` bytes off the card, `used` counted on it and
-    /// `budget` of it for this process.
-    fn due(&mut self, now: Duration, outside: u64, used: u64, budget: u64) -> Option<Pass> {
-        if outside < OUTSIDE {
+    /// `budget` of it for this process. None while frames are `generating`, nor soon after.
+    fn due(&mut self, now: Duration, outside: u64, used: u64, budget: u64, generating: bool) -> Option<Pass> {
+        if outside < OUTSIDE || generating {
             self.since = None;
             return None;
         }
@@ -160,12 +184,36 @@ impl Watch {
         Some(pass)
     }
 
-    /// A pass ended at `now` with `outside` and `room`; `idle`: the queues came to rest for it.
-    fn ended(&mut self, now: Duration, outside: u64, room: u64, idle: bool) {
-        self.fails = if idle { 0 } else { self.fails + 1 };
-        // (Where they did not, it is tried again though nothing changed, after the longer time.)
-        let (outside, room) = if idle { (outside, room) } else { (outside, 0) };
+    /// A pass ended at `now` with `outside` and `room`, its last batch with `end`.
+    fn ended(&mut self, now: Duration, outside: u64, room: u64, end: End) {
+        self.fails = match end {
+            End::Moved => 0,
+            End::Generating => self.fails,
+            End::Busy => self.fails + 1,
+            End::Refused => FAILS,
+        };
+        // (Where the queues did not rest, it is tried again though nothing changed, after the longer time.)
+        let room = if end == End::Busy { 0 } else { room };
         self.last = Some(Last { at: now, outside, room });
+    }
+}
+
+/// Whether the batches of a pass bring anything back.
+struct Progress {
+    /// The least that lay outside so far, and the batches since.
+    least: u64,
+    in_vain: u32,
+}
+
+impl Progress {
+    /// A batch was moved and `outside` is left: whether the pass goes on.
+    fn goes_on(&mut self, outside: u64) -> bool {
+        if outside.saturating_add(LOWERED) <= self.least {
+            *self = Progress { least: outside, in_vain: 0 };
+        } else {
+            self.in_vain += 1;
+        }
+        self.in_vain < IN_VAIN
     }
 }
 
@@ -259,7 +307,8 @@ fn watch() {
                 "residency: memory of ours that Windows holds off the card"
             );
         }
-        if look.outside >= OUTSIDE && noted.is_none() {
+        let generating = crate::frame::generation_paces();
+        if look.outside >= OUTSIDE && noted.is_none() && !generating {
             crate::resource::noting(true);
             noted = Some(crate::frame::current() as u32);
         } else if look.outside < WORTH_A_WORD && noted.is_some() && !crate::resource::seen().iter().any(|s| s.written && s.low) {
@@ -267,9 +316,9 @@ fn watch() {
             crate::resource::noting(false);
             noted = None;
         }
-        let Some(pass) = watch.due(began.elapsed(), look.outside, look.used, look.budget) else { continue };
+        let Some(pass) = watch.due(began.elapsed(), look.outside, look.used, look.budget, generating) else { continue };
         let (done, after) = bring_back(host, &mut fences, &mut eyes, pass, noted.unwrap_or(0), look);
-        watch.ended(began.elapsed(), after.outside, after.budget.saturating_sub(after.used), done.idle);
+        watch.ended(began.elapsed(), after.outside, after.budget.saturating_sub(after.used), done.end);
         before = after.outside;
         tracing::info!(
             ?pass,
@@ -279,7 +328,7 @@ fn watch() {
             batches = done.batches,
             longest_pause_ms = done.longest.as_millis() as u64,
             ranked_last = done.lowered,
-            queues_idle = done.idle,
+            ended = ?done.end,
             given_up = watch.fails >= FAILS,
             "residency: memory brought back to the card"
         );
@@ -296,33 +345,42 @@ struct Done {
     batches: usize,
     longest: Duration,
     lowered: usize,
-    /// The queues came to rest for every batch.
-    idle: bool,
+    end: End,
 }
 
 /// One pass, with the figures at its end. Targets were noted since frame `noted`.
 fn bring_back(host: &Host, fences: &mut Fences, eyes: &mut Eyes, pass: Pass, noted: u32, mut look: Look) -> (Done, Look) {
     let (items, lowered) = gather(pass, noted);
-    let mut done = Done { bytes: 0, batches: 0, longest: Duration::ZERO, lowered, idle: true };
-    let mut rest = &items[..];
-    while !rest.is_empty() && look.outside >= WORTH_A_WORD && (pass == Pass::Targets || look.used < look.budget) {
-        let (batch, left) = rest.split_at(batch_of(rest.iter().map(|item| item.1)));
-        rest = left;
-        let list: Vec<Option<ID3D12Pageable>> = batch.iter().map(|item| Some(item.0.clone())).collect();
+    let mut done = Done { bytes: 0, batches: 0, longest: Duration::ZERO, lowered, end: End::Moved };
+    let mut progress = Progress { least: look.outside, in_vain: 0 };
+    let room = || host.video_memory_groups().map_or(0, |[own, _]| own[0].saturating_sub(own[1]));
+    let card = OnCard { device: &host.device, room };
+    let mut rest = items.into_iter();
+    while !rest.as_slice().is_empty() && look.outside >= WORTH_A_WORD && look.used < look.budget {
+        let most = batch_of(rest.as_slice().iter().map(|item| item.1));
+        let batch: Vec<_> = rest.by_ref().take(most).collect();
         let began = Instant::now();
-        let Some(moved) = host.while_idle(&fences.0, &mut fences.1, IDLE_WAIT, || off_and_on(&host.device, &list)) else {
-            done.idle = false;
-            break;
-        };
+        // (Whether frames are generated is asked with the queues at rest: a frame's first generated list
+        // is sent after it is so, and none can be sent then.)
+        let moved = host.while_idle(&fences.0, &mut fences.1, IDLE_WAIT, || {
+            off_and_on(&card, &batch, crate::frame::generation_paces())
+        });
         done.longest = done.longest.max(began.elapsed());
-        if !moved {
+        // The title may have let go of some of it meanwhile, and wants the memory.
+        drop(batch);
+        let (bytes, end) = moved.unwrap_or((0, End::Busy));
+        done.bytes += bytes;
+        done.end = end;
+        if end != End::Moved {
             break;
         }
         done.batches += 1;
-        done.bytes += batch.iter().map(|item| item.1).sum::<u64>();
         std::thread::sleep(BETWEEN);
         crate::resource::raise();
         look = eyes.look(host).unwrap_or(look);
+        if !progress.goes_on(look.outside) {
+            break;
+        }
     }
     (done, look)
 }
@@ -340,32 +398,119 @@ fn batch_of(bytes: impl Iterator<Item = u64>) -> usize {
         .count()
 }
 
-/// Takes `list` off the card and puts it back: whether it was. No queue may be running or be
-/// sent anything meanwhile.
-fn off_and_on(device: &ID3D12Device, list: &[Option<ID3D12Pageable>]) -> bool {
-    // SAFETY: live objects, which nothing on the card uses for the time of these calls.
-    unsafe {
-        if let Err(error) = device.Evict(list) {
-            tracing::warn!(%error, "residency: memory could not be taken off the card to be brought back");
-            return false;
-        }
-        let Err(error) = device.MakeResident(list) else { return true };
-        // Each by itself: the card may not use what stays off it.
-        let mut left: Vec<_> = list.iter().filter(|item| device.MakeResident(std::slice::from_ref(*item)).is_err()).collect();
-        for _ in 0..100 {
-            if left.is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            left.retain(|item| device.MakeResident(std::slice::from_ref(*item)).is_err());
-        }
-        tracing::warn!(%error, items = list.len(), still_off = left.len(), "residency: memory was refused its way back at once");
-        false
+/// What [`off_and_on`] asks of the card (the tests have one of their own).
+trait Card {
+    type Item;
+    /// The bytes free under the budget now.
+    fn room(&self) -> u64;
+    fn take_off(&self, item: &Self::Item) -> windows::core::Result<()>;
+    fn put_back(&self, item: &Self::Item) -> windows::core::Result<()>;
+    /// The device is reported removed.
+    fn lost(&self) -> bool;
+    fn wait(&self);
+    fn end_run(&self) -> !;
+}
+
+struct OnCard<'a, R> {
+    device: &'a ID3D12Device,
+    room: R,
+}
+
+impl<R: Fn() -> u64> Card for OnCard<'_, R> {
+    type Item = ID3D12Pageable;
+
+    fn room(&self) -> u64 {
+        (self.room)()
+    }
+
+    fn take_off(&self, item: &ID3D12Pageable) -> windows::core::Result<()> {
+        // SAFETY: a live object, which nothing on the card uses until it is back.
+        unsafe { self.device.Evict(&[Some(item.clone())]) }
+    }
+
+    fn put_back(&self, item: &ID3D12Pageable) -> windows::core::Result<()> {
+        // SAFETY: a live object.
+        unsafe { self.device.MakeResident(&[Some(item.clone())]) }
+    }
+
+    fn lost(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    fn wait(&self) {
+        std::thread::sleep(AGAIN);
+    }
+
+    fn end_run(&self) -> ! {
+        crate::host::fail(format_args!("memory taken off the card to be brought back was refused its way back (CMAC_CARD_RECLAIM)"))
     }
 }
 
-/// What the pass moves, the most important first, each with its bytes; and how many targets were
-/// ranked last.
+/// Takes each of `items` off the card and puts it back before the next: the bytes moved, and how it ended.
+/// No queue may be running or be sent anything meanwhile. One that the room there is now would not hold is
+/// left where it is, so that one taken off fits again even where another thread's creation took its place.
+/// Where it is refused nevertheless, it is tried until it is back: this returns with an item off the card
+/// only if the device is lost, and after [`TRIES`] not at all.
+fn off_and_on<C: Card>(card: &C, items: &[(C::Item, u64)], generating: bool) -> (u64, End) {
+    if generating {
+        return (0, End::Generating);
+    }
+    let mut moved = 0;
+    for (item, bytes) in items {
+        if *bytes > card.room() {
+            continue;
+        }
+        if let Err(error) = card.take_off(item) {
+            tracing::warn!(%error, "residency: memory could not be taken off the card to be brought back");
+            return (moved, End::Refused);
+        }
+        let Err(error) = card.put_back(item) else {
+            moved += bytes;
+            continue;
+        };
+        tracing::warn!(%error, bytes, "residency: memory was refused its way back to the card, the queues wait for it");
+        let mut tries = 0;
+        while !card.lost() {
+            if tries == TRIES {
+                card.end_run();
+            }
+            tries += 1;
+            card.wait();
+            if card.put_back(item).is_ok() {
+                tracing::warn!(tries, "residency: the memory is back on the card");
+                break;
+            }
+        }
+        return (moved, End::Refused);
+    }
+    (moved, End::Moved)
+}
+
+/// What there is to move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    /// Textures shaders only read, with a memory of their own, and the heaps of the others.
+    Plain,
+    TextureHeaps,
+    /// The alias pool, and the targets named in the last [`HOT`] frames.
+    Pool,
+    Hot,
+    BufferHeaps,
+    /// The targets not named lately, but not over with.
+    Kept,
+}
+
+/// What a pass moves, in this order. With room for all the plain textures go first: Windows moves those out
+/// before anything of a higher priority (`crate::residency`).
+fn order(pass: Pass) -> &'static [What] {
+    match pass {
+        Pass::Targets => &[What::Pool, What::Hot],
+        Pass::All => &[What::Plain, What::TextureHeaps, What::Pool, What::Hot, What::BufferHeaps, What::Kept],
+    }
+}
+
+/// What the pass moves in its [`order`], each with its bytes; and how many targets were ranked last.
 fn gather(pass: Pass, noted: u32) -> (Vec<(ID3D12Pageable, u64)>, usize) {
     let now = crate::frame::current() as u32;
     let all = crate::resource::seen();
@@ -378,15 +523,17 @@ fn gather(pass: Pass, noted: u32) -> (Vec<(ID3D12Pageable, u64)>, usize) {
     let lowered = crate::resource::lower(&forgotten);
 
     let mut items = Items::default();
-    crate::poolheap::heaps_held().iter().for_each(|heap| items.heap(heap));
     let hot = |s: &crate::resource::Seen| s.last != 0 && now.saturating_sub(s.last) < HOT;
     let kept = || written.iter().zip(&over).filter(|(_, over)| !**over).map(|(s, _)| s);
-    kept().filter(|s| hot(s)).for_each(|s| items.texture(s));
-    if pass == Pass::All {
-        crate::heaps::card_heaps_held().iter().for_each(|heap| items.heap(heap));
-        crate::texheap::heaps_held().iter().for_each(|heap| items.heap(heap));
-        read.iter().filter(|s| s.own && !s.low).for_each(|s| items.texture(s));
-        kept().for_each(|s| items.texture(s));
+    for what in order(pass) {
+        match what {
+            What::Plain => read.iter().filter(|s| s.own && !s.low).for_each(|s| items.texture(s)),
+            What::TextureHeaps => crate::texheap::heaps_held().iter().for_each(|heap| items.heap(heap)),
+            What::Pool => crate::poolheap::heaps_held().iter().for_each(|heap| items.heap(heap)),
+            What::Hot => kept().filter(|s| hot(s)).for_each(|s| items.texture(s)),
+            What::BufferHeaps => crate::heaps::card_heaps_held().iter().for_each(|heap| items.heap(heap)),
+            What::Kept => kept().for_each(|s| items.texture(s)),
+        }
     }
     (items.list, lowered)
 }
@@ -529,6 +676,7 @@ impl Drop for Counter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     const MIB: u64 = 1 << 20;
 
@@ -549,13 +697,27 @@ mod tests {
     fn a_pass_needs_something_outside_for_a_while_and_room_for_all() {
         let budget = 6000 * MIB;
         let mut w = Watch::default();
-        assert_eq!(w.due(at(0), 100 * MIB, 5000 * MIB, budget), None);
-        assert_eq!(w.due(at(3), 200 * MIB, 5000 * MIB, budget), None, "just begun");
-        assert_eq!(w.due(at(9), 0, 5000 * MIB, budget), None);
-        assert_eq!(w.due(at(12), 200 * MIB, 5000 * MIB, budget), None, "gone in between: begun again");
-        assert_eq!(w.due(at(21), 200 * MIB, 5000 * MIB, budget), Some(Pass::All));
-        assert_eq!(w.due(at(21), 200 * MIB, 6000 * MIB, budget), None, "no room, and too little for the targets");
-        assert_eq!(w.due(at(21), 300 * MIB, 6500 * MIB, budget), Some(Pass::Targets));
+        assert_eq!(w.due(at(0), 100 * MIB, 5000 * MIB, budget, false), None);
+        assert_eq!(w.due(at(3), 200 * MIB, 5000 * MIB, budget, false), None, "just begun");
+        assert_eq!(w.due(at(9), 0, 5000 * MIB, budget, false), None);
+        assert_eq!(w.due(at(12), 200 * MIB, 5000 * MIB, budget, false), None, "gone in between: begun again");
+        assert_eq!(w.due(at(21), 200 * MIB, 5000 * MIB, budget, false), Some(Pass::All));
+        assert_eq!(w.due(at(21), 200 * MIB, 6000 * MIB, budget, false), None, "no room, and too little for the targets");
+        assert_eq!(w.due(at(21), 300 * MIB, 6500 * MIB, budget, false), Some(Pass::Targets));
+    }
+
+    #[test]
+    fn no_pass_while_frames_are_generated_nor_soon_after() {
+        let (used, budget) = (5000 * MIB, 6000 * MIB);
+        let mut w = Watch::default();
+        for t in (0..90).step_by(3) {
+            assert_eq!(w.due(at(t), 900 * MIB, used, budget, true), None, "{t}");
+        }
+        assert_eq!(w.due(at(90), 900 * MIB, used, budget, false), None, "just off: its last lists may still run");
+        assert_eq!(w.due(at(98), 900 * MIB, used, budget, false), None);
+        assert_eq!(w.due(at(99), 900 * MIB, used, budget, false), Some(Pass::All));
+        w.ended(at(100), 900 * MIB, 1000 * MIB, End::Generating);
+        assert_eq!(w.fails, 0, "turned on during a pass: nothing failed");
     }
 
     /// What stayed outside is tried again only once more came or there is room.
@@ -564,29 +726,157 @@ mod tests {
         let budget = 6000 * MIB;
         let mut w = Watch::default();
         let full = 6000 * MIB;
-        w.due(at(0), 300 * MIB, full, budget);
-        assert_eq!(w.due(at(9), 300 * MIB, full, budget), Some(Pass::Targets));
-        w.ended(at(10), 280 * MIB, 0, true);
-        assert_eq!(w.due(at(1000), 300 * MIB, full, budget), None, "nothing changed");
-        assert_eq!(w.due(at(15), 400 * MIB, full, budget), None, "more, too soon");
-        assert_eq!(w.due(at(20), 400 * MIB, full, budget), Some(Pass::Targets));
-        assert_eq!(w.due(at(60), 280 * MIB, full - 200 * MIB, budget), None, "room, too soon");
-        assert_eq!(w.due(at(70), 280 * MIB, full - 200 * MIB, budget), Some(Pass::All));
-        w.ended(at(71), 0, 200 * MIB, true);
-        assert_eq!(w.due(at(81), 150 * MIB, full - 200 * MIB, budget), Some(Pass::All), "moved out anew");
+        w.due(at(0), 300 * MIB, full, budget, false);
+        assert_eq!(w.due(at(9), 300 * MIB, full, budget, false), Some(Pass::Targets));
+        w.ended(at(10), 280 * MIB, 0, End::Moved);
+        assert_eq!(w.due(at(1000), 300 * MIB, full, budget, false), None, "nothing changed");
+        assert_eq!(w.due(at(15), 400 * MIB, full, budget, false), None, "more, too soon");
+        assert_eq!(w.due(at(20), 400 * MIB, full, budget, false), Some(Pass::Targets));
+        assert_eq!(w.due(at(60), 280 * MIB, full - 200 * MIB, budget, false), None, "room, too soon");
+        assert_eq!(w.due(at(70), 280 * MIB, full - 200 * MIB, budget, false), Some(Pass::All));
+        w.ended(at(71), 0, 200 * MIB, End::Moved);
+        assert_eq!(w.due(at(81), 150 * MIB, full - 200 * MIB, budget, false), Some(Pass::All), "moved out anew");
     }
 
     #[test]
     fn queues_that_never_rest_end_it() {
         let (used, budget) = (5000 * MIB, 6000 * MIB);
         let mut w = Watch::default();
-        w.due(at(0), 300 * MIB, used, budget);
+        w.due(at(0), 300 * MIB, used, budget, false);
         for n in 0..u64::from(FAILS) {
-            assert_eq!(w.due(at(100 * n + 9), 300 * MIB, used, budget), Some(Pass::All), "{n}");
-            w.ended(at(100 * n + 10), 300 * MIB, 1000 * MIB, false);
-            assert_eq!(w.due(at(100 * n + 40), 300 * MIB, used, budget), None, "{n}");
+            assert_eq!(w.due(at(100 * n + 9), 300 * MIB, used, budget, false), Some(Pass::All), "{n}");
+            w.ended(at(100 * n + 10), 300 * MIB, 1000 * MIB, End::Busy);
+            assert_eq!(w.due(at(100 * n + 40), 300 * MIB, used, budget, false), None, "{n}");
         }
-        assert_eq!(w.due(at(9000), 900 * MIB, used, budget), None);
+        assert_eq!(w.due(at(9000), 900 * MIB, used, budget, false), None);
+    }
+
+    #[test]
+    fn one_refusal_ends_the_passes_for_the_run() {
+        let (used, budget) = (5000 * MIB, 6000 * MIB);
+        let mut w = Watch::default();
+        w.due(at(0), 300 * MIB, used, budget, false);
+        assert_eq!(w.due(at(9), 300 * MIB, used, budget, false), Some(Pass::All));
+        w.ended(at(10), 300 * MIB, 1000 * MIB, End::Refused);
+        for t in [100, 1000, 90_000] {
+            assert_eq!(w.due(at(t), 3000 * MIB, used, budget, false), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_pass_ends_once_a_few_batches_brought_nothing_back() {
+        let mut p = Progress { least: 1000 * MIB, in_vain: 0 };
+        // Slowly down, though not by each batch: it goes on.
+        for outside in [1000, 990, 984, 984, 900, 890, 880] {
+            assert!(p.goes_on(outside * MIB), "{outside}");
+        }
+        // Less by next to nothing, or more.
+        let after = [879, 1200, 875, 880].map(|outside| p.goes_on(outside * MIB));
+        assert_eq!(after, [true, true, true, false]);
+    }
+
+    #[test]
+    fn plain_textures_go_first_where_there_is_room_for_all() {
+        let all = order(Pass::All);
+        assert_eq!(all[..2], [What::Plain, What::TextureHeaps]);
+        assert_eq!(all.len(), 6);
+        assert_eq!(order(Pass::Targets), [What::Pool, What::Hot]);
+        assert!(order(Pass::Targets).iter().all(|what| all.contains(what)));
+    }
+
+    /// A card with `room`, which refuses the way back of item `refused.0` for the first `refused.1` tries and
+    /// is lost after `lost` waits.
+    struct Made {
+        room: u64,
+        refused: (u32, u32),
+        lost: u32,
+        tried: Cell<u32>,
+        waits: Cell<u32>,
+        off: RefCell<Vec<u32>>,
+        most_off: Cell<usize>,
+        moved: RefCell<Vec<u32>>,
+    }
+
+    impl Made {
+        fn new(room: u64, refused: (u32, u32), lost: u32) -> Made {
+            let (tried, waits, most_off) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            Made { room, refused, lost, tried, waits, off: RefCell::default(), most_off, moved: RefCell::default() }
+        }
+    }
+
+    impl Card for Made {
+        type Item = u32;
+        fn room(&self) -> u64 {
+            self.room
+        }
+        fn take_off(&self, item: &u32) -> windows::core::Result<()> {
+            self.off.borrow_mut().push(*item);
+            self.most_off.set(self.most_off.get().max(self.off.borrow().len()));
+            Ok(())
+        }
+        fn put_back(&self, item: &u32) -> windows::core::Result<()> {
+            if *item == self.refused.0 && self.tried.get() < self.refused.1 {
+                self.tried.set(self.tried.get() + 1);
+                return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+            }
+            self.off.borrow_mut().retain(|off| off != item);
+            self.moved.borrow_mut().push(*item);
+            Ok(())
+        }
+        fn lost(&self) -> bool {
+            self.waits.get() >= self.lost
+        }
+        fn wait(&self) {
+            self.waits.set(self.waits.get() + 1);
+        }
+        fn end_run(&self) -> ! {
+            panic!("the run ends after {} waits", self.waits.get())
+        }
+    }
+
+    const NEVER: u32 = u32::MAX;
+
+    #[test]
+    fn one_item_at_a_time_is_off_and_none_the_room_would_not_hold() {
+        let card = Made::new(100, (0, 0), NEVER);
+        assert_eq!(off_and_on(&card, &[(1, 100), (2, 101), (3, 60), (4, 60)], false), (220, End::Moved));
+        assert_eq!(*card.moved.borrow(), [1, 3, 4]);
+        assert_eq!((card.most_off.get(), card.waits.get()), (1, 0));
+        let full = Made::new(0, (0, 0), NEVER);
+        assert_eq!(off_and_on(&full, &[(1, 100), (2, 1)], false), (0, End::Moved));
+        assert_eq!(full.most_off.get(), 0, "no room: nothing is taken off");
+    }
+
+    /// However long it takes, the queues do not go on before it is back; what is behind it stays where it is.
+    #[test]
+    fn what_is_refused_its_way_back_is_waited_for() {
+        for refusals in [1, 101, TRIES] {
+            let card = Made::new(1000, (2, refusals), NEVER);
+            assert_eq!(off_and_on(&card, &[(1, 10), (2, 10), (3, 10)], false), (10, End::Refused), "{refusals}");
+            assert_eq!(*card.moved.borrow(), [1, 2]);
+            assert!(card.off.borrow().is_empty());
+            assert_eq!(card.waits.get(), refusals);
+        }
+    }
+
+    #[test]
+    fn only_a_lost_device_ends_the_wait_with_an_item_off() {
+        let card = Made::new(1000, (1, NEVER), 5);
+        assert_eq!(off_and_on(&card, &[(1, 10), (2, 10)], false), (0, End::Refused));
+        assert_eq!((card.off.borrow().as_slice(), card.waits.get()), ([1].as_slice(), 5));
+    }
+
+    #[test]
+    #[should_panic(expected = "the run ends after 3000 waits")]
+    fn a_way_back_refused_for_good_ends_the_run() {
+        off_and_on(&Made::new(1000, (1, NEVER), NEVER), &[(1, 10)], false);
+    }
+
+    #[test]
+    fn nothing_is_taken_off_while_frames_are_generated() {
+        let card = Made::new(1000, (0, 0), NEVER);
+        assert_eq!(off_and_on(&card, &[(1, 10)], true), (0, End::Generating));
+        assert_eq!(card.most_off.get(), 0);
     }
 
     #[test]
@@ -629,7 +919,8 @@ mod tests {
             buffer.Map(0, None, Some(&mut data)).expect("mapped");
             data.cast::<u32>().write(0x5eed);
             buffer.Unmap(0, None);
-            assert!(off_and_on(&device, &[Some(buffer.cast().expect("pageable"))]));
+            let card = OnCard { device: &device, room: || 65536 };
+            assert_eq!(off_and_on(&card, &[(buffer.cast().expect("pageable"), 65536)], false), (65536, End::Moved));
             buffer.Map(0, None, Some(&mut data)).expect("mapped again");
             assert_eq!((buffer.GetGPUVirtualAddress(), data.cast::<u32>().read()), (at, 0x5eed));
             buffer.Unmap(0, None);
