@@ -5519,6 +5519,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod picture_tests;
+
+#[cfg(test)]
 mod native_16bit_tests {
     use super::{Container, device_refusal, uses_native_16bit};
 

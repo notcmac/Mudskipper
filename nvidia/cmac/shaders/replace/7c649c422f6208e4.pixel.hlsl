@@ -120,6 +120,13 @@
 // - ed07de8 (larpcity/larp #1418): the LUT coordinate guard (lut_finite, lut_log2).
 // vodka's later rewrite of this file (ff9ebc0) is not taken: it drops the legacy multiplies and the median
 // and NaN forms this file keeps, and its results differ from the translation's where those differ.
+//
+// 2026-12-30, work whose result nothing read, moved to where it is read; the values are the same bits
+// (cmac-gpu `shader_replace/picture_tests.rs` draws both forms and compares):
+// - where 0x514 is not 0 (_565), what comes of the exposure (0x54c to 0xaf0, _2153) is read by nothing: its
+//   inputs are read, and its branch taken, only where 0x514 is 0;
+// - the texture at B +0x400 (0xec) and row 0 with it: read where the grade's two weights are made of them;
+// - the texel of A +0x2a0 at (x, y), of 0xb5c and of 0x1590: one read.
 
 #include "view_heap_layout.hlsli"
 
@@ -214,8 +221,6 @@ void frag_main()
     float _622 = _620.y;
     float _623 = _620.z;
     float _624 = _620.w;
-    float4 _647 = CB4(0);
-    float _648 = _647.z;
     float4 _665 = CB4(656);
     float4 _685 = CB4(672);
     float4 _705 = CB4(688);
@@ -224,17 +229,11 @@ void frag_main()
     float _727 = _725.y;
     float _728 = _725.z;
     float _729 = _725.w;
-    precise float _28 = _647.w + 1.0f;
     precise float _29 = TEXCOORD.y - _685.w;
     float _737 = saturate(_29);
-    bool _738 = cb.Load(min(cb_base + 1040u, 2147483584u)) != 0u;
     precise float _30 = _726 * _737;
     precise float _31 = saturate(((_726 == 0.0f) || (_737 == 0.0f)) ? 0.0f : _30) - _705.w;
     float _744 = saturate(_31);
-    precise float _32 = _28 - heap_tex2d(min(_9.Load(((_499 + 1024u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_12, float2(TEXCOORD.x, TEXCOORD.y), 0.0f).x;
-    precise float _33 = 1.0f / _32;
-    precise float _34 = _648 * _33;
-    float _748 = ((_648 == 0.0f) || (_33 == 0.0f)) ? 0.0f : _34;
     float4 _760 = heap_tex2d(min(_9.Load(((_499 + 1216u) >> 5u) << 2u), NULL_SLOT)).Sample(_13, float2(TEXCOORD.x, TEXCOORD.y));
     float _761 = _760.x;
     float _762 = _760.y;
@@ -486,20 +485,26 @@ void frag_main()
     precise float _101 = 1.0f / _100;
     precise float _102 = 0.039999999105930328369140625f * _101;
     // Element 0 of the buffer at table B +0 (console 0x558 .x, 0x58c .xy: the same element twice) or row 0x3e0
-    // (.z 0x3e8 at 0x564, .w 0x3ec at 0x598), on 0x410 (_738): one read.
-    uint _1453;
-    uint _1498;
-    if (_738)
+    // (.z 0x3e8 at 0x564, .w 0x3ec at 0x598), on 0x410 (_738): one read. Only the curve at _565 == false reads
+    // what comes of them (_2153); with the other both stay 0, and the branch below takes its short side.
+    bool _738 = false;
+    uint _1453 = 0u;
+    uint _1498 = 0u;
+    if (!_565)
     {
-        float4 b0 = heap_buf(min(_9.Load(_502), NULL_SLOT)).Load(0u);
-        _1453 = asuint(b0.x);
-        _1498 = asuint(b0.y);
-    }
-    else
-    {
-        float4 r3e0 = CB4(992);
-        _1453 = asuint(r3e0.z);
-        _1498 = asuint(r3e0.w);
+        _738 = cb.Load(min(cb_base + 1040u, 2147483584u)) != 0u;
+        if (_738)
+        {
+            float4 b0 = heap_buf(min(_9.Load(_502), NULL_SLOT)).Load(0u);
+            _1453 = asuint(b0.x);
+            _1498 = asuint(b0.y);
+        }
+        else
+        {
+            float4 r3e0 = CB4(992);
+            _1453 = asuint(r3e0.z);
+            _1498 = asuint(r3e0.w);
+        }
     }
     float _1454 = asfloat(_1453);
     float _1459 = saturate(_1454);
@@ -689,6 +694,8 @@ void frag_main()
     uint _2561 = _9.Load(((_515 + 192u) >> 5u) << 2u);
     uint _2673 = heap_bab(min(_2561, NULL_SLOT)).Load(1520u + _10.Load(min(_2561, 2097151u) << 2u)) & 31u;
     uint _2680 = min(_9.Load(((_515 + 672u) >> 5u) << 2u), NULL_SLOT);
+    // The array's texel at the pixel's (x, y): 0xb5c and 0x1590 read the same one.
+    float noise = heap_tex2darr(_2680).Load(int4(uint3(63u & uint(gl_FragCoord.x), 63u & uint(gl_FragCoord.y), _2673), 0u)).x;
     uint _3412;
     uint _3413;
     uint _3414;
@@ -756,7 +763,7 @@ void frag_main()
         precise float _177 = _2672 * _2606;
         float _2700 = asfloat(_2334);
         precise float _178 = _2635 * _2700;
-        float4 _2707 = heap_tex2d(min(_9.Load(((_499 + 1248u) >> 5u) << 2u), NULL_SLOT)).Sample(_14, float2(mad(((_2671 == 0.0f) || _2690) ? 0.0f : _176, mad(heap_tex2darr(_2680).Load(int4(uint3(_2633, _2634, _2673), 0u)).x, 2.0f, -1.0f), TEXCOORD.x), mad(((_2672 == 0.0f) || _2690) ? 0.0f : _177, mad(heap_tex2darr(_2680).Load(int4(uint3(_2634, _2633, _2673), 0u)).x, 2.0f, -1.0f), TEXCOORD.y)));
+        float4 _2707 = heap_tex2d(min(_9.Load(((_499 + 1248u) >> 5u) << 2u), NULL_SLOT)).Sample(_14, float2(mad(((_2671 == 0.0f) || _2690) ? 0.0f : _176, mad(noise, 2.0f, -1.0f), TEXCOORD.x), mad(((_2672 == 0.0f) || _2690) ? 0.0f : _177, mad(heap_tex2darr(_2680).Load(int4(uint3(_2634, _2633, _2673), 0u)).x, 2.0f, -1.0f), TEXCOORD.y)));
         float _2708 = _2707.x;
         float _2709 = _2707.y;
         float _2710 = _2707.z;
@@ -1018,6 +1025,14 @@ void frag_main()
             float _3231 = tone_first.z;
             float _3263 = tone_second.z;
             float _3271 = tone_second.w;
+            // Row 0 and the texture at table B +0x400: read here only.
+            float4 _647 = CB4(0);
+            float _648 = _647.z;
+            precise float _28 = _647.w + 1.0f;
+            precise float _32 = _28 - heap_tex2d(min(_9.Load(((_499 + 1024u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_12, float2(TEXCOORD.x, TEXCOORD.y), 0.0f).x;
+            precise float _33 = 1.0f / _32;
+            precise float _34 = _648 * _33;
+            float _748 = ((_648 == 0.0f) || (_33 == 0.0f)) ? 0.0f : _34;
             precise float _204 = _748 - tone_first.x;
             precise float _205 = _748 - _3231;
             precise float _206 = _204 * _3223;
@@ -1343,7 +1358,7 @@ void frag_main()
     float _4074 = mad(0.07209999859333038330078125f, _4073, mad(0.2125000059604644775390625f, _4071, (_4068 == 0.0f) ? 0.0f : _301));
     uint _4075 = asuint(_4074);
     bool _4076 = asuint(asfloat(heap_bab(_4018).Load4(min(_4016, 2147483584u))).w) == 0u;
-    float _4077 = mad(heap_tex2darr(_2680).Load(int4(uint3(63u & uint(gl_FragCoord.x), 63u & uint(gl_FragCoord.y), _2673), 0u)).x, 2.0f, -1.0f);
+    float _4077 = mad(noise, 2.0f, -1.0f);
     uint _4078 = asuint(_4077);
     uint _4096;
     if (_4076)
