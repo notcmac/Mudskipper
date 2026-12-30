@@ -1132,6 +1132,13 @@ pub(crate) fn counts() -> [u64; 5] {
     ]
 }
 
+/// The heaps of buffers on the card that the CPU does not map, for `crate::residency::strayed`.
+pub(crate) fn card_heaps_held() -> Vec<ID3D12Heap> {
+    let kinds = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles];
+    let pools = pools();
+    kinds.iter().flat_map(|&kind| pools[kind as usize].heaps.iter().flatten().map(|h| h.heap.clone())).collect()
+}
+
 /// For `crate::card_pool`'s minute line: the heaps of `kind` held now, their
 /// bytes, the bytes free in them, and the largest free run in one of them.
 /// (Read only; 2026-12-22.)

@@ -41,7 +41,7 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Heap, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
 use windows::core::{HRESULT, Interface};
 
@@ -72,6 +72,8 @@ unsafe extern "C" {
     fn cmac_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
     fn cmac_d3d12ma_set_tlsf_fast_fail(on: i32);
     fn cmac_d3d12ma_heap_of(texture: *mut c_void) -> u64;
+    fn cmac_d3d12ma_heap_held(texture: *mut c_void) -> *mut c_void;
+    fn cmac_d3d12ma_heaps_held(heaps: *mut c_void, held: *mut *mut c_void, cap: u64) -> u64;
     fn cmac_d3d12ma_sparse(heaps: *mut c_void, most: u64, sparse: *mut u64, cap: u64, count: *mut u64, free: *mut u64);
     fn cmac_d3d12ma_relocate(
         heaps: *mut c_void,
@@ -450,6 +452,27 @@ pub(crate) fn heap_of(texture: &ID3D12Resource) -> u64 {
     unsafe { cmac_d3d12ma_heap_of(texture.as_raw()) }
 }
 
+/// The heap a texture made by [`texture`] lies in, of whichever kind; none for any other texture.
+pub(crate) fn heap_held(texture: &ID3D12Resource) -> Option<ID3D12Heap> {
+    // SAFETY: a live texture; the heap comes with a reference for us.
+    unsafe {
+        let heap = cmac_d3d12ma_heap_held(texture.as_raw());
+        (!heap.is_null()).then(|| ID3D12Heap::from_raw(heap))
+    }
+}
+
+/// The heaps with a texture in them (at most 4096: 128 GiB of the smaller ones).
+pub(crate) fn heaps_held() -> Vec<ID3D12Heap> {
+    let Some(allocator) = ALLOCATOR.get() else { return Vec::new() };
+    let mut held = vec![std::ptr::null_mut(); 4096];
+    // SAFETY: the allocator is live for the run and `held` has the room said; each heap comes with a
+    // reference for us.
+    unsafe {
+        let count = cmac_d3d12ma_heaps_held(allocator.raw, held.as_mut_ptr(), held.len() as u64);
+        held[..count as usize].iter().map(|&heap| ID3D12Heap::from_raw(heap)).collect()
+    }
+}
+
 /// The heaps that hold at most `most_milli` thousandths of their size,
 /// least full first (at most `cap`), and the free bytes of the others.
 pub(crate) fn sparse(most_milli: u64, cap: usize) -> Option<(Vec<u64>, u64)> {
@@ -589,6 +612,34 @@ mod tests {
             let few: Vec<ID3D12Resource> = (0..fits / 4).map(|_| place().0).collect();
             let (dense, thin) = (heap_of(&full[0]), heap_of(&few[0]));
             assert!(dense != 0 && thin != 0 && dense != thin, "by size {by_size}");
+            // Each heap in use is named once, that of a texture too large for the pools as well.
+            let held = || {
+                let mut held = [std::ptr::null_mut(); 8];
+                // SAFETY: as above; `held` has room for eight, and each heap comes with a reference.
+                let count = unsafe { cmac_d3d12ma_heaps_held(heaps, held.as_mut_ptr(), 8) } as usize;
+                // SAFETY: as above.
+                let mut held: Vec<u64> = held[..count].iter().map(|&h| unsafe { ID3D12Heap::from_raw(h) }.as_raw() as u64).collect();
+                held.sort_unstable();
+                held
+            };
+            let sorted = |mut all: Vec<u64>| {
+                all.sort_unstable();
+                all
+            };
+            assert_eq!(held(), sorted(vec![dense, thin]));
+            assert_eq!(heap_held(&few[0]).expect("its heap").as_raw() as u64, thin);
+            let (large_desc, mut large, mut out) = (D3D12_RESOURCE_DESC { Width: 4096, Height: 4608, ..desc }, std::ptr::null_mut(), (0, 0, 0));
+            // SAFETY: as in `place`.
+            let large = unsafe {
+                cmac_d3d12ma_texture(heaps, device.as_raw(), &large_desc, state, 1, &mut large, &mut out.0, &mut out.1, &mut out.2, std::ptr::null())
+                    .ok()
+                    .expect("a heap of its own");
+                ID3D12Resource::from_raw(large)
+            };
+            let own = heap_held(&large).expect("its own heap").as_raw() as u64;
+            assert_eq!((heap_of(&large), held()), (0, sorted(vec![dense, thin, own])));
+            drop(large);
+            assert_eq!(held(), sorted(vec![dense, thin]));
             // The full heap has no room: nothing is offered, and nothing moves.
             assert_eq!(sparse(), (vec![], 0));
             assert!(relocate(&few[0]).is_none());

@@ -15,12 +15,48 @@
 //! Ours on top (2026-12-10): the bound and the five seconds count the
 //! one-second waits that ran out, not the clock. A PC that slept in the
 //! middle of a wait is then one second nearer the bound, not past it.
+//!
+//! And the wait in which nothing of ours runs on the card ([`super::Host::while_idle`]).
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+
+impl super::Host {
+    /// Runs `f` while the graphics, the compute and the copy queue run nothing and nothing is sent to
+    /// them: under the submission lock and the graphics queue's. `None` where they were not
+    /// done within `most`, or the device is lost. Not from inside a submission. `fences`: one a queue,
+    /// for this alone; `value`: the last signalled on them.
+    pub(crate) fn while_idle<R>(
+        &self,
+        fences: &[ID3D12Fence; 3],
+        value: &mut u64,
+        most: Duration,
+        f: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        let _graphics = self.graphics_queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *value += 1;
+        for (queue, fence) in self.queues.iter().chain([&self.copy_queue]).zip(fences) {
+            // SAFETY: our queues and fences of ours, at a value no signal had before.
+            unsafe { queue.Signal(fence, *value) }.ok()?;
+        }
+        let until = Instant::now() + most;
+        // SAFETY: plain queries. (A lost device answers with the largest value.)
+        while !fences.iter().all(|fence| unsafe { fence.GetCompletedValue() } >= *value) {
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        // SAFETY: a plain query.
+        unsafe { self.device.GetDeviceRemovedReason() }.ok()?;
+        Some(f())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {

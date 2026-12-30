@@ -260,6 +260,11 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The heaps of the layouts in use, for `crate::residency::strayed`.
+pub(crate) fn heaps_held() -> Vec<ID3D12Heap> {
+    state().iter().flat_map(|s| &s.layouts).flat_map(|l| l.heaps.iter().cloned()).collect()
+}
+
 // Since the start.
 const LAID_OUT: usize = 0;
 const PLACED_TEXTURES: usize = 1;
