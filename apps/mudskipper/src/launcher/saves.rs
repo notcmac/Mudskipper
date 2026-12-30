@@ -15,7 +15,7 @@
 //! folder of its own that their pruning never reaches), or, where that is on
 //! another drive than the data folder, beside them as `saves set aside
 //! <date_time>`. To go back, quit the game and move a folder back as `saves`.
-//! Both engines, the same way (the user's parity rule).
+//! Both engines, the same way.
 
 use std::path::{Path, PathBuf};
 

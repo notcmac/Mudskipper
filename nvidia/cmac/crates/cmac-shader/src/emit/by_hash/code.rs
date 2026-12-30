@@ -879,6 +879,117 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x041D_0506,
         ],
     },
+    // 2026-12-30. The same two writers give the atlas the lighting reads (+0x160) the visibility itself, as the
+    // seven replacements do since the same day (`lit_byte` of shaders/replace/shadow_atlas_byte.hlsli, where the
+    // reason is); the denoisers' twin (+0x140) keeps the packed byte. A tile of one value has its light over 255 in
+    // its entry, which the lighting reads beside these bytes: with the root in them the light doubled at a quarter
+    // of it from one 8 x 8 tile to the next.
+    //
+    // From a pixel's packed byte p, q = p >> 2 and u = floor(255 (q / 63)^2 + 1), 1 to 256: a pixel without light
+    // (u = 1) is 0 and one in full light (u = 256) 255, as in a tile of one value; any other is u & ~3 | 1, the byte
+    // of class 0 within 2 of its light, so that the tracers, whose history this atlas is, start anew there. (0.06425
+    // is 255 / 3969 and a little, for u = 256 at q = 63 however the sum is rounded.)
+    //
+    // The registers written are the y, z and w of a store before (its x alone is kept, the texture has one channel)
+    // and VCC, and nothing reads them after. The code stands in the padding behind the program's end (`s_code_end`).
+    //
+    // eb9a057a81d18c42: one byte, v5.
+    Code {
+        len: 29632,
+        fnv: 0x40c3_10aa_bce1_82f4,
+        from: 0x640c,
+        to: 0x6418,
+        every_host: true,
+        words: &[0xBF82_03C6], // 640c s_branch 0x7328
+    },
+    Code {
+        len: 29632,
+        fnv: 0x40c3_10aa_bce1_82f4,
+        from: 0x7328,
+        to: 0x7370,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, // 7328 s_waitcnt lgkmcnt(0) (640c)
+            0x2C0C_0A82, // 732c v_lshrrev_b32 v6, 2, v5: q
+            0x160C_0D06, // 7330 v_mul_u32_u24 v6, v6, v6
+            0x7E0C_0D06, // 7334 v_cvt_f32_u32 v6, v6
+            0xD54B_0006, // 7338 v_fma_f32 v6, 0.06425, v6, 1.0
+            0x03CA_0CFF,
+            0x3D83_9581,
+            0x7E0C_0F06, // 7344 v_cvt_u32_f32 v6, v6: u
+            0x3610_0CFF, // 7348 v_and_b32 v8, 0xfe, v6: 0 for 1 and 256 alone
+            0x0000_00FE,
+            0xD54A_0007, // 7350 v_bfi_b32 v7, 3, 1, v6: u & ~3 | 1
+            0x0419_0283,
+            0x4A0C_0CC1, // 7358 v_add_nc_u32 v6, -1, v6: 0 or 255
+            0x7D8A_1080, // 735c v_cmp_ne_u32 vcc, 0, v8
+            0x020A_0F06, // 7360 v_cndmask_b32 v5, v6, v7, vcc
+            0xF020_1F08, // 7364 image_store v[5:8], v[9:10], s[8:15] (6410)
+            0x0002_0509,
+            0xBF82_FC2A, // 736c s_branch 0x6418
+        ],
+    },
+    // e6ac855a4cddb16d: two bytes, v4 and v8. Its four stores were one pixel's two, then the other's; now the
+    // twin's two come first. (The class at 0x6f94 is that same light rounded, 0 or 1: a dark pixel was 0 there too.)
+    Code {
+        len: 32896,
+        fnv: 0x342a_9848_c7dc_1377,
+        from: 0x70a4,
+        to: 0x70d0,
+        every_host: true,
+        words: &[
+            0xBF8C_C07F, // 70a4 s_waitcnt lgkmcnt(0)
+            0xF020_1F08, // 70a8 image_store v[4:7], v[13:14], s[8:15]
+            0x0002_040D,
+            0xF020_1F0A, // 70b0 image_store v[8:11], [v12,v14], s[8:15] (70b8)
+            0x0002_080C,
+            0x0000_000E,
+            0xBF82_03CB, // 70bc s_branch 0x7fec
+        ],
+    },
+    Code {
+        len: 32896,
+        fnv: 0x342a_9848_c7dc_1377,
+        from: 0x7fec,
+        to: 0x8074,
+        every_host: true,
+        words: &[
+            0x2C0A_0882, // 7fec v_lshrrev_b32 v5, 2, v4: q
+            0x160A_0B05, // 7ff0 v_mul_u32_u24 v5, v5, v5
+            0x7E0A_0D05, // 7ff4 v_cvt_f32_u32 v5, v5
+            0xD54B_0005, // 7ff8 v_fma_f32 v5, 0.06425, v5, 1.0
+            0x03CA_0AFF,
+            0x3D83_9581,
+            0x7E0A_0F05, // 8004 v_cvt_u32_f32 v5, v5: u
+            0x360E_0AFF, // 8008 v_and_b32 v7, 0xfe, v5
+            0x0000_00FE,
+            0xD54A_0006, // 8010 v_bfi_b32 v6, 3, 1, v5
+            0x0415_0283,
+            0x4A0A_0AC1, // 8018 v_add_nc_u32 v5, -1, v5
+            0x7D8A_0E80, // 801c v_cmp_ne_u32 vcc_lo, 0, v7
+            0x0208_0D05, // 8020 v_cndmask_b32 v4, v5, v6, vcc_lo
+            0x2C12_1082, // 8024 v_lshrrev_b32 v9, 2, v8: the other pixel's
+            0x1612_1309, // 8028 v_mul_u32_u24 v9, v9, v9
+            0x7E12_0D09, // 802c v_cvt_f32_u32 v9, v9
+            0xD54B_0009, // 8030 v_fma_f32 v9, 0.06425, v9, 1.0
+            0x03CA_12FF,
+            0x3D83_9581,
+            0x7E12_0F09, // 803c v_cvt_u32_f32 v9, v9
+            0x3616_12FF, // 8040 v_and_b32 v11, 0xfe, v9
+            0x0000_00FE,
+            0xD54A_000A, // 8048 v_bfi_b32 v10, 3, 1, v9
+            0x0425_0283,
+            0x4A12_12C1, // 8050 v_add_nc_u32 v9, -1, v9
+            0x7D8A_1680, // 8054 v_cmp_ne_u32 vcc_lo, 0, v11
+            0x0210_1509, // 8058 v_cndmask_b32 v8, v9, v10, vcc_lo
+            0xF020_1F08, // 805c image_store v[4:7], v[13:14], s[0:7] (70b0)
+            0x0000_040D,
+            0xF020_1F0A, // 8064 image_store v[8:11], [v12,v14], s[0:7] (70c4)
+            0x0000_080C,
+            0x0000_000E,
+            0xBF82_FC17, // 8070 s_branch 0x70d0
+        ],
+    },
     // The entries from here to the end are from Yotikz v4.3 (Kosko4578/yotikz, GPL-3.0-or-later, 743854c), with their
     // comments, 2026-12-25; what was seen and measured in game is theirs (an RTX 4060).
     // The soft light over time (CS_ScreenProbes_TemporalResolve, six builds): a still view

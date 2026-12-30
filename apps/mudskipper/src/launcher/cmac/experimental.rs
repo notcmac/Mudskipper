@@ -24,14 +24,14 @@ impl Sub {
 
     /// Its heading.
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Sub::Shadows => "Shadows and ray tracing",
-            Sub::Lighting => "Lighting",
-            Sub::Water => "Water and reflections",
-            Sub::Detail => "Detail and streaming",
-            Sub::World => "World, vehicles and people",
-            Sub::Learning => mudskipper_core::i18n::text("launcher.learning.section"),
-        }
+        mudskipper_core::i18n::text(match self {
+            Sub::Shadows => "launcher.rows.shadows",
+            Sub::Lighting => "look.tab.lighting",
+            Sub::Water => "launcher.rows.water",
+            Sub::Detail => "launcher.rows.detail",
+            Sub::World => "launcher.rows.world",
+            Sub::Learning => "launcher.learning.section",
+        })
     }
 }
 

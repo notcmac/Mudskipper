@@ -424,7 +424,7 @@ fn part_line(row: &addons::Row) -> String {
     match &row.job {
         Some(Job::Failed(why)) => tf("launcher.parts.said.failed", &[why]),
         Some(Job::Done(said)) => format!("{said} {}", row.used()),
-        _ => format!("{} {}", row.detail, row.used()),
+        _ => format!("{} {}", t(row.detail), row.used()),
     }
 }
 

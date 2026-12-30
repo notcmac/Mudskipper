@@ -68,7 +68,7 @@ pub(super) enum Uses {
 pub(super) struct Package {
     pub(super) id: &'static str,
     pub(super) title: &'static str,
-    /// Own line of what it is.
+    /// Own line of what it is, by its key in the catalog.
     pub(super) detail: &'static str,
     /// Its folder under the components folder.
     folder: &'static str,
@@ -104,7 +104,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "agility",
         title: "Direct3D 12 Agility SDK 1.620.2",
-        detail: "Microsoft's Direct3D 12 runtime.",
+        detail: "launcher.parts.about.agility",
         folder: "D3D12",
         source: Source::Archive {
             url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
@@ -120,7 +120,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "sdl",
         title: "SDL3 3.4.20",
-        detail: "Window and controller support.",
+        detail: "launcher.parts.about.sdl",
         folder: "",
         source: Source::Archive { url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip", pin: None },
         members: &[
@@ -133,7 +133,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss",
         title: "NVIDIA DLSS 310.9.16",
-        detail: "DLSS upscaling for GeForce RTX.",
+        detail: "launcher.parts.about.dlss",
         folder: "dlss",
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlss.dll", "", "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e")],
@@ -143,7 +143,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-rr",
         title: "NVIDIA DLSS Ray Reconstruction 310.9.16",
-        detail: "Reduces noise in reflections and lighting on RTX cards.",
+        detail: "launcher.parts.about.rr",
         folder: "dlss",
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlssd.dll", "", "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee")],
@@ -154,7 +154,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-latewarp",
         title: "NVIDIA Reflex 2 Frame Warp 310.7",
-        detail: "Reduces camera input latency on RTX cards.",
+        detail: "launcher.parts.about.warp",
         folder: "dlss",
         source: Source::Files { base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7" },
         members: &[m("nvngx_latewarp.dll", "", "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2")],
@@ -166,7 +166,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-nr",
         title: "DLSS 5 Neural Rendering 310.9.16 (RTX 50, NVIDIA-signed)",
-        detail: "Experimental.",
+        detail: "launcher.parts.about.neural",
         folder: "dlss",
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, "OptiScaler/streamline/nvngx_dlssnr.dll", "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f")],
@@ -177,7 +177,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-nr-compat",
         title: "DLSS 5 Neural Rendering 310.9.16 (RTX 20/30/40, unsigned openNR)",
-        detail: "Experimental.",
+        detail: "launcher.parts.about.neural",
         folder: "dlss-nr-compat",
         source: NR_ARCHIVE,
         members: &[m(NR_DLL, NR_DLL, "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed")],
@@ -188,7 +188,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-int8",
         title: "DLSS INT8 Accelerator 0.4.3-bugfix2",
-        detail: "Speeds up DLSS on RTX 20 and 30 series cards.",
+        detail: "launcher.parts.about.int8",
         folder: "dlss-int8",
         source: Source::Archive {
             url: "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
@@ -213,7 +213,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "fsr",
         title: "AMD FidelityFX 2.4.0",
-        detail: "FSR upscaling and 2x frame generation.",
+        detail: "launcher.parts.about.fsr",
         folder: "fsr",
         source: Source::Files {
             base: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin",
@@ -229,7 +229,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "xess",
         title: "Intel XeSS 3.0.2",
-        detail: "XeSS upscaling and frame generation.",
+        detail: "launcher.parts.about.xess",
         folder: "xess",
         source: Source::Archive {
             url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
@@ -249,7 +249,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "streamline",
         title: "NVIDIA Streamline 2.14.16",
-        detail: "DLSS frame generation and NVIDIA Reflex.",
+        detail: "launcher.parts.about.streamline",
         folder: "streamline",
         source: Source::Archive {
             url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
@@ -272,7 +272,7 @@ pub(super) const PACKAGES: &[Package] = &[
     Package {
         id: "mfg",
         title: "Universal MFG-Unlocker 1.7.3",
-        detail: "Enables DLSS frame generation on RTX 20, 30 and 40 series cards.",
+        detail: "launcher.parts.about.mfg",
         folder: "mfg",
         source: Source::Archive {
             url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
@@ -412,11 +412,11 @@ fn switch_place(id: &str) -> Option<String> {
         "dlss-nr" | "dlss-nr-compat" => "launcher.neural.label",
         "dlss-int8" => "launcher.dlss_int8.label",
         // (Settings > Upscaling's row, and F1's on the Upscaling page; 2026-12-19.)
-        "dlss-rr" => "Ray Reconstruction",
+        "dlss-rr" => "setting.ray_reconstruction.label",
         "xess" => "launcher.xess_fg.label",
         "streamline" => "launcher.fg_backend.label",
         "mfg" => "launcher.mfg_unlocker.label",
-        "dlss-latewarp" => "Reflex 2 Frame Warp",
+        "dlss-latewarp" => "setting.frame_warp.label",
         _ => return None,
     };
     Some(tf("launcher.parts.uses.switch", &[&t("look.tab.upscaling"), &t(row), &t("look.tab.upscaling")]))

@@ -2815,7 +2815,7 @@ pub(super) mod tests {
         assert!(note.starts_with("Frame generation, Frame-rate cap: "), "{note}");
     }
 
-    /// The rows the user had taken out of the menu are not shown (2026-12-09).
+    /// The rows taken out of the menu are not shown (2026-12-09).
     #[test]
     fn the_rows_taken_out_are_not_shown() {
         for key in mudskipper_menu::rows::HIDDEN.iter().copied() {

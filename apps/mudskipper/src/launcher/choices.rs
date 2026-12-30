@@ -674,6 +674,19 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "Off" => t("launcher.value.off"),
         "Game default" => t("launcher.output.default"),
         "Uncapped" => t("launcher.cap.uncapped"),
+        // The detail distances ([`DRAW`]), DLSS 5's sizes ([`NEURAL`]) and [`INT8`]'s models.
+        "Console" => t("menu.choice.console"),
+        "Ultra" => t("menu.choice.ultra"),
+        "On, full size" => t("launcher.neural.size_full"),
+        "On, 75%" => t("launcher.neural.size_75"),
+        "On, 50%" => t("launcher.neural.size_50"),
+        "On, 25%" => t("launcher.neural.size_25"),
+        "Auto, precision" => t("look.int8.auto_precision"),
+        "Auto, performance" => t("look.int8.auto_performance"),
+        "Preset M, precision" => t("look.int8.m_precision"),
+        "Preset M, performance" => t("look.int8.m_performance"),
+        "Preset L, precision" => t("look.int8.l_precision"),
+        "Preset L, performance" => t("look.int8.l_performance"),
         other => other,
     }
 }
