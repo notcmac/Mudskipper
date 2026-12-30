@@ -2095,13 +2095,16 @@ fn make(fixes: &[Fix], _c: &Choices, window: HWND) -> (Option<String>, Option<Pa
     if fixes.contains(&Fix::PageFile) && planned.is_none() {
         tracing::warn!("page file fix: its setting was not read, or cannot be rewritten whole; left as it is");
     }
-    let heap = fixes.contains(&Fix::ShaderHeap).then(cmac_program).flatten();
-    let script = elevated_script(planned.as_ref(), fixes.contains(&Fix::Scheduling), heap.as_deref().map(|exe| (exe, heap_wanted())), fixes.contains(&Fix::CardMemory));
+    // (2026-12-30: compared with this launcher's pack first, and held until the run is over.)
+    let heap = fixes.contains(&Fix::ShaderHeap).then(|| super::home().and_then(|home| super::cmac::pack::checked(&home)));
+    let heap = heap.and_then(|found| found.inspect_err(|e| why = Some(format!("{e:#}"))).ok());
+    let script = elevated_script(planned.as_ref(), fixes.contains(&Fix::Scheduling), heap.as_ref().map(|(exe, _held)| (exe.as_path(), heap_wanted())), fixes.contains(&Fix::CardMemory));
     let powershell = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     let ran = match &script {
         None => Ok(0),
         Some(s) => super::cmac::elevated(&powershell, &format!("-NoLogo -NoProfile -NonInteractive -Command \"{s}\""), window),
     };
+    drop(heap);
     match ran {
         Ok(0) => {}
         Ok(code) => {

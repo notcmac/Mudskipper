@@ -825,9 +825,7 @@ mod http {
             WinHttpSendRequest(request.0, headers.as_ptr(), u32::MAX, null(), 0, 0, 0) != 0 && WinHttpReceiveResponse(request.0, null_mut()) != 0
         };
         ensure!(sent, "{host} could not be reached (Windows error {})", last_error());
-        if let Some(ended) = final_url(&request) {
-            ensure!(allowed(&ended), "the download was sent elsewhere: {ended}");
-        }
+        ended_well(final_url(&request).as_deref())?;
         let status = status_code(&request).unwrap_or(0);
         if status != 200 {
             bail!("{host} answered HTTP {status}");
@@ -856,6 +854,14 @@ mod http {
         Ok(())
     }
 
+    /// Whether a download may be taken from where it `ended`. (2026-12-30: not
+    /// where Windows does not say where that was; it was let through before.)
+    pub(super) fn ended_well(ended: Option<&str>) -> Result<()> {
+        let ended = ended.with_context(|| format!("where the download came from is not known (Windows error {})", last_error()))?;
+        ensure!(allowed(ended), "the download was sent elsewhere: {ended}");
+        Ok(())
+    }
+
     /// `request`'s HTTP status.
     fn status_code(request: &Handle) -> Option<u32> {
         let mut value = 0u32;
@@ -880,7 +886,8 @@ mod http {
 
     /// Where `request` ended, after its redirects.
     fn final_url(request: &Handle) -> Option<String> {
-        let mut buffer = vec![0u16; 4096];
+        // (Larger than any address: one that does not fit is refused.)
+        let mut buffer = vec![0u16; 32 << 10];
         let mut size = (buffer.len() * 2) as u32;
         // SAFETY: our request; the buffer and its size in bytes are ours.
         let ok = unsafe { WinHttpQueryOption(request.0, WINHTTP_OPTION_URL, buffer.as_mut_ptr().cast(), &mut size) };
@@ -1464,6 +1471,9 @@ mod tests {
         assert!(!allowed("http://github.com/a/b"));
         assert!(!allowed("https://github.com.evil.example/x.exe"));
         assert!(!allowed("https://evil.example.com/mudskipper.exe"));
+        // Where a download ended: known, and one of these.
+        assert!(http::ended_well(Some("https://objects.githubusercontent.com/abc")).is_ok());
+        assert!(http::ended_well(Some("https://evil.example.com/a")).is_err() && http::ended_well(None).is_err());
     }
 
     #[test]

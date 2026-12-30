@@ -3134,7 +3134,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     }
     // NVIDIA's shader heap raised before cmac's first pipeline (2026-12-08).
     if c.maker == Maker::NvidiaRtx {
-        shader_heap(cmac, &mut out, window);
+        shader_heap(cmac, home, &mut out, window);
     }
     let prepared = preload(cmac, c, game, &own, &env, &mut out, window);
     // The passes' bar is taken down, whatever they came to, and their
@@ -3313,7 +3313,7 @@ static HEAP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// release notes name that crash and that fix (its v1.2.6-rc.2). The doctor
 /// already told players the launcher would offer this at the next start,
 /// and nothing did. Said in the run's output either way.
-fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
+fn shader_heap(cmac: &Cmac, home: &Path, out: &mut std::fs::File, window: HWND) {
     let Some(now) = heap_now(&cmac.exe) else {
         let _ = writeln!(out, "nvidia         shader heap: the driver's profiles cannot be read; left as it is");
         return;
@@ -3331,7 +3331,9 @@ fn shader_heap(cmac: &Cmac, out: &mut std::fs::File, window: HWND) {
     // (A toast since 2026-12-22: the preparation's bar stands where a status
     // line would be, so Windows' question came without a word.)
     super::window::toast(window, mudskipper_core::i18n::text("launcher.pop.toast.driver"));
-    let said = match elevated(&cmac.exe, &format!("nv-profile --mb {want}"), window) {
+    // (The profile is by the program's name: this launcher's own cmac.exe raises it for every other.)
+    let ran = pack::checked(home).map_err(|e| format!("{e:#}")).and_then(|(exe, _held)| elevated(&exe, &format!("nv-profile --mb {want}"), window));
+    let said = match ran {
         Ok(0) => match heap_now(&cmac.exe).flatten() {
             Some(mb) => format!("raised from the driver's 512 MiB to {mb} MiB (cmac.exe nv-profile --mb {want})"),
             None => format!("cmac.exe nv-profile --mb {want} ran, but the profile still reads 512 MiB"),

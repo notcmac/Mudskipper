@@ -41,6 +41,23 @@ async function tests(note = () => {}) {
   };
   is("the launcher's zip", plainZip(zip(["support.txt", "logs/run-2026-12-22_01-14-32-play.txt", "data/0000ABCD/crashes.log", "settings.ini"])), true);
   for (const names of [["support.txt", "run.exe"], ["a/../../b.txt"], ["/a.txt"], ["C:\\a.txt"], ["noend"], ["a.txt.scr"]]) is(names.join(), plainZip(zip(names)), false);
+  // (The list of `zip(["a.txt", "b.txt"])` begins at 70, each file's own header is 35 bytes long.)
+  const twisted = (...changes) => { const made = zip(["a.txt", "b.txt"]); for (const [at, value] of changes) made[at] = value; return plainZip(made); };
+  is("two files", twisted(), true);
+  is("a name that is another in the file's own header", twisted([30, 120]), false);
+  is("a size that is another there", twisted([22, 1]), false);
+  is("a locked file", twisted([6, 1], [78, 1]), false);
+  is("a file that is told twice", twisted([70 + 51 + 42, 0]), false);
+  is("something no list tells of", twisted([70 + 20, 1]), false);
+  const large = (byte) => twisted([8, 8], [25, byte], [70 + 10, 8], [70 + 27, byte]);
+  is("a file of 268 MB", large(0x10), true);
+  is("one of 537 MB", large(0x20), false);
+
+  is("an IPv4 address", net("1.2.3.4"), "1.2.3.4");
+  is("one written as IPv6", net("::ffff:1.2.3.4"), "1.2.3.4");
+  for (const same of ["2001:db8:0:7::1", "2001:0DB8:0000:0007:aaaa:bbbb:cccc:dddd", "2001:db8:0:7:1:2:3::"]) is(same, net(same), "2001:db8:0:7");
+  is("another net", net("2001:db8:0:8::1"), "2001:db8:0:8");
+  is("a short one", net("2001:db8::1"), "2001:db8:0:0");
   is("no zip", plainZip(UTF8.encode("PK\u0003\u0004 and nothing that follows it at all")), false);
   is("a zip with something behind it", plainZip(new Uint8Array([...zip(["a.txt"]), 1])), false);
 
@@ -104,6 +121,8 @@ async function tests(note = () => {}) {
   is("none was noted for those", await send("seven", { ip: "3" }), 200);
   const who = sent.at(-1)[1].content.match(/-# sender (\w+)$/)[1];
   is("a blocked sender", await send("eight", { ip: "3", more: { BLOCKED: `x ${who}` } }), 403);
+  is("one from an IPv6 address", await send("eleven", { ip: "2001:db8:0:7::1" }), 200);
+  is("and the next from its neighbour", await send("twelve", { ip: "2001:db8:0:7:9::2" }), 429);
   answers = [500];
   is("the channel is down", await send("nine", { ip: "4" }), 502);
   answers = [400, 200];

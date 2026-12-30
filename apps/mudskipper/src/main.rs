@@ -122,7 +122,7 @@ enum Command {
         forget: bool,
     },
     /// Put the newest logs, recordings and settings in one zip for a bug
-    /// report, with the Windows user and computer names taken out.
+    /// report, without names, private folders, mail and network addresses.
     ZipLogs,
     /// Mark what is on screen now, while the game runs, for the support
     /// report in the logs' zip (2026-12-06, the master plan's S3.7):

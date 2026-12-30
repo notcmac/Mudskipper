@@ -52,7 +52,7 @@ mod recommend;
 /// (2026-12-26).
 mod reportsend;
 /// Names, folders, mail and network addresses taken out of what is copied.
-mod redact;
+pub(crate) mod redact;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
 /// the launcher rework).
 mod runtimes;

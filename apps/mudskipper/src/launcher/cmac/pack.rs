@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 /// The pack `build.rs` wrote: `CMACPACK`, the number of files (u32), then for
 /// each its path with `/` (u16 length, UTF-8) and its bytes (u64 length).
@@ -213,7 +213,6 @@ pub(in crate::launcher) struct Audit {
 
 impl Audit {
     /// Whether the folder is the pack's, file for file.
-    #[cfg(test)]
     fn whole(&self) -> bool {
         self.changed.is_empty() && self.missing.is_empty() && self.foreign.is_empty()
     }
@@ -287,6 +286,47 @@ pub(in crate::launcher) fn restore(home: &Path, name: &str) -> Result<Option<Pat
         1 => dlss_unpacked(home),
         _ => fsr_unpacked(home),
     }
+}
+
+/// Cmac's program to run with an administrator's rights (2026-12-30): this
+/// program's own, its folder compared with the pack right before, file for
+/// file, and written anew where it is another. Anybody's program may write
+/// into that folder, and would have been given those rights. The files that
+/// run stay open with the answer: until they are closed nobody can change
+/// them, also not while Windows asks the player.
+pub(in crate::launcher) fn checked(home: &Path) -> Result<(PathBuf, Vec<std::fs::File>)> {
+    let exe = unpacked(home)?.context("this launcher was built without the CMAC Engine's files")?;
+    let folder = exe.parent().context("a program without a folder")?.to_path_buf();
+    let held = proven(&folder, &expected("cmac", "")?, &mut || {
+        std::fs::remove_file(folder.join(DONE)).with_context(|| format!("restoring {}", folder.display()))?;
+        unpacked(home).map(drop)
+    })?;
+    Ok((exe, held))
+}
+
+/// The programs in `folder`, held open, once it is `files` and nothing else;
+/// `restore` is tried once.
+fn proven(folder: &Path, files: &[(String, [u8; 32])], restore: &mut dyn FnMut() -> Result<()>) -> Result<Vec<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    ensure!(!files.is_empty(), "nothing to compare {} with", folder.display());
+    if !compare(folder, files).whole() {
+        tracing::warn!(dir = %folder.display(), "the CMAC Engine's files are not this launcher's: written anew");
+        restore()?;
+    }
+    let runs = |name: &str| [".exe", ".dll"].iter().any(|end| name.to_ascii_lowercase().ends_with(end));
+    let hold = |name: &str| std::fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(folder.join(name)).with_context(|| format!("holding {name}"));
+    let held = files.iter().filter(|(name, _)| runs(name)).map(|(name, _)| hold(name)).collect::<Result<_>>()?;
+    let audit = compare(folder, files);
+    ensure!(
+        audit.whole(),
+        "the files in {} are not this launcher's ({} changed, {} missing, {} not its own)",
+        folder.display(),
+        audit.changed.len(),
+        audit.missing.len(),
+        audit.foreign.len()
+    );
+    Ok(held)
 }
 
 /// Whether `pack` is a compressed one, either kind (2026-12-11: `MUDPACKX`
@@ -523,6 +563,38 @@ mod tests {
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_program_is_proven_before_it_gets_rights() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = || {
+            std::fs::write(dir.path().join("cmac.exe"), b"ours").unwrap();
+            let _ = std::fs::remove_file(dir.path().join("version.dll"));
+        };
+        let files = vec![("cmac.exe".to_owned(), *blake3::hash(b"ours").as_bytes())];
+        let never = &mut || -> Result<()> { panic!("nothing to restore") };
+        whole();
+        let held = proven(dir.path(), &files, never).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(std::fs::write(dir.path().join("cmac.exe"), b"other").is_err(), "nobody changes it now");
+        drop(held);
+        // Another program, or a library beside it that it would load.
+        for (name, bytes) in [("cmac.exe", b"evil"), ("version.dll", b"evil")] {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+            let mut times = 0;
+            let restored = proven(dir.path(), &files, &mut || {
+                times += 1;
+                whole();
+                Ok(())
+            });
+            assert!(restored.is_ok() && times == 1, "{name}");
+            drop(restored);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+            assert!(proven(dir.path(), &files, &mut || Ok(())).is_err(), "{name}: could not be restored");
+            whole();
+        }
+        assert!(proven(dir.path(), &[], never).is_err(), "nothing to compare with");
     }
 
     /// 2026-12-25: the early shader pass and the look at the cache ask for the engine at once.

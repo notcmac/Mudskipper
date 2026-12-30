@@ -10,9 +10,13 @@
 //! * `1920x1080@60` is no mail address, a file's version no network address.
 //! * A web address stays, without what follows its `?`.
 //!
-//! Hidden rather too much than too little: a folder that is none of the known
-//! ones goes to the end of its name whole, file name and all.
+//! Since 2026-12-30 every text file of a problem report's zip goes through this
+//! too (`crate::ziplogs`), so a path keeps what helps to find a fault: its
+//! drive, whether its folders have spaces or unusual letters, and the name of
+//! the file at its end ([`FILES`]). A folder's own name is never kept, but in
+//! the few folders whose content no player names ([`Redactor::of_this_pc`]).
 
+use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
@@ -40,17 +44,43 @@ const PRIVATE: [&str; 20] = [
     "host",
 ];
 
+/// Of [`PRIVATE`], the words the engine's logs have for numbers of its own
+/// (`user=0x10000001`, `token=512`): a number after them stays.
+const NUMBERED: [&str; 3] = ["user", "host", "token"];
+
+/// What a file's name ends in, for it to be told from a folder's or from the
+/// words after a path.
+const FILES: [&str; 72] = [
+    "7z", "appx", "asi", "awc", "bak", "bat", "bin", "blob", "bmp", "cache", "cat", "cfg", "cmd", "cso", "csv", "dat", "db", "dds", "dll", "dmp", "dxbc",
+    "dxil", "etl", "exe", "flac", "gfx", "gfxr", "hlsl", "htm", "html", "ico", "ini", "jpeg", "jpg", "js", "json", "jsonl", "lnk", "log", "lua", "m4a",
+    "manifest", "md", "meta", "mp3", "mp4", "msi", "msix", "msixvc", "nvph", "ogg", "onnx", "pak", "pdb", "png", "ps1", "rar", "rpf", "sav", "spv", "sys",
+    "tga", "tmp", "toml", "txt", "vdf", "wav", "xml", "xvc", "ytd", "ytyp", "zip",
+];
+
+/// Windows' own folders in a profile: their names say nothing of anybody.
+const OF_WINDOWS: [&str; 9] = ["AppData", "Desktop", "Documents", "Downloads", "OneDrive", "Pictures", "Music", "Videos", "Saved Games"];
+
 /// What is to be taken out on this PC, with the game chosen in the launcher.
-pub(super) fn this_pc() -> Redactor {
+pub(crate) fn this_pc() -> Redactor {
     let game = super::choices::lines(&super::read("launcher.txt")).remove("exe").unwrap_or_default();
     Redactor::of_this_pc(Path::new(&game), super::home().ok().as_deref(), &super::here())
 }
 
+/// A known folder.
+struct Root {
+    path: String,
+    /// What stands for it.
+    token: &'static str,
+    /// Whether what is in it was named by the player: hidden as in a folder
+    /// nobody knows.
+    theirs: bool,
+}
+
 /// What to take out of a text on this PC.
-pub(super) struct Redactor {
-    /// Known folders and what stands for each, the longest first.
-    roots: Vec<(String, &'static str)>,
-    /// Names and what stands for each.
+pub(crate) struct Redactor {
+    /// The longest first.
+    roots: Vec<Root>,
+    /// Names in every spelling, and what stands for each.
     names: Vec<(String, &'static str)>,
 }
 
@@ -62,12 +92,18 @@ impl Redactor {
         let of = |path: Option<&Path>| path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let profile = var("USERPROFILE");
         let user_folder = Path::new(&profile).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // (`COMPUTERNAME` ends after 15 letters, this one does not.)
+        const NETWORK: &str = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+        let host = super::pcchecks::reg_text(windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE, NETWORK, "Hostname").unwrap_or_default();
         Self::new(
             vec![
                 (of(game.parent()), "<game>"),
                 (of(home), "<mudskipper>"),
-                (of(Some(here)), "<launcher>"),
-                (profile, "<home>"),
+                (of(Some(here)), LAUNCHER),
+                (profile, HOME),
+                (var("TEMP"), "<temp>"),
+                (var("LOCALAPPDATA"), "<local>"),
+                (var("APPDATA"), "<roaming>"),
                 (var("SystemRoot"), "<windows>"),
                 (var("ProgramFiles"), "<programs>"),
                 (var("ProgramFiles(x86)"), "<programs x86>"),
@@ -75,26 +111,45 @@ impl Redactor {
             vec![
                 (var("USERNAME"), "<user>"),
                 (user_folder, "<user>"),
+                (host, "<computer>"),
                 (var("COMPUTERNAME"), "<computer>"),
                 (var("USERDOMAIN"), "<computer>"),
             ],
         )
     }
 
-    pub(super) fn new(roots: Vec<(String, &'static str)>, names: Vec<(String, &'static str)>) -> Self {
+    pub(crate) fn new(roots: Vec<(String, &'static str)>, names: Vec<(String, &'static str)>) -> Self {
         let mut roots: Vec<_> = roots
             .into_iter()
-            .map(|(path, token)| (path.trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']).to_owned(), token))
+            .map(|(path, token)| Root { path: path.trim_start_matches(r"\\?\").trim_end_matches(separator).to_owned(), token, theirs: [HOME, LAUNCHER].contains(&token) })
             // (A drive's root or nothing at all names no folder.)
-            .filter(|(path, _)| path.len() > 3)
+            .filter(|root| root.path.len() > 3)
             .collect();
-        roots.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
-        let names = names.into_iter().filter(|(name, _)| name.chars().count() >= 2).collect();
-        Self { roots, names }
+        roots.sort_by_key(|root| std::cmp::Reverse(root.path.len()));
+        let mut spelled: Vec<(String, &'static str)> = Vec::new();
+        for (name, token) in names.into_iter().filter(|(name, _)| name.chars().count() >= 2) {
+            for name in spellings(&name) {
+                if !spelled.iter().any(|(known, _)| known.to_lowercase() == name.to_lowercase()) {
+                    spelled.push((name, token));
+                }
+            }
+        }
+        Self { roots, names: spelled }
+    }
+
+    /// What the short names of the known folders stand for: the drive of
+    /// each, and whether its path has spaces or unusual letters.
+    pub(crate) fn folders_told(&self) -> String {
+        let mut out = String::from("The folders in these files, each by a short name:\n");
+        for Root { path, token, .. } in &self.roots {
+            let drive = path.get(..2).filter(|d| d.ends_with(':')).unwrap_or("the network");
+            out.push_str(&format!("{token}: on {drive}, a {}\n", kind(path)));
+        }
+        out
     }
 
     /// `text`, line by line, without what must not be told.
-    pub(super) fn text(&self, text: &str) -> String {
+    pub(crate) fn text(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         for line in text.split_inclusive('\n') {
             let end = line.trim_end_matches(['\r', '\n']).len();
@@ -105,16 +160,35 @@ impl Redactor {
     }
 
     /// One line without what must not be told.
-    pub(super) fn line(&self, line: &str) -> String {
-        let (line, private) = match private_from(line) {
+    pub(crate) fn line(&self, line: &str) -> String {
+        let mut line = Cow::Borrowed(line);
+        // (The engine colours its lines, and a colour's code ends in a letter:
+        // `ESC[0mD:\...` was no path. Nothing else may hide in one either.)
+        if line.contains('\u{1b}') {
+            line = Cow::Owned(crate::support::plain(&line));
+        }
+        if line.contains('\0') {
+            line = Cow::Owned(line.replace('\0', ""));
+        }
+        if ["%3a", "%3A", "%5c", "%5C"].iter().any(|sign| line.contains(sign)) {
+            line = Cow::Owned(line.replace("%3a", ":").replace("%3A", ":").replace("%5c", "\\").replace("%5C", "\\").replace("%2f", "/").replace("%2F", "/"));
+        }
+        if line.contains("\\u") {
+            line = Cow::Owned(from_json(&line));
+        }
+        let (line, private) = match private_from(&line) {
             Some(at) => (&line[..at], true),
-            None => (line, false),
+            None => (&*line, false),
         };
-        let mut out = self.folders(line);
-        out = mails(&out);
-        out = addresses(&out);
+        let mut out = if line.contains(separator) { self.folders(line) } else { line.to_owned() };
+        if out.contains('@') {
+            out = mails(&out);
+        }
+        out = tokens(addresses(out));
         for (name, token) in &self.names {
-            out = crate::ziplogs::replace_word(&out, name, token);
+            if let Cow::Owned(without) = crate::ziplogs::replace_word(&out, name, token) {
+                out = without;
+            }
         }
         if private {
             out.push_str("<private>");
@@ -123,44 +197,217 @@ impl Redactor {
     }
 
     /// `line` with the known folders named by what they are and every other
-    /// path hidden.
+    /// path without its folders' names.
     fn folders(&self, line: &str) -> String {
+        let bytes = line.as_bytes();
         let mut out = String::with_capacity(line.len());
-        let mut at = 0;
-        while let Some(c) = line[at..].chars().next() {
+        // (`kept`: copied up to here; `at`: looked at up to here.)
+        let (mut kept, mut at) = (0, 0);
+        while at < line.len() {
+            let c = bytes[at];
+            let begins = match c {
+                b'\\' | b'/' => true,
+                _ => c.is_ascii_alphabetic() && !line[..at].ends_with(word),
+            };
+            if !begins {
+                at += 1;
+                while !line.is_char_boundary(at) {
+                    at += 1;
+                }
+                continue;
+            }
             let before = line[..at].chars().next_back();
             let rest = &line[at..];
             if let Some(len) = web_address(before, rest) {
-                let url = &rest[..len];
-                match url.split_once('?') {
-                    Some((page, _)) => {
-                        out.push_str(page);
-                        out.push_str("?<private>");
-                    }
-                    None => out.push_str(url),
+                let end = rest[..len].find('?').unwrap_or(len);
+                out.push_str(&line[kept..at + end]);
+                if end < len {
+                    out.push_str("?<private>");
                 }
                 at += len;
+                kept = at;
             } else if let Some(path) = path_at(before, rest) {
-                if let Some((len, token)) = self.roots.iter().find_map(|(root, token)| Some((begins_with(path.rest, root)?, *token))) {
-                    out.push_str(token);
-                    at += path.prefix + len;
+                out.push_str(&line[kept..at]);
+                at += path.prefix;
+                if let Some((len, root)) = self.roots.iter().find_map(|root| Some((begins_with(path.rest, &root.path)?, root))) {
+                    out.push_str(root.token);
+                    at += len;
+                    if root.theirs && line[at..].starts_with(separator) {
+                        at += of_windows(&line[at..], &mut out);
+                        if line[at..].starts_with(separator) {
+                            at += hidden(&line[at..], false, &mut out);
+                        }
+                    }
                 } else {
-                    out.push_str("<path>");
-                    at += path.prefix + path_len(path.rest, path.network);
+                    // The drive, or the network's two strokes.
+                    let lead = if path.network { r"\\" } else { &path.rest[..2] };
+                    out.push_str(lead);
+                    let lead = if path.network { 0 } else { 2 };
+                    at += lead + hidden(&path.rest[lead..], path.network, &mut out);
                 }
+                kept = at;
             } else if let Some((folder, len)) = profile_at(before, rest) {
                 // (A folder of profiles anywhere: below a known folder, or
                 // with nothing before it.)
-                out.push_str(&rest[..folder]);
+                out.push_str(&line[kept..at + folder]);
                 out.push_str("<user>");
                 at += len;
+                kept = at;
             } else {
-                out.push(c);
-                at += c.len_utf8();
+                at += 1;
             }
         }
+        out.push_str(&line[kept..]);
         out
     }
+}
+
+/// The player's own folder and the launcher's: what is in them has names the
+/// player gave.
+const HOME: &str = "<home>";
+const LAUNCHER: &str = "<launcher>";
+
+/// `line` with the unusual letters as they are that JSON may write as
+/// `\u00eb` (a folder's name would seem to end there).
+fn from_json(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("\\u") {
+        let letter = rest.get(at + 2..at + 6).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32).filter(|c| !c.is_ascii() && c.is_alphabetic());
+        out.push_str(&rest[..at]);
+        match letter {
+            Some(c) => out.push(c),
+            None => out.push_str(rest.get(at..at + 2).unwrap_or("")),
+        }
+        rest = &rest[at + if letter.is_some() { 6 } else { 2 }..];
+    }
+    out + rest
+}
+
+/// `name` as it may stand in a text: as it is, and with its spaces or its
+/// unusual letters written as a web address writes them.
+fn spellings(name: &str) -> Vec<String> {
+    let of = |plain: fn(char) -> bool, other: fn(char) -> String| name.chars().map(|c| if plain(c) { c.to_string() } else { other(c) }).collect::<String>();
+    let percent = |c: char| c.to_string().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+    vec![
+        name.to_owned(),
+        of(|c| c != ' ', percent),
+        of(|c| c != ' ', |_| "+".to_owned()),
+        of(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'), percent),
+    ]
+}
+
+/// Windows' own folders `rest` (from its separator on) begins with, copied to
+/// `out`: how long they are.
+fn of_windows(rest: &str, out: &mut String) -> usize {
+    let mut len = 0;
+    loop {
+        let gap = rest[len..].len() - rest[len..].trim_start_matches(separator).len();
+        let name = &rest[len + gap..];
+        let over = |c: char| separator(c) || matches!(c, '"' | '<' | '>' | '|' | '?' | '*' | '\t' | ':' | ',' | ';');
+        let known = OF_WINDOWS.iter().find(|known| {
+            gap > 0 && name.get(..known.len()).is_some_and(|n| n.eq_ignore_ascii_case(known)) && name[known.len()..].chars().next().is_none_or(over)
+        });
+        let Some(known) = known else { break };
+        len += gap + known.len();
+    }
+    out.push_str(&rest[..len]);
+    len
+}
+
+/// What `folders` is, for whoever looks for the fault: a path, with what in
+/// it a program may stumble over.
+fn kind(folders: &str) -> &'static str {
+    let bytes = folders.as_bytes();
+    let unusual = !folders.is_ascii() || bytes.windows(2).any(|w| w[0] == b'%' && matches!(w[1], b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F'));
+    match (folders.contains(' ') || folders.contains("%20"), unusual) {
+        (false, false) => "path",
+        (true, false) => "path with spaces",
+        (false, true) => "path with unusual letters",
+        (true, true) => "path with spaces and unusual letters",
+    }
+}
+
+/// Writes the path `rest` (what follows its drive) to `out` without its
+/// folders' names, with the name of the file at its end: how long it is.
+fn hidden(rest: &str, network: bool, out: &mut String) -> usize {
+    let path = &rest[..path_end(rest, network)];
+    let gap = path.len() - path.trim_start_matches(separator).len();
+    // Its last separator. (A `/` is one only where the path has no other:
+    // `D:\a\b.dll, 3/4 done`.)
+    let own = if path[..gap].contains('/') || !path.contains('\\') { separator } else { |c: char| c == '\\' };
+    let last = path.rfind(own).map_or(gap, |at| at + 1);
+    let tail = &path[last..];
+    if let Some(end) = file_end(tail) {
+        let name = tail[..end].rfind(separator).map_or(0, |at| at + 1);
+        let folders = &path[gap.min(last)..last + name];
+        out.push_str(&path[..gap]);
+        if !folders.is_empty() {
+            let bare = folders.trim_end_matches(separator);
+            out.push_str(&format!("<{}>{}", kind(bare), &folders[bare.len()..]));
+        }
+        out.push_str(&tail[name..end]);
+        return last + end;
+    }
+    // A folder, and maybe words after it: which is which nobody can tell.
+    let bare = path.trim_end_matches([' ', ',', ';', '-', '=', '(', '[', ')', ']', '\'']);
+    let folders = bare.get(gap..).unwrap_or("");
+    out.push_str(&path[..gap.min(bare.len())]);
+    if !folders.is_empty() {
+        out.push_str(&format!("<{}>", kind(folders)));
+    }
+    bare.len()
+}
+
+/// Where in `tail` a file's name ends, by what it ends in.
+fn file_end(tail: &str) -> Option<usize> {
+    tail.match_indices('.').find_map(|(dot, _)| {
+        let after = &tail[dot + 1..];
+        let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let mut next = after[len..].chars();
+        let ends = match next.next() {
+            None => true,
+            Some('.') => next.next().is_none_or(char::is_whitespace),
+            Some(c) => !word(c) && !separator(c) && !matches!(c, '-' | '~' | '$' | '%'),
+        };
+        (ends && dot > 0 && FILES.iter().any(|kind| kind.eq_ignore_ascii_case(&after[..len]))).then_some(dot + 1 + len)
+    })
+}
+
+/// Where the path at `text` is over at the latest: at a letter no path has, at
+/// the next path's drive, or at a log's next `name=value`.
+fn path_end(text: &str, network: bool) -> usize {
+    let mut end = path_len(text, network);
+    // (`C:\a, D:\b`)
+    let drives = text[..end].match_indices(':').find(|&(at, _)| {
+        let letter = &text[..at];
+        !network && text[at + 1..].starts_with(separator) && letter.ends_with(|c: char| c.is_ascii_alphabetic()) && !letter[..at - 1].ends_with(word)
+    });
+    if let Some((at, _)) = drives {
+        end = at - 1;
+    }
+    // (Only what Windows says of an error, and what the engine says of a
+    // switch: a folder may have brackets in its name.)
+    for words in [" (os error ", " (CMAC_", " (MUD_"] {
+        end = text[..end].find(words).unwrap_or(end);
+    }
+    // ` name=`, unless a folder follows that belongs to this path still.
+    let fields: Vec<usize> = text[..end].match_indices('=').filter_map(|(at, _)| field_at(&text[..at])).collect();
+    let mut cut = end;
+    for &at in fields.iter().rev() {
+        let value = &text[at..cut];
+        if value.contains('\\') || (!text.contains('\\') && value.contains('/')) {
+            break;
+        }
+        cut = at;
+    }
+    cut
+}
+
+/// Where the ` name` begins that ends `text`.
+fn field_at(text: &str) -> Option<usize> {
+    let name = text.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'));
+    (name.len() < text.len() && name.ends_with(' ')).then(|| name.trim_end_matches([' ', ',', ';']).len())
 }
 
 fn separator(c: char) -> bool {
@@ -174,33 +421,25 @@ fn word(c: char) -> bool {
 
 /// Where a secret's value begins in `line`: after the name's `:` or `=`.
 fn private_from(line: &str) -> Option<usize> {
-    let lower = line.to_ascii_lowercase();
-    let named = |word_at: usize, name: &str| {
-        let before = lower[..word_at].chars().next_back();
-        // (`cmac_hle::modules::user: ...` is a log's own name for a file.)
-        let begins = before.is_none_or(|c| !word(c) && c != ':');
-        let rest = &lower[word_at + name.len()..];
-        let gap = rest.len() - rest.trim_start_matches([' ', '"', '\'']).len();
-        let value = rest[gap..].strip_prefix([':', '='])?;
-        (begins && !value.starts_with(':') && !value.trim_start().is_empty()).then_some(word_at + name.len() + gap + 1)
-    };
-    let mut first: Option<usize> = None;
-    let mut found = |at: usize| first = Some(first.map_or(at, |f| f.min(at)));
-    for name in PRIVATE {
-        for (word_at, _) in lower.match_indices(name) {
-            if let Some(at) = named(word_at, name) {
-                found(at);
-                break;
-            }
-        }
-    }
-    for (word_at, name) in lower.match_indices("bearer ") {
-        if !lower[..word_at].ends_with(word) {
-            found(word_at + name.len());
-            break;
-        }
-    }
-    first
+    let bearer = ["bearer ", "Bearer ", "BEARER "].iter().flat_map(|name| line.match_indices(name)).filter(|(at, _)| !line[..*at].ends_with(word)).map(|(at, name)| at + name.len()).min();
+    let named = line.bytes().enumerate().filter(|(_, b)| matches!(b, b':' | b'=')).find_map(|(at, _)| {
+        let name = line[..at].trim_end_matches([' ', '"', '\'']);
+        let value = line[at + 1..].trim_start();
+        let found = PRIVATE.iter().filter(|private| {
+            let from = name.len().checked_sub(private.len());
+            // (`cmac_hle::modules::user: ...` is a log's own name for a file.)
+            from.is_some_and(|from| {
+                name.as_bytes()[from..].eq_ignore_ascii_case(private.as_bytes()) && !name[..from].ends_with(|c| word(c) || c == ':')
+            })
+        });
+        let number = || {
+            let first = value.split([' ', ',', ';', ')', '}']).next().unwrap_or("");
+            first.len() <= 18 && first.starts_with(|c: char| c.is_ascii_digit()) && first.strip_prefix("0x").unwrap_or(first).bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        let private = !value.is_empty() && !line[at + 1..].starts_with(':') && found.into_iter().any(|private| !NUMBERED.contains(private) || !number());
+        private.then_some(at + 1)
+    });
+    [bearer, named].into_iter().flatten().min()
 }
 
 /// How long the web address is that begins at `rest`, `before` being the
@@ -269,7 +508,7 @@ fn path_len(text: &str, network: bool) -> usize {
             '"' | '<' | '>' | '|' | '?' | '*' | '\t' => true,
             // A colon ends it, unless another path begins with it: this one
             // is hidden with it. (A network path may name an address.)
-            ':' => !network && at > 1 && !chars.peek().is_some_and(|&(_, next)| separator(next)),
+            ':' => !network && !chars.peek().is_some_and(|&(_, next)| separator(next)),
             _ => false,
         };
         if over {
@@ -319,13 +558,13 @@ fn begins_with(text: &str, root: &str) -> Option<usize> {
     ends.then_some(text.len() - left.len())
 }
 
-/// A profile's folder at `rest` (`Users\<name>`): how long the part before
+/// A profile's folder at `rest` (`Users\<name>`, Steam's `userdata\<number>`): how long the part before
 /// the name is, and how long all of it.
 fn profile_at(before: Option<char>, rest: &str) -> Option<(usize, usize)> {
     if before.is_some_and(word) {
         return None;
     }
-    ["users", "documents and settings"].iter().find_map(|folder| {
+    ["users", "documents and settings", "userdata"].iter().find_map(|folder| {
         let named = rest.get(..folder.len()).is_some_and(|start| start.eq_ignore_ascii_case(folder));
         let after = named.then(|| &rest[folder.len()..])?;
         let gap = after.chars().take_while(|&c| separator(c)).count();
@@ -360,37 +599,100 @@ fn mails(line: &str) -> String {
 }
 
 /// `line` without network addresses, IPv4 and IPv6.
-fn addresses(line: &str) -> String {
+fn addresses(line: String) -> String {
+    let bytes = line.as_bytes();
+    if bytes.iter().filter(|b| **b == b':').count() < 2 && bytes.iter().filter(|b| **b == b'.').count() < 3 {
+        return line;
+    }
     let mut out = String::with_capacity(line.len());
-    let mut at = 0;
-    while let Some(c) = line[at..].chars().next() {
-        let before = line[..at].chars().next_back();
-        let len = v6_at(before, &line[at..]).or_else(|| v4_at(&line[..at], &line[at..]));
+    let (mut kept, mut at) = (0, 0);
+    while at < bytes.len() {
+        let c = bytes[at];
+        // (An address begins with one of these, after no other letter of a word.)
+        let begins = c == b':' || (c.is_ascii_hexdigit() && !(at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')));
+        let len = if begins { v6_at(line[..at].chars().next_back(), &line[at..]).or_else(|| v4_at(&line[..at], &line[at..])) } else { None };
         if let Some(len) = len {
+            out.push_str(&line[kept..at]);
             out.push_str("<address>");
             at += len;
+            kept = at;
         } else {
-            out.push(c);
-            at += c.len_utf8();
+            at += 1;
         }
     }
+    if kept == 0 {
+        return line;
+    }
+    out.push_str(&line[kept..]);
     out
 }
 
 /// How long the IPv4 address at `rest` is. (Four numbers of a file's version
-/// are none: they follow `v`, `version` or `driver`.)
+/// are none: they follow `v`, `version` or `driver`, or look like one,
+/// [`a_version`].)
 fn v4_at(before: &str, rest: &str) -> Option<usize> {
     if !rest.starts_with(|c: char| c.is_ascii_digit()) || before.ends_with(|c: char| word(c) || c == '.') {
         return None;
     }
     let len = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
     let number = rest[..len].trim_end_matches('.');
-    if rest[number.len()..].starts_with(word) || number.parse::<Ipv4Addr>().is_err() {
-        return None;
+    let address = number.parse::<Ipv4Addr>().ok().filter(|_| !rest[number.len()..].starts_with(word))?;
+    let lead = before.trim_end_matches([' ', '=', ':', '(', '"']);
+    let last = lead.rsplit(|c: char| !(word(c) || c == '.')).next().unwrap_or("").to_ascii_lowercase();
+    let version = ["version", "driver", "ver", "build", "release", "sdk"].iter().any(|w| last.ends_with(w));
+    (!version && !a_version(address, &last, &rest[number.len()..])).then_some(number.len())
+}
+
+/// Whether the four numbers `address` look like a file's version (`1.0.2.1`,
+/// `2.7.30.0`): small ones in front, no port behind (`after`), and no word
+/// before them that a connection has.
+fn a_version(address: Ipv4Addr, last: &str, after: &str) -> bool {
+    let [a, b, ..] = address.octets();
+    let port = after.strip_prefix(':').is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
+    let connection = ["ip", "ipv4", "addr", "address", "peer", "server", "client", "remote", "local", "from", "to", "at", "via", "dns", "gateway", "src", "dst", "endpoint", "host", "connect", "connected", "socket", "bind"];
+    a < 10 && b < 10 && !port && !connection.contains(&last)
+}
+
+/// `line` without long keys: what a site gives to know somebody by. (Hashes
+/// and addresses of the memory are of hex digits alone, and names of programs
+/// change their kind of letter seldom: both stay.)
+fn tokens(line: String) -> String {
+    const LONG: usize = 32;
+    let of_key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let bytes = line.as_bytes();
+    let mut out = String::new();
+    let (mut kept, mut at) = (0, 0);
+    while at < bytes.len() {
+        let len = bytes[at..].iter().take_while(|b| of_key(**b)).count();
+        let run = &bytes[at..at + len];
+        if len >= LONG && !run.starts_with(b"_ZN") && !run.starts_with(b"_R") && run.split(|b| matches!(b, b'_' | b'-' | b'.')).any(random) {
+            out.push_str(&line[kept..at]);
+            out.push_str("<key>");
+            kept = at + len;
+        }
+        at += len + 1;
     }
-    let lead = before.trim_end_matches([' ', '=', ':', '(', '"']).to_ascii_lowercase();
-    let version = ["version", "driver", "ver", "build", "release", "sdk"].iter().any(|w| lead.ends_with(w));
-    (!version).then_some(number.len())
+    if kept == 0 {
+        return line;
+    }
+    out.push_str(&line[kept.min(line.len())..]);
+    out
+}
+
+/// Whether nobody gave `bytes` as a name: long, and small letters, large ones
+/// and digits take turns in it.
+fn random(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 {
+        return false;
+    }
+    let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
+    if hex(bytes) || hex(&bytes[1..]) || hex(&bytes[2..]) {
+        return false;
+    }
+    let sort = |b: u8| if b.is_ascii_digit() { 0 } else { 1 + u8::from(b.is_ascii_uppercase()) };
+    // (A large letter before small ones is how a word begins.)
+    let turns = bytes.windows(2).filter(|w| sort(w[0]) != sort(w[1]) && !(sort(w[0]) == 2 && sort(w[1]) == 1)).count();
+    turns * 4 >= bytes.len()
 }
 
 /// How long the IPv6 address at `rest` is, `before` being the letter before
@@ -451,8 +753,9 @@ mod tests {
             (r"\\?\UNC\Office Server\shared files\data\log", r"<data>\log"),
             (r"\\Office Server\shared files\data\save", r"<data>\save"),
             (r"C:\Users\Zoë Li\Documents", r"<home>\Documents"),
+            (r"C:\Users\Zoë Li\Desktop\Anna & me\a.txt", r"<home>\Desktop\<path with spaces>\a.txt"),
             (r"C:\Users\Zoë Li: not found", "<home>: not found"),
-            (r"C:\Users\Zoë Li and C:\Users\Zoë Li\x", r"<home> and <home>\x"),
+            (r"C:\Users\Zoë Li and C:\Users\Zoë Li\x", r"<home> and <home>\<path>"),
             (r#"game="C:\Users\Zoë Li\My Game" ok"#, r#"game="<game>" ok"#),
         ] {
             assert_eq!(r.line(input), expected, "{input}");
@@ -492,7 +795,7 @@ mod tests {
                 assert!(!output.contains(needle), "{input} => {output}");
             }
         }
-        assert_eq!(r.line(r"copied D:\Old Games\a: error 5"), "copied <path>: error 5");
+        assert_eq!(r.line(r"copied D:\Old Games\a: error 5"), r"copied D:\<path with spaces>: error 5");
         assert_eq!(r.line("token = abc"), "token =<private>");
     }
 
@@ -537,6 +840,13 @@ mod tests {
             "swap chain 1920x1080@60, 59.94 Hz",
             "release: https://github.com/notcmac/mudskipper/releases",
             r"monitor \\.\DISPLAY1 is the first",
+            "streamline 2.7.30.0, game 1.0.2.1, driver 32.0.15.6636, nvngx_dlss.dll 3.1.4.5",
+            "pipeline 0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef.dxil at 0x7ff6a1b2c3d4 key=d41d8cd98f00b204e9800998ecf8427e",
+            "ps_9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 {6B29FC40-CA47-1067-B31D-00DD010662DA}",
+            "at _ZN4core9panicking5panic17h0123456789abcdefE cmac_gpu::host::present::h89abcdef01234567+0x5c",
+            "D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE R11G11B10_FLOAT-R16G16B16A16_UNORM-D32_S8X24_UINT",
+            "profile user=0x10000001 token=512 host: 3",
+            "logs/run-2026-12-22_01-14-32-play.txt amdvlk64.dll+0x1a2b3c",
             "reading 12/48 files, 3/4 done",
         ] {
             assert_eq!(r.line(line), line);
@@ -545,7 +855,67 @@ mod tests {
         assert_eq!(r.text(two), two, "the line ends stay");
     }
 
+    /// 2026-12-30. What a path keeps, in lines as the engine and the launcher
+    /// write them: the drive, what its folders are like, the file.
+    #[test]
+    fn a_path_keeps_what_helps_to_find_the_fault() {
+        let r = redactor();
+        for (input, expected) in [
+            (r"mod loaded mod_name=A path=D:\Anna\My Mods\menu.asi size=12 kept=3/4", r"mod loaded mod_name=A path=D:\<path with spaces>\menu.asi size=12 kept=3/4"),
+            (r"file=D:\Anna\пак\x64\a.rpf could not be opened (os error 5)", r"file=D:\<path with unusual letters>\a.rpf could not be opened (os error 5)"),
+            (r"D:\Anna\Mods could not be opened (os error 5)", r"D:\<path with spaces> (os error 5)"),
+            (r"D:\cmac.exe (shaders: D:\Anna\shader-replace)", r"D:\cmac.exe (shaders: D:\<path>)"),
+            (r"C:\Anna\a, E:\Anna\b.dll", r"C:\<path>, E:\<path>\b.dll"),
+            (r#""D:\\Anna\\b.json": 5"#, r#""D:\\<path>\\b.json": 5"#),
+            (r"D:\Anna\a.dll.unknown, D:\Anna\J.Smith", r"D:\<path>, D:\<path>"),
+            (r"\\annas-pc\games\x.pak: gone", r"\\<path>\x.pak: gone"),
+            ("file:///D:/Anna%20B/x.ini", "file:///D:/<path with spaces>/x.ini"),
+            ("open file%3A%2F%2F%2FD%3A%5CAnna%5Cx.ini", r"open file:///D:\<path>\x.ini"),
+            (r"D:\Anna x=y\secret\a.dll", r"D:\<path with spaces>\a.dll"),
+            (r"C:\Users\Zoë Li\AppData\Local\Anna\a.dll", r"<home>\AppData\<path>\a.dll"),
+        ] {
+            assert_eq!(r.line(input), expected, "{input}");
+        }
+        assert!(r.folders_told().contains("<game>: on C:, a path with spaces and unusual letters\n"), "{}", r.folders_told());
+    }
+
+    /// 2026-12-30. An address of the network stays one where it could be a
+    /// version too, and a site's key goes.
+    #[test]
+    fn addresses_like_versions_and_long_keys_go() {
+        let r = redactor();
+        assert_eq!(r.line("peer 5.9.1.120, 2.2.2.2:3074"), "peer <address>, <address>:3074");
+        assert_eq!(
+            r.line("sent to https://a.example/hooks/1/mT9xQ2vLr8KpZ4nWc7Yb1HsD6fGj3RtE5uVa0XoB_iN-qCkMwPzS2hU8y"),
+            "sent to https://a.example/hooks/1/<key>"
+        );
+        assert_eq!(r.line("ghp_a8Kd02mXq7Rt5LvB3nYc9Zw1HsJf6GpE4uTo"), "<key>");
+        assert_eq!(r.line("token=d41d8cd98f00b204e9800998ecf8427e"), "token=<private>");
+        assert_eq!(r.line(r"D:\Anna\a.dll was read by zoë li@example.com"), r"D:\<path>\a.dll was read by zoë <mail>");
+    }
+
+    /// 2026-12-30. No line stops a report, whatever stands beside what in it.
+    #[test]
+    fn any_line_is_read_to_its_end() {
+        let pieces = [
+            r"C:\", "D:/", r"\\", "/", ":", "::", "=", " ", " x=", "ë", "İ", "日本", "Zoë Li", "DEV-PC", "@", ".", "%", "%5C", "%3A", "a.dll", "x.İ", "Users", "\u{1b}[0m", "\0", "https://", "?", "\"",
+            "<", "1.2.3.4", "2001:db8::1", "bearer ", "token=", "0x12", " (os error ", "'", ",", "Desktop", r"C:\Users\Zoë Li", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5", "userdata", "UNC", "+",
+        ];
+        let r = redactor();
+        let mut seed = 7u64;
+        for _ in 0..40_000 {
+            let line: String = (0..9)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    pieces[(seed >> 33) as usize % pieces.len()]
+                })
+                .collect();
+            r.line(&line);
+        }
+    }
+
     /// This PC's own names and folders, whatever they are.
+
     #[test]
     fn this_pcs_own_folders_are_known() {
         let profile = std::env::var("USERPROFILE").unwrap_or_default();
