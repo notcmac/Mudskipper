@@ -762,39 +762,12 @@ fn trial_named(c: &Choices) -> bool {
     std::env::var("MUD_NV_TRIAL").ok().or(typed).is_some_and(|v| !v.trim().is_empty())
 }
 
-/// 2026-12-18. Whether the next RTX Play pins the frame cap, frame
-/// generation, Reflex and the upscaler (a named benchmark mode); the
-/// default mode takes the player's Settings for them.
-pub(super) fn trial_pins(c: &Choices) -> bool {
-    trial_label(c).is_some() && trial_named(c)
-}
-
 fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
     let named = env.or(typed).map(str::trim).filter(|v| !v.is_empty());
     match named {
         None => Some(DEFAULT_TRIAL.to_owned()),
         Some(v) if matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "none" | "ordinary") => None,
         Some(v) => Some(v.to_owned()),
-    }
-}
-
-// 2026-12-17. The selector only overrides a single RTX Play. The
-// active label must not follow the user into an ordinary launch.
-// 2026-12-21: the release's own version in front (it said 2.1 on 2.1.3).
-pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
-    if c.maker != Maker::NvidiaRtx { return None; }
-    match trial_mode(c)?.as_str() {
-        // (2026-12-18: unnamed, the frame cap is the player's own.)
-        "r16-play" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play")),
-        "r16-play" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Play  ·  uncapped")),
-        "r16-promoted" if !trial_named(c) => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Promoted")),
-        "r16-promoted" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  13d Promoted  ·  uncapped")),
-        "r16-best" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  3 Combined  ·  uncapped")),
-        "r16-control" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  1 Control  ·  uncapped")),
-        "r16-queue" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  2 Queue  ·  uncapped")),
-        "r16-trace" => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  9 Diagnostics")),
-        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some(concat!(env!("CARGO_PKG_VERSION"), "  /  RTX trial  ·  uncapped")),
-        _ => None,
     }
 }
 
@@ -4616,7 +4589,6 @@ mod tests {
             for k in ["CMAC_FRAME_RATE", "CMAC_REFLEX", "CMAC_UPSCALER", "CMAC_UPSCALER_SCALE", "CMAC_SHARPENING", "CMAC_FRAME_GENERATION"] {
                 assert!(menu.iter().any(|m| m.switch == k), "{k}");
             }
-            assert!(!trial_pins(&c));
             // A named mode pins them, as a benchmark should.
             let named = Choices { extra: "MUD_NV_TRIAL=r16-best".into(), ..c.clone() };
             let (env, _, menu) = cmac_env(&named, &cmac, dir.path(), &dir.path().join("fsr"));
