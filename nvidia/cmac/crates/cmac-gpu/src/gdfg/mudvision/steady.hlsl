@@ -116,6 +116,18 @@
 //   render texel at a time up to a |bm| + 2, and takes the first N point at its depth (not BEHIND): the ground
 //   stretched out from under the subject, as the gap slides do. None found, the search as before. A still ground
 //   (the view still, a car driving off) never walks.
+// - NEEDLE (bit 16; t5 as GLASS): thin pine needles over far sand under a pan's parallax (slide 2 of the 13:56 book,
+//   quads 598/602: far copies 3.5x the morning's, sand dots between the needles). N+1's raw texel missed a needle
+//   (a jitter puncture: N+1 has the needle on both sides of it), so the landing is the sand under it, covered in N
+//   (the needle), and since REVEAL a classed point takes the reveal search's sand 4 to 32 pixels away (SURFACE lets it
+//   through: the sand is at the landed depth). With this bit, after DIL: a landing whose N+1 texel lies in a hole of
+//   1 or 2 texels of a nearer surface (N+1 nearer than it by MV_DEPTH_TOL on both sides along a row, a column or a
+//   diagonal, the two sides one surface within the tolerance), where that surface's motion carries x into the hole and
+//   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
+//   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
+//   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
+#define MV_FLAG_STEADY_NEEDLE (1u << 16)
+#define MV_STEADY_NEEDLE_GAP 2
 #define MV_FLAG_STEADY_CHASE (1u << 17)
 #define MV_STEADY_CHASE_MOVER 2.0
 #define MV_STEADY_CHASE_MOST 64
@@ -284,6 +296,48 @@ float mv_steady_own_near_at(int2 t) {
     int2 last = int2(max(render_size, 1.0)) - 1;
     float d = MvDepthN.Load(int3(clamp(t, int2(0, 0), last), 0)).r;
     return isnan(d) ? 0.0 : mv_near_next(d);
+}
+// NEEDLE: N+1's nearest of the 3 x 3 around `anchor` (the landing, or where N's own motion at x turned back puts x),
+// nearer than the landing (`floor`) by MV_STEADY_GLASS_TOL: carried by its motion, x lands on it (no start had its
+// motion), or is in a puncture of it (a farther texel with that surface on both sides along a row, a column or a
+// diagonal within 1 to MV_STEADY_NEEDLE_GAP texels, a hole at most that long); and N's own phase-82 depth where that
+// puts x in N is that surface's within the tolerance (N had it: the hole is N+1's jitter, not a gap that moved with
+// the surface). True: q, m, n that landing.
+bool mv_steady_needle(float2 x, float s, float2 anchor, float floor_n, out float2 q, out float2 m, out float n) {
+    int2 t;
+    float2 dm;
+    float dn = mv_steady_dil(anchor, dm, t);
+    float2 q2 = x - s * dm;
+    q = q2;
+    m = dm;
+    n = dn;
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    int2 c = clamp(int2(floor(saturate(q2) * render_size)), int2(0, 0), last);
+    float tol = dn * MV_STEADY_GLASS_TOL + 1e-6;
+    float nc = mv_steady_near_at(c);
+    // (On it: that texel the surface, and its motion lands x as the starts land.)
+    // (slide.hlsl's mv_next_motion at q2, which comes after this fragment.)
+    float2 m2 = MvNextMotion.Load(int3(c, 0)).xy * motion_scale;
+    if (any(isnan(m2)) || any(isinf(m2))) m2 = 0.0;
+    m2 = clamp(m2, -0.5, 0.5);
+    float e = length((q2 + s * m2 - x) * out_size);
+    bool on = abs(nc - dn) <= tol && e < 1.0 + 0.05 * length(s * m2 * out_size);
+    // (In a hole of it.)
+    bool hole = false;
+    if (nc * (1.0 + MV_STEADY_GLASS_TOL) < dn) {
+        int2 dirs[4] = { int2(1, 0), int2(0, 1), int2(1, 1), int2(1, -1) };
+        [unroll] for (int d = 0; d < 4; d++) {
+            // (The first texel of the surface each way.)
+            int kp = 0, km = 0;
+            [unroll] for (int k = MV_STEADY_NEEDLE_GAP; k >= 1; k--) {
+                if (abs(mv_steady_side(c + dirs[d] * k) - dn) <= tol) kp = k;
+                if (abs(mv_steady_side(c - dirs[d] * k) - dn) <= tol) km = k;
+            }
+            hole = hole || (kp > 0 && km > 0 && kp + km - 1 <= MV_STEADY_NEEDLE_GAP);
+        }
+    }
+    bool inside = all(q2 >= 0.0) && all(q2 <= 1.0);
+    return dn > floor_n * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && inside && (on || hole) && abs(mv_steady_own_near(q2 + dm) - dn) <= tol;
 }
 // HALO: N's own depth at `was` saw the landed surface (bn), and the stash's nearer surface there moved with the landed
 // one (bm) within max(a render texel, MV_STEADY_HALO_SHARE of bm): only the stash's 3 x 3 covered it.

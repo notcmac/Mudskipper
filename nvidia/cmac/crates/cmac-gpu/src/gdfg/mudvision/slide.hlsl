@@ -117,6 +117,22 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
     }
     // (STEADY's DIL: onto a thin surface of N+1 around the landing, steady.hlsl.)
     if (mv_has(MV_FLAG_STEADY_DIL)) mv_steady_land(x, s, found, bq, bm, bn);
+    // (STEADY's NEEDLE, steady.hlsl: onto a nearer surface N had that x lands on or sits in a jitter puncture of, found
+    // around the landing, else (or nothing landed) around where N's own motion at x turned back puts x.)
+    if (mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_NEEDLE)) {
+        float floor_n = found ? bn : 0.0;
+        float2 nq, nm;
+        float nn;
+        bool got = false;
+        if (found) got = mv_steady_needle(x, s, bq, floor_n, nq, nm, nn);
+        if (!got) got = mv_steady_needle(x, s, x - s * cand[6], floor_n, nq, nm, nn);
+        if (got) {
+            found = true;
+            bq = nq;
+            bm = nm;
+            bn = nn;
+        }
+    }
     landed = found;
     kept_far = false;
     n1 = found ? bn : far;
@@ -165,7 +181,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
             if (!near_found && mv_has(MV_FLAG_STEADY_CHASE)) {
                 float2 g;
                 // (N's own depth is bound whenever a part that reads it is on: slide.rs drops them all otherwise.)
-                bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY);
+                bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY | MV_FLAG_STEADY_NEEDLE);
                 if (mv_steady_chase(was, bm, bn, bn * (1.0 + MV_DEPTH_TOL) + 1e-6, behind, own, g)) {
                     src = g;
                     near_found = true;

@@ -57,6 +57,7 @@ pub(crate) mod flag {
     pub const STEADY_BEHIND: u32 = crate::gdfg::mudvision::steady::flag::BEHIND;
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
+    pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -79,6 +80,8 @@ const STEADY_BEHIND_SHARE: f32 = 0.25;
 /// than this, at most that many.
 const STEADY_CHASE_MOVER: f32 = 2.0;
 const STEADY_CHASE_MOST: i32 = 64;
+/// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
+const STEADY_NEEDLE_GAP: i32 = 2;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
@@ -534,6 +537,37 @@ impl Inputs<'_> {
             }
         }
     }
+    /// `mv_steady_needle`: N+1's nearest of the 3 x 3 around `anchor` (the landing, or where N's own motion at x turned
+    /// back puts x), nearer than the landing (`floor`) by DEPTH_TOL: carried by its motion, x lands on it (no start
+    /// had its motion), or is in a puncture of it (a farther texel with that surface on both sides along a row, a
+    /// column or a diagonal within 1 to STEADY_NEEDLE_GAP texels, a hole at most that long); and N's own phase-82
+    /// depth where that puts x in N is that surface's within DEPTH_TOL (N had it: the hole is N+1's jitter, not a gap
+    /// that moved with the surface). Some: that landing (q, its motion, its nearness).
+    fn steady_needle(&self, x: [f32; 2], s: f32, anchor: [f32; 2], floor: f32) -> Option<([f32; 2], [f32; 2], f32)> {
+        let (dn, dm, _) = self.steady_dil(anchor);
+        if !(dn > floor * (1.0 + DEPTH_TOL) + 1e-6) {
+            return None;
+        }
+        let q2 = [x[0] - s * dm[0], x[1] - s * dm[1]];
+        if !q2.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return None;
+        }
+        let c = self.next_px(q2);
+        let nc = self.steady_near_at(c);
+        let one = |t: [i32; 2]| (self.steady_side(t) - dn).abs() <= dn * DEPTH_TOL + 1e-6;
+        // (On it: that texel the surface, and its motion lands x as the starts land.)
+        let m2 = self.next_motion(q2);
+        let on = one(c) && self.lands(x, q2, [s * m2[0], s * m2[1]]);
+        // (In a hole of it.)
+        const DIRS: [[i32; 2]; 4] = [[1, 0], [0, 1], [1, 1], [1, -1]];
+        let hole = nc * (1.0 + DEPTH_TOL) < dn
+            && DIRS.iter().any(|d| {
+                let first = |sg: i32| (1..=STEADY_NEEDLE_GAP).find(|&k| one([c[0] + sg * d[0] * k, c[1] + sg * d[1] * k]));
+                matches!((first(1), first(-1)), (Some(kp), Some(km)) if kp + km - 1 <= STEADY_NEEDLE_GAP)
+            });
+        let was = [q2[0] + dm[0], q2[1] + dm[1]];
+        ((on || hole) && (self.steady_own_near(was) - dn).abs() <= dn * DEPTH_TOL + 1e-6).then_some((q2, dm, dn))
+    }
     /// `mv_steady_v`: a stash point's motion (N-1 to N), with STEP in mode 0 scaled by the step ratio (cam_override's
     /// first word); else as stashed.
     fn steady_v(&self, st: [f32; 4]) -> [f32; 2] {
@@ -561,7 +595,7 @@ impl Inputs<'_> {
     /// stash's covered test, not BEHIND's other mover).
     fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool) -> Option<[f32; 2]> {
         let own = self.n_depth.is_some()
-            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY);
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE);
         let at_depth = |t: [f32; 2]| if own { self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6 } else { seen(t) };
         let r = self.c.render_size;
         let mt = [bm[0] * r[0], bm[1] * r[1]];
@@ -780,6 +814,19 @@ impl Inputs<'_> {
         // (STEADY's DIL: onto a thin surface of N+1 around the landing.)
         if self.c.has(flag::STEADY_DIL) {
             self.steady_land(x, s, &mut found, &mut bq, &mut bm, &mut bn);
+        }
+        // (STEADY's NEEDLE: a landing in a jitter puncture of a nearer surface N had is that surface's.)
+        // (Around the landing, else (or nothing landed) around where N's own motion at x turned back puts x in N+1.)
+        if self.c.has(flag::STEADY_NEEDLE) && self.c.has(flag::STASH) && self.n_depth.is_some() {
+            let floor = if found { bn } else { 0.0 };
+            let at_land = if found { self.steady_needle(x, s, bq, floor) } else { None };
+            let six = [x[0] - s * cand[6][0], x[1] - s * cand[6][1]];
+            if let Some((q2, m2, n2)) = at_land.or_else(|| self.steady_needle(x, s, six, floor)) {
+                found = true;
+                bq = q2;
+                bm = m2;
+                bn = n2;
+            }
         }
         let n1 = if found { bn } else { far };
         if found {
