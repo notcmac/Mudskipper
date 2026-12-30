@@ -33,7 +33,7 @@ use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit
 use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
 use super::super::{BUSY, CacheHealth, fmt_num};
-use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, edit_hint, help_text, hub, kit_tables, lang, passes, play_menu, set_text, switch_of, switch_page, usable, with};
+use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, drop_down, edit_hint, help_text, hub, kit_tables, lang, passes, play_menu, set_text, switch_of, switch_page, usable, with};
 #[cfg(test)]
 use super::values;
 
@@ -571,13 +571,13 @@ fn changed(id: Id, c: &Choices, d: &Choices, rest: Option<&Choices>) -> bool {
     }
 }
 
-/// How far under the top bar the page begins, how far over the bottom bar it ends, and the room
+/// How far under the top bar the page begins, how far over the window's edge it ends, and the room
 /// between its columns.
 const TOP: i32 = 16;
 const FOOT: i32 = 14;
 const GAP: i32 = 26;
-/// The places' column, and the explanation's; where the page is narrower than this (the left
-/// panel is in) the explanation is a strip under the settings instead.
+/// The places' column, and the explanation's; where the page is narrower than this (at the
+/// window's own size) the explanation is a strip under the settings instead.
 const NAV_W: i32 = 200;
 const SIDE_W: i32 = 290;
 const WIDE: i32 = 1080;
@@ -1053,10 +1053,7 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], mine: &[Id], was: &[QuickL
 /// opens with whole rows. `drop` is how far it has still to come up as it opens.
 fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &QuickSeen, enabled: bool) {
     let c = &s.choices;
-    // (How far the left panel has still to come in: what stands left of the list is the panel's
-    // part, the page's margin and the places.)
-    let to_come = (super::SIDE_W - (x - kit::PAGE_PAD - NAV_W - GAP)).max(0);
-    let head = 4 + profiles::cards(ui, c, [x, y + drop, w], w - to_come, enabled);
+    let head = 4 + profiles::cards(ui, c, [x, y + drop, w], enabled);
     let title = t("launcher.settings.quick");
     ui.c.text(title, [x, y + head + drop, w, profiles::TOOLS_H], 17, 700, INK, LINE);
     let title_w = ui.c.text_width(title, 17, 700) + 18;
@@ -1355,6 +1352,7 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
     let control_w = match kind {
         _ if switch => SWITCH_W,
         Kind::Step if side_by_side => ui.segmented_w(&labels).max(96),
+        Kind::Step if drop_down::drops(id) => drop_down::control_w(ui, id, &all),
         Kind::Step => stepper_w(ui, &all),
         Kind::Field => 110 + 12 + note.as_ref().map_or(0, |n| ui.c.text_width(n, 13, 400)),
         Kind::Button => ui.button_w(&button).max(132),
@@ -1403,6 +1401,8 @@ fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: 
             let count = all.len().max(1);
             if side_by_side {
                 ui.segmented(place, &labels, chosen, on && labels.len() > 1, pick);
+            } else if drop_down::drops(id) {
+                drop_down::control(ui, place, id, &all, chosen, on);
             } else {
                 let (back, fwd) = match what {
                     Some(what) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),

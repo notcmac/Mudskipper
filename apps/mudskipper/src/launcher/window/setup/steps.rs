@@ -510,13 +510,15 @@ enum Control {
     Switch,
     Beside(i32),
     Stepper(i32),
+    /// A list that opens over the step.
+    Drop(i32),
 }
 
 impl Control {
     fn w(&self) -> i32 {
         match self {
             Control::Switch => SWITCH_W,
-            Control::Beside(w) | Control::Stepper(w) => *w,
+            Control::Beside(w) | Control::Stepper(w) | Control::Drop(w) => *w,
         }
     }
 }
@@ -536,6 +538,8 @@ impl Setting {
         let beside = ui.segmented_w(&labels);
         let control = if matches!(self.id, Id::Mine(Mine::Minimise | Mine::Remember)) {
             Control::Switch
+        } else if drop_down::drops(self.id) {
+            Control::Drop(drop_down::control_w(ui, self.id, &values))
         } else if labels.len() <= 4 && beside <= w / 2 {
             Control::Beside(beside)
         } else {
@@ -567,6 +571,7 @@ impl Setting {
                 let labels: Vec<&str> = values.iter().map(String::as_str).collect();
                 ui.segmented(centred(placed.right, cw, CHOICE_H), &labels, chosen, on, pick);
             }
+            Control::Drop(cw) => drop_down::control(ui, centred(placed.right, cw, CHOICE_H), id, &values, chosen, on),
             Control::Stepper(cw) => {
                 let n = values.len().max(1);
                 ui.stepper(centred(placed.right, cw, CHOICE_H), values.get(chosen).map_or("", String::as_str), on, pick((chosen + n - 1) % n), pick((chosen + 1) % n));
@@ -694,7 +699,7 @@ fn how_long() -> String {
     }
 }
 
-/// The running job's bar, the same as the bottom bar's (one bar for the whole
+/// The running job's bar, the same as the one under PLAY (one bar for the whole
 /// job, `Ui::glide`): how far it is, in words too, and whether it is done.
 fn job(ui: &mut Ui, s: &State) -> (Option<f32>, String, bool, String) {
     let Some(p) = &s.progress else {

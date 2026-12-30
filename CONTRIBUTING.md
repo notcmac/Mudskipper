@@ -4,7 +4,9 @@ Thanks for wanting to help. Forks, pull requests, translations and bug reports a
 
 ## The one rule that comes first
 
-**Nothing from the game goes in this repository.** No game files, no parts of them, nothing derived from them, and not the game's name or its file names in code, comments, docs or commit messages. Write "the game", "the title" or "the game's executable". The full rule is in [docs/asset-policy.md](docs/asset-policy.md), and `cargo xtask policy` checks it.
+**Nothing from the game goes in this repository.** No game files, no parts of them, nothing derived from them, and not the game's name or its file names in code, comments, docs or commit messages. Write "the game", "the title" or "the game's executable". The full rule is in [docs/asset-policy.md](docs/asset-policy.md). `cargo xtask policy` catches the common mistakes (pictures, game files, programs, archives, hidden data), but it can not tell where a text came from: that part is up to you.
+
+**Nothing private either.** No mail addresses, no paths with your Windows user name, no links that accept reports. The same command looks for these in every folder, the engine's included. To have it look for words of your own, such as a name, list them in a file outside the repository and set `MUD_POLICY_WORDS` to its path.
 
 ## What is where
 
@@ -56,7 +58,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- `cargo xtask install-hooks`, once per clone, checks the asset policy at every commit.
+- `cargo xtask install-hooks`, once per clone, runs the policy check on the staged files at every commit.
 - The engine has rules of its own, on shaders, caches, switches and measuring: [nvidia/cmac/CONTRIBUTING.md](nvidia/cmac/CONTRIBUTING.md).
 - A `MUD_*` switch a document names must be read somewhere in the Rust sources (`cargo test -p xtask` checks it).
 - New text that players see goes in all nine files in `locales/`.

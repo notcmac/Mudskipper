@@ -1,6 +1,6 @@
-//! The spacing clock: grid, slide count, fraction, early/late, refresh rules (interfaces §1.11, L14).
+//! The spacing clock: grid, slide count, fraction, early/late, refresh rules.
 //!
-//! Everything here but [`wait_until`] is pure: times in, a plan out. The rules (PLAN.md M2, spacing.md):
+//! Everything here but [`wait_until`] is pure: times in, a plan out. The rules:
 //! - The grid is anchored to N's real display time (`shown_n`), never to a free-running clock.
 //! - VRR: the step between pictures is at least one refresh period plus a 0.3 ms margin, so a slide never
 //!   asks the panel for more than its top rate. Count = floor(interval / min step) − 1, capped.
@@ -12,8 +12,8 @@
 //! - The motion fraction of slide k is its target's distance from N over the title's sim step:
 //!   `a_k = (target_k − shown_n) / sim_step`, capped at `1 + gapframe::MOST_AHEAD`. It is never predicted
 //!   from N+1's card time.
-//! - N+1 early: slides whose target is less than one minimum step before N+1's display are dropped
-//!   ([`kept_when_early`]); from the present side, N+1's picture goes one minimum step after the last slide
+//! - N+1 early: the slides of N not yet presented are dropped (`present.rs`), and N+1's picture goes one
+//!   minimum step after the last slide
 //!   ([`kept_at`]). N+1 late (past [`overdue_at`]): one more slide on the grid ([`late_slide`]); past 2 sim
 //!   steps none.
 
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::gdfg::gapframe::MOST_AHEAD;
 
-/// The most slides per real frame, whatever the menu cap (PLAN.md M2 refresh rules).
+/// The most slides per real frame, whatever the menu cap.
 pub(crate) const MAX_SLIDES: u8 = 4;
 /// Margin above one refresh period between two pictures on a VRR screen.
 const VRR_MARGIN: Duration = Duration::from_micros(300);
@@ -39,7 +39,7 @@ const LATE_LIMIT_STEPS: f64 = 2.0;
 pub(crate) const LATE_GRACE: Duration = Duration::from_micros(500);
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // (`vsync`, `tearing`: carried for the plan's rules; `plan` reads `vrr` and the refresh.)
+#[allow(dead_code)] // (`vsync` is carried, not read.)
 pub(crate) struct Display {
     pub refresh_hz: f32,
     pub vrr: bool,
@@ -67,12 +67,12 @@ impl Plan {
         Plan { targets: Vec::new(), fractions: Vec::new(), uses_next_motion: Vec::new() }
     }
 
-    #[allow(dead_code)] // (L14 addition, used in tests.)
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.targets.len()
     }
 
-    #[allow(dead_code)] // (L14 addition, used in tests.)
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.targets.is_empty()
     }
@@ -176,7 +176,7 @@ pub(crate) fn plan(t: &FrameTimes, d: &Display, cap: u8) -> Plan {
 /// N+1 came early (its display is due at `next_real_at`): how many of `plan`'s slides still go. A slide
 /// goes only when it is at least one minimum step (refresh period, plus the margin on VRR) before N+1;
 /// the rest, not yet presented, are dropped.
-#[allow(dead_code)] // (L14 addition; present.rs lets every slide go when N+1 comes early instead.)
+#[cfg(test)] // (Not in use: present.rs drops every slide left when N+1 comes early instead.)
 pub(crate) fn kept_when_early(p: &Plan, d: &Display, next_real_at: Instant) -> usize {
     let Some(step) = min_step(d) else {
         return 0;
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn rt_off_p1_gives_two_slides() {
-        // RT-off p1 frame, 15.5 ms (spacing.md §3): three would step at 3.9 ms, below the 244 Hz cap.
+        // A 15.5 ms frame: three would step at 3.9 ms, below the 244 Hz cap.
         let t = times(15.5);
         let p = plan(&t, &vrr(244.0), 4);
         assert_eq!(p.len(), 2);
@@ -500,7 +500,7 @@ mod tests {
         assert!(late(&p, &d, p.shown_n + ms(19.5), 3).is_none());
     }
 
-    /// Review 21: no late slide while N+1 is merely due (the plan ran out before its expected display).
+    /// No late slide while N+1 is merely due (the plan ran out before its expected display).
     #[test]
     fn late_only_once_next_is_overdue() {
         let t = times(19.0);
@@ -537,7 +537,7 @@ mod tests {
         assert!(close((at - t.shown_n).as_secs_f64() * 1000.0, 23.75));
     }
 
-    /// Review 22: N+1's own picture one minimum step after the last slide on VRR/tearing; at once with VSync.
+    /// N+1's own picture one minimum step after the last slide on VRR/tearing; at once with VSync.
     #[test]
     fn kept_waits_one_step_after_the_last_slide() {
         let t0 = Instant::now();

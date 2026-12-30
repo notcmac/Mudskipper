@@ -1,4 +1,4 @@
-// The warp (L12; the method of PLAN.md M1, interfaces §1.10).
+// The warp.
 //
 // Mode 0: for each target point x at time a (0: N, 1: N+1), the N+1 point q with q + (1 - a) m(q) = x, m being
 // N+1's backward motion (N+1 to N, shares of the picture), found by three fixed-point steps from seven starts

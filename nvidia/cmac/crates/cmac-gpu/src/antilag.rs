@@ -398,7 +398,7 @@ pub(crate) fn gdfg_frame_type(generated: bool) {
     mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 }, if generated { MARK_GENERATED } else { MARK_REAL });
 }
 
-// ---- Mud-Vision (lane L18, interfaces §1.13): Anti-Lag 2 beside the AMD-only slides ----
+// ---- Mud-Vision: Anti-Lag 2 beside the AMD-only slides ----
 //
 // Under Mud-Vision (`gdfg::mudvision::on()`, AMD only, off by default) Anti-Lag 2 does not yield to frame
 // generation: Mud-Vision adds no hold of the title's frame. `CMAC_AMD_MUDVISION_ANTILAG` picks the variant:
@@ -443,7 +443,7 @@ static MV_TICK_QPC: TickPair = TickPair::new();
 /// Two tick times written by one thread (the update thread) and read whole by another (the present side):
 /// a sequence lock. The writer makes the count odd, writes both, makes it even; a reader takes the pair only
 /// when the count was even and unchanged around its reads, so it never sees the later time of one tick with the
-/// earlier of another (review 4: a torn pair spans two tick intervals).
+/// earlier of another (a torn pair spans two tick intervals).
 struct TickPair {
     seq: AtomicU64,
     times: [AtomicI64; 2],
@@ -642,7 +642,7 @@ mod mudvision_tests {
         assert_eq!(tick_pair(100, 250), Some((100, 250)));
     }
 
-    /// Review 4: the pair is read whole, never the later time of one write with the earlier of another.
+    /// The pair is read whole, never the later time of one write with the earlier of another.
     #[test]
     fn tick_pair_is_never_torn() {
         let pair = TickPair::new();
@@ -687,7 +687,7 @@ mod mudvision_tests {
 
     #[test]
     fn mud_vision_is_off_by_default() {
-        // The skeleton and every non-AMD card: nothing kept on, no marks, no tick stored.
+        // The default switches and every non-AMD card: nothing kept on, no marks, no tick stored.
         assert!(!super::mudvision_keeps_on());
         assert!(!super::mudvision_marks());
         assert_eq!(super::tick_times(), None);

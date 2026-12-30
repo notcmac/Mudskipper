@@ -1,4 +1,4 @@
-// M3 revealed fill (L25; PLAN.md M3 "Revealed fill", interfaces §1.10 and §1.17).
+// Revealed fill.
 //
 // Called by the warp (slide.hlsl) only where a slide point found no surface of N (a revealed area) and FILL is
 // given (flags bit 8, t11/t12 bound). The point's colour is made from N+1's G-buffer surfaces, copied at the

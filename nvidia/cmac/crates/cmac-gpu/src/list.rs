@@ -917,7 +917,7 @@ fn end_at_write_with(
 }
 
 // ---------------------------------------------------------------------------
-// Mud-Vision (2026-12-29, interfaces §1.4): the render phases each host list holds work of,
+// Mud-Vision (2026-12-29): the render phases each host list holds work of,
 // and the cut where the G-buffer ends in the middle of a list. Nothing here runs unless
 // `mudvision::switches::wants_phases()` (the phase words) or `mudvision::on()` (the cut).
 
@@ -947,17 +947,17 @@ fn roll_span(list: &mut List, now: Option<u8>) -> crate::gdfg::mudvision::phase:
 static MUDVISION_CUTS: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
-/// Mud-Vision's cuts at a phase edge so far: (made, refused). For the black box's 1008
-/// `cut_at_phase` (`mudvision::inputs`).
-#[allow(dead_code)] // (Read by `mudvision::inputs`' 1008 at the merge, L10.)
-pub(crate) fn mudvision_cuts() -> (u64, u64) {
+/// Mud-Vision's cuts at a phase edge so far: (made, refused). For the tests; the black box's
+/// 1008 `cut_at_phase` counts the copies placed at the G-buffer's end (`mudvision::inputs`).
+#[cfg(test)]
+fn mudvision_cuts() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     (MUDVISION_CUTS[0].load(Relaxed), MUDVISION_CUTS[1].load(Relaxed))
 }
 
 /// `thin`'s phase word, on the thread that translates list of ours `this`, while the phase
 /// words are wanted (`mudvision::switches::wants_phases`): the title's render phase went from
-/// `from` to `to` (names, as `crate::cardzones::phase_told` keeps them). The stamps lane's
+/// `from` to `to` (names, as `crate::cardzones::phase_told` keeps them). The stamps'
 /// mark is written here (`phase::edge`); under Mud-Vision the list is cut here where the
 /// G-buffer ends mid-list (`phase::cut_here`, [`cut_for_mudvision`]); and the host list the
 /// work after the word goes into holds `to` ([`List::span`]).
@@ -987,7 +987,7 @@ pub(super) fn mudvision_edge(this: This, from: Option<&'static str>, to: Option<
 /// `thin`'s close of a recording on the thread that translates list of ours `this` (not one carried
 /// into the next recording), while the phase words are wanted: the list ended in render phase `last`
 /// (`crate::cardzones::scope` at the close), so the stamps' "out of" mark of that phase is written at
-/// its end (`phase::closed`). A phase that ends with its list has no edge inside it (review 2026-12-29).
+/// its end (`phase::closed`). A phase that ends with its list has no edge inside it.
 pub(super) fn mudvision_close(this: This, last: Option<&'static str>) {
     use crate::gdfg::mudvision::phase;
     if this.is_null() {
@@ -999,7 +999,7 @@ pub(super) fn mudvision_close(this: This, last: Option<&'static str>) {
     phase::closed(host, last.and_then(phase::number_of));
 }
 
-/// Mud-Vision (interfaces §1.4): list `this` is cut where the title's G-buffer ends in the
+/// Mud-Vision: list `this` is cut where the title's G-buffer ends in the
 /// middle of it (`phase::cut_here`), so that the G-buffer's work is a host list of its own
 /// and the copy of what it made can go behind it (`host.rs`'s submit hook). As at a
 /// bottom-of-pipe write ([`end_at_write`]) but with no write and no wait: the host list so far
@@ -4336,12 +4336,12 @@ mod pix_table_tests {
         assert_eq!(begins, ends);
     }
 
-    // Mud-Vision (L07): the cut at a phase edge and the spans that go with the parts.
+    // Mud-Vision: the cut at a phase edge and the spans that go with the parts.
 
     use crate::gdfg::mudvision::phase::Span;
 
     /// A span no cut makes by itself (set by hand, so these tests do not lean on
-    /// `Span::add`, whose body is another lane's).
+    /// `Span::add`, which `phase.rs` tests).
     fn marked() -> Span {
         Span { bits: [0b1010, 0, 1 << 63, 0], first: Some(1), last: Some(3) }
     }

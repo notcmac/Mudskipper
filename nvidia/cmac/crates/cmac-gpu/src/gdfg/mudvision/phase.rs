@@ -1,4 +1,4 @@
-//! Phase edges: number parse, cut points, the submit-time "end of G-buffer" choice (interfaces §1.4, L28).
+//! Phase edges: number parse, cut points, the submit-time "end of G-buffer" choice.
 //!
 //! The title names its render phases through the phase words (`crate::cardzones::scope`, names such as
 //! `"phase 82: g-buffer, last"`). Here a name becomes its number ([`number_of`]), a translated edge between two
@@ -46,12 +46,6 @@ fn parse_number(name: &str) -> Option<u8> {
 
 pub(crate) const GBUFFER_LAST: u8 = 82;
 pub(crate) const CASCADES: [u8; 4] = [23, 24, 25, 26];
-#[allow(dead_code)] // (The phase numbers of §1.4, named for later marks.)
-pub(crate) const LIGHTING: u8 = 1;
-#[allow(dead_code)]
-pub(crate) const SCENE_WATER: u8 = 11;
-#[allow(dead_code)]
-pub(crate) const HUD: u8 = 30;
 
 /// The G-buffer's phases (65 "g-buffer, depth prepass" .. 82 "g-buffer, last"): a later list holding only these
 /// does not say the G-buffer is over.
@@ -61,7 +55,7 @@ const CASCADE_GROUP: std::ops::RangeInclusive<u8> = 22..=26;
 /// The last cascade: the cut point under `CMAC_AMD_MUDVISION_SHADOW`.
 const CASCADE_LAST: u8 = 26;
 
-/// A host list's phase span, kept by the list lane (L07) on each host list as it is translated.
+/// A host list's phase span, kept by `list.rs` on each host list as it is translated.
 ///
 /// `bits`: bit `p % 64` of word `p / 64` for every phase `p` the list holds work of; `first`/`last`: the first
 /// phase added and the latest one (the phase the list ended in).
@@ -110,7 +104,7 @@ fn cut_point(p: Option<u8>, cfg: &Config) -> bool {
 /// 26 with SHADOW on, leaving the cascades (22-26). Pure, tested.
 ///
 /// Leaving 82 for another G-buffer phase (82 → 79, hair after the last pass) is no cut: G-buffer work still
-/// follows, and a copy placed after the part would miss it (review 2026-12-29). Leaving a cut point for no phase
+/// follows, and a copy placed after the part would miss it. Leaving a cut point for no phase
 /// at all (`to` = None) cuts: the phase is over either way. With the master or CUT off, never.
 pub(crate) fn cut_here(from: Option<u8>, to: Option<u8>, cfg: &Config) -> bool {
     let leaves_group = |group: &std::ops::RangeInclusive<u8>| to.is_none_or(|t| !group.contains(&t));
@@ -125,9 +119,9 @@ pub(crate) fn cut_here(from: Option<u8>, to: Option<u8>, cfg: &Config) -> bool {
 /// At the close of a recording, on the translating thread (`list.rs`, before the host list is closed): the
 /// list ended in phase `last`, so the "out of" marks of that phase (GbufEnd, CascadesEnd, LightingEnd,
 /// SceneEnd, HudEnd) are stamped at its end, as an edge into no phase. A phase that ends with its list (the
-/// parallel G-buffer worker lists of interfaces R2) has no edge inside any list; with a stamp at each such
+/// parallel G-buffer worker lists) has no edge inside any list; with a stamp at each such
 /// list's end, the one the card runs last is kept (`stamps::write`), which is where the phase really ended in
-/// GPU order (review 2026-12-29). Nothing unless the phase words are wanted.
+/// GPU order. Nothing unless the phase words are wanted.
 pub(crate) fn closed(list: &crate::host::HostList, last: Option<u8>) {
     if last.is_none() || !super::switches::wants_phases() {
         return;
@@ -144,8 +138,8 @@ fn close_mark(last: Option<u8>) -> Option<super::stamps::Mark> {
     super::stamps::mark_of(last, None).filter(|m| *m != super::stamps::Mark::Start)
 }
 
-/// At a translated phase word, on the translating thread: the stamps lane's timestamp (stamps.rs) is
-/// written into `list` here when `from`/`to` is one of its marks. Called by L07 for every edge while
+/// At a translated phase word, on the translating thread: the timestamp (stamps.rs) is
+/// written into `list` here when `from`/`to` is one of its marks. Called by `list.rs` for every edge while
 /// `wants_phases()`.
 ///
 /// Nothing is touched on the list unless the edge is one of the stamps' marks and the phase words are wanted.
@@ -163,7 +157,7 @@ pub(crate) fn edge(list: &crate::host::HostList, from: Option<u8>, to: Option<u8
 /// AFTER which N+1's G-buffer is complete: the last list holding 82, if a later list (or nothing more of
 /// this frame) follows. None: not in this submission. Pure, tested.
 ///
-/// The rule (interfaces R2, parallel G-buffer lists): the last list holding 82 is the end only when it is known
+/// The rule (parallel G-buffer lists): the last list holding 82 is the end only when it is known
 /// that no more G-buffer work follows it, that is
 /// - the list itself went on to a phase outside the G-buffer (82 ended mid-list, `last` is not a G-buffer
 ///   phase), or
@@ -177,7 +171,7 @@ pub(crate) fn gbuffer_end(spans: &[Span]) -> Option<usize> {
     end_after(spans, |p| p == GBUFFER_LAST, |p| GBUFFER.contains(&p))
 }
 
-/// The same for the end of the cascades (M3).
+/// The same for the end of the cascades.
 ///
 /// The last list holding any of the four cascades (23-26), when it is known no more cascade work follows: the
 /// list went on to a phase outside the cascades (22-26), or the next list with a phase holds one outside them.
@@ -394,7 +388,7 @@ mod tests {
 
     #[test]
     fn gbuffer_end_not_before_a_list_that_begins_with_g_buffer_work() {
-        // (Review 2026-12-29.) 79 -> 82 -> 79 (hair) -> 1, split at 82: the part after begins in 79.
+        // 79 -> 82 -> 79 (hair) -> 1, split at 82: the part after begins in 79.
         let spans = [span(&[65, 66]), span(&[79, 82]), span(&[79, 1])];
         assert_eq!(gbuffer_end(&spans), None);
         // The same list unsplit: ends in 1, so the G-buffer is over after it.

@@ -1,4 +1,4 @@
-//! The HIGH-priority COMPUTE queue that runs only Mud-Vision work and its fence (interfaces §1.5, L04).
+//! The HIGH-priority COMPUTE queue that runs only Mud-Vision work and its fence.
 //!
 //! Made once, at the first ask, and only when `CMAC_AMD_MUDVISION_QUEUE=compute` (under the master) or
 //! `CMAC_AMD_MUDVISION_PROBE=compute` asks for it ([`wanted`]); `config()` reads every switch off on a
@@ -15,7 +15,8 @@
 //! The order rule of `crate::present_queue` holds here too: a value of a fence is waited for only once its
 //! `Signal` call has returned. The queue only `Wait`s on [`Sent`] values (which name exactly those), and a
 //! [`Sent`] of its own is handed out only once its `Signal` call returned. A list that ran with no signal
-//! behind it is kept, never reset, until a proven [`ComputeQueue::idle`].
+//! behind it is kept, never reset, until a proven [`ComputeQueue::idle`] (nothing asks for one yet, so for
+//! the rest of the run).
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -253,7 +254,7 @@ impl ComputeQueue {
 
     /// Whether the queue ran everything sent to it, waiting at most `most`: a new signal is sent and waited
     /// for. On true, the lists that ran unsignalled are let go.
-    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
+    #[allow(dead_code)] // (No caller yet: for the guard's lists_unsent (1019) and QUEUE=compute slides.)
     pub fn idle(&self, most: std::time::Duration) -> bool {
         let mut inner = held(&self.inner);
         let value = inner.sent + 1;
@@ -270,7 +271,7 @@ impl ComputeQueue {
         true
     }
 
-    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
+    #[allow(dead_code)] // (No caller yet: for the guard's lists_unsent (1019) and QUEUE=compute slides.)
     fn reached(&self, value: u64, most: Duration) -> bool {
         let done = |v: u64| v != u64::MAX && v >= value;
         // SAFETY: our fence.
@@ -288,7 +289,7 @@ impl ComputeQueue {
     }
 
     /// Lists that ran with no signal behind them, and runs refused because every list was on the card.
-    #[allow(dead_code)] // (The guard's lists_unsent (1019) and QUEUE=compute slides are not wired yet: L16 note 5.)
+    #[allow(dead_code)] // (No caller yet: for the guard's lists_unsent (1019) and QUEUE=compute slides.)
     pub fn troubles(&self) -> (u64, u64) {
         let inner = held(&self.inner);
         (inner.unsent, inner.busy)
@@ -384,10 +385,11 @@ pub(crate) fn run_slide(
     };
     let (ran, fence, queue) = match kind {
         SlideQueue::Present => return SlideRun::Inline,
+        // (Always so for now: `dlssfg.rs` passes false, so the arm after this one is not reached.)
         SlideQueue::Compute if !compute_ok => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                tracing::warn!("Mud-Vision: QUEUE=compute, but the slide's states are not compute-legal yet; slides stay on the present queue");
+                tracing::warn!("Mud-Vision: QUEUE=compute is not available; the present queue is used");
             });
             slides(kind, Outcome::Inline);
             return SlideRun::Inline;

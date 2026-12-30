@@ -1,10 +1,9 @@
 //! Steady slides (`CMAC_AMD_MUDVISION_STEADY`, AMD only, under the master): the slides made with N+1's motion
 //! (`slide.hlsl` mode 0) as steady as the real frames on thin wires, water and moving things' edges. The maths are
-//! in `steady.hlsl`'s header; the CPU twin is `twin.rs` (`find_next`, `point`); the evidence and the measures are
-//! in research `flicker-ghosting-2026-12-30.md`.
+//! in `steady.hlsl`'s header; the CPU twin is `twin.rs` (`find_next`, `point`).
 //!
-//! Values: `all` (the default under the master), `off` (mode 0 as before, byte for byte), or one part alone for
-//! A/B flights: `dilate` (a thin surface of N+1's 3 x 3 landed on: wires whole), `react` (no reactive pull in
+//! Values: `all` (the default under the master), `off` (mode 0 as before, byte for byte), or one part alone to
+//! compare: `dilate` (a thin surface of N+1's 3 x 3 landed on: wires whole), `react` (no reactive pull in
 //! mode 0, as the gap slides), `still` (a covered landing whose nearer surface moved with the landed one revealed
 //! nothing: water, wires on a still view), `reveal` (a classed point keeps N's own only where nothing landed, not
 //! where its landing was revealed: no copy of a near thing's trailing band), `sharp` (the resample's softening
@@ -35,12 +34,12 @@ use std::sync::OnceLock;
 
 pub(crate) const STEADY: &str = "CMAC_AMD_MUDVISION_STEADY";
 
-/// The shader's flag bits (`steady.hlsl`'s `MV_FLAG_STEADY_*`), high so they never meet the lanes' low bits.
+/// The shader's flag bits (`steady.hlsl`'s `MV_FLAG_STEADY_*`), high so they never meet the other files' low bits.
 pub(crate) mod flag {
     pub const DIL: u32 = 1 << 20;
     /// The stash motion (N-1 to N) scaled by the camera step N -> N+1 over N-1 -> N before it is compared with N+1's
     /// (`step_ratio`): like with like at an uneven pace (a receding car not shredded at a repeat/jump).
-    /// Bit 19: below DIL, as bits 11-19 are free of the lanes' (`slide::flag`, 1 to 1024) and SURFACE has 21.
+    /// Bit 19: below DIL, as bits 11-19 are free of the other files' (`slide::flag`, 1 to 1024) and SURFACE has 21.
     pub const STEP: u32 = 1 << 19;
     /// With REVEAL: a classed point takes the reveal search's N point only where N's own phase-82 depth there is the
     /// landed surface's (within 10 %); else N's own point, as before REVEAL (leaves: the search lands on the sky,
@@ -49,8 +48,7 @@ pub(crate) mod flag {
     pub const REACT: u32 = 1 << 22;
     pub const STILL: u32 = 1 << 23;
     pub const SHARP: u32 = 1 << 24;
-    /// The game's masks copied for the stash (`masks.rs`) and used: asked for by name only (its copies are
-    /// not yet seen on the card in a flight).
+    /// The game's masks copied for the stash (`masks.rs`) and used: asked for by name only.
     pub const MASKS: u32 = 1 << 25;
     /// A classed point keeps N's own only where nothing landed (or its revealed landing found no N point around).
     pub const REVEAL: u32 = 1 << 26;
@@ -75,8 +73,8 @@ pub(crate) mod flag {
     /// surface's nearness) moving with it there: not revealed (a leaf's or a car roof's edge texel jittered onto the sky
     /// in N+1 only; the reveal search took the sky: bright dots on slide 2). Bit 18, the free bit below STEP.
     pub const STAY: u32 = 1 << 18;
-    /// A chase camera's subject still on the picture over a streaming background (the user's 2026-12-30 drive: the
-    /// back of the car ghosty, a ring round the player running in a circle): mode 0's covered landing takes the first N
+    /// A chase camera's subject still on the picture over a streaming background (ghosting
+    /// behind the car, a ring round the player): mode 0's covered landing takes the first N
     /// point at its depth along its own motion line, and the gap slides' reveal and dilation (`gapframe.rs` ext.w bit 8,
     /// the mending pass's bit 4) leave the background moving. Bit 17, the free bit below STAY.
     pub const CHASE: u32 = 1 << 17;
@@ -87,7 +85,7 @@ pub(crate) mod flag {
     pub const NEEDLE: u32 = 1 << 16;
     /// With CHASE: where a covered landing's band is wide (a |bm| over 3 render texels), the background mirrored about
     /// the edge the walk found (refined to a sixteenth of a texel, a texel out) instead of the edge's one texel stretched
-    /// over the band (the user's 2026-12-30 clip of the player running in a circle: horizontal stripes of the shirt's
+    /// over the band (horizontal stripes of the shirt's
     /// and the skin's colour where a limb swung away, a second arm on slide 2). The gap slides' reveal walk the same
     /// (`gapframe.rs` ext.w bit 16). And a band longer than the walk's 64 texels walked whole in 64 longer steps (a
     /// chased pickup's road, about 135 texels a frame: cut short, the band's far end took the car itself, a copy of
@@ -97,7 +95,7 @@ pub(crate) mod flag {
     /// limit and is still there in N+1 (N+1's nearness at `was` N's own within 10 %, its motion the stash's within HALO's
     /// tolerance) is covered, whatever the depth order: a subject held on the picture hid it (a chase camera's road
     /// comes nearer than the car that hid it, so the covered test and BEHIND read it seen and took the car's tailgate:
-    /// an enlarged copy below it on slide 2, the 16:47:27 drive's quad 358). Then the walk, the mirror and the search
+    /// an enlarged copy below it on slide 2). Then the walk, the mirror and the search
     /// take a point by motion (its stash motion off the held subject's by BEHIND's limit), not by depth. Bit 14, the
     /// free bit below FILL; reads N's own depth.
     pub const HELD: u32 = 1 << 14;
@@ -107,7 +105,7 @@ pub(crate) mod flag {
     pub const RUN: u32 = 1 << 13;
     /// With CHASE: a classed point whose landing N had covered, moving over 2 render texels, walks on past x up to 64
     /// texels (else no ground found along the walk or around kept N's own point there: a thigh pasted unmoved over the
-    /// leg of slide 2, the running clip's quad 387). Slow landings keep N's own (a big window, a big truck). Bit 12.
+    /// leg of slide 2). Slow landings keep N's own (a big window, a big truck). Bit 12.
     pub const LIMB: u32 = 1 << 12;
     /// Unset, empty, `all`, `on`: these.
     pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | FILL | HELD | RUN | LIMB;
@@ -280,7 +278,7 @@ mod tests {
         assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE | flag::STAY | flag::NEEDLE | flag::HELD);
         assert!(src.contains("#define MV_FLAG_STEADY_SURFACE (1u << 21)"));
         assert_eq!(flag::SURFACE, 1 << 21);
-        // (Every steady bit its own, and none among the lanes' bits 0-10.)
+        // (Every steady bit its own, and none among the other files' bits 0-10.)
         assert!(src.contains("#define MV_FLAG_STEADY_STAY (1u << 18)"));
         assert_eq!(flag::STAY, 1 << 18);
         assert!(src.contains("#define MV_FLAG_STEADY_CHASE (1u << 17)"));
@@ -314,7 +312,7 @@ mod tests {
     }
 
     // ---- Made scenes through the CPU twin (`twin.rs`, line for line `slide.hlsl` mode 0): the picture 48 x 24,
-    // the render grid 24 x 12 (2x, the user's 1080p -> 4K), N+1's depth larger near, N's stash nearness, both raw
+    // the render grid 24 x 12 (2x, as 1080p to 4K), N+1's depth larger near, N's stash nearness, both raw
     // here except where a scene says the stash is the nearest of its 3 x 3 (as GDFG's is). Motion texels in render
     // pixels. Each test counts the wrong pixels before (STEADY off) and after.
 
@@ -486,8 +484,8 @@ mod tests {
             let before = differ(&b.scene.slide(a, BASE), &ideal, 6..18, 0.1);
             let after = differ(&b.scene.slide(a, BASE | flag::ALL), &ideal, 6..18, 0.1);
             eprintln!("fast box a {a}: wrong pixels before {before}, after {after}");
-            // (A box is no thin surface: DIL leaves its soft edges as they were (the review's tears on a textured
-            // road ahead of fast movers), so no worse; the soft edges' loss is the research note's.)
+            // (A box is no thin surface: DIL leaves its soft edges as they were (else tears on a textured
+            // road ahead of fast movers), so no worse.)
             assert!(after <= before, "a {a}: {after} > {before}");
             // (Where the box was, the floor: no ghost of it, before or after.)
             let s = b.scene.slide(a, BASE | flag::ALL);
@@ -606,7 +604,7 @@ mod tests {
         assert_eq!(mode0(&pic, 2.0, 0), mode0(&pic, 2.0, flag::SHARP));
     }
 
-    // ---- Textured scenes (review 2026-12-30 of the first STEADY commit): layers across the picture, each its own
+    // ---- Textured scenes: layers across the picture, each its own
     // depth, motion and texture, so a pixel taken from the wrong place shows. Columns only (every row the same).
     // N's stash the nearest of its 3 x 3, as GDFG's; N+1's raw. Motion in render texels a frame (2 picture pixels).
 
@@ -682,7 +680,7 @@ mod tests {
 
     const NO_DIL: u32 = flag::ALL & !flag::DIL;
 
-    /// (Review 1) A still pole beside where a car was: the car (mid depth) drives off left, 4 texels a frame, out of
+    /// A still pole beside where a car was: the car (mid depth) drives off left, 4 texels a frame, out of
     /// picture x 16-24 next to the pole (24-28). Between them at a = 0.5 the road shows again; N there had the car.
     /// With N+1's nearest of 3 x 3 for the covered test, the pole (nearer than the car) made that landing "not
     /// covered" and N's car was taken: a band of the departed car along the pole.
@@ -706,7 +704,7 @@ mod tests {
         }
     }
 
-    /// (Review 3) A thick pole (8 pixels) passing a textured wall under parallax: a camera strafe, the pole 3 texels a
+    /// A thick pole (8 pixels) passing a textured wall under parallax: a camera strafe, the pole 3 texels a
     /// frame, the wall 1. DIL dragged the wall's texel beside each of the pole's edges with the pole.
     #[test]
     fn under_parallax_the_wall_beside_a_thick_pole_moves_as_the_wall() {
@@ -723,7 +721,7 @@ mod tests {
         }
     }
 
-    /// (Review 2 of 2026-12-30) A 1-texel pole (a near power-line pole, 2 picture pixels) passing a textured far wall
+    /// A 1-texel pole (a near power-line pole, 2 picture pixels) passing a textured far wall
     /// under parallax: a camera strafe, the pole 3 texels a frame, the wall 1. The wall beside a thin pole must move
     /// as the wall, not land on the pole and be carried at its motion (a halo that snaps back on the real frames);
     /// the pole itself stays whole.
@@ -769,7 +767,7 @@ mod tests {
         }
     }
 
-    /// (Review 2, finding 6) A wire on the grid's first or last row or column is thin: past the grid counts as
+    /// A wire on the grid's first or last row or column is thin: past the grid counts as
     /// farther (clamped, the wire was its own neighbour and never thin there).
     #[test]
     fn a_wire_on_the_grids_side_is_thin() {
@@ -792,7 +790,7 @@ mod tests {
         assert!(!thin(&d, [10, 0]));
     }
 
-    /// (Review 5) A fast car (12 pixels, 4 texels a frame) on a textured road: the road just ahead of it is the road,
+    /// A fast car (12 pixels, 4 texels a frame) on a textured road: the road just ahead of it is the road,
     /// not the car's motion's tear.
     #[test]
     fn the_road_ahead_of_a_fast_car_is_not_torn() {
@@ -841,7 +839,7 @@ mod tests {
         assert_eq!(one.slide(0.75, BASE | flag::MASKS), one.slide(0.75, BASE));
     }
 
-    /// An unmasked mover still reveals the floor with the masks part on (the departed car of review 1, with the
+    /// An unmasked mover still reveals the floor with the masks part on (the departed car beside a pole, with the
     /// road's level 0).
     #[test]
     fn with_the_masks_an_unmasked_mover_still_reveals() {
@@ -855,11 +853,11 @@ mod tests {
         assert_eq!((20..24).filter(|&x| all.at(x, 12)[0] > 0.8).count(), 0);
     }
 
-    // ---- REVEAL (fix plan slide 2, 2026-12-30, C1).
+    // ---- REVEAL.
 
     /// A car (class 1) driving off left 4 texels a frame over its own road, well nearer than the road (3x: its roof
     /// edge). Behind it at a the road shows again; N had the car there. (The 5 % case, a car's rear just nearer than
-    /// its road, is the covered test's own and deferred.)
+    /// its road, is the covered test's own.)
     #[test]
     fn a_car_leaves_no_copy_of_its_rear_behind_it() {
         let car_near = 0.3f32;
@@ -886,7 +884,7 @@ mod tests {
         }
     }
 
-    // ---- GLASS (fix plan slide 2, 2026-12-30, C5): N's own phase-82 depth (copied before the glass, as N+1's) for
+    // ---- GLASS: N's own phase-82 depth (copied before the glass, as N+1's) for
     // the covered test, where it is held.
 
     /// N's own raw nearness of a layered scene at N (t = 0): no 3 x 3, as N+1's copy.
@@ -951,8 +949,8 @@ mod tests {
             // (GLASS without N's depth held: the stash's test, as before.)
             let (unheld, _) = window_wrong(&old.slide(a, BASE | flag::ALL), a);
             eprintln!("glass a {a}: window wrong without GLASS {on} (REVEAL on), {off} (REVEAL off); with it {after}, not held {unheld}; of {k}");
-            // (Without REVEAL and GLASS the scene shows the holes. With REVEAL on, its same-mover check (6af37fe5, the
-            // review of C1) already keeps this classed car's window, as N's stash there moved with the car: GLASS is
+            // (Without REVEAL and GLASS the scene shows the holes. With REVEAL on, its same-mover check
+            // already keeps this classed car's window, as N's stash there moved with the car: GLASS is
             // then what keeps an unclassed window, or one whose stash point is another motion's.)
             assert!(off >= 1, "a {a}: the scene shows the holes ({on}, {off})");
             assert!(on <= off, "a {a}: REVEAL made the window worse ({on} > {off})");
@@ -1056,7 +1054,7 @@ mod tests {
         }
     }
 
-    /// (Review of C1) The classed car driving off left is also pulling away: N+1's nearness on it 0.26 against N's
+    /// The classed car driving off left is also pulling away: N+1's nearness on it 0.26 against N's
     /// 0.3 (13 % farther, past the covered test's 10 %). Its own pixels are that car, receded, not something it
     /// covered: never the road pasted into its rim; its trailing band still the road.
     #[test]
@@ -1089,7 +1087,7 @@ mod tests {
         }
     }
 
-    // ---- HALO and GAPS (the foliage regression of slide 2, 2026-12-30): leaves against the sky and over a road. On a
+    // ---- HALO and GAPS (foliage on slide 2): leaves against the sky and over a road. On a
     // wider picture, 128 x 24 (render 64 x 12, 2x), N's own phase-82 depth held.
 
     const TW: u32 = 128;
@@ -1263,7 +1261,7 @@ mod tests {
         }
     }
 
-    /// (Review 2 of C1) The classed car starts off: still from N-1 to N (its stash motion 0, as the road's), 4 texels
+    /// The classed car starts off: still from N-1 to N (its stash motion 0, as the road's), 4 texels
     /// left from N to N+1. The road it uncovers is the road, not N's car left where it was: the stash motion is
     /// another frame's, so it matching the road's says nothing about this one.
     #[test]
@@ -1430,7 +1428,7 @@ mod tests {
         }
     }
 
-    /// (Fix plan slide 2: near drop wires beaded and dashed on slide 2.) A diagonal wire under a render texel wide
+    /// (Near drop wires beaded and dashed on slide 2.) A diagonal wire under a render texel wide
     /// over a road under parallax, at slopes 0.3, 0.5 and 1.5, four phases on the grid and three slide times. With
     /// ACROSS the wire's soft footprint lands on the wire: the shallow (0.5) wire whole wherever it was dashed at phase
     /// 4 and 5 (`whole`), far fewer gaps over every scene, none more anywhere, and the road past 2 pixels of the wire's
@@ -1477,11 +1475,11 @@ mod tests {
         assert!(fa_all * 100 <= fb_all * 101, "the road past the wire: {fb_all} -> {fa_all}");
     }
 
-    // ---- The car-rear ghost (2026-12-30 flight, a far car driving away): its rear only ~5 % nearer than the road
+    // ---- The car-rear ghost (a far car driving away): its rear only ~5 % nearer than the road
     // along the ray, inside the covered test's 10 %, so the road it uncovers read as seen and took N's car there.
 
     /// A far car driving away up the road, its rear 5 % nearer than the road under it (nearness 0.105 against 0.1),
-    /// moving (-10, -10) 4K pixels a frame over a road the camera moves (+5, +3.5) (the flight's numbers; render
+    /// moving (-10, -10) 4K pixels a frame over a road the camera moves (+5, +3.5) (measured numbers; render
     /// texels at 2x: (-5, -5) and (+2.5, +1.75)). On a 96 x 64 picture (render 48 x 32), N's stash the nearest of
     /// its 3 x 3 in both axes. The road the car uncovers by a lands; N there had the car's rear, nearer by less
     /// than 10 %: without BEHIND it read as seen and the slide kept a copy of the rear on the road. With BEHIND
@@ -1572,7 +1570,7 @@ mod tests {
         }
     }
 
-    // ---- STEP (the hitch quads of the 2026-12-30 flight, 120513 00599/00603/00607): the title's step N-1 -> N near
+    // ---- STEP (a hitch): the title's step N-1 -> N near
     // nothing and N -> N+1 doubled, or the reverse. The stash motion (N-1 to N) and N+1's (N+1 to N) are over different
     // frames and disagreed on every surface: BEHIND called a receding car's own pixels another mover, and the reveal
     // search pasted the road into it in bands.
@@ -1685,11 +1683,11 @@ mod tests {
             }
         }
         eprintln!("uneven pace totals: car pixels lost {} -> {} (core pixels over every case {})", totals[0], totals[1], totals[2]);
-        // (The base shreds the car at the hitch quads: the test fails there.)
+        // (The base shreds the car at a hitch: the test fails there.)
         assert!(totals[0] >= 200, "the base loses the car at an uneven pace ({})", totals[0]);
     }
 
-    // ---- SURFACE (the leaf speckles of slide 2, 2026-12-30 new build): a classed covered landing that HALO, GLASS,
+    // ---- SURFACE (the leaf speckles of slide 2): a classed covered landing that HALO, GLASS,
     // STILL, REVEAL's same mover and GAPS all let through goes to the reveal search, and in foliage that search lands
     // on another surface (the far hills past the bush's edge, the billboard behind a canopy): one bright pixel of it
     // in the leaves. With SURFACE the search's point is taken only at the landed surface's own depth (N's phase-82
@@ -1866,7 +1864,7 @@ mod tests {
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::SURFACE)));
     }
 
-    // ---- STAY (the sky dots of slide 2 along treetops and car roofs, 12-30 round 3, even on a still quad): N's jitter
+    // ---- STAY (the sky dots of slide 2 along treetops and car roofs, even with the view still): N's jitter
     // put an edge texel on the leaf (or the roof), N+1's on the sky behind. On the wide picture (render 64 x 12, 2x).
 
     /// A classed near thing (nearness `near`, dark 0.1) against a far bright sky (0.01, 0.8 to 0.9) moving right `vel`
@@ -1924,7 +1922,7 @@ mod tests {
         (bright, wrong)
     }
 
-    /// The view still (round 3's still quad, 00569_slide2): N+1 is N with another jitter. Nothing moved, so the slide is
+    /// The view still: N+1 is N with another jitter. Nothing moved, so the slide is
     /// N; without STAY the canopy's top edge texels went to the reveal search and took the sky 4 to 8 pixels above.
     #[test]
     fn a_still_canopy_against_the_sky_has_no_sky_dots() {
@@ -1945,8 +1943,8 @@ mod tests {
         assert!(before_all >= 20, "the scene shows the dots ({before_all})");
     }
 
-    /// A classed parked car's roof against a bright far wall, the view panning 2 texels a frame (steady quads, 00601's
-    /// pickups): the roof's edge texels N+1 has on the wall moved with the roof, nothing uncovered.
+    /// A classed parked car's roof against a bright far wall, the view panning 2 texels a frame:
+    /// the roof's edge texels N+1 has on the wall moved with the roof, nothing uncovered.
     #[test]
     fn a_car_roof_against_a_bright_wall_in_a_pan_has_no_chips() {
         let vel = 2.0;
@@ -2003,7 +2001,7 @@ mod tests {
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::STAY)));
     }
 
-    // ---- CHASE (the user's 2026-12-30 drive: the back of the followed car ghosty, never with the view still).
+    // ---- CHASE (ghosting behind the followed car).
 
     /// A layered scene on the wider picture (as [`layered`]), N's own depth held, `class` written to the stash's
     /// .w of every layer nearer than the first (8: class 1).
@@ -2055,7 +2053,7 @@ mod tests {
         (n, k)
     }
 
-    /// T1, slide 2: the player's car still on the picture (pixels 40-56), the road streaming right 4 texels a frame
+    /// Slide 2: the player's car still on the picture (pixels 40-56), the road streaming right 4 texels a frame
     /// under a chase camera. Behind its rear the road lands, N had the car there: covered (or BEHIND's other mover for
     /// a car only 3 % nearer); GLASS, HALO, STILL, REVEAL and STAY all ask the car's motion to be the road's, so the
     /// reveal search's 4 directions copied the road from 4 or 8 pixels on: the road behind the rear ran back against
@@ -2096,7 +2094,7 @@ mod tests {
     }
 
 
-    /// CHASE's foliage guard (the other helper's needles, 2026-12-30): thin needles (2 pixels, near, moving bm) over
+    /// CHASE's foliage guard: thin needles (2 pixels, near, moving bm) over
     /// far ground (0.6 bm), 2 to 5 texels a frame, classed or not. CHASE must not paste more ground into the needles
     /// (far pixels) nor more needle onto the ground than without it.
     #[test]
@@ -2132,7 +2130,7 @@ mod tests {
         }
     }
 
-    // ---- NEEDLE (the sand dots between the pine needles of slide 2, 13:56 book quads 598/602).
+    // ---- NEEDLE (the sand dots between the pine needles on slide 2).
 
     /// Pine needles (`wpx` picture pixels wide: 1 or 2 render texels; dark, nearness 0.4, `v` render texels a frame,
     /// class `class`) every 9 pixels over far sand (bright, 0.1, 0.6 v): a strafe's parallax. N+1's raw depth has
@@ -2171,10 +2169,10 @@ mod tests {
         (dots, ghost)
     }
 
-    /// NEEDLE (the 13:56 book's quads 598/602: sand dots between the needles on slide 2, far copies 3.5x the
-    /// morning's): needles 1 or 2 render texels wide over sand under a strafe of 2 to 5 texels a frame, classed or not.
-    /// The dots the punctures make (against the same slide of whole needles), on every needle pixel and on the inner
-    /// ones (both neighbours needle too), fall to under a third; no more needle pasted on the sand.
+    /// NEEDLE (sand dots between the needles on slide 2): needles 1 or 2 render texels wide over sand
+    /// under a strafe of 2 to 5 texels a frame, classed or not. The dots the punctures make (against the same
+    /// slide of whole needles), on every needle pixel and on the inner ones (both neighbours needle too), fall to
+    /// under a third; no more needle pasted on the sand.
     #[test]
     fn pine_needles_over_sand_keep_no_sand_dots() {
         let (mut before, mut after) = ([0usize; 3], [0usize; 3]);
@@ -2247,11 +2245,11 @@ mod tests {
         let t = t.unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::NEEDLE)));
     }
-    // ---- FILL (the user's 2026-12-30 clips: the player running in a circle under a turning camera, horizontal stripes
+    // ---- FILL (the player running in a circle under a turning camera, horizontal stripes
     // of the shirt's and the skin's colour where a limb swung away; a chased pickup, vertical stripes of road below the
     // rear bumper and a copy of the tailgate below it on slide 2). Made 2-D scenes in render texels, the picture 2x,
     // the road's colour hash noise of its world point (a picture pixel's cell), N's picture and the truth at a both
-    // 2 x 2 samples a pixel. Through mode 0 (N's own depth held and not) and the gap path, FILL off (as 87b63618) and on.
+    // 2 x 2 samples a pixel. Through mode 0 (N's own depth held and not) and the gap path, FILL off and on.
 
     /// A surface: nearness, motion (render texels a frame, N to N+1), its body at its world point (texels at N) and
     /// its colour there.
@@ -2462,7 +2460,7 @@ mod tests {
         }
     }
 
-    /// LONG: the pickup of the 16:47:27 drive (quad 355): a tall still body across the picture (y 20-150) over the road moving
+    /// LONG: a chased pickup: a tall still body across the picture (y 20-150) over the road moving
     /// down 100 texels a frame; at a = 0.75 the band's road points lie up to 75 texels under the body, past the walk's
     /// 64: cut short, the far end took `was` carried on, the body itself (the tailgate's copy).
     fn long_scene() -> Made {
@@ -2528,7 +2526,7 @@ mod tests {
         }
     }
 
-    /// FILL leaves still views and narrow chases byte for byte: the chase scenes' slides (T1's road at 4 texels a
+    /// FILL leaves still views and narrow chases byte for byte: the chase scenes' slides (the road at 4 texels a
     /// frame) are FILL's narrow bands.
     #[test]
     fn fill_leaves_narrow_bands_and_still_views() {
@@ -2544,12 +2542,12 @@ mod tests {
         }
     }
 
-    // ---- HELD, RUN and LIMB (the tracers of the user's 12-30 clips, research diag chase-fill-diagnosis.md).
+    // ---- HELD, RUN and LIMB.
 
-    /// The parts of 61018624 (mv15, before HELD, RUN and LIMB): each test's before.
-    const MV15: u32 = flag::ALL & !(flag::HELD | flag::RUN | flag::LIMB);
+    /// The parts before HELD, RUN and LIMB: each test's before.
+    const BEFORE: u32 = flag::ALL & !(flag::HELD | flag::RUN | flag::LIMB);
 
-    /// HELD's scene (the 16:47:27 drive, quad 358): a chased car's body (0.3, still, texels x 20-80, y 30-60, `class`)
+    /// HELD's scene: a chased car's body (0.3, still, texels x 20-80, y 30-60, `class`)
     /// over the road streaming down 12 texels a frame; the road behind the car comes nearer than the car in N+1 (0.1 in
     /// N, 0.35 in N+1: under a chase camera the road just below the bumper is as near as the bumper or nearer).
     fn held_scene(class: f32) -> Made {
@@ -2573,7 +2571,7 @@ mod tests {
         for class in [0.0f32, 8.0] {
             let s = held_scene(class);
             for a in [0.25f32, 0.5, 0.75] {
-                let (b, f) = (s.measure(&s.mode0(a, BASE | MV15, true), a), s.measure(&s.mode0(a, BASE | flag::ALL, true), a));
+                let (b, f) = (s.measure(&s.mode0(a, BASE | BEFORE, true), a), s.measure(&s.mode0(a, BASE | flag::ALL, true), a));
                 eprintln!("held class {class} a {a}: (wrong, striped, subj, band) {:?} -> {:?}", (b.wrong, b.striped, b.subj, b.band), (f.wrong, f.striped, f.subj, f.band));
                 assert!(b.subj * 2 >= b.band, "class {class} a {a}: the base takes the car ({b:?})");
                 assert_eq!(f.subj, 0, "class {class} a {a}: the car in the band with HELD ({f:?})");
@@ -2646,7 +2644,7 @@ mod tests {
                     continue;
                 }
                 for held in [true, false] {
-                    let (b, f) = (s.measure(&s.mode0(a, BASE | MV15, held), a), s.measure(&s.mode0(a, BASE | flag::ALL, held), a));
+                    let (b, f) = (s.measure(&s.mode0(a, BASE | BEFORE, held), a), s.measure(&s.mode0(a, BASE | flag::ALL, held), a));
                     eprintln!("soft {name} held {held} a {a}: (wrong, striped, subj, band) {:?} -> {:?}", (b.wrong, b.striped, b.subj, b.band), (f.wrong, f.striped, f.subj, f.band));
                     if name == "fingers" {
                         // (The gap itself moves with the arm: road seen through it in the truth, the arm on the slide, as
@@ -2663,7 +2661,7 @@ mod tests {
     }
 
     /// LIMB's scene: a classed leg (0.5, texels x 70-110 at N) swinging back 30 texels a frame over the road streaming
-    /// right 8 texels a frame (the running clip's knee, quad 387): its trailing band lies on N's leg, wider than the
+    /// right 8 texels a frame (a running player's knee): its trailing band lies on N's leg, wider than the
     /// walk and the 4 to 32 pixel search.
     fn limb_scene() -> Made {
         fn leg(w: [f32; 2]) -> bool {
@@ -2686,7 +2684,7 @@ mod tests {
         let mut before = 0;
         for a in [0.25f32, 0.5, 0.75] {
             for held in [true, false] {
-                let (b, f) = (s.measure(&s.mode0(a, BASE | MV15, held), a), s.measure(&s.mode0(a, BASE | flag::ALL, held), a));
+                let (b, f) = (s.measure(&s.mode0(a, BASE | BEFORE, held), a), s.measure(&s.mode0(a, BASE | flag::ALL, held), a));
                 eprintln!("limb held {held} a {a}: (wrong, striped, subj, band) {:?} -> {:?}", (b.wrong, b.striped, b.subj, b.band), (f.wrong, f.striped, f.subj, f.band));
                 before += b.subj;
                 assert_eq!(f.subj, 0, "held {held} a {a}: N's leg in the band ({f:?} against {b:?})");

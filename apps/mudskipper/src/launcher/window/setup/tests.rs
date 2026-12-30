@@ -97,14 +97,13 @@ fn state(maker: Maker) -> State {
         choices: c,
         page: Page::Home,
         trail: Trail::default(),
-        sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 4070", vram: "12" }),
+        sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], vram: "12" }),
         tab: Tab::Upscaling,
         edits: Cell::new(super::super::NO_EDITS),
         status: String::new(),
         cache: CacheHealth::Cold,
         progress: None,
         compile: CompileUi::default(),
-        panel: false,
     }
 }
 
@@ -348,10 +347,56 @@ fn every_step_fits_and_traps_nobody_in_every_language() {
             assert_eq!(has(&tables, Hit::Page(BACK)), s.flow.step != Step::Language, "{name}");
             assert!(has(&tables, Hit::Own(Own::Close)) && has(&tables, Hit::Own(Own::Minimize)), "{name}: the window cannot be closed");
             assert_eq!(has(&tables, Hit::Page(CLOSE)), s.flow.again, "{name}: only a setup run again is closed without its end");
-            assert!(!regions.iter().any(|r| matches!(r.hit, Hit::Own(Own::Play | Own::Nav(_) | Own::PlaySettings | Own::Panel | Own::Chip(_)))), "{name}: something of the launcher behind it answers");
+            assert!(!regions.iter().any(|r| matches!(r.hit, Hit::Own(Own::Play | Own::Nav(_) | Own::PlaySettings | Own::Chip(_)))), "{name}: something of the launcher behind it answers");
         }
     }
     assert!(wrong.is_empty(), "{} texts do not fit:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The theme's list over the extras, in every language: it alone answers, inside the window, and
+/// the setup's own keys (Q, E, Enter and Escape are Back and Next there) stay the list's.
+#[test]
+fn the_themes_open_as_a_list_over_the_extras() {
+    use super::super::settings::{Id, Mine};
+    use super::super::skin;
+    let theme = Id::Mine(Mine::Skin);
+    for (language, _) in i18n::languages() {
+        for n in [0, 7, skin::ALL.len() - 1] {
+            skin::set(n);
+            let s = scene("7-extras-themes", Maker::NvidiaRtx, Step::Extras);
+            let (tables, _) = shot(&s, language);
+            assert!(has(&tables, Hit::Own(Own::Drop(theme))), "{language}: the theme's box");
+            FLOW.set(Some(s.flow.clone()));
+            drop_down::open(theme, &s.state.choices);
+            LANGUAGE.set(language);
+            // (The box first: the list hangs on it, and is drawn in the same paint.)
+            let tables = picture(&format!("7-extras-themes-{}-{language}", skin::ALL[n].id), matches!(language, "en" | "de"), |ui| super::super::draw(ui, &s.state));
+            let lines = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::DropRow(_)))).count();
+            assert!(lines >= 6 && has(&tables, Hit::Own(Own::DropRow(n as u16))), "{language}: {lines} lines, {n} in use");
+            for r in tables.regions() {
+                let [x, y, w, h] = r.at;
+                assert!(matches!(r.hit, Hit::Own(Own::DropRow(_) | Own::Thumb(drop_down::VIEW))), "{language}: {r:?} answers under the list");
+                assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{language}: {r:?}");
+            }
+            // SAFETY: Windows' own class, for a window that is never shown, gone below.
+            unsafe {
+                let class = wide("STATIC");
+                let window = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 200, 100, null_mut(), null_mut(), null_mut(), std::ptr::null());
+                for key in [b'Q', b'E', 0x28] {
+                    procedure(window, WM_KEYDOWN, usize::from(key), 1);
+                    assert!(drop_down::is_open() && FLOW.with_borrow(|f| f.as_ref().is_some_and(|f| f.step == Step::Extras)), "{language}: {key:#x}");
+                }
+                assert_eq!(skin::current(), (n + 1).min(skin::ALL.len() - 1), "{language}: down tries the next one on");
+                procedure(window, WM_KEYDOWN, usize::from(VK_ESCAPE), 1);
+                DestroyWindow(window);
+            }
+            assert!(!drop_down::is_open() && skin::current() == n && FLOW.with_borrow(|f| f.as_ref().is_some_and(|f| f.step == Step::Extras)), "{language}: Escape leaves the list alone");
+            FLOW.take();
+            controls::clear();
+        }
+    }
+    skin::set(0);
+    LANGUAGE.set("en");
 }
 
 /// The offer to a player who had settings: a strip under Home with its two

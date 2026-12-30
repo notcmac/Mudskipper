@@ -13,9 +13,9 @@ use settings::Id;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_CHILD, WS_POPUP};
 
-/// The page's areas: the window's own with the left panel in and out, a full
+/// The page's areas: the window's own, one just high enough for the list, a full
 /// screen of 1920 x 1080 and of 3840 x 1600, and one too low for the list.
-const AREAS: [Rect; 5] = [PAGE, [0, TOP_H, WIDTH, BOTTOM_Y - TOP_H], [0, TOP_H, 1920, 948], [240, TOP_H, 3600, 1468], [240, TOP_H, 1020, 420]];
+const AREAS: [Rect; 5] = [PAGE, [SIDE_W, TOP_H, PAGE[2], 628], [SIDE_W, TOP_H, 1920 - SIDE_W, 1028], [SIDE_W, TOP_H, 3840 - SIDE_W, 1548], [SIDE_W, TOP_H, PAGE[2], 420]];
 
 fn choices(maker: Maker) -> Choices {
     let c = Choices { maker, fsr: 2, cap: "8.333".into(), ..timed_state(Page::Settings).choices };
@@ -142,7 +142,7 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
         let right = list_x + list_w - 16;
         if a == 2 {
             // (1920 wide: 820 in the middle of what is right of the places.)
-            assert_eq!((list_x, right), (663, 1467), "{name}");
+            assert_eq!((list_x, right), (663 + SIDE_W / 2, 1467 + SIDE_W / 2), "{name}");
         }
         let mut names = Tables::default();
         for (n, id) in settings::QUICK.into_iter().enumerate() {
@@ -190,7 +190,7 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
                             wrong.push(format!("{name}: {id:?}: {v:?} is wider than {room}"));
                         }
                     }
-                    if area[2] == 1020 {
+                    if area[2] == PAGE[2] {
                         println!("{name}: {id:?} says {:?}", said[chosen]);
                     }
                 }
@@ -204,16 +204,16 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
                     wrong.push(format!("{name}: {:?} is wider than its card", t(preset)));
                 }
             }
-            // (With the left panel in, the preset's name alone where the whole does not fit.)
+            // (At the window's own size, the preset's name alone where the whole does not fit.)
             let name_only = t("launcher.preset.medium");
-            let said = if area[2] > 1020 { tf("launcher.setup.picture.kept_changed", &[&name_only]) } else { name_only.to_owned() };
+            let said = if area[2] > PAGE[2] { tf("launcher.setup.picture.kept_changed", &[&name_only]) } else { name_only.to_owned() };
             let ends = top[0][0] + ui.c.text_width(t("launcher.settings.quick"), 17, 700) + 20 + ui.c.text_width(&said, 13, 600);
             let begins = buttons.iter().map(|r| r[0]).min().unwrap();
             if ends > begins {
                 wrong.push(format!("{name}: {said:?} ends at {ends}, the buttons begin at {begins}"));
             }
         });
-        // At the window's own size, with the left panel in and out: all of it at once in English.
+        // At the window's own size, and a little lower: all of it at once in English.
         if a <= 1 {
             println!("{name}: cards {} high, {opens} rows as it opens, last seen after {scrolled}", top[0][3]);
             if tag == "en" {
@@ -226,38 +226,33 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
 }
 
 /// The window's own size at every scaling of Windows, in one language: the
-/// cards are as high with the left panel in, half way and out, and hold their
-/// texts; and in English all twelve rows stand under them, none cut.
+/// cards hold their texts; and in English all twelve rows stand under them,
+/// none cut.
 fn at_every_scaling(tag: &str) {
     let c = choices(Maker::NvidiaRtx);
     for percent in [100, 125, 150, 175, 200] {
         DPI.store(96 * percent / 100, Ordering::Relaxed);
-        let high = [240, 120, 0].map(|side| {
-            let name = format!("quick-{tag}-{percent}-{side}");
-            let mut tables = Tables::default();
-            kit::scroll_to(settings::ROWS, 0);
-            let mut most = 0;
-            let state = state(&c);
-            let area = [side, TOP_H, 1260 - side, 628];
-            picture(&name, &mut tables, |ui| {
-                settings::draw(ui, area, &state);
-                most = ui.scrolled(settings::ROWS).1;
-                let card = ui.region(profile(Action::Pick(0))).unwrap().0;
-                for words in ["launcher.preset.potato.for", "launcher.preset.low.for", "launcher.preset.medium.for", "launcher.preset.high.for", "launcher.preset.ultra.for"].map(t) {
-                    // (60 down its card, and 5 left under it.)
-                    let tall = ui.c.text_height(words, card[2] - 24, 12, 400);
-                    assert!(60 + tall + 5 <= card[3], "{name}: {words:?} is {tall} high in {card:?}");
-                }
-            });
-            let rows = settings::QUICK.into_iter().filter(|&id| regions_of(&tables, id).iter().any(|r| r[3] >= SWITCH_H)).count();
-            let high = cards(&tables)[0][3];
-            println!("{name}: cards {high} high, {rows} rows, {most} to scroll");
-            if tag == "en" {
-                assert_eq!((rows, most), (12, 0), "{name}: cards {high} high");
+        let name = format!("quick-{tag}-{percent}");
+        let mut tables = Tables::default();
+        kit::scroll_to(settings::ROWS, 0);
+        let mut most = 0;
+        let state = state(&c);
+        picture(&name, &mut tables, |ui| {
+            settings::draw(ui, PAGE, &state);
+            most = ui.scrolled(settings::ROWS).1;
+            let card = ui.region(profile(Action::Pick(0))).unwrap().0;
+            for words in ["launcher.preset.potato.for", "launcher.preset.low.for", "launcher.preset.medium.for", "launcher.preset.high.for", "launcher.preset.ultra.for"].map(t) {
+                // (60 down its card, and 5 left under it.)
+                let tall = ui.c.text_height(words, card[2] - 24, 12, 400);
+                assert!(60 + tall + 5 <= card[3], "{name}: {words:?} is {tall} high in {card:?}");
             }
-            high
         });
-        assert!(high.iter().all(|&h| h == high[0]), "{tag}, {percent} %: the cards are {high:?} high");
+        let rows = settings::QUICK.into_iter().filter(|&id| regions_of(&tables, id).iter().any(|r| r[3] >= SWITCH_H)).count();
+        let high = cards(&tables)[0][3];
+        println!("{name}: cards {high} high, {rows} rows, {most} to scroll");
+        if tag == "en" {
+            assert_eq!((rows, most), (12, 0), "{name}: cards {high} high");
+        }
     }
     DPI.store(96, Ordering::Relaxed);
 }

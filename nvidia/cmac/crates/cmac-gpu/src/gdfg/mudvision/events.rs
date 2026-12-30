@@ -1,5 +1,5 @@
-//! Mud-Vision's black-box event codes (interfaces §1.15): the reserved range 1002-1023 (`reserved_events::MUDVISION`
-//! in the black box's schema), and the helpers every lane emits through.
+//! Mud-Vision's black-box event codes: the reserved range 1002-1023 (`reserved_events::MUDVISION`
+//! in the black box's schema), and the helpers they are emitted through.
 
 /// The reserved range.
 pub(crate) const RANGE: std::ops::Range<u16> = 1002..1024;

@@ -863,6 +863,9 @@ fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'sta
 /// F1's frame generator word for Mud-Vision (`cmac-game` `settings`, AMD only; 2026-12-30).
 const MUD_VISION_WORD: &str = "mud-vision";
 
+/// The generators F1 offers on an AMD card beside its default ([`hand_to`]).
+const F1S_OWN_GENERATORS: [&str; 3] = ["mvfg", "ditto", MUD_VISION_WORD];
+
 /// The frame generator handed to CMAC while frame generation is on, and why: DLSS's where the card runs
 /// it and its DLL is there, else GDFG, Mudskipper's own (an AMD card, an RTX 20 or 30 card, a GTX or
 /// Intel card, no `nvngx_dlssg.dll`). Never FSR's (2026-12-22); CMAC_FRAME_GENERATOR=fsr in Extra still names it.
@@ -998,13 +1001,13 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         let (generator, why) = frame_generator(dlss_g, amd, rtx, has_dll);
         // Mud-Vision (2026-12-29), GDFG with its extrapolation: chosen in Settings' frame generator
         // row, on an AMD card with GDFG generating only. Since 2026-12-30 it is F1's own choice, in
-        // GDFG's place there (the user: (words left out)): handed as F1's
+        // GDFG's place there, so one row holds one choice: handed as F1's
         // `frame_generator = mud-vision`, and the engine sets its master, the present queue and its
         // slides at the start (`cmac-hle` `settings::mud_vision_start`; typed switches win). Not
         // chosen, an AMD card's generator is F1's default, which is GDFG there (`cmac_gpu::dlssfg`
         // `auto_choice`), so F1 shows no GDFG beside Mud-Vision. (Not where the Extra settings type
         // GDFG off, as a scene flight does: the engine would run Mud-Vision's per-frame work with no
-        // frame generation, review 2026-12-29.) Another card is handed what it was before.
+        // frame generation.) Another card is handed what it was before.
         if amd && generator == "gdfg" && c.mud_vision_main() && super::choices::gdfg_typed_off(&c.extra).is_none() {
             to_menu("frame_generator", MUD_VISION_WORD, "CMAC_FRAME_GENERATOR", "Mud-Vision chosen: GDFG with its extrapolation on an AMD card");
         } else if amd && generator == "gdfg" {
@@ -1015,8 +1018,8 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     } else if amd && upscales && !xess_main && c.mud_vision_main() && super::choices::gdfg_typed_off(&c.extra).is_none() {
         // (The row has frame generation off, but the Extra settings turn it on, as a Benchmark flight does
         // with `MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x`: the typed value is handed below and GDFG, the
-        // engine's generator on an AMD card, generates; Mud-Vision follows it. Flights 2026-12-29: the switch
-        // was dropped here. The engine still keeps Mud-Vision off unless GDFG really runs.)
+        // engine's generator on an AMD card, generates; Mud-Vision follows it. The engine still keeps
+        // Mud-Vision off unless GDFG really runs.)
         to_menu("frame_generator", MUD_VISION_WORD, "CMAC_FRAME_GENERATOR", "Mud-Vision chosen: GDFG with its extrapolation on an AMD card, frame generation typed in the Extra settings");
     }
     // (Said after the last `set`, as the generator's line.)
@@ -2188,6 +2191,17 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             last.insert(m.key.to_owned(), m.value.clone());
             continue;
         }
+        // (An AMD card's default over a generator picked in F1 before the launcher ever handed that
+        // default: its mark has none, or the `gdfg` older launchers wrote. F1's choice stays.)
+        if m.key == "frame_generator" && m.value == "default" && !picked && last.get(m.key).is_none_or(|v| v == "gdfg") {
+            let places: Vec<Option<&PathBuf>> = if store.is_some() { vec![None] } else { files.iter().map(Some).collect() };
+            let has = |place| read_kept(store.as_ref(), &files, place, m.file).ok().and_then(|text| ini_value(&text, m.key));
+            if let Some(own) = places.into_iter().filter_map(has).find(|v| F1S_OWN_GENERATORS.iter().any(|g| g.eq_ignore_ascii_case(v))) {
+                last.insert(m.key.to_owned(), m.value.clone());
+                said.push(format!("{} kept as the game's F1 menu has it ({own})", m.key));
+                continue;
+            }
+        }
         if last.get(m.key) == Some(&m.value) && !(picked && presets_row(m.key)) {
             // (Nothing chosen here, 2026-12-22: nothing to say.)
             if m.value.is_empty() {
@@ -2601,7 +2615,10 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
         } else {
             now
         };
-        let (Some(now), Some(wrote)) = (now, last.get(key).cloned()) else {
+        // (The generator is written only while frame generation is on, so a launcher that never had
+        // it on wrote none: F1's default then. Another card's generator is not followed, [`adopt`].)
+        let wrote = last.get(key).cloned().or_else(|| (key == "frame_generator").then(|| "default".to_owned()));
+        let (Some(now), Some(wrote)) = (now, wrote) else {
             continue;
         };
         if same_value(key, &now, &wrote) && !(with_it && key == "upscaler_mode") {
@@ -3681,7 +3698,7 @@ fn cache_dir_of(c: &Choices, own: &Path) -> PathBuf {
 }
 
 /// [`cache_dir_of`] and what named it (typed or CMAC's own), for the prepare output's line
-/// (review, 2026-12-27). Pure.
+/// (2026-12-27). Pure.
 fn cache_of(c: &Choices, own: &Path) -> (PathBuf, learning::CacheFrom) {
     match own.parent() {
         Some(home) => learning::cache_folder(c, home),
@@ -3745,7 +3762,7 @@ fn preload(
         }
     }
     let pipelines = pipelines_dir(c, own);
-    // The folder the passes count, mark, stamp and tidy, and what named it (review, 2026-12-27).
+    // The folder the passes count, mark, stamp and tidy, and what named it (2026-12-27).
     writeln!(out, "preload        pipelines folder {} ({})", pipelines.display(), cache_of(c, own).1.word())?;
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
@@ -6267,7 +6284,7 @@ mod tests {
         let (env, said, menu) = cmac_env(&amd, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key(switch), "the engine sets it from F1's choice");
         assert_eq!(value(&menu, "frame_generator"), Some(("mud-vision".into(), "CMAC_FRAME_GENERATOR")), "Mud-Vision in GDFG's place");
-        assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("3x".into()), "the count is the slide cap");
+        assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("3x".into()), "the row's choice, though Mud-Vision's slides do not go by it");
         assert!(said.iter().any(|l| l.contains("Mud-Vision mode")), "{said:?}");
         // Not chosen (nothing typed, or 0): F1's default, GDFG there; no switch.
         for extra in [String::new(), format!("{switch}=0")] {
@@ -6286,7 +6303,7 @@ mod tests {
             assert_ne!(value(&menu, "frame_generator").map(|v| v.0), Some("mud-vision".into()), "{c:?}");
             assert!(said.iter().any(|l| l.starts_with(switch) && l.ends_with(": off")), "{said:?}");
         }
-        // Review fix: GDFG typed off in Extra (a scene flight), or "on" typed by hand.
+        // GDFG typed off in Extra (a scene flight), or "on" typed by hand.
         for typed in ["CMAC_XESS_FG=0;CMAC_FRAME_GENERATION=off", "CMAC_FRAME_GENERATOR=fsr"] {
             let c = Choices { extra: format!("{mv};{typed}"), ..amd.clone() };
             let (env, said, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
@@ -6296,7 +6313,7 @@ mod tests {
         }
         let (_, _, menu) = cmac_env(&Choices { extra: format!("{switch}=on"), ..amd.clone() }, &cmac, &dir, &dir.join("fsr"));
         assert_eq!(value(&menu, "frame_generator").map(|v| v.0), Some("mud-vision".into()), "the engine's on words");
-        // Flights 2026-12-29 (measured): the Benchmark flight's Choices. The row's frame generation is off and
+        // A Benchmark flight's choices: the row's frame generation is off and
         // the Extra settings turn it on: Mud-Vision is handed with the typed frame generation.
         let flight = Choices {
             framegen: false,
@@ -6345,6 +6362,86 @@ mod tests {
             let before = c.extra.clone();
             assert!(!adopt(&mut c, "frame_generator", "mud-vision") && !adopt(&mut c, "frame_generator", "default"), "{maker:?}");
             assert_eq!(c.extra, before);
+        }
+    }
+
+    /// A launcher home for the frame generator's tests: the launcher's mark, and F1's settings
+    /// file with frame generation at 2x by `generator`.
+    fn home_with_generator(mark: &str, generator: &str) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(own.join(MENU_MARK), mark).unwrap();
+        let settings = title.join("settings.ini");
+        std::fs::write(&settings, format!("[picture]\r\nframe_generation = 2x\r\nframe_generator = {generator}\r\n")).unwrap();
+        (home, settings)
+    }
+
+    /// The generator in F1's file after a start with the choices `c`.
+    fn generator_after_a_start(c: &Choices, home: &Path, settings: &Path) -> Option<String> {
+        let none = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
+        let (_, _, menu) = cmac_env(c, &none, home, Path::new(""));
+        hand_to_menu(&home.join("cmac"), &menu, &mut BTreeMap::new());
+        ini_value(&std::fs::read_to_string(settings).unwrap(), "frame_generator")
+    }
+
+    /// Mud-Vision picked in F1 (which turns frame generation to 2x) where the launcher never had
+    /// frame generation on, so its mark has no generator: both are followed, and stay at the
+    /// next start. Another card's launcher follows and writes as before.
+    #[test]
+    fn mud_vision_picked_in_f1_is_followed_from_a_mark_without_a_generator() {
+        let off = "upscaler = fsr\r\nframe_generation = off\r\n";
+        let choices = |maker| Choices { maker, fsr: 2, framegen: false, dlss: false, extra: "MUD_NV_TRIAL=off".into(), ..Choices::default() };
+        let (home, settings) = home_with_generator(off, "mud-vision");
+        let mut c = choices(Maker::Amd);
+        assert!(follow_menu(&mut c, home.path()));
+        assert!(c.framegen && c.framegen_times == 2 && c.mud_vision_main(), "{}", c.extra);
+        assert_eq!(written_last(&home.path().join("cmac")).get("frame_generator").map(String::as_str), Some("mud-vision"));
+        assert!(!follow_menu(&mut c, home.path()), "once");
+        assert_eq!(generator_after_a_start(&c, home.path(), &settings).as_deref(), Some("mud-vision"));
+        // F1's default there: frame generation followed, no Mud-Vision.
+        let (home, settings) = home_with_generator(off, "default");
+        let mut c = choices(Maker::Amd);
+        assert!(follow_menu(&mut c, home.path()));
+        assert!(c.framegen && !c.mud_vision_chosen(), "{}", c.extra);
+        assert_eq!(generator_after_a_start(&c, home.path(), &settings).as_deref(), Some("default"));
+        // Another maker's card: frame generation followed, its generator written by name.
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            for picked in ["mud-vision", "mvfg"] {
+                let (home, settings) = home_with_generator(off, picked);
+                let mut c = choices(maker);
+                assert!(follow_menu(&mut c, home.path()), "{maker:?}");
+                assert!(c.framegen && !c.extra.contains(crate::launcher::choices::MUD_VISION), "{maker:?}: {}", c.extra);
+                assert_eq!(generator_after_a_start(&c, home.path(), &settings).as_deref(), Some("gdfg"), "{maker:?}");
+            }
+        }
+    }
+
+    /// On an AMD card F1's MVFG, DittoSR or Mud-Vision is not written over by the default the
+    /// launcher hands there since it no longer names `gdfg`: kept from an older launcher's mark
+    /// and from one without a generator, now and at the start after it. A preset picked in the
+    /// launcher, or Mud-Vision chosen there, still goes over it.
+    #[test]
+    fn f1s_own_generator_stays_over_an_older_launchers_mark_on_amd() {
+        let amd = Choices { maker: Maker::Amd, fsr: 2, framegen: true, ..Choices::default() };
+        for mark in ["frame_generation = 2x\r\nframe_generator = gdfg\r\n", "frame_generation = 2x\r\n"] {
+            for own in F1S_OWN_GENERATORS {
+                let (home, settings) = home_with_generator(mark, own);
+                for start in 1..=2 {
+                    assert_eq!(generator_after_a_start(&amd, home.path(), &settings).as_deref(), Some(own), "{mark}: start {start}");
+                    assert_eq!(written_last(&home.path().join("cmac")).get("frame_generator").map(String::as_str), Some("default"));
+                }
+                let mv = Choices { extra: format!("{}=1", crate::launcher::choices::MUD_VISION), ..amd.clone() };
+                assert_eq!(generator_after_a_start(&mv, home.path(), &settings).as_deref(), Some("mud-vision"), "chosen in the launcher");
+            }
+            // The launcher's own `gdfg`, or a generator F1 offers on no AMD card: the default.
+            for other in ["gdfg", "fsr", "dlss"] {
+                let (home, settings) = home_with_generator(mark, other);
+                assert_eq!(generator_after_a_start(&amd, home.path(), &settings).as_deref(), Some("default"), "{mark}: {other}");
+            }
+            let (home, settings) = home_with_generator(&format!("{mark}{PICKED} = 1\r\n"), "mvfg");
+            assert_eq!(generator_after_a_start(&amd, home.path(), &settings).as_deref(), Some("default"), "{mark}: a preset picked");
         }
     }
 

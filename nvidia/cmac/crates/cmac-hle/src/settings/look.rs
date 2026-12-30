@@ -1480,6 +1480,12 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
+/// The default upscaler's or frame generator's name: GDFG for the generator on an AMD card (`amd`),
+/// which has no DLSS and is offered no other of its own.
+fn default_maker_name(target: cmac_game::settings::Target, amd: bool) -> &'static str {
+    if amd && target == cmac_game::settings::Target::FrameGenerator { "GDFG" } else { "DLSS / FSR" }
+}
+
 /// The value an option stands for at its default, named as a game's menu
 /// names it, not "game (2)" (2026-12-09): the game's own value by its choice's name ("High"), the engine's
 /// by its own ("DLSS or FSR"); "Game's choice" until the game's is known.
@@ -1487,7 +1493,11 @@ fn default_name(opt: &super::Opt) -> String {
     // 2026-12-18: the compact F1 value and its checked option must show
     // both fallback technologies on a single line.
     if matches!(opt.def.target, cmac_game::settings::Target::Upscaler | cmac_game::settings::Target::FrameGenerator) {
-        return "DLSS / FSR".to_owned();
+        return default_maker_name(opt.def.target, menu::Card::now().amd).to_owned();
+    }
+    // (Named "Default" itself.)
+    if opt.def.target == cmac_game::settings::Target::TextureDetail {
+        return opt.display_text(None);
     }
     if opt.def.target.layer_default().is_none()
         && !super::taa_skipped(opt.def.key)
@@ -1662,15 +1672,22 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             let opt = &s.opts[o];
             let label = menu::row_name(menu::setting_label(opt.def));
             match &opt.env {
-                Some((text, _)) => SideLine::Row {
-                    label,
-                    value: text.clone(),
-                    values: vec![text.clone()],
-                    control: Control::Choice,
-                    dim: true,
-                    pending: false,
-                    default: false,
-                },
+                Some((text, value)) => {
+                    // (The launcher's switch says `up1`: named as the row names it.)
+                    let text = match opt.def.target {
+                        cmac_game::settings::Target::TextureDetail => super::display_choice(opt.def.target, &opt.number(*value)),
+                        _ => text.clone(),
+                    };
+                    SideLine::Row {
+                        label,
+                        value: text.clone(),
+                        values: vec![text],
+                        control: Control::Choice,
+                        dim: true,
+                        pending: false,
+                        default: false,
+                    }
+                }
                 None => {
                     // Only the choices offered; the one set is always among them.
                     let (picks, set) = picks(s, o);
@@ -1820,22 +1837,25 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             let opt = &s.opts[o];
             // The default first, as "Default · High" (2026-12-09).
             let default_text = format!("{} · {}", t("menu.value.default"), default_name(opt));
-            let mut options = match switch_at(opt) {
+            let options = match switch_at(opt) {
                 // A switch's two places, its default marked where it is.
                 Some(on) => [false, true]
                     .into_iter()
                     .map(|v| (if default_on(opt) == Some(v) { default_text.clone() } else { opt.display_text(Some(usize::from(v))) }, v == on))
                     .collect(),
-                None => vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())],
+                // The default and the choices offered, in the order [`values_of`] counts them.
+                None => menu::offered(s, o)
+                    .into_iter()
+                    .map(menu::pick)
+                    .map(|p| {
+                        let text = match p {
+                            None if opt.def.target != cmac_game::settings::Target::TextureDetail => default_text.clone(),
+                            _ => opt.display_text(p),
+                        };
+                        (with_size(s, opt, p, text), opt.wanted == p)
+                    })
+                    .collect(),
             };
-            // The choices offered, in the order [`values_of`] counts them.
-            let offered = if switch_at(opt).is_some() { Vec::new() } else { menu::offered(s, o) };
-            options.extend(
-                offered
-                    .iter()
-                    .filter_map(|&n| n.checked_sub(1))
-                    .map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))),
-            );
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -1854,9 +1874,16 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                 notes.push(format!("\t{}", t("menu.choice.mud_vision.about")));
             }
             match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text])),
+                (Some((text, _)), Some(var)) => {
+                    notes.push(cmac_core::i18n::format("menu.effect.env", &[&var, text]));
+                    // (The finer textures of the launcher's choice may be held back too.)
+                    if opt.def.target == cmac_game::settings::Target::TextureDetail {
+                        notes.extend(Some(super::ours_status(opt.def.target)).filter(|status| !status.is_empty()));
+                    }
+                }
                 _ => {
-                    let when = opt.when(s.live);
+                    // (GDFG generates at once, but Mud-Vision only in a run that began with it.)
+                    let when = if super::mud_vision_waits(opt) { When::Start("Mud-Vision is set up at the start") } else { opt.when(s.live) };
                     let soon = matches!(when, When::Now | When::Reset);
                     let running = if opt.wanted != opt.running && !soon {
                         cmac_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
@@ -2703,6 +2730,17 @@ pub(super) mod tests {
             assert_ne!(t(key), key, "{key} has no text");
         }
         assert_eq!(cmac_core::i18n::format("look.group.count", &[&"12"]), "12 settings");
+    }
+
+    /// The default frame generator is GDFG on an AMD card; the upscaler's name and every other
+    /// card's stay.
+    #[test]
+    fn the_default_frame_generator_is_gdfg_on_an_amd_card() {
+        use cmac_game::settings::Target;
+        assert_eq!(default_maker_name(Target::FrameGenerator, true), "GDFG");
+        for (target, amd) in [(Target::FrameGenerator, false), (Target::Upscaler, true), (Target::Upscaler, false)] {
+            assert_eq!(default_maker_name(target, amd), "DLSS / FSR", "{target:?}, AMD {amd}");
+        }
     }
 
     /// Only start rows changed at once are left out of the restart question.

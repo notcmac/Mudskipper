@@ -10,6 +10,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::private_data;
+
 // (The translator's one file is 570 KiB of source.)
 const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
@@ -20,6 +22,17 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
     "iss", "js",
 ];
+
+/// The CMAC Engine's own workspace, checked like the rest (until 2026-12-30 it
+/// was left out). Its text files have more kinds, allowed there alone: C and
+/// C++ sources of the libraries it builds, its Python tools, `.in` and `.ini`
+/// text its tests read, `.mk` source lists, and the declarations beside its
+/// shaders (`.views`, `.interface`, `.promoted`).
+const ENGINE: &str = "nvidia/cmac/";
+const ENGINE_EXTENSIONS: &[&str] = &[
+    "c", "h", "cpp", "py", "in", "ini", "mk", "views", "interface", "promoted",
+];
+
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
@@ -30,12 +43,10 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    ".cmac-root",
+    "COPYING",
+    "AUTHORS",
 ];
-
-// CMAC's separately maintained source tree is embedded under this marker.
-// (An `amd/` folder, LarpCity's AMD release source with our menus, was here from
-// 2026-12-11 until it went with CMAC for AMD the same day.)
-const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/cmac/"];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
@@ -68,6 +79,87 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "apps/mudskipper/assets/launcher-theme.mp3",
         "the launcher's opening tune, made for Mudskipper by m3dw1g (2026-12-12), its tag removed; not from the game",
     ),
+    (
+        "nvidia/cmac/apps/cmac/assets/mudskipper.ico",
+        "a copy of the launcher's icon, for the engine's executable (nvidia/cmac/apps/cmac/build.rs); not from the game",
+    ),
+    (
+        "nvidia/cmac/apps/cmac/tests/data/fmad-fixture.compute.dxil",
+        "test data: the shader compiler's output for the five-line shader beside it (nvidia/cmac/apps/cmac/build_support/fmad_unmark.rs); not from the game",
+    ),
+];
+
+const OUR_SOURCE: &str = "engine source of ours in one file, larger than the limit";
+/// Said as it is: the size is what this list allows, and it settles nothing
+/// about the content (docs/asset-policy.md, "What the check does not decide").
+const REPLACED_SHADER: &str = "a replacement shader larger than the limit; its own header says what it was made from";
+
+/// Text files whose type and size are not judged, with a reason. Everything
+/// else (binary data, encoded runs, private data) is still checked.
+const TEXT_EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "nvidia/cmac/crates/lmb-shader/src/emit/join/hdr_join.ll",
+        "compiler text of our own shaders/hdr/join.hlsl, made by nvidia/cmac/tools/build-hdr-join.ps1",
+    ),
+    ("nvidia/cmac/crates/cmac-gpu/src/draw.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/cmac-gpu/src/host.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/cmac-shader/src/emit/bitcode/opt.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/cmac-shader/src/emit/lower.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/larp-shader/src/emit/bitcode/opt.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/larp-shader/src/emit/lower.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/lmb-shader/src/emit/bitcode/opt.rs", OUR_SOURCE),
+    ("nvidia/cmac/crates/lmb-shader/src/emit/lower.rs", OUR_SOURCE),
+    ("nvidia/cmac/shaders/replace/1250dc0656b3c091.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/221925bf9ed4e06e.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/22f3f0f74693bff9.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/2561af9577c47289.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/381ef16494cc782d.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/43ce3255529b200a.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/534b3645dd344ab2.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/693d1d787d4a22eb.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/6d7fe7745ab9c6d8.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/7ec122fc9eedf367.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/813783478ebb80e6.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/881646f629ed5b13.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/8e5d070d8d4793ea.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/9ad3577822ed8af2.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/a41f0b553a07e79d.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/a96bb7e19625fc8d.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/b1e1f8b58b12a8bb.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/c2d3fdeffa839418.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/d50c03da6d935d87.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/e9c39e7efe3c508d.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/f656e96a62bb116b.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/fb515ca95d694c18.compute.hlsl", REPLACED_SHADER),
+    ("nvidia/cmac/shaders/replace/ffd9788ba9fec033.compute.hlsl", REPLACED_SHADER),
+];
+
+const PROGRAM_NAMES: &str = "a list of 64-bit hashes that name programs, not their code";
+
+/// Text files that may hold a long table of `0x` numbers, with a reason.
+/// Everything else is still checked.
+const TABLES: &[(&str, &str)] = &[
+    (
+        "nvidia/cmac/apps/cmac/src/hud_virtual.rs",
+        "offsets into the executable for one build, a kind docs/asset-policy.md allows",
+    ),
+    (
+        "nvidia/cmac/apps/cmac/src/tree_keys.rs",
+        "a list of 64-bit hashes that name trees, for the tree quality setting",
+    ),
+    ("nvidia/cmac/crates/cmac-gpu/src/lmb081/faster.rs", PROGRAM_NAMES),
+    ("nvidia/cmac/crates/cmac-shader/src/emit/bitcode/opt/zero_sign.rs", PROGRAM_NAMES),
+    ("nvidia/cmac/crates/larp-shader/tests/title_corpus.rs", PROGRAM_NAMES),
+    ("nvidia/cmac/crates/lmb-shader/src/emit/bitcode/opt/hot4k.rs", PROGRAM_NAMES),
+    ("nvidia/cmac/crates/lmb-shader/src/emit/by_hash/sound_legacy_muls.rs", PROGRAM_NAMES),
+    (
+        "nvidia/cmac/third-party/libdeflate-1.27/lib/crc32_tables.h",
+        "libdeflate's own CRC-32 tables (MIT), as published",
+    ),
+    (
+        "nvidia/cmac/third-party/opus-1.5.2/celt/entcode.c",
+        "Opus's own division table (BSD), as published",
+    ),
 ];
 
 /// Signatures of formats that must never be committed.
@@ -87,11 +179,9 @@ const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
 
 pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
+    let words = private_data::extra_words(root)?;
     let mut violations = Vec::new();
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
-            continue;
-        }
         let content = if staged {
             let out = Command::new("git")
                 .args(["show", &format!(":{path}")])
@@ -107,9 +197,21 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
                 Err(_) => continue,
             }
         };
-        for problem in check(path, &content) {
-            violations.push(format!("{path}: {problem}"));
+        if !EXCEPTIONS.iter().any(|(p, _)| p == path) {
+            for problem in check(path, &content) {
+                violations.push(format!("{path}: {problem}"));
+            }
         }
+        for finding in private_data::check(path, &content, words.as_deref().unwrap_or_default()) {
+            violations.push(format!("{path}:{finding}"));
+        }
+    }
+    match &words {
+        Some(words) => println!("extra word list: {} words checked", words.len()),
+        None => println!(
+            "extra word list: NOT checked, {} is not set (docs/asset-policy.md)",
+            private_data::WORDS_VAR
+        ),
     }
     if violations.is_empty() {
         println!("asset policy: {} files ok", files.len());
@@ -119,8 +221,8 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
         eprintln!("POLICY: {v}");
     }
     bail!(
-        "{} asset-policy violation(s). Nothing from the game may be committed; \
-         see docs/asset-policy.md",
+        "{} policy violation(s). Nothing from the game and no private data may be \
+         committed; see docs/asset-policy.md",
         violations.len()
     )
 }
@@ -144,16 +246,14 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
         ))
     };
     if staged {
-        let mut files = git(&[
+        return git(&[
             "diff",
             "--cached",
             "--name-only",
             "--diff-filter=ACMR",
             "-z",
         ])?
-        .context("--staged needs a git repository")?;
-        files.retain(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)));
-        return Ok(files);
+        .context("--staged needs a git repository");
     }
     if let Some(mut tracked) = git(&[
         "ls-files",
@@ -164,7 +264,6 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
     ])? {
         tracked.sort();
         tracked.dedup();
-        tracked.retain(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)));
         return Ok(tracked);
     }
     // Not a git repository: walk everything except build output.
@@ -179,7 +278,6 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
                 .ok()
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
         })
-        .filter(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)))
         .collect())
 }
 
@@ -188,14 +286,16 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let listed = TEXT_EXCEPTIONS.iter().any(|(p, _)| *p == path);
     let allowed = ALLOWED_NAMES.contains(&name)
-        || ext
-            .as_deref()
-            .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
-    if !allowed {
+        || ext.as_deref().is_some_and(|e| {
+            ALLOWED_EXTENSIONS.contains(&e)
+                || (path.starts_with(ENGINE) && ENGINE_EXTENSIONS.contains(&e))
+        });
+    if !allowed && !listed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    if content.len() > MAX_FILE_SIZE && !listed {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
@@ -212,7 +312,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         && run > MAX_ENCODED_RUN
     {
         problems.push(format!("{run}-character hex/base64 run (embedded data?)"));
-    } else {
+    } else if !TABLES.iter().any(|(p, _)| *p == path) {
         let digits = longest_hex_literal_run(content);
         if digits > MAX_ENCODED_RUN {
             problems.push(format!(
@@ -300,6 +400,37 @@ mod tests {
             !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
             "too big"
         );
+    }
+
+    #[test]
+    fn the_engine_folder_is_checked_too() {
+        for path in ["a.png", "a.dds", "a.exe", "a.zip", "a.bin", "a.dxil", "a.ico"] {
+            assert!(!check(&format!("nvidia/cmac/{path}"), b"x").is_empty(), "{path}");
+        }
+        assert!(!check("nvidia/cmac/a.py", b"MZ\x90\0").is_empty());
+        assert!(!check("nvidia/cmac/a.hlsl", &vec![b' '; 700 * 1024]).is_empty());
+        assert!(check("nvidia/cmac/a.c", b"int a;\n").is_empty());
+        assert!(!check("apps/a.c", b"int a;\n").is_empty(), "the engine's types stay there");
+        let files = super::list_files(&crate::workspace_root(), false).unwrap();
+        assert!(files.iter().any(|p| p == "nvidia/cmac/Cargo.toml"));
+    }
+
+    #[test]
+    fn a_listed_text_file_may_be_large_but_not_hold_data() {
+        let (path, _) = super::TEXT_EXCEPTIONS[1];
+        assert!(check(path, &vec![b' '; 700 * 1024]).is_empty());
+        assert!(!check(path, &vec![b'a'; 700 * 1024]).is_empty());
+        assert!(!check(path, b"a\0b").is_empty());
+    }
+
+    #[test]
+    fn every_exception_is_a_file_with_a_reason() {
+        let root = crate::workspace_root();
+        let lists = [super::EXCEPTIONS, super::TEXT_EXCEPTIONS, super::TABLES];
+        for (path, reason) in lists.into_iter().flatten() {
+            assert!(root.join(path).is_file(), "{path} is gone: take it off the list");
+            assert!(!reason.is_empty(), "{path}");
+        }
     }
 
     #[test]

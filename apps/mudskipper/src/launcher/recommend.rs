@@ -55,6 +55,9 @@ const TEXTURE_DETAIL: &str = "CMAC_TEXTURE_DETAIL";
 const STREAM_BUDGET: &str = "start.stream_budget";
 
 const GB: u64 = 1 << 30;
+/// The least memory, in whole GB, with which textures a level or two up are left as the player
+/// has them (2026-12-30). Under it the memory is the limit (the module comment: 11 to 13 GB).
+const TEXTURES_UP_GB: u64 = 14;
 
 /// What a line sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +75,7 @@ pub(super) enum Set {
     Draw(usize),
     /// MB, `None`: the game's own.
     Stream(Option<u32>),
-    /// Texture detail levels down (0: full).
+    /// Texture detail levels down (0: the default). Never up: a level up is the player's own.
     Textures(u8),
     Graphics(usize),
 }
@@ -247,11 +250,23 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
     };
     let rt_now = if c.ray_tracing { rt_level_on(c.maker, c.rt_level.max(1)) } else { 0 };
     let stream_now = typed(&c.extra, STREAM_BUDGET).and_then(|v| v.parse::<u32>().ok());
-    let tex_now: u8 = typed(&c.extra, TEXTURE_DETAIL).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let textures = |n: u8| match n {
-        0 => t("launcher.lowend.textures_full").to_owned(),
-        1 => t("launcher.lowend.textures_one").to_owned(),
-        _ => t("launcher.lowend.textures_two").to_owned(),
+    // (Levels down; under 0, the levels up of `up1` and `up2`.)
+    let tex_now: i8 = typed(&c.extra, TEXTURE_DETAIL).map_or(0, |v| match v.to_ascii_lowercase().as_str() {
+        "up1" => -1,
+        "up2" => -2,
+        v => v.parse::<u8>().map_or(0, |n| n.min(2) as i8),
+    });
+    // A level up stays on a card with the memory for it, where the table has the default.
+    let tex_fits = |n: u8| tex_now == n as i8 || tex_now < 0 && n == 0 && vram_gb.is_some_and(|gb| gb >= TEXTURES_UP_GB);
+    let textures = |n: i8| {
+        t(match n {
+            ..=-2 => "menu.choice.2_levels_up",
+            -1 => "menu.choice.1_level_up",
+            0 => "menu.value.default",
+            1 => "launcher.lowend.textures_one",
+            _ => "launcher.lowend.textures_two",
+        })
+        .to_owned()
     };
     let stream = |mb: Option<u32>| mb.map_or_else(|| t("launcher.lowend.game_own").to_owned(), |mb| format!("{mb} MB"));
     let screen_h = screen_h.or_else(|| super::choices::screen().map(|(_, h, _)| h));
@@ -272,7 +287,7 @@ pub(super) fn advice(c: &Choices, name: &str, vram: Option<u64>, screen_h: Optio
                 }
                 Set::Draw(d) => (t("launcher.draw.label"), DRAW[c.draw.min(DRAW.len() - 1)].1.to_owned(), DRAW[d].1.to_owned(), c.draw == d),
                 Set::Stream(mb) => (t("launcher.lowend.stream"), stream(stream_now), stream(mb), stream_now == mb),
-                Set::Textures(n) => (t("launcher.lowend.textures"), textures(tex_now), textures(n), tex_now == n),
+                Set::Textures(n) => (t("launcher.lowend.textures"), textures(tex_now), textures(n as i8), tex_fits(n)),
             };
             Line { name, now, wanted, matches, set }
         })
@@ -454,6 +469,31 @@ mod tests {
             assert!(!c.series_s && super::super::more_better::ray_reconstruction_on(&c) && !c.extra.contains("CMAC_RT_QUALITY"));
             assert!(c.extra.contains("MUD_X=1") && !c.extra.contains("start.stream_budget") && !c.extra.contains("CMAC_TEXTURE_DETAIL"), "{}", c.extra);
             assert_eq!(advice(&c, "NVIDIA GeForce RTX 4070", Some(12 * GB), Some(1440)).to_apply(), 0);
+        }
+    }
+
+    /// 2026-12-30: a card short of memory with textures a level or two up is told the table's
+    /// again, one with room keeps them, and none is ever told a level up.
+    #[test]
+    fn finer_textures_are_advised_back_where_the_memory_is_short() {
+        for (name, gb, kept, then) in [
+            ("NVIDIA GeForce RTX 4060", 8, false, Some("1")),
+            ("NVIDIA GeForce RTX 3080", 10, false, None),
+            ("NVIDIA GeForce RTX 4070", 12, false, None),
+            ("NVIDIA GeForce RTX 5070 Ti", 16, true, None),
+            ("NVIDIA GeForce RTX 4090", 24, true, None),
+        ] {
+            for up in ["up1", "up2"] {
+                let mut c = Choices { maker: Maker::NvidiaRtx, extra: format!("CMAC_TEXTURE_DETAIL={up}"), ..Choices::default() };
+                let a = advice(&c, name, Some(gb * GB), Some(1440));
+                let line = a.lines.iter().find(|l| matches!(l.set, Set::Textures(_))).unwrap();
+                assert_eq!(line.matches, kept, "{name} {up}");
+                assert_eq!(line.now, t(if up == "up1" { "menu.choice.1_level_up" } else { "menu.choice.2_levels_up" }), "{name}");
+                apply(&mut c, &a);
+                let now = typed(&c.extra, TEXTURE_DETAIL);
+                assert_eq!(now.as_deref(), if kept { Some(up) } else { then }, "{name} {up}");
+                assert_eq!(advice(&c, name, Some(gb * GB), Some(1440)).to_apply(), 0, "{name} {up}");
+            }
         }
     }
 

@@ -391,7 +391,8 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         key: "CMAC_TEXTURE_DETAIL",
         label: "setting.texture_quality.label",
         help: "launcher.texture_detail.help",
-        values: &[("", "launcher.value.full"), ("1", "\u{2212}1"), ("2", "\u{2212}2")],
+        // (From the coarsest to the finest, what is not set in the middle: 2026-12-30.)
+        values: &[("2", "\u{2212}2"), ("1", "\u{2212}1"), ("", "menu.value.default"), ("up1", "+1"), ("up2", "+2")],
     },
     KeyRow {
         key: "CMAC_DRAW_SCALE",
@@ -564,13 +565,13 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
         values: &[("", "look.start.shader_translator.standard"), ("lmb081", "LARP More Better 0.8.1")],
     },
     // 2026-12-29: Mud-Vision, GDFG with its extrapolation, as the frame generator on an AMD card
-    // only (`entries`). Since 2026-12-30 it stands in GDFG's place (the user: (words left out)
-    //): the default, not set, is GDFG under F1's name for it, Default. Handed to the
-    // engine only where GDFG generates (`cmac::cmac_env`, as F1's `frame_generator = mud-vision`).
+    // only (`entries`). Since 2026-12-30 it stands in GDFG's place, as in F1: the
+    // default, not set, is GDFG under F1's name for it, Default. Handed to the engine only
+    // where GDFG generates (`cmac::cmac_env`, as F1's `frame_generator = mud-vision`).
     KeyRow {
         key: MUD_VISION,
-        label: "Frame generator",
-        help: "Mud-Vision: frame extrapolation, so the real frame is shown at once and slides fill the gaps. AMD cards.",
+        label: "setting.frame_generator.label",
+        help: "menu.choice.mud_vision.about",
         values: &[("", "menu.value.default"), ("1", "Mud-Vision")],
     },
     KeyRow { key: "CMAC_SHARPENER", label: "Sharpening filter", help: "The filter Sharpening uses.", values: &[("", "RCAS"), ("cas", "CAS"), ("nis", "NIS")] },
@@ -1277,6 +1278,8 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
             let n = c.xess_fg_times() - 1;
             format!("Intel XeSS frame generation: {n} generated frame{} for each drawn one, in place of GDFG; adds a little delay.", if n == 1 { "" } else { "s" })
         }
+        // Mud-Vision's extra frames go by the screen's refresh rate, up to 3, not by the row's 2x to 4x.
+        Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) if c.mud_vision_main() => t("launcher.mud_vision.count").to_owned(),
         Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) => {
             if !(c.framegen && c.fsr != 0) {
                 "Every frame shown is drawn by the game.".to_owned()
@@ -1356,11 +1359,9 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         .to_owned(),
         // Mud-Vision (2026-12-29): what it does, or why it is off with these choices.
-        Id::Key(MUD_VISION) if at == 1 && !c.mud_vision_main() => {
-            "Mud-Vision works only while our frame generation makes the frames: turn on frame generation and an upscaler, not Intel XeSS.".to_owned()
-        }
-        Id::Key(MUD_VISION) if at == 1 => "Mud-Vision makes the generated frames: the real frame is shown at once and slides fill the gaps. Experimental.".to_owned(),
-        Id::Key(MUD_VISION) => "The usual frame generation of an AMD card. Choose Mud-Vision for frame extrapolation.".to_owned(),
+        Id::Key(MUD_VISION) if at == 1 && !c.mud_vision_main() => t("launcher.mud_vision.needs").to_owned(),
+        Id::Key(MUD_VISION) if at == 1 => t("launcher.mud_vision.on").to_owned(),
+        Id::Key(MUD_VISION) => t("launcher.mud_vision.off").to_owned(),
         Id::Key("CMAC_VSYNC") if at == 2 => "Prevents tearing but can add input delay.".to_owned(),
         Id::Key("CMAC_VSYNC") if at == 1 => "Lowest delay; the picture can tear.".to_owned(),
         // Why FSR 4 is not among the choices of an AMD card not made for it (2026-12-26).
@@ -1856,9 +1857,17 @@ mod tests {
         assert_eq!(options(id, &mv).1, 1);
         assert!(why(id, &mv).is_some_and(|w| w.contains("Mud-Vision")));
         assert!(why(id, &Choices { framegen: false, ..mv.clone() }).is_some_and(|w| w.contains("only while our frame generation")));
+        // How many frames it makes: not the row's count.
+        let level = Id::Row(What::FramegenLevel);
+        for framegen_times in [2, 4] {
+            assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains("up to 3 extra frames")));
+        }
+        assert!(why(level, &c).is_some_and(|w| w.starts_with("1 generated frame ")), "GDFG: the row's count");
         set(id, 0, &mut mv);
         assert!(!mv.extra.contains(MUD_VISION) && !mv.mud_vision_chosen(), "{}", mv.extra);
-        assert!(!label(id).starts_with("look.") && !help(id).is_empty());
+        // Its texts are in the catalog, none shown as its key.
+        let texts = [label(id).to_owned(), help(id).to_owned(), why(id, &mv).unwrap()];
+        assert!(texts.iter().all(|w| w.contains(' ') && !w.contains("mud_vision")), "{texts:?}");
     }
 
     #[test]
@@ -1996,6 +2005,32 @@ mod tests {
         // Its names are texts, not keys.
         assert_ne!(label(id), "setting.varied_weather.label");
         assert!(options(id, &c).0.iter().all(|v| !v.contains('.')), "{:?}", options(id, &c).0);
+    }
+
+    /// 2026-12-30: the texture detail from two down to two up with Default in the middle, which is
+    /// no switch at all; every other value reaches the engine as its switch and shows where it was
+    /// set, and one kept by an older launcher shows where it did.
+    #[test]
+    fn the_texture_quality_goes_from_two_down_to_two_up_around_the_default() {
+        const KEY: &str = "CMAC_TEXTURE_DETAIL";
+        let id = Id::Key(KEY);
+        let home = tempfile::tempdir().unwrap();
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let row = ["\u{2212}2", "\u{2212}1", t("menu.value.default"), "+1", "+2"];
+        assert_eq!(options(id, &c), (row.map(str::to_owned).to_vec(), 2));
+        assert_eq!(default_of(id, &defaults(&c)), 2);
+        for (n, value) in [Some("2"), Some("1"), None, Some("up1"), Some("up2")].into_iter().enumerate() {
+            let mut changed = c.clone();
+            set(id, n, &mut changed);
+            assert_eq!(profiles::extra(&changed, KEY), value);
+            assert_eq!(options(id, &changed).1, n);
+            let (env, line) = launcher::cmac::started(&changed, home.path());
+            assert_eq!(env.get(KEY).map(String::as_str), value, "handed to the engine");
+            assert!(line.contains(&format!(" texture_detail={}", value.unwrap_or("default"))), "{line}");
+        }
+        for (kept, at) in [("0", 2), ("1", 1), ("2", 0)] {
+            assert_eq!(options(id, &Choices { extra: format!("{KEY}={kept}"), ..c.clone() }).1, at, "{kept}");
+        }
     }
 
     /// The rows beside ray tracing quality: cmac's alone, each once, not set (off, or the
