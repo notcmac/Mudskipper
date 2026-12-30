@@ -33,7 +33,7 @@ use mudskipper_blackbox::schema::yield_bits;
 use crate::modules::gameinput::mouse;
 use smooth::{Feel, MotionSmoother, SmoothMode};
 
-/// Mud-Vision's M4 input camera taps (cmac-gpu `gdfg/mudvision/inputcam.rs`; AMD only, behind
+/// Mud-Vision's input camera taps (cmac-gpu `gdfg/mudvision/inputcam.rs`; AMD only, behind
 /// `CMAC_AMD_MUDVISION_INPUT_CAM`): each returns at once when off, so the mouse path is as without them.
 /// Reached by symbol because that module is private to cmac-gpu.
 mod mudvision_inputcam {
@@ -139,7 +139,7 @@ static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
 
 /// The last hand-out, for the second camera, with the smoother's carry and the black box's look
-/// counters (2026-12-22, lane inputa).
+/// counters (2026-12-22).
 struct Latch {
     block: usize,
     us: u64,
@@ -286,7 +286,7 @@ pub fn camera_live() -> bool {
     if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() || LOOK_LOCKED_BY_BLOCK.load(Ordering::Relaxed) {
         return false;
     }
-    // (2026-12-22, lane inputa: with the port, at once when the title's menus or pause are up, not
+    // (2026-12-22: with the port, at once when the title's menus or pause are up, not
     // a live window later.)
     if port_on() && cached_title_ui() != 0 {
         return false;
@@ -668,7 +668,7 @@ impl YieldTrack {
 
 static YIELD: Mutex<YieldTrack> = Mutex::new(YieldTrack { yielded: false, since_us: 0 });
 
-/// From the input poll (every 8 ms, `mnk_pad`; lane inputa, 2026-12-22): the black box's setup
+/// From the input poll (every 8 ms, `mnk_pad`; 2026-12-22): the black box's setup
 /// events once, the title's menus and pause read for [`camera_live`] and [`title_ui_open`], and
 /// event 665 when the direct camera gives way or takes the mouse back.
 pub(crate) fn poll_yield() {
