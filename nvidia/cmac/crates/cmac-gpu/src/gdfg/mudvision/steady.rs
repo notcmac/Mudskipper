@@ -18,7 +18,9 @@
 //! N surface is another mover only 1 % nearer is covered: no tyre smear behind a fast car), `across` (DIL's re-landing
 //! also within half a render texel of a thin surface N+1's texels missed along its run: a drop wire's soft picture
 //! lands on the wire, not the ground beside it), `step` (the stash motion, N-1 to N, scaled by the camera step N -> N+1
-//! over N-1 -> N before every motion comparison: a receding car not shredded into bands at an uneven pace).
+//! over N-1 -> N before every motion comparison: a receding car not shredded into bands at an uneven pace), `stay` (a
+//! covered landing whose N surface is still beside it in N+1, moving with it there, not revealed: no sky dots along a
+//! treetop or a car roof where the jitter put N's texel on the leaf and N+1's on the sky).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -56,15 +58,19 @@ pub(crate) mod flag {
     /// its depth by N's own phase-82 depth (leaves over a moving road).
     pub const GAPS: u32 = 1 << 29;
     /// The parts that read N's own phase-82 depth (t5): its copy is made and bound when any is on.
-    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS | SURFACE;
+    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS | SURFACE | STAY;
     /// A landing whose N surface is another mover nearer by only 1 % (a tyre over its road) is covered too, and the
     /// reveal search skips such points.
     pub const BEHIND: u32 = 1 << 30;
     /// DIL's re-landing also within half a render texel across a thin surface N+1's texels missed along its run
     /// (under a texel wide: a drop wire's soft picture in N lands on the wire, not on the ground beside it).
     pub const ACROSS: u32 = 1 << 31;
+    /// A covered landing whose N surface is still beside it in N+1 (N+1's nearest of the 3 x 3 around it, at that
+    /// surface's nearness) moving with it there: not revealed (a leaf's or a car roof's edge texel jittered onto the sky
+    /// in N+1 only; the reveal search took the sky: bright dots on slide 2). Bit 18, the free bit below STEP.
+    pub const STAY: u32 = 1 << 18;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -74,8 +80,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 23] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface"];
-    const BITS: [u32; 23] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE];
+    const WORDS: [&str; 24] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay"];
+    const BITS: [u32; 24] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -188,6 +194,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::ACROSS, 0, "across on by default");
         assert_eq!(parse(Some("step"), true), flag::STEP);
         assert_ne!(flag::ALL & flag::STEP, 0, "step on by default");
+        assert_eq!(parse(Some("stay"), true), flag::STAY);
+        assert_ne!(flag::ALL & flag::STAY, 0, "stay on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -223,11 +231,13 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_GAPS (1u << 29)"));
         assert_eq!(flag::HALO, 1 << 28);
         assert_eq!(flag::GAPS, 1 << 29);
-        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE);
+        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE | flag::STAY);
         assert!(src.contains("#define MV_FLAG_STEADY_SURFACE (1u << 21)"));
         assert_eq!(flag::SURFACE, 1 << 21);
         // (Every steady bit its own, and none among the lanes' bits 0-10.)
-        let bits = [flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        assert!(src.contains("#define MV_FLAG_STEADY_STAY (1u << 18)"));
+        assert_eq!(flag::STAY, 1 << 18);
+        let bits = [flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -1787,5 +1797,141 @@ mod tests {
         // (Not held: nothing.)
         let t = treetop().unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::SURFACE)));
+    }
+
+    // ---- STAY (the sky dots of slide 2 along treetops and car roofs, 12-30 round 3, even on a still quad): N's jitter
+    // put an edge texel on the leaf (or the roof), N+1's on the sky behind. On the wide picture (render 64 x 12, 2x).
+
+    /// A classed near thing (nearness `near`, dark 0.1) against a far bright sky (0.01, 0.8 to 0.9) moving right `vel`
+    /// render texels a frame (the view's pan; 0: still), its top edge at picture row 11 or 9 by world texel column (a
+    /// ragged treetop or a roof line), over world columns `span`. N samples each render texel at its lower right
+    /// quarter, N+1 at its upper left (the jitter): every top texel N has on the thing N+1 has on the sky. N's stash the
+    /// nearest of its 3 x 3 (motion N-1 to N as N+1's: an even pace); N+1's and N's own depth raw.
+    fn jittered(near: f32, vel: f32, span: (f32, f32)) -> (Wide, impl Fn(f32, f32, f32) -> f32) {
+        let edge = |u: f32| if ((u / 2.0).floor() as i32).rem_euclid(3) == 0 { 9.0 } else { 11.0 };
+        let on = move |x: f32, y: f32, t: f32| {
+            let u = x - 2.0 * vel * t;
+            (span.0..span.1).contains(&u) && y >= edge(u)
+        };
+        let colour = move |x: f32, y: f32, t: f32| if on(x, y, t) { 0.1 } else { 0.85 + 0.05 * (0.3 * (x - 2.0 * vel * t) + 0.9 * y).sin() };
+        let raw = move |tx: i32, ty: i32, t: f32, d: f32| {
+            let (tx, ty) = (tx.clamp(0, TRW as i32 - 1), ty.clamp(0, RH as i32 - 1));
+            if on(tx as f32 * 2.0 + d, ty as f32 * 2.0 + d, t) { near } else { 0.01 }
+        };
+        let n = Img::new(TW, H, |x, y| {
+            let v = colour(x as f32 + 0.5, y as f32 + 0.5, 0.0);
+            [v, v, v, 1.0]
+        });
+        let stash = Img::new(TRW, RH, |tx, ty| {
+            let mut b = 0.0f32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    b = b.max(raw(tx as i32 + dx, ty as i32 + dy, 0.0, 1.5));
+                }
+            }
+            [vel / TRW as f32, 0.0, b, if b >= near { 8.0 } else { 0.0 }]
+        });
+        let motion = Img::fill(TRW, RH, [-vel, 0.0, 0.0, 0.0]);
+        let depth = Img::new(TRW, RH, |tx, ty| [raw(tx as i32, ty as i32, 1.0, 0.5), 0.0, 0.0, 0.0]);
+        let own = Img::new(TRW, RH, |tx, ty| [raw(tx as i32, ty as i32, 0.0, 1.5), 0.0, 0.0, 0.0]);
+        (Wide(Scene { n, stash, motion, depth, n_depth: Some(own) }), colour)
+    }
+
+    /// The thing's dark pixels at a (by the true picture then) that the slide made bright (over 0.5), and every pixel
+    /// off the true picture by more than 0.06; 6 pixels in from the picture's sides and the pan's reach.
+    fn dots(s: &Img, truth: &dyn Fn(f32, f32, f32) -> f32, a: f32, vel: f32) -> (usize, usize) {
+        let (mut bright, mut wrong) = (0, 0);
+        let reach = (2.0 * vel).ceil() as u32 + 6;
+        for y in 0..H {
+            for x in reach..TW - reach {
+                let t = truth(x as f32 + 0.5, y as f32 + 0.5, a);
+                let v = s.at(x, y)[0];
+                if t < 0.5 && v > 0.5 {
+                    bright += 1;
+                }
+                if (v - t).abs() > 0.06 {
+                    wrong += 1;
+                }
+            }
+        }
+        (bright, wrong)
+    }
+
+    /// The view still (round 3's still quad, 00569_slide2): N+1 is N with another jitter. Nothing moved, so the slide is
+    /// N; without STAY the canopy's top edge texels went to the reveal search and took the sky 4 to 8 pixels above.
+    #[test]
+    fn a_still_canopy_against_the_sky_has_no_sky_dots() {
+        let (s, truth) = jittered(0.3, 0.0, (24.0, 104.0));
+        let mut before_all = 0;
+        for a in [0.25f32, 0.5, 0.75] {
+            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY)), &truth, a, 0.0);
+            let all = s.slide(a, BASE | flag::ALL);
+            let (after, wa) = dots(&all, &truth, a, 0.0);
+            let (alone, _) = dots(&s.slide(a, BASE | flag::REVEAL | flag::SURFACE | flag::STAY), &truth, a, 0.0);
+            eprintln!("still canopy a {a}: sky dots without STAY {before}, with it {after} (with REVEAL and SURFACE {alone}); wrong {wb} -> {wa}");
+            before_all += before;
+            assert_eq!(after, 0, "a {a}");
+            assert_eq!(alone, 0, "a {a}");
+            assert_eq!(wa, 0, "a {a}: a still view's slide is N");
+        }
+        assert!(before_all >= 20, "the scene shows the dots ({before_all})");
+    }
+
+    /// A classed parked car's roof against a bright far wall, the view panning 2 texels a frame (steady quads, 00601's
+    /// pickups): the roof's edge texels N+1 has on the wall moved with the roof, nothing uncovered.
+    #[test]
+    fn a_car_roof_against_a_bright_wall_in_a_pan_has_no_chips() {
+        let vel = 2.0;
+        let (s, truth) = jittered(0.3, vel, (36.0, 84.0));
+        let mut before_all = 0;
+        for a in [0.25f32, 0.5, 0.75] {
+            let (before, wb) = dots(&s.slide(a, BASE | (flag::ALL & !flag::STAY)), &truth, a, vel);
+            let (after, wa) = dots(&s.slide(a, BASE | flag::ALL), &truth, a, vel);
+            eprintln!("car roof pan a {a}: wall chips on the roof without STAY {before}, with it {after}; wrong {wb} -> {wa}");
+            before_all += before;
+            assert_eq!(after, 0, "a {a}");
+            assert!(wa <= wb, "a {a}: wrong {wb} -> {wa}");
+        }
+        assert!(before_all >= 20, "the scene shows the chips ({before_all})");
+    }
+
+    /// STAY's guards: the scenes where the covering surface moved unlike the landed one (the starting, receding and
+    /// driving cars, the tyre band, the pole beside a car, the poles under parallax) are as without it, byte for byte.
+    #[test]
+    fn stay_keeps_every_reveal_of_a_mover() {
+        let road_car = |near: f32, vel: f32, span: (f32, f32)| [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near, vel, span: Some(span), tex: car }];
+        let scenes: Vec<Vec<Layer>> = vec![
+            road_car(0.3, -4.0, (16.0, 24.0)).into(),
+            road_car(0.102, -6.0, (20.0, 32.0)).into(),
+            vec![
+                Layer { near: 0.1, vel: 0.0, span: None, tex: road },
+                Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car },
+                Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole },
+            ],
+            vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((20.0, 26.0)), tex: pole }],
+        ];
+        for layers in &scenes {
+            for classed in [false, true] {
+                let mut s = layered(layers);
+                if classed {
+                    s.stash = Img::new(RW, RH, |x, y| {
+                        let mut v = s.stash.at(x, y);
+                        if v[2] > 0.1 {
+                            v[3] = 8.0;
+                        }
+                        v
+                    });
+                }
+                let own = Img::new(RW, RH, |tx, _| [top(layers, (tx * 2 + 1) as f32, 0.0).map_or(0.0, |(k, _)| layers[k].near), 0.0, 0.0, 0.0]);
+                let held = s.with_own(own);
+                for a in [0.25f32, 0.5, 0.75] {
+                    assert_eq!(held.slide(a, BASE | flag::ALL), held.slide(a, BASE | (flag::ALL & !flag::STAY)), "classed {classed} a {a}");
+                }
+            }
+        }
+        // (Not held: nothing.)
+        let (t, _) = jittered(0.3, 0.0, (24.0, 104.0));
+        let t = t.unheld();
+        assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::STAY)));
     }
 }
