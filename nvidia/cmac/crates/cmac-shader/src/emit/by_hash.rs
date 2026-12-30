@@ -1104,6 +1104,14 @@ mod tests {
         }
         for fnv in SHADOW_ATLAS_WRITERS {
             let rules: Vec<&Code> = CODE.iter().filter(|r| r.fnv == fnv).collect();
+            // cmac-key:sibling-begin
+            // cmac-key:new-work-begin keys
+            // (2026-12-30. Two more give the atlas the lighting reads its own byte: tests/shadow_atlas.rs. No
+            // translation reads these lines, so they are in no key; the lines around them are in all.)
+            assert!(rules.len() == 4 && rules.iter().all(|r| r.every_host), "{fnv:#x}");
+            let rules = &rules[..2];
+            // cmac-key:new-work-end
+            // cmac-key:sibling-end
             assert_eq!(rules.len(), 2, "{fnv:#x}");
             assert!(rules.iter().all(|r| r.every_host), "{fnv:#x}");
         }
