@@ -39,6 +39,8 @@ mod inspect;
 mod load_report;
 mod mips;
 mod mods;
+// The title's own flush before a draw, counted (CMAC_NATIVE_COUNT).
+mod native_count;
 #[cfg(windows)]
 mod nvprofile;
 mod output_budget;

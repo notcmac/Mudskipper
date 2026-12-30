@@ -421,6 +421,9 @@ pub fn run(
     }
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
+    // The title's own flush before a draw, counted (`CMAC_NATIVE_COUNT=1`, off). SAFETY: the mapped title
+    // image; no title thread runs yet.
+    unsafe { crate::native_count::install(&hash, image.base(), image.info().size_of_image as usize) };
     crate::hooks::wcheap_final(&hash, image.base());
     // The mod menu's seat belt hook (`title_cheats::install_seat_belt`, since
     // 2026-12-12 evening) is no longer put in on the game's way out of a seat:
