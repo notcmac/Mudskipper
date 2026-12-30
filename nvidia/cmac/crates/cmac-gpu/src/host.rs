@@ -30727,8 +30727,7 @@ fn held_for(count: &std::sync::atomic::AtomicU32, differs: bool, need: u32) -> b
 /// a later present), `true` back on where it was asked for at the start. Turning it on where it
 /// was not stays for the next start: the render-phase detour and the switches are read once, at
 /// the start, before any frame. Before the switches are read it sets or clears the master.
-// (No caller yet: `cmac-hle` reaches it once `lib.rs` re-exports it, the integrator's patch.)
-#[allow(dead_code)]
+// (`cmac-hle`'s F1 frame generator row calls it when Mud-Vision is chosen or left, 2026-12-30.)
 pub fn ask_mud_vision(on: bool) {
     if !crate::amd_speed::amd() {
         return;

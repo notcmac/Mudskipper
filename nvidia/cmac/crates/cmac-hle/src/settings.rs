@@ -623,7 +623,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::HdrPeakNits => cmac_gpu::hdr::ask_max_nits(value.map(|v| v as f32)),
         Target::HudPlacement => cmac_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => cmac_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
-        Target::FrameGenerator => cmac_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
+        // (Mud-Vision's value is GDFG's on an AMD card, the default on another: 2026-12-30.)
+        Target::FrameGenerator => cmac_gpu::dlssfg::ask_generator(generator_asked(value, cmac_gpu::amd_speed::amd)),
         Target::TextureDetail => cmac_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => cmac_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::Hdr => cmac_gpu::hdr::ask(value.is_none_or(|v| v >= 0.5)),
@@ -1179,38 +1180,171 @@ const MUD_VISION: &str = "mud-vision";
 /// Mud-Vision's master switch (`cmac_gpu` `gdfg::mudvision::switches`), read once.
 const MUD_VISION_SWITCH: &str = "CMAC_AMD_MUDVISION";
 
-/// Whether the start asks for Mud-Vision's master switch: `CMAC_FRAME_GENERATOR=mud-vision`, the
-/// switch not set already (a typed `CMAC_AMD_MUDVISION` wins), and an AMD card (`amd`, asked only
-/// then, so another card's start reads nothing more). Pure.
-fn mud_vision_asked(generator: Option<&str>, switch_set: bool, amd: impl FnOnce() -> bool) -> bool {
-    generator.is_some_and(|g| g.trim().eq_ignore_ascii_case(MUD_VISION)) && !switch_set && amd()
-}
-
-/// The frame generator's value for `CMAC_FRAME_GENERATOR=mud-vision`: GDFG's on an AMD card (`amd`),
-/// none on any other (the word unknown there, as before Mud-Vision). Pure but for `amd`.
+/// The frame generator's value for `CMAC_FRAME_GENERATOR=mud-vision`: Mud-Vision's own choice on an
+/// AMD card (`amd`; the layer asks GDFG for it, [`generator_asked`]), none on any other (the word
+/// unknown there, as before Mud-Vision). Pure but for `amd`.
 fn mud_vision_value(s: &Setting, amd: impl FnOnce() -> bool) -> Option<f64> {
     if !amd() {
         return None;
     }
-    s.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value)
+    s.choices.iter().find(|c| c.text == MUD_VISION).map(|c| c.value)
 }
 
-/// `CMAC_FRAME_GENERATOR=mud-vision` (2026-12-29): the generator is GDFG ([`env_with`]) and its
-/// mode is asked for by setting `CMAC_AMD_MUDVISION=1` before the engine reads its switches (the
-/// render-phase hooks come after [`load`]). Never on another maker's card. The launcher hands the
-/// switch itself; this is for the variable typed by hand.
-fn ask_mud_vision() {
-    let generator = std::env::var("CMAC_FRAME_GENERATOR").ok();
-    if mud_vision_asked(generator.as_deref(), std::env::var_os(MUD_VISION_SWITCH).is_some(), cmac_gpu::amd_speed::amd) {
-        // SAFETY: at the start, before the title's threads and before the switches are read;
-        // nothing else writes this variable.
-        unsafe { std::env::set_var(MUD_VISION_SWITCH, "1") };
-        println!("settings       {MUD_VISION_SWITCH}=1 (CMAC_FRAME_GENERATOR={MUD_VISION}, an AMD card)");
+/// The frame generator choice that is an AMD card's only (2026-12-30): Mud-Vision's. The F1 menu
+/// offers it on an AMD card alone (`menu::hidden_choice`) and the settings file's comment leaves it
+/// out (`file::values`), so another card's menu and file are as they were.
+fn amd_only_choice(target: Target, text: &str) -> bool {
+    target == Target::FrameGenerator && text == MUD_VISION
+}
+
+/// Mud-Vision's value of the frame generator row.
+const MUD_VISION_VALUE: f64 = 6.0;
+/// GDFG's number for `cmac_gpu::dlssfg::ask_generator`.
+const GDFG_NUMBER: u32 = 5;
+
+/// The generator number handed to `cmac_gpu::dlssfg::ask_generator` for the row's value: Mud-Vision's
+/// is GDFG's on an AMD card (`amd`, asked only then) and the default (none) on any other; every
+/// other value as it is. Pure but for `amd`.
+fn generator_asked(value: Option<f64>, amd: impl FnOnce() -> bool) -> Option<u32> {
+    match value {
+        Some(v) if v == MUD_VISION_VALUE => amd().then_some(GDFG_NUMBER),
+        v => v.map(|v| v as u32),
     }
 }
 
+/// Mud-Vision's slides when chosen in the menu and `CMAC_AMD_MUDVISION_SLIDES` is not set
+/// (2026-12-30: what the user's own runs typed).
+const MUD_VISION_SLIDES: &str = "3";
+const MUD_VISION_SLIDES_SWITCH: &str = "CMAC_AMD_MUDVISION_SLIDES";
+/// Mud-Vision presents its slides on the present queue (`cmac_gpu::present_queue`), which the newest
+/// group's off switch and an AMD card's held list put at 0.
+const PRESENT_QUEUE_SWITCH: &str = "CMAC_PRESENT_QUEUE";
+
+/// The master switch was set by the menu's choice at this start (not typed): leaving Mud-Vision in
+/// the menu may turn it off again ([`mud_vision_changed`]).
+static MUD_VISION_BY_MENU: AtomicBool = AtomicBool::new(false);
+
+/// What the start does about Mud-Vision (2026-12-30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MudVisionStart {
+    /// Not chosen, or not an AMD card.
+    Not,
+    /// Chosen, but GDFG will not generate: nothing is set.
+    Idle(&'static str),
+    /// Chosen and GDFG generates: its switches are set where nothing else set them.
+    Run,
+}
+
+/// [`MudVisionStart`] for the start's rows: the frame generator's value, frame generation's (none:
+/// its default, off), the upscaler's (`Some(0.0)`: off), Intel XeSS's frame generation asked for,
+/// and an AMD card (`amd`, asked only where Mud-Vision is chosen). Pure but for `amd`.
+fn mud_vision_start_of(generator: Option<f64>, frame_generation: Option<f64>, upscaler: Option<f64>, xess_fg: bool, amd: impl FnOnce() -> bool) -> MudVisionStart {
+    if generator != Some(MUD_VISION_VALUE) || !amd() {
+        return MudVisionStart::Not;
+    }
+    if frame_generation.is_none_or(|v| v <= 0.0) {
+        MudVisionStart::Idle("frame generation off")
+    } else if upscaler == Some(0.0) {
+        MudVisionStart::Idle("no upscaler of the layer's")
+    } else if xess_fg {
+        MudVisionStart::Idle("Intel XeSS frame generation asked for")
+    } else {
+        MudVisionStart::Run
+    }
+}
+
+/// The variables a start with Mud-Vision chosen sets (`get`: the environment now; `by_menu`: set
+/// from the menu's file or a group, not typed): the master unless it is set (a typed off word turns
+/// all of it off: the switch wins), the present queue unless it was typed, and 3 slides unless
+/// their switch is set. Pure.
+fn mud_vision_sets(get: impl Fn(&str) -> Option<String>, by_menu: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    match get(MUD_VISION_SWITCH) {
+        Some(v) if groups::off_word(&v) => return out,
+        Some(_) => {}
+        None => out.push((MUD_VISION_SWITCH, "1")),
+    }
+    if get(PRESENT_QUEUE_SWITCH).is_none() || by_menu(PRESENT_QUEUE_SWITCH) {
+        out.push((PRESENT_QUEUE_SWITCH, "1"));
+    }
+    if get(MUD_VISION_SLIDES_SWITCH).is_none() {
+        out.push((MUD_VISION_SLIDES_SWITCH, MUD_VISION_SLIDES));
+    }
+    out
+}
+
+/// Mud-Vision chosen as the frame generator (F1's row, the launcher's, or `CMAC_FRAME_GENERATOR=
+/// mud-vision`), at the start before the engine reads its switches (the render-phase hooks and the
+/// swap chain come after [`load`]): GDFG generates ([`generator_asked`]) and Mud-Vision's master,
+/// the present queue and 3 slides are set ([`mud_vision_sets`]). AMD cards only; never over a
+/// typed switch. Said in the log and as the black box's `framegen.mud_vision`.
+fn mud_vision_start(opts: &[Opt]) {
+    let value = |target: Target| opts.iter().find(|o| o.def.target == target);
+    let Some(generator) = value(Target::FrameGenerator) else { return };
+    let how = if generator.env.is_some() { "CMAC_FRAME_GENERATOR" } else { "the menu" };
+    let xess = std::env::var("CMAC_XESS_FG").is_ok_and(|v| !v.trim().is_empty() && !groups::off_word(&v));
+    let start = mud_vision_start_of(
+        generator.written(),
+        value(Target::FrameGeneration).and_then(Opt::written),
+        value(Target::Upscaler).and_then(Opt::written),
+        xess,
+        cmac_gpu::amd_speed::amd,
+    );
+    let said = match start {
+        MudVisionStart::Not => return,
+        MudVisionStart::Idle(why) => format!("chosen by {how}, but GDFG does not generate ({why}): off"),
+        MudVisionStart::Run => {
+            let sets = mud_vision_sets(|k| std::env::var(k).ok(), extra::is_set_by_menu);
+            if sets.is_empty() {
+                format!("chosen by {how}, but {MUD_VISION_SWITCH} is typed off: off")
+            } else {
+                for &(var, to) in &sets {
+                    // SAFETY: at the start, before the title's threads and before the switches are
+                    // read; the groups (`groups::apply`) ran before.
+                    unsafe { std::env::set_var(var, to) };
+                    extra::set_by_menu(var);
+                }
+                MUD_VISION_BY_MENU.store(sets.iter().any(|(v, _)| *v == MUD_VISION_SWITCH), Ordering::Relaxed);
+                let names: Vec<String> = sets.iter().map(|(v, to)| format!("{v}={to}")).collect();
+                format!("chosen by {how}: GDFG generates, {}", names.join(" "))
+            }
+        }
+    };
+    println!("settings       Mud-Vision: {said}");
+    mudskipper_blackbox::set_meta("framegen.mud_vision", &said);
+}
+
+/// The frame generator row changed in the menu (2026-12-30), AMD only: Mud-Vision chosen turns
+/// frame generation to 2x where it is off and no variable fixes it (it needs GDFG to generate), and
+/// asks the engine for it (back on now where the start had it, else from the next start); leaving
+/// it turns it off now where the menu set it at the start (a typed switch wins).
+fn mud_vision_changed(s: &mut State, from: Pick, to: Pick, def: &Setting) {
+    let is = |p: Pick| p.is_some_and(|i| def.choices[i].text == MUD_VISION);
+    let (was, now) = (is(from), is(to));
+    if was == now || !cmac_gpu::amd_speed::amd() {
+        return;
+    }
+    if now {
+        if let Some(fg) = s.opts.iter().position(|o| o.def.target == Target::FrameGeneration)
+            && s.opts[fg].env.is_none()
+            && s.opts[fg].wanted.is_none_or(|i| s.opts[fg].def.choices[i].value <= 0.0)
+        {
+            let two = s.opts[fg].def.choices.iter().position(|c| c.text == "2x");
+            menu::change(s, fg, two);
+        }
+        let typed_off = std::env::var(MUD_VISION_SWITCH).is_ok_and(|v| groups::off_word(&v));
+        if !typed_off {
+            cmac_gpu::ask_mud_vision(true);
+        }
+    } else if MUD_VISION_BY_MENU.load(Ordering::Relaxed) {
+        cmac_gpu::ask_mud_vision(false);
+    }
+    let said = if now { "chosen in the menu (its present queue and slides from the next start where this one had none)" } else { "left in the menu" };
+    println!("settings       Mud-Vision: {said}");
+    mudskipper_blackbox::set_meta("framegen.mud_vision", said);
+}
+
 pub fn load(path: PathBuf) {
-    ask_mud_vision();
     // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
     cmac_gpu::on_alt_enter(keep_display_mode);
     // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
@@ -1276,6 +1410,8 @@ pub fn load(path: PathBuf) {
             ours(o.def.target, o.written());
         }
     }
+    // (Mud-Vision's switches before anything reads them, 2026-12-30: AMD only.)
+    mud_vision_start(&opts);
     let set: Vec<String> = opts
         .iter()
         .filter(|o| o.wanted.is_some())
@@ -2468,7 +2604,7 @@ mod tests {
         // (What a turn lends, 2026-12-26.)
         lent_changes, lent_choice,
         // (Mud-Vision, 2026-12-29.)
-        MUD_VISION, display_choice, mud_vision_asked, mud_vision_value,
+        MUD_VISION, MUD_VISION_VALUE, amd_only_choice, display_choice, generator_asked, mud_vision_value,
     };
 
     // 2026-12-18: these choices are live and owned by the layer. In particular "auto"
@@ -3236,30 +3372,66 @@ mod tests {
         };
         let gdfg = def.choices.iter().find(|c| c.text == "gdfg").map(|c| c.value);
         assert_eq!(gdfg, Some(5.0));
+        let mv = def.choices.iter().find(|c| c.text == MUD_VISION).map(|c| c.value);
+        assert_eq!(mv, Some(MUD_VISION_VALUE), "one of the row's choices since 2026-12-30 (F1 offers it on AMD only)");
         // (This machine's card decides what the word reads as.)
-        let here = if cmac_gpu::amd_speed::amd() { gdfg } else { None };
+        let here = if cmac_gpu::amd_speed::amd() { mv } else { None };
         for text in ["mud-vision", "Mud-Vision", " MUD-VISION "] {
             assert_eq!(read(text), here, "{text:?}");
         }
-        // Review fix: GDFG on an AMD card only; on NVIDIA or Intel the word is no value.
-        assert_eq!(mud_vision_value(def, || true), gdfg);
+        // Review fix: on an AMD card only; on NVIDIA or Intel the word is no value.
+        assert_eq!(mud_vision_value(def, || true), mv);
         assert_eq!(mud_vision_value(def, || false), None);
         assert_eq!(read("gdfg"), gdfg);
         assert_eq!(read("mudvision"), None);
-        assert!(!def.choices.iter().any(|c| c.text == MUD_VISION), "never one of F1's choices on another card");
         assert_eq!(display_choice(Target::FrameGenerator, "mud-vision"), "Mud-Vision");
         assert_eq!(display_choice(Target::FrameGenerator, "gdfg"), "GDFG");
-        assert!(mud_vision_asked(Some("mud-vision"), false, || true));
-        assert!(mud_vision_asked(Some(" Mud-Vision "), false, || true));
-        assert!(!mud_vision_asked(Some("mud-vision"), false, || false), "never on NVIDIA or Intel");
-        assert!(!mud_vision_asked(Some("mud-vision"), true, || true), "a typed switch wins");
-        for other in [None, Some("gdfg"), Some("dlss"), Some("")] {
-            let mut card_asked = false;
-            assert!(!mud_vision_asked(other, false, || {
-                card_asked = true;
-                true
-            }));
-            assert!(!card_asked, "{other:?}: the card is not asked about without Mud-Vision");
+        // The engine is asked for GDFG for Mud-Vision on an AMD card, for the default on another;
+        // every other value as before, and the card asked about for Mud-Vision's alone.
+        assert_eq!(generator_asked(mv, || true), Some(5));
+        assert_eq!(generator_asked(mv, || false), None, "never GDFG in DLSS-G's place on NVIDIA");
+        for v in [None, Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)] {
+            assert_eq!(generator_asked(v, || unreachable!("{v:?}")), v.map(|v| v as u32));
         }
+        // The settings file's comment lists what it did before (another card's file unchanged).
+        assert_eq!(file::values(def), "default, dlss, fsr, mvfg, ditto, gdfg");
+        assert!(amd_only_choice(Target::FrameGenerator, MUD_VISION) && !amd_only_choice(Target::FrameGenerator, "gdfg"));
+    }
+
+    /// Mud-Vision at the start (2026-12-30): chosen and GDFG generating on an AMD card, its master,
+    /// the present queue and 3 slides; nothing on another card or without frame generation; a typed
+    /// switch wins over the menu, a group's or the held list's present queue does not.
+    #[test]
+    fn mud_vision_at_the_start_sets_its_switches_on_amd_only() {
+        use super::{MudVisionStart as S, mud_vision_sets, mud_vision_start_of};
+        let mv = Some(MUD_VISION_VALUE);
+        let mut asked = false;
+        assert_eq!(mud_vision_start_of(Some(5.0), Some(1.0), None, false, || { asked = true; true }), S::Not);
+        assert!(!asked, "the card is not asked about without Mud-Vision");
+        assert_eq!(mud_vision_start_of(mv, Some(1.0), None, false, || false), S::Not, "never on NVIDIA or Intel");
+        assert_eq!(mud_vision_start_of(mv, Some(1.0), None, false, || true), S::Run);
+        assert_eq!(mud_vision_start_of(mv, Some(3.0), Some(2.0), false, || true), S::Run);
+        assert!(matches!(mud_vision_start_of(mv, None, None, false, || true), S::Idle(_)), "frame generation at its default: off");
+        assert!(matches!(mud_vision_start_of(mv, Some(0.0), None, false, || true), S::Idle(_)));
+        assert!(matches!(mud_vision_start_of(mv, Some(1.0), Some(0.0), false, || true), S::Idle(_)), "no upscaler");
+        assert!(matches!(mud_vision_start_of(mv, Some(1.0), None, true, || true), S::Idle(_)), "Intel XeSS's");
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned());
+        // Nothing set: all three.
+        assert_eq!(
+            mud_vision_sets(env(&[]), |_| false),
+            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1"), ("CMAC_AMD_MUDVISION_SLIDES", "3")]
+        );
+        // The newest group (or AMD's held list) put the present queue at 0: on again.
+        assert_eq!(
+            mud_vision_sets(env(&[("CMAC_PRESENT_QUEUE", "0")]), |k| k == "CMAC_PRESENT_QUEUE"),
+            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1"), ("CMAC_AMD_MUDVISION_SLIDES", "3")]
+        );
+        // Typed switches win: the queue typed off, slides typed, the master typed on.
+        assert_eq!(
+            mud_vision_sets(env(&[("CMAC_PRESENT_QUEUE", "0"), ("CMAC_AMD_MUDVISION_SLIDES", "2"), ("CMAC_AMD_MUDVISION", "1")]), |_| false),
+            []
+        );
+        // The master typed off: nothing at all.
+        assert_eq!(mud_vision_sets(env(&[("CMAC_AMD_MUDVISION", "0")]), |_| true), []);
     }
 }

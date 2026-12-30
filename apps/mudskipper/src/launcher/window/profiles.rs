@@ -2838,13 +2838,13 @@ mod tests {
             assert_eq!(asked, 4, "{card:?}: every card can be asked for 4x (most {most})");
             assert_eq!(c.framegen_times_in_effect(), asked, "{card:?}");
             assert_eq!(generation(&h), Some("4x"), "{card:?}: {h:?}");
-            let want = if card.dlss_g() { "dlss" } else { "gdfg" };
+            let want = if card.dlss_g() { "dlss" } else if card.maker() == Maker::Amd { "default" } else { "gdfg" };
             assert_eq!(generator(&h), Some(want), "{card:?}: {h:?}");
             for n in 0..CUSTOM {
                 let h = handed(&on(card, dir.path(), n));
                 no_fsr_frame_generation(&h, &format!("{card:?} {n}"));
                 if let Some(g) = generator(&h) {
-                    assert!(g == "gdfg" || g == "dlss", "{card:?} {n}: {g}");
+                    assert!(g == "gdfg" || g == "dlss" || (g == "default" && card.maker() == Maker::Amd), "{card:?} {n}: {g}");
                 }
             }
         }
@@ -2953,7 +2953,7 @@ mod tests {
                 assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
             }
             assert_eq!(generation(&h), Some("2x"), "{card:?}");
-            assert_eq!(generator(&h), Some(if card.dlss_g() { "dlss" } else { "gdfg" }), "{card:?}");
+            assert_eq!(generator(&h), Some(if card.dlss_g() { "dlss" } else if card.maker() == Maker::Amd { "default" } else { "gdfg" }), "{card:?}");
             assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(if card.rtx() { "boost" } else { "off" }), "{card:?}");
             assert_eq!(more_better::ray_reconstruction_on(&c), card.rtx(), "{card:?}");
             if !card.rtx() {

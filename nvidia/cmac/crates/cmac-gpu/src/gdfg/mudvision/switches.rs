@@ -604,7 +604,7 @@ pub(crate) fn slide_cap(menu_count: u32) -> u8 {
 /// `CMAC_AMD_MUDVISION=1` in the process environment (`false` removes it). After: `false` turns Mud-Vision off
 /// for now (GDFG runs as without it); `true` turns it back on only if it was asked at the start (the swap chain
 /// was made for it then), else it starts with the next run.
-#[allow(dead_code)] // (The menu sets the switch itself in cmac-hle, which cannot reach this: L20 note 1.)
+// (cmac-hle's F1 row reaches it through `crate::ask_mud_vision`, 2026-12-30.)
 pub(crate) fn ask(on: bool) {
     if CONFIG.get().is_none() {
         // SAFETY: the menu's choice is applied while the settings are read, before the switches are and before

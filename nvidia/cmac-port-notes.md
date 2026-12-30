@@ -110,7 +110,7 @@ The environment is this PC's, minus every `MUD_` and `CMAC_` name, plus the run'
 | `CMAC_UPSCALER` | `dlss` on an RTX card with the DLSS files; `fsr` without them; `off` for the game's own |
 | `CMAC_UPSCALER_SCALE` | The profile's share: Quality 0.667, Balanced 0.588, Performance 0.5, Ultra Quality 0.75 |
 | `CMAC_FRAME_GENERATION` | `2x` or `3x` as chosen, `off` without frame generation |
-| `CMAC_FRAME_GENERATOR` | `dlss` where `nvngx_dlssg.dll` is there (the user's rule: DLSS-G on NVIDIA), else `fsr` |
+| `CMAC_FRAME_GENERATOR` | `dlss` where `nvngx_dlssg.dll` is there (the user's rule: DLSS-G on NVIDIA), else `gdfg`; on an AMD card F1's `frame_generator` is written instead: `mud-vision` where Settings chose Mud-Vision, else `default` (GDFG there) |
 | `CMAC_REFLEX` | `on` |
 | Any `CMAC_*` typed in the launcher's own settings | As typed |
 
