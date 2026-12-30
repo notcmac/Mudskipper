@@ -80,7 +80,7 @@ const RENDER_BOUND: Cost = (0, 9_000, 14_000);
 
 #[test]
 fn the_words_of_the_switches() {
-    for (raw, n) in [(None, 0), (Some(""), 0), (Some("0"), 0), (Some("on"), 0), (Some("-1"), 0), (Some(" 6 "), 6)] {
+    for (raw, n) in [(None, MOST), (Some(""), 0), (Some("0"), 0), (Some("on"), 0), (Some("-1"), 0), (Some(" 6 "), 6)] {
         assert_eq!(how_many(raw), n, "{raw:?}");
     }
     assert_eq!((how_many(Some("ALL")), how_many(Some("999"))), (ALL, ALL));
@@ -126,10 +126,26 @@ fn no_plan_where_the_recording_has_no_higher_level() {
     }
 }
 
-/// Unset, nothing is seen, and the title's levels go through as they are.
+/// `0`, nothing is seen, and the title's levels go through as they are. In a process of its own, with
+/// the switch set there.
 #[test]
 fn off_nothing_changes() {
-    assert!(std::env::var_os(SWITCH).is_none(), "run with {SWITCH} unset");
+    const CHILD: &str = "CMAC_TEST_JOB_RAISE_OFF";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .env(SWITCH, "0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     start(true);
     assert!(!on());
     worker(0);

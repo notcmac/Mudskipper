@@ -1,6 +1,6 @@
 //! Ours, 2026-12-30: the first job pool's workers a step higher while the frame waits for the
-//! title's tick (`CMAC_JOB_RAISE`, how many of them, or `all`; off unless set) and their old level
-//! at any other time. `CMAC_JOB_RAISE_LEVEL`, 1 (unless set) or 2: how high.
+//! title's tick (`CMAC_JOB_RAISE`, how many of them, or `all`; [`MOST`] unless set, `0` is off) and
+//! their old level at any other time. `CMAC_JOB_RAISE_LEVEL`, 1 (unless set) or 2: how high.
 //!
 //! [`super::roles`] keeps the job workers below the threads that record and submit. Measured on one
 //! PC of 8 cores, two flights each way (average / 1% low): with the processor at its limit all
@@ -28,10 +28,12 @@
 //! the tick's chain of small jobs. All of them awake at once, in the heaviest frames, hold nearly
 //! every processor against what runs at the normal level (translation, streaming, the driver's
 //! threads); with a few raised the others still give way.
+//! Measured with [`MOST`] on the same PC, the processor at its limit, two flights with it and one
+//! without: 73.1 and 73.7 frames a second instead of 70.7, the 1% low 51.7 and 52.1 instead of 52.5.
 //!
 //! The title's main thread sets the levels, before a tick and our waits, and only at a change. A
 //! worker makes itself known at its first sleep; the mixer, which starts at the same routine, never
-//! sleeps there. Unset, each hook is one test of a value read once.
+//! sleeps there. Off, each hook is one test of a value read once.
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
@@ -44,6 +46,8 @@ use super::roles;
 
 const SWITCH: &str = "CMAC_JOB_RAISE";
 const SWITCH_LEVEL: &str = "CMAC_JOB_RAISE_LEVEL";
+/// So many workers with nothing set.
+const MOST: usize = 6;
 
 const US: u64 = 1_000;
 const MS: u64 = 1_000 * US;
@@ -538,7 +542,7 @@ fn how_many(raw: Option<&str>) -> usize {
     match raw.map(str::trim) {
         Some(all) if all.eq_ignore_ascii_case("all") => ALL,
         Some(n) => n.parse().unwrap_or(0).min(ALL),
-        None => 0,
+        None => MOST,
     }
 }
 
