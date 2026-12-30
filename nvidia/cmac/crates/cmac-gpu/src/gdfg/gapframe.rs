@@ -825,7 +825,8 @@ float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1
 
 // Mud-Vision's shadows (ext.w bit 2): the follow field of this frame in T4 (`follow_field`, its size the
 // stash's used part; xy the shadow's motion against its ground d in shares; zw the ground's motion, z plus 32 on
-// a moving shadow, plus 16 beside one, 0 elsewhere: mv_follow_code).
+// a moving shadow, plus 48 on its soft trailing end (moved as the shadow), plus 16 beside one, 0 elsewhere:
+// mv_follow_code, 2, 3, 1 and 0).
 // The point p the colour is read at moves to q = p - s d (a shadow moved by s of its own motion over its ground)
 // wherever p or q is the shadow (mv_follow_q), onto the ground only: the caller checks q's motion is p's.
 float4 mv_follow_at(float2 uv) {
@@ -1007,7 +1008,9 @@ void mend(uint3 di : SV_DispatchThreadID) {
 ///   passing car stays: its edges were where they are.
 /// - `follow_spread`: in place on the field, each moving shadow's texel marks the ground ahead of it along d (up
 ///   to two frames' worth) as beside the shadow, with its d, so the slide finds the shadow's leading edge from the
-///   lit ground it reaches. Only shadow texels work.
+///   lit ground it reaches; then walks back over the shadow's soft trailing end (a penumbra: darker than the lit
+///   ground by 8 % and brightening outward, up to a quarter ring), marked to move as the shadow (T1 the light).
+///   Only shadow texels work.
 const FOLLOW_HLSL: &str = r#"
 #define MV_SHADOW_DARK 0.5
 #define MV_SHADOW_RING 40.0
@@ -1243,6 +1246,16 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
 // follow_field made it): only texels that are no moving shadow are written, and only with codes beside one, so
 // a moving shadow's texel and its code are the field's own whenever read; a write may race another texel's of
 // the same shadow: the same values.
+// Then it walks back along its motion over the shadow's soft trailing end (lighter than half the lit ground, so
+// never a shadow texel of follow_field's), the trail: T1 this frame's light, the lit ground's the third brightest
+// of the 16 ring texels (follow_field's first gate); past the shadow's own texels, each texel darker than that by
+// MV_SHADOW_PENUMBRA and at least MV_SHADOW_RISE lighter than the one before it (a penumbra brightens outward; a
+// still shadow or a dark patch beside it does not), up to a quarter of the ring, is marked code 3 (moved as the
+// shadow is) wherever no shadow or trail is. Whatever the order of the writes, a texel a trail reaches ends 3
+// (the ahead marks skip it, the trail overwrites them), and the trail reads only the light and the shadow's own
+// texels (code 2, never written): the codes are the twin's.
+#define MV_SHADOW_PENUMBRA 0.92
+#define MV_SHADOW_RISE 1.02
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void follow_spread(uint3 di : SV_DispatchThreadID) {
@@ -1250,7 +1263,8 @@ void follow_spread(uint3 di : SV_DispatchThreadID) {
     int2 p = int2(id);
     int2 m = int2(sz.xy) - 1;
     float4 c = O[p];
-    if (mv_follow_code(c.z) < 1.5) return;
+    float cp = mv_follow_code(c.z);
+    if (!(cp > 1.5 && cp < 2.5)) return;
     float2 dt = c.xy * sz.xy;
     float n = min(64.0, ceil(2.0 * length(dt) + 2.0));
     float2 u = normalize(dt);
@@ -1258,6 +1272,28 @@ void follow_spread(uint3 di : SV_DispatchThreadID) {
     [loop] for (float t = 1.0; t <= n; t += 1.0) {
         int2 q = clamp(int2(floor(float2(p) + 0.5 + u * t)), int2(0, 0), m);
         if (mv_follow_code(O[q].z) < 1.5) O[q] = zone;
+    }
+    int r1 = max(8, (int)(MV_SHADOW_RING * prm.w + 0.5));
+    int w = max(2, (int)(0.25 * MV_SHADOW_RING * prm.w + 0.5));
+    int2 ring[8] = { int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1) };
+    float a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    [unroll] for (int j = 0; j < 16; j++) {
+        float l = T1.Load(int3(clamp(p + ring[j & 7] * (j < 8 ? r1 : 3 * r1), int2(0, 0), m), 0)).r;
+        if (l > a1) { a3 = a2; a2 = a1; a1 = l; }
+        else if (l > a2) { a3 = a2; a2 = l; }
+        else if (l > a3) { a3 = l; }
+    }
+    float top = MV_SHADOW_PENUMBRA * a3;
+    float prev = T1.Load(int3(p, 0)).r;
+    float4 trail = float4(c.xy, c.z + 16.0, c.w);
+    [loop] for (int i = 1; i <= w; i++) {
+        int2 q = clamp(int2(floor(float2(p) + 0.5 - u * float(i))), int2(0, 0), m);
+        float l = T1.Load(int3(q, 0)).r;
+        float cq = mv_follow_code(O[q].z);
+        if (cq > 1.5 && cq < 2.5) { prev = l; continue; }
+        if (!(l < top && l >= MV_SHADOW_RISE * prev)) break;
+        prev = l;
+        if (cq < 1.5) O[q] = trail;
     }
 }
 "#;
@@ -1483,7 +1519,7 @@ impl Follow {
         // SAFETY: an open list; the field written before the spread reads and writes it in place.
         unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
         stamp(list, 3);
-        let table = p.table([None, None, None, None, None], (&out, FIELD_FORMAT));
+        let table = p.table([None, Some((&now, LIGHT_FORMAT)), None, None, None], (&out, FIELD_FORMAT));
         p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], ext, None);
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ)]) };

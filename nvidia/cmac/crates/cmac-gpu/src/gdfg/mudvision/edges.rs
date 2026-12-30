@@ -80,6 +80,8 @@ pub(crate) mod twin {
     const SHADOW_PLANE: f32 = 0.03;
     const SHADOW_MOVED: f32 = 0.6;
     const SHADOW_STILL: f32 = 0.85;
+    const SHADOW_PENUMBRA: f32 = 0.92;
+    const SHADOW_RISE: f32 = 1.02;
 
     /// `mv_same`: the same motion within a texel or a fifth of the larger.
     fn same(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> bool {
@@ -102,7 +104,8 @@ pub(crate) mod twin {
         len(mul(sub(v, ground), size)) > 2.0f32.max(0.5 * len(mul(ground, size)))
     }
 
-    /// `mv_follow_code`: 2 a moving shadow, 1 beside one, 0 neither.
+    /// `mv_follow_code`: 2 a moving shadow, 3 its soft trailing end (`follow_spread`'s trail), 1 beside one, 0
+    /// neither.
     pub(crate) fn code(z: f32) -> f32 {
         ((z + 8.0) / 16.0).floor()
     }
@@ -130,7 +133,7 @@ pub(crate) mod twin {
         let prev = last.map(|l| light(stash, l));
         let grown = bounds(stash, k);
         let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates));
-        zone(&raw, k)
+        zone(&raw, &now, k)
     }
 
     /// `follow_tiles` then `follow_grow`: the least (0, 1) and most (2, 3) motion of each 32 x 32 tile's texels,
@@ -349,27 +352,66 @@ pub(crate) mod twin {
         if moved > 0 && still == 0 { [d[0], d[1], vg[0] + 32.0, vg[1]] } else { none }
     }
 
-    /// `follow_zone` then `follow_spread`: each shadow texel marks the ground ahead of it (texels in order).
-    fn zone(raw: &Img, _k: f32) -> Img {
+    /// `follow_spread`: each shadow texel (code 2) marks the ground ahead of it (code 1), then walks back along
+    /// its motion over the shadow's soft trailing end, marking it as the trail (code 3, moved as the shadow is),
+    /// texels in order, in place as on the card. The card's order is any: the codes come out the same (a texel a
+    /// trail reaches is 3 whichever write lands first; the trail reads only the light and the shadow's own codes).
+    fn zone(raw: &Img, now: &Img, k: f32) -> Img {
         let size = [raw.w as f32, raw.h as f32];
         let m = [raw.w as i32 - 1, raw.h as i32 - 1];
         let mut out = raw.clone();
+        let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
+        let w = 2.max((0.25 * SHADOW_RING * k + 0.5) as i32);
+        let shadow = |c: f32| c > 1.5 && c < 2.5;
         for y in 0..raw.h as i32 {
             for x in 0..raw.w as i32 {
                 let c = raw.load(x, y);
-                if code(c[2]) < 1.5 {
+                if !shadow(code(c[2])) {
                     continue;
                 }
                 let dt = mul([c[0], c[1]], size);
                 let n = (2.0 * len(dt) + 2.0).ceil().min(64.0);
                 let u = xs(dt, 1.0 / len(dt));
+                let at = |t: f32| {
+                    [((x as f32 + 0.5 + u[0] * t).floor() as i32).clamp(0, m[0]), ((y as f32 + 0.5 + u[1] * t).floor() as i32).clamp(0, m[1])]
+                };
                 let mut t = 1.0f32;
                 while t <= n {
-                    let q = [((x as f32 + 0.5 + u[0] * t).floor() as i32).clamp(0, m[0]), ((y as f32 + 0.5 + u[1] * t).floor() as i32).clamp(0, m[1])];
-                    if code(raw.load(q[0], q[1])[2]) < 1.5 {
-                        out.px[q[1] as usize * raw.w + q[0] as usize] = [c[0], c[1], c[2] - 16.0, c[3]];
+                    let q = at(t);
+                    let i = q[1] as usize * raw.w + q[0] as usize;
+                    if code(out.px[i][2]) < 1.5 {
+                        out.px[i] = [c[0], c[1], c[2] - 16.0, c[3]];
                     }
                     t += 1.0;
+                }
+                // (The trail: the lit ground's light the third brightest of the 16 ring texels, as follow_field's
+                // first gate; behind the texel, past the shadow's own texels, each texel darker than that by the
+                // margin and lighter than the one before it (a penumbra brightens outward; a still shadow or a
+                // dark patch beside it does not), up to a quarter of the ring.)
+                let mut a = [0.0f32; 3];
+                for j in 0..16 {
+                    let r = if j < 8 { r1 } else { 3 * r1 };
+                    let q = [(x + RING[j & 7][0] * r).clamp(0, m[0]), (y + RING[j & 7][1] * r).clamp(0, m[1])];
+                    top3(&mut a, now.load(q[0], q[1])[0]);
+                }
+                let top = SHADOW_PENUMBRA * a[2];
+                let mut prev = now.load(x, y)[0];
+                for i in 1..=w {
+                    let q = at(-(i as f32));
+                    let l = now.load(q[0], q[1])[0];
+                    let j = q[1] as usize * raw.w + q[0] as usize;
+                    let cq = code(out.px[j][2]);
+                    if shadow(cq) {
+                        prev = l;
+                        continue;
+                    }
+                    if !(l < top && l >= SHADOW_RISE * prev) {
+                        break;
+                    }
+                    prev = l;
+                    if cq < 1.5 {
+                        out.px[j] = [c[0], c[1], c[2] + 16.0, c[3]];
+                    }
                 }
             }
         }
@@ -1206,6 +1248,34 @@ mod tests {
         assert!(far_m * 10 >= far_n * 9, "the far half is marked: {far_m} of {far_n}");
         assert!(tm * 10 >= tn * 9, "the tip is marked: {tm} of {tn}");
         assert!(wa * 10 <= wb * 6, "the shadow moves: after {wa} against before {wb}");
+    }
+
+    /// A car's shadow with a soft trailing end (6 render texels, from the core to the road's light) moving 5
+    /// texels a frame over its ground (the 2026-12-30 flip books' lagging penumbra): the soft end is lighter than
+    /// half the road, so `follow_field` never marks it; without the trail walk (`follow_spread`) it held where N
+    /// had it and then jumped. With it the soft end is marked (as the trail, code 3) and moves with the shadow.
+    #[test]
+    fn a_shadows_soft_end_moves_with_it() {
+        let scene = ShadowScene { car: [0.0, -5.5 / 136.0], ramp: 9.0, ..ShadowScene::new() };
+        let (_, sh0) = scene.rects(0.0);
+        let fade = sh0[3] - scene.ramp;
+        // (The soft end's lighter half at time 0, 4 pixels in from the sides: none of it below half the road.)
+        let soft = [sh0[0] + 4.0, sh0[1] - 4.0, fade + 0.5 * scene.ramp, sh0[3]];
+        let s = [scene.render[0] as f32 / scene.px()[0], scene.render[1] as f32 / scene.px()[1]];
+        let span = |a: f32, b: f32, s: f32| ((b * s) as i32 - (a * s).ceil() as i32).max(0) as usize;
+        let texels = span(soft[0], soft[1], s[0]) * span(soft[2], soft[3], s[1]);
+        for a in [0.5f32, 0.75] {
+            let (_, sha) = scene.rects(a);
+            let (after, field) = scene.slide(a, true);
+            let (before, _) = scene.slide(a, false);
+            let m = scene.marked(&field, soft);
+            // (Around the soft end at 0 and at a, 2 pixels more along the motion.)
+            let band = [sh0[0] + 4.0, sh0[1] - 4.0, sha[3] - scene.ramp - 2.0, sh0[3] + 2.0];
+            let (wb, wa) = (scene.wrong_in(&before, a, band), scene.wrong_in(&after, a, band));
+            eprintln!("soft end a {a}: marked {m} of {texels}; wrong pixels without the step {wb}, with it {wa}");
+            assert!(m * 10 >= texels * 8, "a {a}: the soft end is marked: {m} of {texels}");
+            assert!(wa * 4 <= wb, "a {a}: the soft end moves: with the step {wa} against without {wb}");
+        }
     }
 
     /// Still shadows stay: a tree's shadow the box drives along, a parked car's shadow beside its path, a dark
