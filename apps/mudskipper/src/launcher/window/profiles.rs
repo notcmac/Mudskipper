@@ -702,9 +702,9 @@ fn with_levels(c: &mut Choices) -> bool {
 
 fn options(key: &str) -> &'static [&'static str] {
     match key {
-        "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2"],
-        // (Max FPS's values last, 2026-12-19: a saved profile keeps the
-        // place of each value it has.)
+        // (The levels up last, 2026-12-30, and Max FPS's values, 2026-12-19: a saved profile keeps
+        // the place of each value it has.)
+        "CMAC_TEXTURE_DETAIL" => &["", "0", "1", "2", "up1", "up2"],
         // (Settings' added steps after those, 2026-12-19, for the same reason.)
         "CMAC_DRAW_SCALE" => &["", "0.8", "1", "1.25", "0.5", "0.7", "0.2", "0.3", "0.4", "0.6", "0.9", "1.5"],
         "CMAC_TRAFFIC_DENSITY" | "CMAC_CROWD_DENSITY" => &["", "0.65", "1", "0.4", "0.5", "0.75", "0", "0.1", "0.25", "0.85", "1.25", "1.5"],
@@ -2409,6 +2409,30 @@ mod tests {
         preset(&mut c, MEDIUM);
         assert_eq!((extra(&c, "CMAC_DRAW_SCALE"), extra(&c, "CMAC_TRAFFIC_DENSITY")), (None, None));
         assert_eq!((c.fsr, extra(&c, "SECRET")), (BALANCED, Some("test")));
+    }
+
+    /// 2026-12-30: the texture detail's levels up stand after what an older saved profile can
+    /// hold, so its places mean what they did; each value comes back as it was saved.
+    #[test]
+    fn a_saved_profile_keeps_its_texture_detail() {
+        const KEY: &str = "CMAC_TEXTURE_DETAIL";
+        assert_eq!(options(KEY), ["", "0", "1", "2", "up1", "up2"]);
+        for value in options(KEY) {
+            let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+            set(&mut c, KEY, value);
+            let (_, back) = Picture::decode(&Picture::capture(&c).encode("one")).unwrap();
+            let mut other = Choices { maker: Maker::NvidiaRtx, extra: "CMAC_TEXTURE_DETAIL=1".into(), ..Choices::default() };
+            back.apply(&mut other);
+            assert_eq!(extra(&other, KEY), (!value.is_empty()).then_some(*value));
+        }
+        // No preset has a level up.
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for n in 0..CUSTOM {
+                let mut c = Choices { maker, extra: "CMAC_TEXTURE_DETAIL=up2".into(), ..Choices::default() };
+                preset(&mut c, n);
+                assert!(matches!(extra(&c, KEY), None | Some("1" | "2")), "{maker:?} {n}: {}", c.extra);
+            }
+        }
     }
 
     /// Settings of a player's own over everything a preset can take off: what each

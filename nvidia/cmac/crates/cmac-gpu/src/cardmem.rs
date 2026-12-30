@@ -59,6 +59,10 @@ use room::{cached_tight_budget, zero_unknown};
 pub(crate) mod again;
 pub(crate) mod commit;
 pub(crate) mod trim;
+// The texture detail above the title's own, while the card has room.
+mod raised;
+pub use raised::ask_texture_raise;
+pub(crate) use raised::now as texture_raise;
 #[cfg(test)]
 mod budget_tests;
 
@@ -295,15 +299,25 @@ pub fn texture_drop() -> u32 {
     TEXTURE_DROP.load(Relaxed) as u32
 }
 
-/// The levels below the title's choice for a texture the title put in
-/// `band` (0 the coarsest, 3 the finest and nearest): the player's texture
-/// detail, or the streaming pressure's where that asks for more
-/// ([`Pressure`]). Called at every band the title chooses; the pressure is
-/// stepped by the frame ([`pressure_tick`]), not here: the title chooses
-/// bands only when it looks at a texture again, which may be seldom.
-pub fn band_drop(band: u32) -> u32 {
+/// The band asked for in place of the title's `band` (0 the coarsest, 3 the
+/// finest and nearest): the player's texture detail, finer while the card has
+/// room ([`raised`]) or coarser, or the streaming pressure's thinning where
+/// that asks for less ([`Pressure`]). Called at every band the title chooses;
+/// raise and pressure are stepped by the frame ([`pressure_tick`]), not here:
+/// the title chooses bands only when it looks at a texture again, which may
+/// be seldom.
+pub fn band_for(band: u32) -> u32 {
     BAND_CALLS.fetch_add(1, Relaxed);
-    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+    band_of(band, texture_raise(), texture_drop(), PRESSURE_LEVEL.load(Relaxed) as u32)
+}
+
+/// The finest band.
+const FINEST_BAND: u32 = 3;
+
+/// [`band_for`]'s rule: `raise` first, never past the finest, then what the detail (`drop`) or the
+/// streaming `pressure` takes off, which goes by the title's own band: by the distance.
+fn band_of(band: u32, raise: u32, drop: u32, pressure: u32) -> u32 {
+    (band + raise).min(FINEST_BAND).saturating_sub(drop.max(adaptive_drop(pressure, band)))
 }
 
 /// Bands chosen since the start, for the pressure's periodic line.
@@ -503,6 +517,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     crate::patience::frame();
     crate::pager::raise::tick(frame);
     crate::pager::hold::tick(frame);
+    raised::tick(frame);
     static ALWAYS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cmac_core::switch::on("CMAC_STREAM_PRESSURE"));
     static NEVER: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("CMAC_STREAM_PRESSURE").is_some_and(|v| !v.is_empty()) && !*ALWAYS);
@@ -582,10 +597,12 @@ pub fn texture_drop_placed() {
 
 /// The texture detail's line for the menu: empty when it takes effect.
 pub fn texture_drop_status() -> String {
-    if TEXTURE_DROP_PLACED.load(Relaxed) {
-        String::new()
-    } else {
+    if !TEXTURE_DROP_PLACED.load(Relaxed) {
         cmac_core::i18n::text("status.texture_drop_inactive").to_owned()
+    } else if raised::held() {
+        cmac_core::i18n::text("status.texture_raise_held").to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -1155,6 +1172,25 @@ mod tests {
         assert_eq!((0..=3).map(|b| adaptive_drop(0, b)).collect::<Vec<_>>(), [0, 0, 0, 0]);
         assert_eq!((0..=3).map(|b| adaptive_drop(1, b)).collect::<Vec<_>>(), [1, 1, 0, 0]);
         assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
+    }
+
+    /// 2026-12-30: a level up is one band finer, never past the finest; the pressure's thinning
+    /// comes off after it, by the distance as without.
+    #[test]
+    fn a_band_is_raised_to_the_finest_at_most_and_thinned_after() {
+        let bands = |raise, drop, pressure| [0, 1, 2, 3].map(|b| band_of(b, raise, drop, pressure));
+        assert_eq!(bands(0, 0, 0), [0, 1, 2, 3], "the title's own");
+        assert_eq!(bands(1, 0, 0), [1, 2, 3, 3]);
+        assert_eq!(bands(2, 0, 0), [2, 3, 3, 3]);
+        assert_eq!(bands(0, 1, 0), [0, 0, 1, 2]);
+        assert_eq!(bands(0, 2, 0), [0, 0, 0, 1]);
+        assert_eq!(bands(1, 0, 1), [0, 1, 3, 3], "the far ones thinned");
+        assert_eq!(bands(2, 0, MOST_PRESSURE), [0, 1, 1, 1]);
+        for (raise, pressure) in [(1, 0), (1, 3), (2, 0), (2, 2), (2, MOST_PRESSURE)] {
+            for (up, own) in bands(raise, 0, pressure).into_iter().zip(bands(0, 0, pressure)) {
+                assert!((own..=FINEST_BAND).contains(&up), "{raise} up under pressure {pressure}");
+            }
+        }
     }
 
     #[test]
