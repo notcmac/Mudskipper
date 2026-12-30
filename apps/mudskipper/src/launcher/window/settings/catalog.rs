@@ -1298,7 +1298,8 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
                 "No limit: the card draws as fast as it can.".to_owned()
             } else {
                 let fps = 1000.0 / ms;
-                if c.framegen && c.fsr != 0 {
+                // (Mud-Vision: the cap holds the drawn frames alone.)
+                if c.framegen && c.fsr != 0 && !c.mud_vision_main() {
                     let times = f64::from(c.framegen_times_in_effect());
                     format!("Shows {fps:.0} frames a second; the game draws {:.0} of them.", fps / times)
                 } else {
@@ -1863,6 +1864,10 @@ mod tests {
             assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains("up to 3 extra frames")));
         }
         assert!(why(level, &c).is_some_and(|w| w.starts_with("1 generated frame ")), "GDFG: the row's count");
+        // The cap: the drawn frames alone with Mud-Vision, the frames shown with GDFG.
+        let capped = |c: &Choices| why(Id::Row(What::Cap), &Choices { cap: "16.667".into(), framegen_times: 2, ..c.clone() }).unwrap();
+        assert_eq!(capped(&mv), "Holds the game at 60 frames a second.");
+        assert_eq!(capped(&c), "Shows 60 frames a second; the game draws 30 of them.");
         set(id, 0, &mut mv);
         assert!(!mv.extra.contains(MUD_VISION) && !mv.mud_vision_chosen(), "{}", mv.extra);
         // Its texts are in the catalog, none shown as its key.

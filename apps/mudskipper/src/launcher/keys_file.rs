@@ -58,35 +58,76 @@ impl Place {
         all
     }
 
-    /// The file the engine reads and what it holds.
-    fn found(&self) -> Option<(PathBuf, Vec<u8>)> {
-        self.looked_in().into_iter().find_map(|path| {
-            let bytes = if path.is_file() { patiently(|| std::fs::read(&path)).ok()? } else { return None };
-            Some((path, bytes))
-        })
+    /// The file the engine reads and what it holds. One that is there and can not be read is an
+    /// error: it holds the player's keys, which another file would hide.
+    fn found(&self, wait: bool) -> std::io::Result<Option<(PathBuf, Vec<u8>)>> {
+        for path in self.looked_in() {
+            if let Some(bytes) = read(&path, wait)? {
+                return Ok(Some((path, bytes)));
+            }
+        }
+        Ok(None)
     }
 
-    /// The entries of the file the engine reads; none where there is no file.
-    pub(super) fn entries(&self) -> HashMap<String, String> {
-        self.found().map(|(_, bytes)| bind::entries(&text_of(&bytes))).unwrap_or_default()
+    /// The entries of the file the engine reads; none where there is no file. `wait`: a moment,
+    /// where another program holds it (never in a paint).
+    pub(super) fn entries(&self, wait: bool) -> std::io::Result<HashMap<String, String>> {
+        Ok(self.found(wait)?.map(|(_, bytes)| bind::entries(&text_of(&bytes))).unwrap_or_default())
     }
 
     /// Makes `edits` in the file the engine reads, or in a new one in the first place it looks
-    /// in. `playing`: the game runs and has the file it found at its start. Returns whether that
-    /// is the file written.
-    pub(super) fn change(&self, edits: &Edits, playing: bool) -> std::io::Result<bool> {
-        let found = self.found();
+    /// in. Returns whether a game that runs looks at that file.
+    pub(super) fn change(&self, edits: &Edits) -> std::io::Result<bool> {
         let first = || self.named.as_ref().map_or_else(|| self.root().join(CONTROLS), |named| self.own().join(named));
-        let (from, bytes) = found.map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
-        // (Beside an engine this launcher unpacked, where the menu in the game writes it: that
-        // folder goes with the next update, so the file moves out of it.)
-        let passing = |path: &Path| path.parent() == self.engine.as_deref() && self.root() == self.engines();
-        let to = match &from {
-            Some(path) if playing || !passing(path) => path.clone(),
-            _ => first(),
+        let (from, bytes) = self.found(true)?.map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
+        // (Beside an engine this launcher unpacked, where the menu in the game wrote it until
+        // 2026-12-30: that folder goes with the next update, so the file moves out of it. The
+        // engine is told the same place, [`lasting`], and looks there while it runs.)
+        let unpacked = self.root() == self.engines();
+        let passing = |path: &Path| path.parent() == self.engine.as_deref() && unpacked;
+        let (to, looked_at) = match from {
+            Some(path) if !passing(&path) => (path, true),
+            _ => (first(), unpacked || self.named.is_some()),
         };
         put(&to, &bind::edit_file(&bytes, edits))?;
-        Ok(from.as_deref() == Some(&to))
+        Ok(looked_at)
+    }
+}
+
+/// The folder the engine `exe` is to keep its `controls.ini` in, for `MUD_CONTROLS_DIR`: where
+/// this launcher unpacked it, the one over it, which stays. None for an engine of any other
+/// place, which keeps it as it always did.
+pub(super) fn lasting(home: &Path, exe: &Path) -> Option<PathBuf> {
+    let engines = Place { home: home.to_owned(), ..Place::default() }.engines();
+    (exe.parent()?.parent()? == engines).then_some(engines)
+}
+
+/// Before the engines' folders in `root` are cleared for another: the `controls.ini` the menu in
+/// the game wrote into one of them until 2026-12-30 goes to where it stays, unless there is one.
+/// Of several the last written, and one in the game's folder there before those, as the engine
+/// has it. Returns the folder whose file could not be taken along.
+pub(super) fn keep_controls(root: &Path) -> Option<PathBuf> {
+    let to = root.join(CONTROLS);
+    if to.exists() {
+        return None;
+    }
+    let folders = std::fs::read_dir(root).ok()?.flatten().map(|e| e.path());
+    let written = |dir: &PathBuf| std::fs::metadata(dir.join(CONTROLS)).ok().filter(|m| m.is_file())?.modified().ok();
+    let titles = Some(root.join("data").join(TITLE)).filter(|dir| written(dir).is_some());
+    let dir = titles.or_else(|| folders.filter_map(|dir| Some((written(&dir)?, dir))).max().map(|(_, dir)| dir))?;
+    let kept = patiently(|| std::fs::read(dir.join(CONTROLS))).and_then(|bytes| put(&to, &bytes));
+    kept.is_err().then_some(dir)
+}
+
+/// What the file `path` holds; none where there is none. `wait`: [`patiently`].
+fn read(path: &Path, wait: bool) -> std::io::Result<Option<Vec<u8>>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let read = || std::fs::read(path);
+    match if wait { patiently(read) } else { read() } {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
     }
 }
 
@@ -151,16 +192,11 @@ fn vise_settings(dir: &Path) -> PathBuf {
 }
 
 impl Place {
-    /// What VISE's menu opens with; none where VISE or its menu is not installed.
-    pub(super) fn vise(&self) -> Option<Vise> {
-        let dir = self.vise.as_deref().filter(|dir| dir.join("vise_core.dll").is_file() && dir.join("plugins").join("vise-menu.asi").is_file())?;
-        let text = std::fs::read_to_string(vise_settings(dir)).unwrap_or_default();
-        let number = |name| value(&text, name).and_then(|at| text[at].parse::<usize>().ok());
-        let own = Vise::default();
-        Some(Vise {
-            key: number("toggle_vk").and_then(|n| u8::try_from(n).ok()).filter(|&k| k != 0).unwrap_or(own.key),
-            combo: number("gamepad_combo").filter(|&n| n < VISE_COMBOS.len()).unwrap_or(own.combo),
-        })
+    /// What VISE's menu opens with; none where VISE or its menu is not installed. `wait` as for
+    /// [`Place::entries`].
+    pub(super) fn vise(&self, wait: bool) -> std::io::Result<Option<Vise>> {
+        let Some(dir) = self.vise.as_deref().filter(|dir| dir.join("vise_core.dll").is_file() && dir.join("plugins").join("vise-menu.asi").is_file()) else { return Ok(None) };
+        Ok(Some(vise_of(&String::from_utf8_lossy(&read(&vise_settings(dir), wait)?.unwrap_or_default()))))
     }
 
     /// Writes what VISE's menu opens with. (VISE writes this file too while it runs: not then.)
@@ -171,7 +207,7 @@ impl Place {
             Err(e) if e.kind() == ErrorKind::NotFound => "{}".to_owned(),
             read => read?,
         };
-        let was = self.vise().unwrap_or_default();
+        let was = vise_of(&text);
         let key = (to.key != was.key).then(|| ("toggle_vk", to.key.to_string()));
         let combo = (to.combo != was.combo).then(|| ("gamepad_combo", to.combo.to_string()));
         // (The buttons picked are to work.)
@@ -180,6 +216,16 @@ impl Place {
             text = with_value(&text, name, &new).ok_or(ErrorKind::InvalidData)?;
         }
         put(&path, text.as_bytes())
+    }
+}
+
+/// What VISE's menu opens with by its settings `text`; its own where that says nothing.
+fn vise_of(text: &str) -> Vise {
+    let number = |name| value(text, name).and_then(|at| text[at].parse::<usize>().ok());
+    let own = Vise::default();
+    Vise {
+        key: number("toggle_vk").and_then(|n| u8::try_from(n).ok()).filter(|&k| k != 0).unwrap_or(own.key),
+        combo: number("gamepad_combo").filter(|&n| n < VISE_COMBOS.len()).unwrap_or(own.combo),
     }
 }
 
@@ -232,15 +278,15 @@ mod tests {
         let own = dir.path().join("cmac").join(CONTROLS);
         let text = "; my keys\r\n[mine]\r\nsensitivity = 1.25 ; fast\r\nHotkey_Specs = F5 ; the PC\r\nnobody_knows=this\r\njump = B";
         write(&own, text.as_bytes());
-        let found = resolve(&place.entries());
+        let found = resolve(&place.entries(false).unwrap());
         assert_eq!(found.keys, Found::default().keys);
         let change = found.rebind(Hotkey::Specs, 0, b'K').unwrap();
-        assert!(place.change(&change.edits, false).unwrap(), "the file the engine has");
+        assert!(place.change(&change.edits).unwrap(), "the file the engine has");
         assert_eq!(std::fs::read_to_string(&own).unwrap(), text.replace("Hotkey_Specs = F5 ;", "hotkey_specs = K ;"));
-        assert_eq!(resolve(&place.entries()).shown(Hotkey::Specs), [b'K']);
+        assert_eq!(resolve(&place.entries(false).unwrap()).shown(Hotkey::Specs), [b'K']);
         // A new line stands at the end, with the file's own line ends.
-        let change = resolve_pads(&place.entries()).rebind(PadAction::Menu, 0, pad::LB | pad::X).unwrap();
-        place.change(&change.edits, true).unwrap();
+        let change = resolve_pads(&place.entries(false).unwrap()).rebind(PadAction::Menu, 0, pad::LB | pad::X).unwrap();
+        place.change(&change.edits).unwrap();
         let now = std::fs::read_to_string(&own).unwrap();
         assert!(now.ends_with("jump = B\r\npad_menu = LB+X, LB+RB+View\r\n"), "{now:?}");
         assert!(!dir.path().join("cmac-engine").exists() && !own.with_extension("ini.new").exists());
@@ -266,32 +312,79 @@ mod tests {
         );
         for (n, path) in all.iter().enumerate().rev() {
             write(path, format!("hotkey_specs = {n}").as_bytes());
-            assert_eq!(place.entries()["hotkey_specs"], n.to_string());
+            assert_eq!(place.entries(false).unwrap()["hotkey_specs"], n.to_string());
         }
     }
 
+    /// The engine is told the folder over its own, where this launcher unpacked it and only there.
+    #[test]
+    fn an_unpacked_engine_is_told_the_folder_that_stays() {
+        let home = Path::new("D:/play/mudskipper");
+        let engines = home.join("cmac-engine");
+        assert_eq!(lasting(home, &engines.join("0123456789abcdef").join("cmac.exe")), Some(engines.clone()));
+        for other in [engines.join("cmac.exe"), "D:/cmac/release/cmac.exe".into(), home.join("cmac/cmac.exe"), "cmac.exe".into()] {
+            assert_eq!(lasting(home, &other), None, "{}", other.display());
+        }
+    }
+
+    /// An update clears the engines' folders: the last keys set in the game are taken along.
+    #[test]
+    fn the_keys_of_an_engine_that_goes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cmac-engine");
+        let stays = root.join(CONTROLS);
+        assert_eq!(keep_controls(&root), None, "no folder yet");
+        std::fs::create_dir_all(root.join("0")).unwrap();
+        assert_eq!(keep_controls(&root), None);
+        assert!(!stays.exists(), "none was set");
+        write(&root.join("1").join(CONTROLS), b"jump = A\n");
+        write(&root.join("2").join(CONTROLS), b"jump = B\n");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(root.join("2").join(CONTROLS)).unwrap().set_modified(old).unwrap();
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = A\n");
+        std::fs::remove_file(&stays).unwrap();
+        let titles = root.join("data").join(TITLE);
+        write(&titles.join(CONTROLS), b"jump = C\n");
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = C\n");
+        std::fs::remove_dir_all(root.join("data")).unwrap();
+        // One that stays already is the player's.
+        write(&stays, b"jump = E\n");
+        assert_eq!(keep_controls(&root), None);
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = E\n");
+        // It can not be written: the folder that holds the keys is named.
+        std::fs::remove_file(&stays).unwrap();
+        std::fs::create_dir_all(root.join("controls.ini.new")).unwrap();
+        assert_eq!(keep_controls(&root), Some(root.join("1")));
+    }
+
     /// None yet: made in the first place the engine looks in. One beside the unpacked engine
-    /// moves there with all it holds, but not under a game that reads it.
+    /// moves there with all it holds, also under a game, which looks there.
     #[test]
     fn a_new_file_stands_where_an_update_leaves_it() {
         let dir = tempfile::tempdir().unwrap();
         let place = place(dir.path());
         let stays = dir.path().join("cmac-engine").join(CONTROLS);
         let edits: Edits = vec![("hotkey_specs", Some("K".to_owned()))];
-        assert!(!place.change(&edits, true).unwrap(), "a running game does not know it");
+        assert!(place.change(&edits).unwrap(), "a running game looks for it");
         assert_eq!(std::fs::read_to_string(&stays).unwrap(), "hotkey_specs = K\r\n");
         std::fs::remove_file(&stays).unwrap();
         let beside = place.engine.as_ref().unwrap().join(CONTROLS);
         write(&beside, b"jump = B\n");
-        assert!(place.change(&edits, true).unwrap());
-        assert!(!stays.exists());
-        assert_eq!(std::fs::read(&beside).unwrap(), b"jump = B\nhotkey_specs = K\n");
-        place.change(&vec![("hotkey_specs", None)], false).unwrap();
+        assert!(place.change(&edits).unwrap());
+        assert_eq!(std::fs::read(&stays).unwrap(), b"jump = B\nhotkey_specs = K\n");
+        assert_eq!(std::fs::read(&beside).unwrap(), b"jump = B\n");
+        place.change(&vec![("hotkey_specs", None)]).unwrap();
         assert_eq!(std::fs::read(&stays).unwrap(), b"jump = B\n");
-        // An engine of another folder keeps its file.
+        // An engine of another folder keeps its file, and does not look for a new one.
         let other = Place { engine: Some(dir.path().join("tree/release")), ..place.clone() };
-        write(&dir.path().join("tree/release").join(CONTROLS), b"");
-        assert!(other.change(&edits, false).unwrap());
+        assert!(!other.change(&edits).unwrap());
+        std::fs::remove_file(dir.path().join("tree").join(CONTROLS)).unwrap();
+        let its = dir.path().join("tree/release").join(CONTROLS);
+        write(&its, b"");
+        assert!(other.change(&edits).unwrap());
+        assert_eq!(std::fs::read(&its).unwrap(), b"hotkey_specs = K\r\n");
     }
 
     #[test]
@@ -306,9 +399,29 @@ mod tests {
             std::fs::set_permissions(&path, may).unwrap();
         };
         lock(true);
-        assert!(place.change(&vec![("hotkey_specs", None)], false).is_err());
+        assert!(place.change(&vec![("hotkey_specs", None)]).is_err());
         lock(false);
         assert_eq!(std::fs::read(&path).unwrap(), b"jump = B\n");
+    }
+
+    /// One another program keeps for itself is no reason for a second one, which would hide it.
+    #[test]
+    fn a_file_that_can_not_be_read_is_not_none() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let place = place(dir.path());
+        let edits: Edits = vec![("hotkey_specs", Some("K".to_owned()))];
+        let stays = dir.path().join("cmac-engine").join(CONTROLS);
+        for path in [stays.clone(), dir.path().join("cmac").join(CONTROLS)] {
+            write(&path, b"jump = B\n");
+            let held = std::fs::File::options().read(true).share_mode(0).open(&path).unwrap();
+            assert!(place.entries(false).is_err() && place.change(&edits).is_err(), "{}", path.display());
+            drop(held);
+            assert_eq!(std::fs::read(&path).unwrap(), b"jump = B\n");
+            assert!(path == stays || !stays.exists());
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert!(place.entries(false).unwrap().is_empty());
     }
 
     /// VISE's file: its two numbers change, the rest of it stays.
@@ -317,10 +430,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vise = dir.path().join("VISE");
         let place = Place { vise: Some(vise.clone()), ..place(dir.path()) };
-        assert_eq!(place.vise(), None, "not installed");
+        assert_eq!(place.vise(false).unwrap(), None, "not installed");
         write(&vise.join("vise_core.dll"), b"MZ");
         write(&vise.join("plugins/vise-menu.asi"), b"MZ");
-        assert_eq!(place.vise(), Some(Vise::default()), "no settings yet");
+        assert_eq!(place.vise(false).unwrap(), Some(Vise::default()), "no settings yet");
         let file = vise_settings(&vise);
         for (text, after) in [
             ("{\n  \"ui\": {\n    \"toggle_vk\": 45,\n    \"gamepad_enabled\": false,\n    \"gamepad_combo\" : 0,\n    \"scale\": 1.5\n  },\n  \"x\": [1]\n}\n", None),
@@ -333,13 +446,13 @@ mod tests {
             let now = std::fs::read_to_string(&file).unwrap();
             let same = text.replace("45", "118").replace("combo\" : 0", "combo\" : 1").replace("combo\":0", "combo\":1").replace("false", "true");
             assert_eq!(now, after.map_or(same, str::to_owned));
-            assert_eq!(place.vise(), Some(Vise { key: 0x76, combo: 1 }));
+            assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 1 }));
         }
         write(&file, b"no settings");
         assert!(place.change_vise(Vise { key: 0x76, combo: 0 }).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"no settings");
         std::fs::remove_file(&file).unwrap();
         place.change_vise(Vise { key: 0x76, combo: 0 }).unwrap();
-        assert_eq!(place.vise(), Some(Vise { key: 0x76, combo: 0 }));
+        assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 0 }));
     }
 }

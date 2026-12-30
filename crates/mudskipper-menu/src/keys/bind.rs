@@ -932,7 +932,7 @@ mod tests {
             let (hotkey, at) = (HOTKEYS[n / 7 % HOTKEYS.len()], n / 91 % 3);
             let key = [vk::F1, vk::F2, vk::F3, vk::F4, vk::F7, vk::F9, vk::F10, b'P', 0xDB][n / 1013 % 9];
             let found = of(&text);
-            if n / 17 % 6 == 0 {
+            if (n / 17).is_multiple_of(6) {
                 text = after(&text, &found.reset(hotkey));
                 let found = of(&text);
                 sound(&found);

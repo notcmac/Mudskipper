@@ -49,6 +49,7 @@ const DEVICE_SETUP: Cause = cause("launcher.crash.device_setup.cause", "launcher
 const NO_MEMORY: Cause = cause("launcher.crash.no_memory.cause", "launcher.crash.page_file.fix");
 const CPP_ERROR: Cause = cause("launcher.crash.cpp_error.cause", "launcher.crash.access_violation.fix");
 const INSTRUCTION: Cause = cause("launcher.crash.instruction.cause", "launcher.crash.instruction.fix");
+const MISSING_DLL: Cause = cause("launcher.crash.missing_dll.cause", "launcher.crash.missing_dll.fix");
 
 /// Files of NVIDIA's driver and of its frame generation: a fault in one of
 /// them is theirs. (The unlocker's too: it works inside frame generation.)
@@ -131,6 +132,8 @@ pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
         0xC000_0005 if within(&NVIDIA_FILES) => Some(NVIDIA_DRIVER),
         0xC000_0005 => Some(ACCESS_VIOLATION),
         0xC000_001D => Some(INSTRUCTION),
+        // Windows found no DLL of a name the engine imports: it never started.
+        0xC000_0135 => Some(MISSING_DLL),
         // A C++ error: by what it says of itself.
         0xE06D_7363 => {
             let words = fault.as_ref().map(evidence::Fault::words).unwrap_or_default();
@@ -313,6 +316,7 @@ mod tests {
         assert_eq!(cause_of(0x887A_0007, "", nv), Some(DEVICE_LOST_NVIDIA));
         assert_eq!(cause_of(101, "thread 'main' panicked at src/x.rs:1:1", nv), Some(PANIC));
         assert_eq!(cause_of(0xC000_001D, "", nv), Some(INSTRUCTION));
+        assert_eq!(cause_of(0xC000_0135, "", nv), Some(MISSING_DLL));
         for (says, cause) in [
             ("C++ exception: hr 0x887a0005", DEVICE_LOST_NVIDIA),
             ("C++ exception: std::bad_alloc", NO_MEMORY),
@@ -325,7 +329,7 @@ mod tests {
         assert_eq!(cause_of(0x8000_0003, &format!("{failed}{failed}{stop}"), nv), Some(ARCHIVE));
         assert_eq!(cause_of(0x8000_0003, &format!("{failed}{stop}"), nv), Some(STOPPED));
         // Every cause has words, and none sends the player to Extra settings.
-        for cause in [RIVATUNER, ARCHIVE, WEB_START, MISSING_FUNCTION, AGILITY, DEVICE_SETUP, NO_MEMORY, CPP_ERROR, INSTRUCTION] {
+        for cause in [RIVATUNER, ARCHIVE, WEB_START, MISSING_FUNCTION, AGILITY, DEVICE_SETUP, NO_MEMORY, CPP_ERROR, INSTRUCTION, MISSING_DLL] {
             // (In the catalogs since the same day: each key has its English words.)
             let (issue, fix) = (mudskipper_core::i18n::english(cause.issue).expect(cause.issue), mudskipper_core::i18n::english(cause.fix).expect(cause.fix));
             assert!(issue.contains(' ') && fix.contains(' ') && !fix.contains("Extra"), "{issue} {fix}");

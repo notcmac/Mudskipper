@@ -150,8 +150,8 @@ const BODY: Style = style(14, 400, SUBTEXT);
 const NOTE: Style = style(13, 400, SUBTEXT);
 const LABEL: Style = style(12, 600, DIM);
 
-/// Draws the page in `area` (layout units: everything right of the left
-/// panel, under the top bar and above the bottom bar) for the choices `c`.
+/// Draws the page in `area` (layout units, under the top bar) for the
+/// choices `c`.
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
@@ -586,23 +586,22 @@ fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
     h
 }
 
-/// What is new in this release (2.2 since 2026-12-23; 2026-12-18, 1.6, then 2.0 the same day): the version as
+/// What is new in this release (3.0 since 2026-12-30; 2.2 before, 2026-12-23): the version as
 /// the card's tag, then a line for each headline, two columns wide where
 /// the card has the room. Returns the card's height.
 fn news(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     let version = super::version();
     let at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.new"), Some(version));
     const LINES: [(Icon, &str); 8] = [
-        // 2026-12-23, 2.2: what a player sees, the additions alone (no line
-        // on a fault met on the way), as the Discord post has them.
-        (Icon::Heart, "launcher.info.new.one_engine"),
-        (Icon::Star, "launcher.info.new.achievements"),
-        (Icon::Bulb, "launcher.info.new.reflections"),
-        (Icon::Settings, "launcher.info.new.menus"),
-        (Icon::Globe, "launcher.info.new.weather"),
-        (Icon::Stopwatch, "launcher.info.new.benchmark"),
-        (Icon::Bolt, "launcher.info.new.smooth"),
-        (Icon::Home, "launcher.info.new.launcher"),
+        // 2026-12-30, 3.0: what a player sees, no more than the program does.
+        (Icon::Play, "launcher.info.new.play"),
+        (Icon::Keyboard, "launcher.info.new.keys"),
+        (Icon::Settings, "launcher.info.new.presets"),
+        (Icon::Edit, "launcher.info.new.themes"),
+        (Icon::Picture, "launcher.info.new.textures"),
+        (Icon::Gauge, "launcher.info.new.hangs"),
+        (Icon::Bolt, "launcher.info.new.native"),
+        (Icon::Screen, "launcher.info.new.mud_vision"),
     ];
     let col_w = (w - 2 * PAD - GAP) / 2;
     let mut bottom = at;

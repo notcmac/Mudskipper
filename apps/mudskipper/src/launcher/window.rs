@@ -2731,14 +2731,12 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     found.extend(doctor::sharing(&c, card, &users));
     // (4K on 16 GB of memory with the RAM tier asked for was told here until
     // 2026-12-08: the tier system, taken out.)
-    // The page file and the disk (S3.6, 2026-12-06), where asked for.
-    if doctor::system_checks(&c) {
-        found.extend(doctor::system_now());
-    }
+    // The free space, always; the page file and the memory (S3.6, 2026-12-06), where asked for.
+    found.extend(if doctor::system_checks(&c) { doctor::system_now() } else { doctor::disk_now() });
     if found.is_empty() {
         return Some(c);
     }
-    // A drive with under 20 GB free: Play waits until it is fixed, whatever
+    // A drive that is as good as full: Play waits until it is fixed, whatever
     // was answered before (Round 5 R5-1.3, 2026-12-07).
     if doctor::blocking(&found) {
         ask::tell(window, cannot_box(&found));
@@ -4575,6 +4573,10 @@ pub(super) fn run() -> Result<()> {
             CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, x, y, w, h, null_mut(), null_mut(), instance, null());
         anyhow::ensure!(!window.is_null(), "the launcher's window could not be made");
         WINDOW.store(window, Ordering::Relaxed);
+        // A key pressed for the Info page comes as itself: a Chinese or Japanese input method
+        // would take a letter first (2026-12-30). The text fields are windows of their own and
+        // keep theirs.
+        windows_sys::Win32::UI::Input::Ime::ImmAssociateContextEx(window, null_mut(), 0);
         // Windows 11: rounded corners, a dark dusk-plum border, and a dark
         // frame for whatever the system still draws of it.
         let corner_round = 2i32; // DWMWCP_ROUND

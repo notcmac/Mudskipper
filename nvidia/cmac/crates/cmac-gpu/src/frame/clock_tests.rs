@@ -594,3 +594,56 @@ fn a_wait_ends_at_its_deadline_whatever_came_before_it() {
     let (blocked, late) = wait_for_deadline(at);
     assert!(blocked < ms(2) && late >= ms(8), "{blocked:?} {late:?}");
 }
+
+/// A cap under Mud-Vision, and the slides planned after each drawn frame by the screen's rate and VSync:
+/// the game draws what it draws with generation off, and the slides never take the rate shown past the
+/// screen's.
+#[test]
+fn a_cap_holds_the_drawn_frames_under_mud_vision() {
+    use crate::gdfg::mudvision::clock::{Display, FrameTimes, plan as slides_of};
+    // The title asks for the cap's own interval up to 60, for a sixtieth above it.
+    let interval = |cap: u64, shown: u32| {
+        let asked = if cap < 60 { us(1_000_000 / cap) } else { SIXTIETH };
+        effective_for(asked, if cap > 60 { 1_000_000 / cap } else { 0 }, cap, shown)
+    };
+    let slides = |hz: u64, vsync: bool, interval: Duration, most: u8| {
+        let times = FrameTimes { shown_n: Instant::now(), sim_step: interval, real_interval_ema: interval, motion_ready_at: None };
+        slides_of(&times, &Display { refresh_hz: hz as f32, vrr: !vsync, vsync, tearing: !vsync }, most).len() as u64
+    };
+    // (screen, cap, slides with VSync, slides without; the menu's 3 slides at most)
+    let table = [
+        (60, 30, 1, 0),
+        (60, 60, 0, 0),
+        (60, 120, 0, 0),
+        (120, 30, 3, 2),
+        (120, 60, 1, 0),
+        (120, 120, 0, 0),
+        (144, 30, 3, 3),
+        (144, 60, 1, 1),
+        (144, 120, 0, 0),
+        (144, 144, 0, 0),
+        (240, 30, 3, 3),
+        (240, 60, 3, 2),
+        (240, 120, 1, 0),
+        (240, 240, 0, 0),
+    ];
+    for (hz, cap, with, without) in table {
+        // 2x, 3x and 4x.
+        for made in 1..=3 {
+            let drawn = interval(cap, shown_for(made, || true, 0));
+            assert_eq!(drawn, interval(cap, 1), "{hz} Hz, cap {cap}, {}x", made + 1);
+            for (vsync, expected) in [(true, with), (false, without)] {
+                assert_eq!(slides(hz, vsync, drawn, 3), expected, "{hz} Hz, cap {cap}, vsync {vsync}");
+                for most in 1..=4 {
+                    let n = slides(hz, vsync, drawn, most);
+                    assert!(n == 0 || cap * (1 + n) <= hz, "{hz} Hz, cap {cap}, vsync {vsync}: {n} slides");
+                }
+            }
+        }
+    }
+    // Divided, a cap of 60 with 2x drew 30 on a 60 Hz screen, with nothing between them without VSync.
+    assert_eq!(slides(60, false, interval(60, 2), 3), 0);
+    // Every other generator is counted as before; none of ours running, Mud-Vision is not asked about.
+    assert_eq!([1, 2, 3].map(|n| shown_for(n, || false, 0)), [2, 3, 4]);
+    assert_eq!(shown_for(0, || panic!("asked with none of ours running"), 3), 4);
+}

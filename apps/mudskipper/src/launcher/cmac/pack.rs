@@ -16,7 +16,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::launcher::runtimes;
 
 /// The pack `build.rs` wrote: `CMACPACK`, the number of files (u32), then for
 /// each its path with `/` (u16 length, UTF-8) and its bytes (u64 length).
@@ -112,6 +114,44 @@ pub(in crate::launcher) fn xess_folder_of(home: &Path) -> Option<PathBuf> {
     whole(&dir).then_some(dir)
 }
 
+/// Microsoft's Visual C++ runtime, in the same format (`build.rs`'s `vcrt_pack`): the three DLLs
+/// `cmac.exe` cannot start without. Not one of [`PACKS`]: it has no folder of its own, its files
+/// go beside `cmac.exe` ([`vcrt_beside`]).
+static VCRT_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vcrt-pack.bin"));
+
+/// Whether this program carries the Visual C++ runtime, without unpacking it.
+pub(in crate::launcher) fn carries_vcrt() -> bool {
+    holds_files(VCRT_PACK)
+}
+
+/// Puts the carried Visual C++ runtime into `dir`, beside `cmac.exe`, where Windows has not all
+/// of it, and takes it away again once Windows has: the folder of a program comes before
+/// System32, so an old copy there would win over Windows' newer one, for the mods' DLLs too.
+pub(in crate::launcher) fn vcrt_beside(dir: &Path) -> Result<()> {
+    vcrt_into(VCRT_PACK, dir, &runtimes::system32())
+}
+
+fn vcrt_into(pack: &[u8], dir: &Path, system32: &Path) -> Result<()> {
+    // One at a time: the early shader pass and the window both ask for the engine.
+    static PLACING: Mutex<()> = Mutex::new(());
+    let _one = PLACING.lock().unwrap_or_else(|e| e.into_inner());
+    if runtimes::VC.iter().all(|name| system32.join(name).is_file()) {
+        for path in runtimes::VC.iter().map(|name| dir.join(name)).filter(|path| path.is_file()) {
+            // (A game that runs with it holds it: then the next start does this.)
+            std::fs::remove_file(&path).with_context(|| format!("taking {} away", path.display()))?;
+        }
+        return Ok(());
+    }
+    let plain = plain(pack)?;
+    for (parts, bytes) in entries(&plain)? {
+        let to = parts.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+        if std::fs::read(&to).ok().as_deref() != Some(bytes) {
+            std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether this program carries VISE's kit, without unpacking it.
 pub(in crate::launcher) fn carries_vise() -> bool {
     holds_files(VISE_PACK)
@@ -149,7 +189,7 @@ pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] 
 /// 2026-12-14).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::launcher) struct Listed {
-    /// `cmac`, `dlss`, `fsr`, `vise` or `xess`.
+    /// `cmac`, `dlss`, `fsr`, `vise`, `xess` or `vcrt`.
     pub(in crate::launcher) name: &'static str,
     pub(in crate::launcher) files: usize,
     /// Its files' bytes together.
@@ -162,8 +202,8 @@ pub(in crate::launcher) struct Listed {
 /// unpacked in memory, so a few seconds); names only, never what a file holds.
 pub(in crate::launcher) fn listing() -> Result<Vec<Listed>> {
     // VISE's kit last (2026-12-23): not one of `PACKS`, but a release needs it. Intel's
-    // XeSS files after it (2026-12-29), the same.
-    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK), ("xess", XESS_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
+    // XeSS files after it (2026-12-29), the same, and the Visual C++ runtime.
+    PACKS.iter().map(|&(name, pack, _)| (name, pack)).chain([("vise", VISE_PACK), ("xess", XESS_PACK), ("vcrt", VCRT_PACK)]).map(|(name, pack)| listed(name, pack)).collect()
 }
 
 fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
@@ -175,7 +215,7 @@ fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
 /// The names of the packs this program carries files in, without unpacking
 /// any (the launcher's first log line, 2026-12-14).
 pub(in crate::launcher) fn inside() -> Vec<&'static str> {
-    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).chain(carries_xess().then_some("xess")).collect()
+    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).chain(carries_vise().then_some("vise")).chain(carries_xess().then_some("xess")).chain(carries_vcrt().then_some("vcrt")).collect()
 }
 
 /// Ready Check (2026-12-18, the launcher revamp): the pack `name` (`cmac`,
@@ -213,7 +253,6 @@ pub(in crate::launcher) struct Audit {
 
 impl Audit {
     /// Whether the folder is the pack's, file for file.
-    #[cfg(test)]
     fn whole(&self) -> bool {
         self.changed.is_empty() && self.missing.is_empty() && self.foreign.is_empty()
     }
@@ -287,6 +326,47 @@ pub(in crate::launcher) fn restore(home: &Path, name: &str) -> Result<Option<Pat
         1 => dlss_unpacked(home),
         _ => fsr_unpacked(home),
     }
+}
+
+/// Cmac's program to run with an administrator's rights (2026-12-30): this
+/// program's own, its folder compared with the pack right before, file for
+/// file, and written anew where it is another. Anybody's program may write
+/// into that folder, and would have been given those rights. The files that
+/// run stay open with the answer: until they are closed nobody can change
+/// them, also not while Windows asks the player.
+pub(in crate::launcher) fn checked(home: &Path) -> Result<(PathBuf, Vec<std::fs::File>)> {
+    let exe = unpacked(home)?.context("this launcher was built without the CMAC Engine's files")?;
+    let folder = exe.parent().context("a program without a folder")?.to_path_buf();
+    let held = proven(&folder, &expected("cmac", "")?, &mut || {
+        std::fs::remove_file(folder.join(DONE)).with_context(|| format!("restoring {}", folder.display()))?;
+        unpacked(home).map(drop)
+    })?;
+    Ok((exe, held))
+}
+
+/// The programs in `folder`, held open, once it is `files` and nothing else;
+/// `restore` is tried once.
+fn proven(folder: &Path, files: &[(String, [u8; 32])], restore: &mut dyn FnMut() -> Result<()>) -> Result<Vec<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    ensure!(!files.is_empty(), "nothing to compare {} with", folder.display());
+    if !compare(folder, files).whole() {
+        tracing::warn!(dir = %folder.display(), "the CMAC Engine's files are not this launcher's: written anew");
+        restore()?;
+    }
+    let runs = |name: &str| [".exe", ".dll"].iter().any(|end| name.to_ascii_lowercase().ends_with(end));
+    let hold = |name: &str| std::fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(folder.join(name)).with_context(|| format!("holding {name}"));
+    let held = files.iter().filter(|(name, _)| runs(name)).map(|(name, _)| hold(name)).collect::<Result<_>>()?;
+    let audit = compare(folder, files);
+    ensure!(
+        audit.whole(),
+        "the files in {} are not this launcher's ({} changed, {} missing, {} not its own)",
+        folder.display(),
+        audit.changed.len(),
+        audit.missing.len(),
+        audit.foreign.len()
+    );
+    Ok(held)
 }
 
 /// Whether `pack` is a compressed one, either kind (2026-12-11: `MUDPACKX`
@@ -388,6 +468,8 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
         }
     }
     std::fs::write(part.join(DONE), done_text(files.len(), &tops))?;
+    // The keys set in an engine that goes now are taken along (2026-12-30).
+    let holds_keys = crate::launcher::keys_file::keep_controls(root);
     // An earlier start that did not finish, or a folder another launcher
     // half cleared: its mark first, so it is never trusted half gone.
     clear(&dir);
@@ -403,7 +485,8 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
             // (Not another process's unpacking of the same pack, 2026-12-14:
             // the shader jobs and a play run may both unpack the ray tracing
             // shaders at their first start.)
-            if other != name && !other.starts_with(&format!("{name}.part-")) {
+            // (Nor the only copy of the player's keys.)
+            if other != name && !other.starts_with(&format!("{name}.part-")) && !holds_keys.as_ref().is_some_and(|dir| dir.starts_with(entry.path())) {
                 clear(&entry.path());
             }
         }
@@ -508,8 +591,8 @@ mod tests {
         let root = home.path().join("cmac-engine");
         let old = root.join("0000000000000000");
         std::fs::create_dir_all(&old).unwrap();
-        // (The player's keys, which the Info page writes beside the engines' folders: they stay.)
-        std::fs::write(root.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
+        // (The player's keys, which F1 wrote into the engine's own folder: they are taken along.)
+        std::fs::write(old.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
         let p = pack(&[("cmac.exe", b"MZ"), ("D3D12/D3D12Core.dll", b"core"), ("shader-replace/a.compute.dxil", b"dxil")]);
         let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
         assert_eq!(dir, root.join("1111222233334444"));
@@ -523,6 +606,38 @@ mod tests {
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_program_is_proven_before_it_gets_rights() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = || {
+            std::fs::write(dir.path().join("cmac.exe"), b"ours").unwrap();
+            let _ = std::fs::remove_file(dir.path().join("version.dll"));
+        };
+        let files = vec![("cmac.exe".to_owned(), *blake3::hash(b"ours").as_bytes())];
+        let never = &mut || -> Result<()> { panic!("nothing to restore") };
+        whole();
+        let held = proven(dir.path(), &files, never).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(std::fs::write(dir.path().join("cmac.exe"), b"other").is_err(), "nobody changes it now");
+        drop(held);
+        // Another program, or a library beside it that it would load.
+        for (name, bytes) in [("cmac.exe", b"evil"), ("version.dll", b"evil")] {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+            let mut times = 0;
+            let restored = proven(dir.path(), &files, &mut || {
+                times += 1;
+                whole();
+                Ok(())
+            });
+            assert!(restored.is_ok() && times == 1, "{name}");
+            drop(restored);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+            assert!(proven(dir.path(), &files, &mut || Ok(())).is_err(), "{name}: could not be restored");
+            whole();
+        }
+        assert!(proven(dir.path(), &[], never).is_err(), "nothing to compare with");
     }
 
     /// 2026-12-25: the early shader pass and the look at the cache ask for the engine at once.
@@ -737,13 +852,54 @@ mod tests {
         assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
     }
 
-    /// `mudskipper.exe packs` lists the five packs (Intel's XeSS files last, 2026-12-29) in their order, by name;
+    /// The Visual C++ runtime goes beside the engine only where Windows lacks part of it, a
+    /// damaged copy is written again, and it goes away once Windows has it, whatever else is there.
+    #[test]
+    fn the_runtime_stands_beside_the_engine_only_where_windows_lacks_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (dir, windows) = (home.path().join("engine"), home.path().join("System32"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&windows).unwrap();
+        std::fs::write(dir.join("SDL3.dll"), b"sdl").unwrap();
+        let files: Vec<(&str, &[u8])> = runtimes::VC.iter().map(|name| (*name, name.as_bytes())).collect();
+        let p = pack(&files);
+        let there = || runtimes::VC.iter().filter(|name| std::fs::read(dir.join(name)).is_ok_and(|b| b == name.as_bytes())).count();
+        // Windows with an older runtime, which has only two of the three.
+        std::fs::write(windows.join(runtimes::VC[0]), b"old").unwrap();
+        std::fs::write(windows.join(runtimes::VC[1]), b"old").unwrap();
+        vcrt_into(&p, &dir, &windows).unwrap();
+        assert_eq!(there(), 3);
+        std::fs::write(dir.join(runtimes::VC[1]), b"cut").unwrap();
+        vcrt_into(&p, &dir, &windows).unwrap();
+        assert_eq!(there(), 3);
+        std::fs::write(windows.join(runtimes::VC[2]), b"new").unwrap();
+        vcrt_into(&p, &dir, &windows).unwrap();
+        assert!(runtimes::VC.iter().all(|name| !dir.join(name).exists()));
+        assert!(dir.join("SDL3.dll").is_file());
+        // Built without it: nothing is put there, and it is no error.
+        std::fs::remove_file(windows.join(runtimes::VC[2])).unwrap();
+        vcrt_into(&pack(&[]), &dir, &windows).unwrap();
+        assert_eq!(there(), 0);
+    }
+
+    /// The carried runtime is the three x64 DLLs, named as the engine asks for them.
+    #[test]
+    fn this_launchers_runtime_pack_reads() {
+        let plain = plain(VCRT_PACK).unwrap();
+        let files = entries(&plain).unwrap();
+        if carries_vcrt() {
+            assert_eq!(files.iter().map(|(p, _)| p.join("/")).collect::<Vec<_>>(), runtimes::VC);
+            assert!(files.iter().all(|(_, b)| b.starts_with(b"MZ")));
+        }
+    }
+
+    /// `mudskipper.exe packs` lists the six packs (the Visual C++ runtime last) in their order, by name;
     /// AMD's FidelityFX files are always among them (2026-12-14).
     #[test]
     fn every_pack_is_listed_by_name() {
         let listed = listing().unwrap();
         let names: Vec<&str> = listed.iter().map(|l| l.name).collect();
-        assert_eq!(names, ["cmac", "dlss", "fsr", "vise", "xess"]);
+        assert_eq!(names, ["cmac", "dlss", "fsr", "vise", "xess", "vcrt"]);
         let fsr = &listed[2];
         assert_eq!(fsr.files, 4);
         assert!(fsr.bytes > fsr.packed, "compressed");

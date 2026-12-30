@@ -292,16 +292,28 @@ fn close_handle(h: HANDLE) {
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
 }
 
-/// The display as the spacing clock needs it; refresh and tearing read once, VSync as it stands.
+/// The display as the spacing clock needs it: the rate of the screen the window is on (kept by `outputrate`
+/// until the window or the screen changes; where that is not known the primary screen's, read once), tearing
+/// read once, VSync as it stands.
 fn display() -> Display {
-    static READ: std::sync::OnceLock<(f32, bool)> = std::sync::OnceLock::new();
-    let &(refresh_hz, tearing) = READ.get_or_init(|| {
-        let refresh = crate::hwinfo::detect().display.map_or(0, |d| d.refresh_hz) as f32;
-        (refresh, tearing_supported())
-    });
+    static PRIMARY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    static TEARING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let hwnd = crate::host::presentation_hwnd() as usize;
+    let own = if hwnd == 0 { None } else { crate::outputrate::exact_refresh(hwnd) };
+    let refresh_hz = own.map_or_else(
+        || *PRIMARY.get_or_init(|| crate::hwinfo::detect().display.map_or(0, |d| d.refresh_hz) as f32),
+        whole_hz,
+    );
+    let tearing = *TEARING.get_or_init(tearing_supported);
     let vsync = crate::host::vsync_requested();
     // (VRR is not readable through DXGI; the tearing support stands in for it.)
     Display { refresh_hz, vrr: tearing && !vsync, vsync, tearing: tearing && !vsync }
+}
+
+/// The rate in whole Hz, as the primary screen's is read: at 59.94 a cap of 30 is a thousandth short of two
+/// refreshes, and the grid would plan no slide at all (pure; tested).
+fn whole_hz(r: crate::outputrate::Refresh) -> f32 {
+    (r.num as f32 / r.den as f32).round()
 }
 
 /// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`, less `CMAC_NO_TEARING` (as the swap chain is made, host.rs).
@@ -1254,7 +1266,7 @@ fn warm_step(state: u8) -> (bool, bool) {
     match state {
         WARM_NOT => (true, false),
         WARM_DONE => (false, true),
-        // (Failed: `record` builds and fails again in its own way, as before this warm-up; slides as before.)
+        // (Failed: Mud-Vision is off by then; or no thread could be made for it, and `record` builds them.)
         WARM_FAILED => (false, true),
         _ => (false, false),
     }
@@ -1276,6 +1288,10 @@ fn passes_warm(host: &Host) -> bool {
             let gap = crate::gdfg::gapframe::mudvision_warm(&device, false)
                 && (!camera || crate::gdfg::gapframe::mudvision_warm(&device, true));
             let slide = super::slide::warm(&device);
+            if !gap {
+                // (No slide 1 without them: off for the run, as `slide::warm` does, so GDFG generates.)
+                switches::turn_off(super::OffReason::PassesFailed);
+            }
             WARM.store(if gap && slide { WARM_DONE } else { WARM_FAILED }, Release);
         });
         if spawned.is_err() {
@@ -2460,8 +2476,21 @@ mod tests {
         assert_eq!(anchor_says(0, 1, t0, t0 + ms(4), anchor_most(t0, Some(t0 + ms(4)), iv)), AnchorSays::GaveUp);
     }
 
+    #[test]
+    fn a_fractional_rate_keeps_the_slide_of_a_cap_at_half_of_it() {
+        let hz = |num, den| whole_hz(crate::outputrate::Refresh { num, den });
+        let read = [hz(60_000, 1001), hz(59_951, 1000), hz(120_000, 1001), hz(143_981, 1000), hz(60, 1)];
+        assert_eq!(read, [60.0, 60.0, 120.0, 144.0, 60.0]);
+        let slides = |refresh_hz| {
+            let interval = Duration::from_micros(33_333);
+            let times = FrameTimes { shown_n: Instant::now(), sim_step: interval, real_interval_ema: interval, motion_ready_at: None };
+            clock::plan(&times, &Display { refresh_hz, vrr: false, vsync: true, tearing: false }, 3).len()
+        };
+        assert_eq!((slides(59.94), slides(hz(60_000, 1001))), (0, 1));
+    }
+
     /// The slide passes are not compiled in the first slide's present. The warm-up plans no slide until
-    /// they are built on a thread of its own; a failed or impossible build leaves slides as before.
+    /// they are built on a thread of its own; without a thread the slides are as before.
     #[test]
     fn slides_wait_for_the_warm_passes() {
         assert_eq!(warm_step(WARM_NOT), (true, false));

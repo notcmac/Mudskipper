@@ -206,11 +206,10 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
     let system = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
     for &(drive, bytes) in free {
         let page_file_here = grows.iter().any(|&g| g == drive || (g == '?' && drive == system));
-        let need = if page_file_here { 24 * GB } else { 16 * GB };
+        let need = if page_file_here { CACHES_NEED + 8 * GB } else { CACHES_NEED };
         if bytes < need {
             found.push(Finding {
-                // Under 20 GB free Play waits ([`blocking`]; Round 5 R5-1.3,
-                // 2026-12-07); above it, as before, only told.
+                // Under [`BLOCKING_FREE`] Play waits; above it only told.
                 key: if bytes < BLOCKING_FREE { "disk_full" } else { "disk" },
                 issue: tf(
                     if page_file_here { "launcher.doctor.disk.issue_page" } else { "launcher.doctor.disk.issue" },
@@ -223,12 +222,17 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
     found
 }
 
+/// The room the files made on this PC take, a little generous: the engine, DLSS, FSR and XeSS
+/// unpacked (0.4 GB), the engine's own cache once everything is prepared (7.6 GB: 4 GB of read
+/// archives, 2.4 GB of pipelines, 1 GB of shaders), the driver's cache beside them and the logs.
+const CACHES_NEED: u64 = 16 << 30;
+
 /// Free space under which the page file's and caches' drive stops Play
-/// rather than only being told (Round 5 R5-1.3, 2026-12-07: a 16 GB PC with
-/// 1.5 GiB of commit left lets go of its caches; a page file that cannot
-/// grow stops the game). Checked where the system checks are asked for
-/// ([`system_checks`]), as the rest of [`system`].
-const BLOCKING_FREE: u64 = 20 << 30;
+/// rather than only being told: Ready Check's red line for it. It was 20 GB
+/// (Round 5 R5-1.3, 2026-12-07) while the check was asked for by hand; as it
+/// runs at every Play, a player whose shaders are made already is not kept
+/// from a game that has room.
+const BLOCKING_FREE: u64 = 5 << 30;
 
 /// Whether one of `found` stops Play until it is fixed: a drive with less
 /// than [`BLOCKING_FREE`] (Round 5 R5-1.3, 2026-12-07). The rest are
@@ -240,11 +244,22 @@ pub(super) fn blocking(found: &[Finding]) -> bool {
 // (`ram_output`, 4K on 16 GB of memory told before play with the RAM tier
 // asked for: gone 2026-12-08 with the tier system.)
 
+/// The drive of the user's app data, where the engine is unpacked and the caches are.
+fn data_drive() -> char {
+    let home = super::home().ok().and_then(|h| h.to_string_lossy().chars().next());
+    home.filter(char::is_ascii_alphabetic).unwrap_or('C').to_ascii_uppercase()
+}
+
+/// The part of [`system_now`] Play asks for by itself: the free space alone.
+pub(super) fn disk_now() -> Vec<Finding> {
+    system_now().into_iter().filter(|f| matches!(f.key, "disk" | "disk_full")).collect()
+}
+
 /// [`system`] for this PC (S3.6, 2026-12-06): its memory, the page file
 /// setting from the registry, and the free space of the drive of the
-/// user's app data (where the caches are). Asked for before play with
-/// `MUD_PREPLAY_SYSTEM=1` ([`system_checks`]); the `doctor` command tells
-/// them always.
+/// user's app data (where the caches are). Asked for whole before play with
+/// `MUD_PREPLAY_SYSTEM=1` ([`system_checks`]), the free space always
+/// ([`disk_now`]); the `doctor` command tells them always.
 pub(super) fn system_now() -> Vec<Finding> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -258,17 +273,12 @@ pub(super) fn system_now() -> Vec<Finding> {
     }
     // (The same reading as cmac's commit ceiling: one entry a line here.)
     let paging = super::cmac::paging_files().map(|s| s.replace('\0', "\n"));
-    let drive = super::home().ok().and_then(|h| h.to_string_lossy().chars().next()).map(|d| d.to_ascii_uppercase());
-    let free: Vec<(char, u64)> = drive
-        .and_then(|d| {
-            let root = wide(&format!("{d}:\\"));
-            let mut available = 0u64;
-            // SAFETY: a NUL-terminated root; Windows fills the one count asked for.
-            let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
-            (ok != 0).then_some((d, available))
-        })
-        .into_iter()
-        .collect();
+    let drive = data_drive();
+    let root = wide(&format!("{drive}:\\"));
+    let mut available = 0u64;
+    // SAFETY: a NUL-terminated root; Windows fills the one count asked for.
+    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let free: Vec<(char, u64)> = (ok != 0).then_some((drive, available)).into_iter().collect();
     let mut found = system(m.ullTotalPhys, paging.as_deref(), &free);
     // The memory's speed (the master plan's G3, 2026-12-06): the advisor's
     // check, for both engines here.
@@ -287,7 +297,7 @@ pub(super) fn ram_speed(speed: Option<(u16, u16)>) -> Option<Finding> {
     })
 }
 
-/// Whether Play checks the page file and the disk ([`system_now`]):
+/// Whether Play checks the page file and the memory's speed too ([`system_now`]):
 /// `MUD_PREPLAY_SYSTEM=1` in Extra settings or the environment, off by
 /// default until it has been seen on an AMD and an NVIDIA PC (the parity
 /// rule).
@@ -486,7 +496,11 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     }
     // (The CMAC Engine's words for it since 2026-12-12, as `cmac::find` writes them.)
     if lower.contains("cmac's files built into this program could not be unpacked") {
-        return Some(finding!("unpack", "unpack"));
+        return Some(Finding {
+            key: "unpack",
+            issue: t("launcher.doctor.unpack.issue").to_owned(),
+            fix: tf("launcher.doctor.unpack.fix", &[&(CACHES_NEED >> 30), &data_drive()]),
+        });
     }
     if has("unhandled exception") || has("panicked at") {
         // (Settings' Reset all since 2026-12-18, and the bug report in the one
@@ -620,16 +634,29 @@ mod tests {
         // Unreadable: nothing said of it.
         assert!(system(16 * GB, None, &[]).is_empty());
         // The disk: 16 GB for the caches, 24 where Windows grows its page file.
-        // Under 20 GB free Play waits (Round 5 R5-1.3, 2026-12-07).
-        let full = system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 10 * GB)]);
+        // Under 5 GB free Play waits.
+        let low = system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 5 * GB)]);
+        assert_eq!(keys(low.clone()), ["disk"]);
+        assert!(!blocking(&low), "5 GB free: told, not waited on");
+        assert!(low[0].fix.contains("16 GB on drive C:"), "{}", low[0].fix);
+        let full = system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 5 * GB - 1)]);
         assert_eq!(keys(full.clone()), ["disk_full"]);
         assert!(blocking(&full));
         assert!(system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 20 * GB)]).is_empty());
         let grows = system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 20 * GB)]);
         assert_eq!(keys(grows.clone()), ["disk"]);
-        assert!(!blocking(&grows), "20 GB free: told, not waited on");
         assert!(grows[0].fix.contains("24 GB on drive C:"), "{}", grows[0].fix);
-        assert!(blocking(&system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 19 * GB)])));
+        assert!(blocking(&system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 4 * GB)])));
+    }
+
+    /// Play's own look is the free space alone, and files that could not be unpacked name the
+    /// room needed on the drive they go to.
+    #[test]
+    fn play_looks_at_the_free_space_by_itself() {
+        assert!(disk_now().iter().all(|f| f.key.starts_with("disk")));
+        let unpack = explain("CMAC's files built into this program could not be unpacked: os error 112", None).unwrap();
+        assert_eq!(unpack.key, "unpack");
+        assert!(unpack.fix.contains(&format!("16 GB on drive {}:", data_drive())), "{}", unpack.fix);
     }
 
     #[test]

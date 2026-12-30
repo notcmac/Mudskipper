@@ -26,9 +26,9 @@ New-Item -ItemType Directory -Force -Path $art | Out-Null
 # the VISE mod menu, built from a clone that lacked the folder.
 # (A Windows program: Start-Process waits for it, `&` does not.)
 $said = Join-Path $Out 'packs.txt'; $wrong = Join-Path $Out 'packs-errors.txt'
-$packs = Start-Process -FilePath $Launcher -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $said -RedirectStandardError $wrong
+$packs = Start-Process -FilePath $Launcher -ArgumentList 'packs', '--require', 'cmac,dlss,fsr,vise,xess,vcrt' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $said -RedirectStandardError $wrong
 Get-Content -LiteralPath $said, $wrong
-if ($packs.ExitCode -ne 0) { throw "$Launcher does not carry everything a release needs (packs --require cmac,dlss,fsr,vise,xess)." }
+if ($packs.ExitCode -ne 0) { throw "$Launcher does not carry everything a release needs (packs --require cmac,dlss,fsr,vise,xess,vcrt)." }
 Remove-Item -LiteralPath $said, $wrong
 
 # The version: the workspace's (Cargo.toml [workspace.package] version).
