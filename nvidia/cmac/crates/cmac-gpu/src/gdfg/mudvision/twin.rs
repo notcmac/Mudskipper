@@ -423,21 +423,38 @@ impl Inputs<'_> {
         (bn, clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]])), bt)
     }
 
-    /// `mv_steady_thin`: both texels beside t, across or down, farther by 2 %.
-    fn steady_thin(&self, t: [i32; 2], n: f32) -> bool {
+    /// `mv_steady_side`: N+1's nearness at t as a side of a surface; past the grid, farther than anything (-1).
+    fn steady_side(&self, t: [i32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let size = [r[0].max(1.0) as i32, r[1].max(1.0) as i32];
+        if t[0] < 0 || t[1] < 0 || t[0] >= size[0] || t[1] >= size[1] {
+            return -1.0;
+        }
+        self.steady_near_at(t)
+    }
+
+    /// `mv_steady_thin`: both texels beside t, across or down, farther by 2 % (past the grid: farther).
+    pub fn steady_thin(&self, t: [i32; 2], n: f32) -> bool {
         let f = n / STEADY_NEARER;
-        let at = |dx: i32, dy: i32| self.steady_near_at([t[0] + dx, t[1] + dy]);
+        let at = |dx: i32, dy: i32| self.steady_side([t[0] + dx, t[1] + dy]);
         (at(-1, 0) < f && at(1, 0) < f) || (at(0, -1) < f && at(0, 1) < f)
     }
 
-    /// `mv_steady_land`: the landing moved onto a thin surface of N+1 around it where that one lands x too.
+    /// `mv_steady_on`: q (N+1's uv) in the surface's texel t (nearness n), or in a one-texel gap of it.
+    fn steady_on(&self, q: [f32; 2], t: [i32; 2], n: f32) -> bool {
+        let c = self.next_px(q);
+        let d = [t[0] - c[0], t[1] - c[1]];
+        d == [0, 0] || self.steady_side([c[0] - d[0], c[1] - d[1]]) * STEADY_NEARER >= n
+    }
+
+    /// `mv_steady_land`: the landing moved onto a thin surface of N+1 around it where that one lands x too, and on it.
     fn steady_land(&self, x: [f32; 2], s: f32, found: &mut bool, q: &mut [f32; 2], m: &mut [f32; 2], n: &mut f32) {
         let at = if *found { *q } else { x };
         let (dn, dm, dt) = self.steady_dil(at);
         if (!*found || dn > *n * STEADY_NEARER + 1e-6) && self.steady_thin(dt, dn) {
             let q2 = [x[0] - s * dm[0], x[1] - s * dm[1]];
-            let (dn2, dm2, _) = self.steady_dil(q2);
-            if self.lands(x, q2, [s * dm2[0], s * dm2[1]]) && (!*found || dn2 > *n * STEADY_NEARER + 1e-6) {
+            let (dn2, dm2, dt2) = self.steady_dil(q2);
+            if self.lands(x, q2, [s * dm2[0], s * dm2[1]]) && (!*found || dn2 > *n * STEADY_NEARER + 1e-6) && self.steady_on(q2, dt2, dn2) {
                 *found = true;
                 *q = q2;
                 *m = dm2;

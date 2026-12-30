@@ -85,7 +85,8 @@ pub(crate) enum Slide1 {
 }
 /// What the slide along N's own motion does about moving things' edges (`CMAC_AMD_MUDVISION_EDGES`, under the master;
 /// `super::edges`): `all` (the default), `off` (GDFG's gap passes as they are), or one part alone (`holes`,
-/// `dilate`, `reveal`) for A/B flights.
+/// `dilate`, `reveal`) for A/B flights. With `off`, `CMAC_AMD_MUDVISION_STEADY`'s `sharp` is off on every slide too
+/// (`steady::with_edges`): the plain gap frame has none, and the slides must agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Edges {
     /// A part of a moving thing drawn without its own motion (glass) takes the motion around it.

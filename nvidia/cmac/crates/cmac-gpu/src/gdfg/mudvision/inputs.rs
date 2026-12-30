@@ -465,7 +465,7 @@ impl Copies {
 }
 
 /// The bytes the device places for a texture of `desc` (0 without a host: tests).
-fn placed_bytes(desc: &D3D12_RESOURCE_DESC) -> u64 {
+pub(super) fn placed_bytes(desc: &D3D12_RESOURCE_DESC) -> u64 {
     let Some(host) = crate::host::host() else { return 0 };
     // SAFETY: a plain query on a live device.
     unsafe { host.device.GetResourceAllocationInfo(0, &[*desc]).SizeInBytes }

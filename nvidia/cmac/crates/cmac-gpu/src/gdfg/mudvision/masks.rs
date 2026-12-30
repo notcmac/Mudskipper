@@ -7,12 +7,25 @@
 //! which a copy also reads (`crate::barriers`' module note: SHADER_RESOURCE is GENERIC_READ there, with COPY_SOURCE),
 //! as frame generation's copies of depth and motion are. Our copies rest as those do (non-pixel shader resource).
 //! The copies are handed to the next `crate::dlssfg::dispatched` on the same thread ([`take`]), which runs right after
-//! the dispatch in the same list.
+//! the dispatch in the same list; the present list that stashes them retires them with the frame's other copies.
+//!
+//! A typeless mask is copied into its typed UNORM form (the same format group, which a copy allows), so the stash's
+//! view of it is valid (`crate::gdfg`'s `readable` has no arm for the 8-bit typeless forms); a typeless form with no
+//! mask reading here is not copied (said once). A set unused for [`IDLE`] dispatches, or any free one once the part
+//! or Mud-Vision is off, is let go, and every set is counted in Mud-Vision's memory (`memory::made` / `freed`).
 
 use std::cell::RefCell;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATES, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    D3D12_RESOURCE_STATES, ID3D12Resource,
+};
+use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::host::{HostList, transition};
 use crate::object::This;
@@ -30,8 +43,22 @@ pub(crate) struct MaskCopies {
 /// At most this many sets live (one per frame in flight; a set still named by a list or a frame's inputs is never
 /// reused).
 const POOL_MOST: usize = 6;
+/// A free set unused for this many of our dispatches is let go (about 2 s at 120 fps).
+const IDLE: u64 = 240;
 
-static POOL: Mutex<Vec<Arc<MaskCopies>>> = Mutex::new(Vec::new());
+/// A pool set: the copies, their bytes (as counted in `memory::made`), the dispatch it was last handed at.
+struct Entry {
+    set: Arc<MaskCopies>,
+    bytes: u64,
+    last: u64,
+}
+
+static POOL: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+/// The pool's length, read without the lock (nothing to let go: the lock is never taken while off).
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Our dispatches with the part on.
+static TICK: AtomicU64 = AtomicU64::new(0);
+static SAID_TYPELESS: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HANDED: RefCell<Option<Arc<MaskCopies>>> = const { RefCell::new(None) };
@@ -48,6 +75,30 @@ fn key(t: &ID3D12Resource) -> (u64, u32, i32) {
     (d.Width, d.Height, d.Format.0)
 }
 
+/// The format our copy of a mask in `format` is made in (pure): a typeless form as its UNORM one (a mask is a
+/// 0-1 level; the same format group, so a copy is allowed), `R32` as float, any other form as it is; None: a
+/// typeless form no mask is read as here (not copied).
+pub(crate) fn copy_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    Some(match format {
+        DXGI_FORMAT_R8_TYPELESS => DXGI_FORMAT_R8_UNORM,
+        DXGI_FORMAT_R8G8_TYPELESS => DXGI_FORMAT_R8G8_UNORM,
+        DXGI_FORMAT_R16_TYPELESS => DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_UNORM,
+        DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_UNORM,
+        DXGI_FORMAT_R32_TYPELESS => DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R32G32B32A32_TYPELESS
+        | DXGI_FORMAT_R32G32B32_TYPELESS
+        | DXGI_FORMAT_R32G32_TYPELESS
+        | DXGI_FORMAT_R32G8X24_TYPELESS
+        | DXGI_FORMAT_R24G8_TYPELESS
+        | DXGI_FORMAT_B8G8R8X8_TYPELESS => return None,
+        f => f,
+    })
+}
+
 /// Which pool entry to use for `made_for` (pure, for the tests): a free one made for it, else a free one to
 /// remake, else a new one while under [`POOL_MOST`]; `free(i)`: nobody else holds entry i.
 fn pick(len: usize, fits: impl Fn(usize) -> bool, free: impl Fn(usize) -> bool) -> Option<Result<usize, Option<usize>>> {
@@ -60,46 +111,93 @@ fn pick(len: usize, fits: impl Fn(usize) -> bool, free: impl Fn(usize) -> bool) 
     (0..len).find(|&i| free(i)).map(|i| Err(Some(i)))
 }
 
+/// Whether a pool set is kept (pure): one held by a list or a frame always; a free one only while the part is
+/// `wanted` and it was handed within [`IDLE`] dispatches of `now`.
+fn kept(free: bool, last: u64, now: u64, wanted: bool) -> bool {
+    !free || (wanted && now.saturating_sub(last) <= IDLE)
+}
+
+/// The free sets [`kept`] lets go, out of the pool and out of Mud-Vision's memory count.
+fn trim(pool: &mut Vec<Entry>, now: u64, wanted: bool) {
+    let before = pool.len();
+    pool.retain(|e| {
+        let keep = kept(Arc::strong_count(&e.set) == 1, e.last, now, wanted);
+        if !keep {
+            super::memory::freed(e.bytes);
+        }
+        keep
+    });
+    if pool.len() != before {
+        tracing::debug!(let_go = before - pool.len(), left = pool.len(), wanted, "Mud-Vision: mask copies let go");
+    }
+    LIVE.store(pool.len(), Relaxed);
+}
+
 fn copies_for(reactive: Option<&ID3D12Resource>, transparency: Option<&ID3D12Resource>) -> Option<Arc<MaskCopies>> {
     let made_for = [reactive.map(key), transparency.map(key)];
+    let now = TICK.fetch_add(1, Relaxed) + 1;
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let slot = pick(pool.len(), |i| pool[i].made_for == made_for, |i| Arc::strong_count(&pool[i]) == 1)?;
+    trim(&mut pool, now, true);
+    let slot = pick(pool.len(), |i| pool[i].set.made_for == made_for, |i| Arc::strong_count(&pool[i].set) == 1)?;
     let index = match slot {
-        Ok(i) => return Some(pool[i].clone()),
+        Ok(i) => {
+            pool[i].last = now;
+            return Some(pool[i].set.clone());
+        }
         Err(i) => i,
     };
-    let like = |t: &ID3D12Resource| {
+    let mut bytes = 0u64;
+    let mut like = |t: &ID3D12Resource| -> Option<Option<ID3D12Resource>> {
         // SAFETY: a live resource.
         let mut d = unsafe { t.GetDesc() };
+        let Some(format) = copy_format(d.Format) else {
+            if !SAID_TYPELESS.swap(true, Relaxed) {
+                tracing::info!(format = d.Format.0, "Mud-Vision: a mask in a typeless form with no reading here; not copied");
+            }
+            return Some(None);
+        };
         d.Alignment = 0;
-        d.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        crate::dlssfg::texture(&d, REST)
+        // (A typed copy is no depth target; a depth form keeps its flag, as before.)
+        d.Flags = if format == d.Format { d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL } else { D3D12_RESOURCE_FLAG_NONE };
+        d.Format = format;
+        bytes += super::inputs::placed_bytes(&d);
+        Some(Some(crate::dlssfg::texture(&d, REST)?))
     };
-    let made = Arc::new(MaskCopies {
-        reactive: match reactive {
-            Some(t) => Some(like(t)?),
-            None => None,
-        },
-        transparency: match transparency {
-            Some(t) => Some(like(t)?),
-            None => None,
-        },
-        made_for,
-    });
-    tracing::debug!(?made_for, "Mud-Vision: copies of the game's reactive and transparency masks made");
-    match index {
-        Some(i) => pool[i] = made.clone(),
-        None => pool.push(made.clone()),
+    let reactive = match reactive {
+        Some(t) => like(t)?,
+        None => None,
+    };
+    let transparency = match transparency {
+        Some(t) => like(t)?,
+        None => None,
+    };
+    if reactive.is_none() && transparency.is_none() {
+        return None;
     }
+    let made = Arc::new(MaskCopies { reactive, transparency, made_for });
+    super::memory::made(bytes);
+    tracing::debug!(?made_for, bytes, "Mud-Vision: copies of the game's reactive and transparency masks made");
+    let entry = Entry { set: made.clone(), bytes, last: now };
+    match index {
+        Some(i) => {
+            super::memory::freed(pool[i].bytes);
+            pool[i] = entry;
+        }
+        None => pool.push(entry),
+    }
+    LIVE.store(pool.len(), Relaxed);
     Some(made)
 }
 
 /// Inside the FSR dispatch (`crate::fsr`): the masks the title gave (title handles and host resources, each in a
 /// read layout the runtime reads it in) copied, and handed to this thread's next [`take`]. Nothing when not
-/// [`wanted`] or no mask was given.
+/// [`wanted`] or no mask was given (and then the free sets left from a time it was are let go).
 pub(crate) fn at_dispatch(list: &HostList, given: [(This, Option<&ID3D12Resource>); 2]) {
     HANDED.with(|h| h.borrow_mut().take());
     if !wanted() {
+        if LIVE.load(Relaxed) != 0 {
+            trim(&mut POOL.lock().unwrap_or_else(|e| e.into_inner()), TICK.load(Relaxed), false);
+        }
         return;
     }
     let [(rh, r), (th, t)] = given;
@@ -141,6 +239,30 @@ mod tests {
         // (Full: a free one remade; all held: none, the frame goes without masks.)
         assert_eq!(pick(POOL_MOST, |_| false, |i| i == 4), Some(Err(Some(4))));
         assert_eq!(pick(POOL_MOST, |_| true, |_| false), None);
+    }
+
+    #[test]
+    fn unused_sets_are_let_go_and_held_ones_never() {
+        // (In use lately: kept; idle past IDLE: let go; held by a list: kept whatever the time or the part.)
+        assert!(kept(true, 100, 100 + IDLE, true));
+        assert!(!kept(true, 100, 101 + IDLE, true));
+        assert!(kept(false, 0, 10_000, true));
+        // (The part or Mud-Vision off: every free set let go, held ones once their lists have run.)
+        assert!(!kept(true, 100, 100, false));
+        assert!(kept(false, 100, 100, false));
+    }
+
+    #[test]
+    fn typeless_masks_are_copied_as_a_form_the_stash_reads() {
+        assert_eq!(copy_format(DXGI_FORMAT_R8_TYPELESS), Some(DXGI_FORMAT_R8_UNORM));
+        assert_eq!(copy_format(DXGI_FORMAT_R8G8_TYPELESS), Some(DXGI_FORMAT_R8G8_UNORM));
+        assert_eq!(copy_format(DXGI_FORMAT_R16_TYPELESS), Some(DXGI_FORMAT_R16_UNORM));
+        // (Typed forms as they were.)
+        assert_eq!(copy_format(DXGI_FORMAT_R8_UNORM), Some(DXGI_FORMAT_R8_UNORM));
+        assert_eq!(copy_format(DXGI_FORMAT_R16_FLOAT), Some(DXGI_FORMAT_R16_FLOAT));
+        // (No mask reading for these: not copied.)
+        assert_eq!(copy_format(DXGI_FORMAT_R24G8_TYPELESS), None);
+        assert_eq!(copy_format(DXGI_FORMAT_R32G32_TYPELESS), None);
     }
 
     #[test]

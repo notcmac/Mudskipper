@@ -6,7 +6,9 @@
 //! Values: `all` (the default under the master), `off` (mode 0 as before, byte for byte), or one part alone for
 //! A/B flights: `dilate` (a thin surface of N+1's 3 x 3 landed on: wires whole), `react` (no reactive pull in
 //! mode 0, as the gap slides), `still` (a covered landing whose nearer surface moved with the landed one revealed
-//! nothing: water, wires on a still view), `sharp` (the resample's softening given back, on the gap slides too).
+//! nothing: water, wires on a still view), `sharp` (the resample's softening given back, on the gap slides too;
+//! only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap frame, which has no sharpening, so the
+//! mode-0 slides are not sharpened either and every slide is as soft as before: [`with_edges`]).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -47,6 +49,14 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
     }
 }
 
+/// `bits` with SHARP only while an edge part is on (pure; `edges`: `switches::Edges::any`). The gap slides are
+/// sharpened by the edge passes alone (`gapframe.rs`' ext.w bit 4); with every edge part off they are GDFG's plain
+/// gap frame, so the mode-0 slides drop SHARP too: the slides agree in sharpness and `EDGES=off` stays the
+/// baseline of all the edge work (the plain gap path, shared with GDFG, is not touched).
+pub(crate) fn with_edges(bits: u32, edges: bool) -> u32 {
+    if edges { bits } else { bits & !flag::SHARP }
+}
+
 static FLAGS: OnceLock<u32> = OnceLock::new();
 
 /// The parts on for this run (read once; said once in the log and the black box when the switch is set).
@@ -54,7 +64,7 @@ pub(crate) fn flags() -> u32 {
     *FLAGS.get_or_init(|| {
         let cfg = super::switches::config();
         let raw = std::env::var(STEADY).ok();
-        let bits = parse(raw.as_deref(), cfg.master);
+        let bits = with_edges(parse(raw.as_deref(), cfg.master), cfg.edges.any());
         if let Some(raw) = &raw {
             let amd = crate::amd_speed::amd();
             tracing::info!(amd, bits, value = %raw, "{STEADY}: Mud-Vision's switch (AMD cards only)");
@@ -93,6 +103,16 @@ mod tests {
             assert_eq!(parse(Some(off), true), 0, "{off}");
         }
         assert_eq!(parse(Some("sideways"), true), flag::ALL);
+    }
+
+    #[test]
+    fn sharp_only_with_an_edge_part_so_every_slide_agrees() {
+        // (EDGES=off: the gap slides are GDFG's plain gap frame, never sharpened; mode 0 drops SHARP too.)
+        assert_eq!(with_edges(flag::ALL, true), flag::ALL);
+        assert_eq!(with_edges(flag::ALL, false), flag::ALL & !flag::SHARP);
+        assert_eq!(with_edges(flag::SHARP, false), 0);
+        assert_eq!(with_edges(flag::ALL | flag::MASKS, false), (flag::ALL | flag::MASKS) & !flag::SHARP);
+        assert_eq!(with_edges(0, true), 0);
     }
 
     #[test]
@@ -498,6 +518,75 @@ mod tests {
             assert!(w_all <= w_no, "a {a}");
             assert_eq!(differ(&all, &nodil, 0..H, 1e-6), 0, "a {a}: DIL leaves a thick pole's edges");
         }
+    }
+
+    /// (Review 2 of 2026-12-30) A 1-texel pole (a near power-line pole, 2 picture pixels) passing a textured far wall
+    /// under parallax: a camera strafe, the pole 3 texels a frame, the wall 1. The wall beside a thin pole must move
+    /// as the wall, not land on the pole and be carried at its motion (a halo that snaps back on the real frames);
+    /// the pole itself stays whole.
+    #[test]
+    fn under_parallax_the_wall_beside_a_thin_pole_moves_as_the_wall() {
+        for span in [(16.0, 18.0), (17.0, 19.0)] {
+            let layers = [Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some(span), tex: pole }];
+            let s = layered(&layers);
+            for a in [0.25f32, 0.5, 0.75] {
+                let all = s.slide(a, BASE | flag::ALL);
+                let nodil = s.slide(a, BASE | NO_DIL);
+                // (The wall's pixels only, the pole's are weighed below; and of those, the ones whose point at N+1 along the
+                // pole's motion is in no render texel of the pole: inside one, N+1 cannot tell the pole from the wall
+                // beside it at its grid's size, and the pole is taken, as on a real frame's upscale.)
+                let on_pole = |x: u32| top(&layers, x as f32 + 0.5, a).is_some_and(|t| t.0 == 1);
+                let in_pole_texel = |x: u32| {
+                    let t = ((x as f32 + 0.5 + 6.0 * (1.0 - a)) / 2.0).floor() as u32;
+                    t < RW && s.depth.at(t, RH / 2)[0] > 0.3
+                };
+                let wall = |img: &Img| {
+                    let (mut bad, mut k) = (0, 0);
+                    for x in 6..W - 6 {
+                        if on_pole(x) || in_pole_texel(x) {
+                            continue;
+                        }
+                        let (w, n) = wrong_seen(&layers, img, a, x..x + 1);
+                        bad += w;
+                        k += n;
+                    }
+                    (bad, k)
+                };
+                let ((w_all, k), (w_no, _)) = (wall(&all), wall(&nodil));
+                eprintln!("thin pole {span:?} a {a}: wall wrong {w_all} with every part, {w_no} without DIL, of {k}");
+                assert!(w_all <= w_no, "{span:?} a {a}: the wall beside the pole carried at its motion ({w_all} > {w_no})");
+                // (The pole as whole as without DIL: no pixel of it lost to the wall by the fix. Its pixels whose N
+                // point is half a pixel inside it: one on its very edge samples the wall beside it too.)
+                let deep = |x: u32| on_pole(x) && { let u = x as f32 + 0.5 - 6.0 * a; u >= span.0 + 0.5 && u <= span.1 - 0.5 };
+                let lost = |img: &Img| (6..W - 6).filter(|&x| deep(x) && img.at(x, 12)[0] > 0.2).count();
+                let (l_all, l_no, l_base) = (lost(&all), lost(&nodil), lost(&s.slide(a, BASE)));
+                eprintln!("thin pole {span:?} a {a}: pole pixels lost {l_all} with every part, {l_no} without DIL, {l_base} with none");
+                assert!(l_all <= l_no.min(l_base), "{span:?} a {a}: pole pixels lost ({l_all})");
+            }
+        }
+    }
+
+    /// (Review 2, finding 6) A wire on the grid's first or last row or column is thin: past the grid counts as
+    /// farther (clamped, the wire was its own neighbour and never thin there).
+    #[test]
+    fn a_wire_on_the_grids_side_is_thin() {
+        let n = Img::fill(W, H, [0.5, 0.5, 0.5, 1.0]);
+        let still = Img::fill(RW, RH, [0.0; 4]);
+        let thin = |depth: &Img, t: [i32; 2]| {
+            let i = Inputs { n: &n, fin: &n, next_motion: Some(&still), next_depth: Some(depth), c: consts(0.5, BASE | flag::ALL), ..Default::default() };
+            i.steady_thin(t, i.steady_dil([(t[0] as f32 + 0.5) / RW as f32, (t[1] as f32 + 0.5) / RH as f32]).0)
+        };
+        for row in [0u32, 5, RH - 1] {
+            let d = Img::new(RW, RH, |_, y| [if y == row { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
+            assert!(thin(&d, [10, row as i32]), "a level wire on row {row}");
+        }
+        for col in [0u32, 9, RW - 1] {
+            let d = Img::new(RW, RH, |x, _| [if x == col { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
+            assert!(thin(&d, [col as i32, 6]), "an upright wire in column {col}");
+        }
+        // (A thick surface on the side is still no wire.)
+        let d = Img::new(RW, RH, |_, y| [if y <= 3 { 0.5 } else { 0.01 }, 0.0, 0.0, 0.0]);
+        assert!(!thin(&d, [10, 0]));
     }
 
     /// (Review 5) A fast car (12 pixels, 4 texels a frame) on a textured road: the road just ahead of it is the road,

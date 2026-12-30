@@ -4911,8 +4911,9 @@ pub(crate) fn present(
             }
         }
     });
-    // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_copy.clone())));
+    // What the list names, until it has run. (Mud-Vision's mask copies too: its stash reads them in this list,
+    // and `mudvision::masks` reuses a set only once nobody else holds it.)
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), hudless_copy.clone(), inputs.masks.clone())));
     // GDFG on its compute lane (`gdfg_side`): the in-between frames made
     // there, behind this list's copy, while the title's next frame is drawn;
     // where the lane takes nothing, on the graphics queue after all.
@@ -4935,7 +4936,7 @@ pub(crate) fn present(
             depth_inverted: inputs.depth_inverted,
             reset,
         };
-        let keep = Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone()));
+        let keep = Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone(), inputs.masks.clone()));
         match gdfg_side::to_lane(p, host, context, &frame, keep) {
             Some((result, fence, value)) => {
                 failure = result.err();
@@ -4958,7 +4959,7 @@ pub(crate) fn present(
                     made_here = Err("a list of ours did not run".to_owned());
                 }
                 failure = made_here.err();
-                p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone())));
+                p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless_copy.clone(), inputs.masks.clone())));
             }
         }
     }
