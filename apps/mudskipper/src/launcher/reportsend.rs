@@ -533,7 +533,7 @@ mod tests {
                 assert!(!lower.contains(private), "{private}: {text}");
             }
         }
-        assert_eq!(saved, "<user> here, on <computer>.\nIt stops at <home>\\saves\n<user> again\n<path>: black\npassword=<private>");
+        assert_eq!(saved, "<user> here, on <computer>.\nIt stops at <home>\\<path>\n<user> again\nD:\\<path with spaces>: black\npassword=<private>");
         assert!(message.contains("> <user> here") && title.contains("<user> here"));
         assert_eq!(told_by("The screen is black at 60.5 fps.", &redactor), "The screen is black at 60.5 fps.");
     }
