@@ -17,15 +17,15 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 |---|---|---|---|---|---|---|
 | **6 GB** (below what the game needs) | Performance (4 GB or less: Potato) | Series S | 1080p | Performance | Off | Off |
 | **8 GB** | Performance | Series S | 1080p | Performance | Off | Off |
-| **10 to 12 GB** | Balanced (xx50, xx60: Performance) | Series X | 1440p (xx50, xx60: 1080p) | Balanced | Low | On with a 4070 or 5070 |
-| **16 GB** | Balanced (xx60: Performance) | Series X | 1440p | Balanced | High on RTX, Medium on Radeon (xx60, RX 6000: Low) | On with an RTX 40 or 50 that is no xx60 |
+| **10 to 12 GB** | Balanced (xx50, xx60: Performance) | Series X (xx50, xx60: Series S) | 1440p (xx50, xx60: 1080p) | Balanced (xx50, xx60: Performance) | Low | On with a 4070 or 5070 |
+| **16 GB** | Balanced (xx60: Performance) | Series X (xx60: Series S) | 1440p | Balanced (xx60: Performance) | High on RTX, Medium on Radeon (xx60: Low) | On with an RTX 40 or 50 that is no xx60 |
 | **24 GB and more** | Quality (RTX 3090: Balanced) | Series X | 1440p | Quality (RTX 3090: Balanced) | High on RTX, Medium on Radeon | On with a 4090 or 5090 |
 
 - An RX x600 counts as an xx60 card. An RX 7900 XT (20 GB) goes with the 16 GB cards.
-- On a 1080p screen, a card of 10 GB or more takes 1080p, and Upscaler Quality if it is no xx50 or xx60.
+- On a 1080p screen, a card of 10 GB or more takes 1080p; the rest stays as in the table.
 - An RTX card has no Medium ray tracing: Medium and High are the same there, and the launcher says High.
-- **Draw distance** is High on 6 GB cards and Console on the others. **Texture detail** is 1 level down
-  on 6 and 8 GB cards and Full on the others.
+- **Draw distance** is Console on every card. **Texture detail** is 1 level down on 6 and 8 GB cards and
+  on every xx50 and xx60, and Full on the others.
 - **Frame generation** is off in this list: it puts more frames on screen without making the game run
   faster. Turn it on after the rest feels right. DLSS on RTX 40 and 50, Mudskipper's own (GDFG) on
   every other card.

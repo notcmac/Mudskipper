@@ -1071,16 +1071,19 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
 
 // 2026-12-17. Share the entire menu, environment and preset precedence with Play. Offline
 // work only applies translation choices. In particular an absent settings file stays
-// absent until the player starts the title.
-pub fn prepare_shaders(path: &Path) {
+// absent until the player starts the title. Returns those choices as they were taken (2026-12-30).
+pub fn prepare_shaders(path: &Path) -> String {
     let text = read_text(path).unwrap_or_else(|_| file::default_text());
     let file = file::File::parse(&text);
+    let mut taken = String::new();
     for mut o in startup_options(path, &file) {
         if matches!(o.def.target, Target::ScreenEffect(_)) {
             o.running = o.wanted;
             ours(o.def.target, o.written());
+            taken += &format!("{}={:?};", o.def.key, o.written());
         }
     }
+    taken
 }
 
 fn startup_options(path: &Path, file: &file::File) -> Vec<Opt> {

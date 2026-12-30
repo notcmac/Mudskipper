@@ -2232,6 +2232,8 @@ pub use make::configure_graphics_pipeline_residency;
 pub use make::configure_preload_threads;
 // 2026-12-15: same verified preparation exit for both launch paths.
 pub use make::finish_preload;
+pub(crate) use make::preload_asked;
+pub use manifest::kept_translations_key;
 
 /// 2026-12-22. What the warm manifest's identity follows from before the host's
 /// device is made (`manifest::inputs_now`), its first sixteen bytes as two

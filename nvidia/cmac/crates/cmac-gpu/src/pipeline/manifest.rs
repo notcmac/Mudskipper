@@ -1764,6 +1764,48 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
     Some(parts.identity())
 }
 
+/// 2026-12-30. What this run's kept translations follow from, for the shader pass that may be left
+/// out (`CMAC_PRELOAD_SHADERS_KEPT`, `apps/cmac`'s `run/prepare/kept.rs`): the list's [`Parts`], but
+/// with the translators' code (`code`, the build's number for it, and the shader cache's own) where
+/// the list has the whole program, and the replacements by what they hold, as every build has a
+/// folder of its own. `also` is what the caller knows besides. After [`super::prepare_shader_device`];
+/// none where any of it is not known.
+pub fn kept_translations_key(code: &str, also: &[u8]) -> Option<[u8; 32]> {
+    let host = crate::host::host()?;
+    let parts = Parts {
+        dir: super::blobs::entries_dir()?.as_os_str().as_encoded_bytes().to_vec(),
+        exe: translators(&crate::shader_cache::translator_identity(), code, also),
+        translation: translation_settings(),
+        diagnostics: cfg!(feature = "diagnostics"),
+        replacements: crate::rt::native::marked(crate::shader_replace::identity_by_contents()?),
+        driver: host.nvidia_driver_version(),
+        blackwell: host.is_nvidia_blackwell(),
+        env: blob_env(std::env::vars_os()),
+        // (In a pipeline's name, in no translation: what the host answers is in `translation`.)
+        samplers: Vec::new(),
+        modules: [Vec::new(), Vec::new()],
+    };
+    Some(parts.of_translations().identity())
+}
+
+fn translators(own: &[u8; 32], code: &str, also: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"kept translations 1");
+    for part in [own, code.as_bytes(), also] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    *hash.finalize().as_bytes()
+}
+
+impl Parts {
+    /// Without the replacement folder's place.
+    fn of_translations(mut self) -> Parts {
+        self.env.retain(|(name, _)| !name.eq_ignore_ascii_case(b"CMAC_SHADER_REPLACE"));
+        self
+    }
+}
+
 /// The settings a translation runs with, as the shader cache's identity
 /// takes them in: `build` in `crate::shader_cache` hashes the translator's
 /// sources (`cmac_shader::sources`), its own source,
@@ -3323,5 +3365,48 @@ mod tests {
         assert!(!affects_blobs(OsStr::new("CMAC_PRELOAD_STAGE")));
         // A name beside them is still part of the identity.
         assert!(affects_blobs(OsStr::new(&format!("{}_ELSE", crate::cachepack::WRITE_ENV))));
+    }
+
+    /// 2026-12-30. The preparation's two switches change neither the list's key, the launcher's
+    /// question, nor a translation's (no translator reads them).
+    #[test]
+    fn the_preparation_switches_change_no_key() {
+        let ask = |vars: &[&str]| inputs(b"d", &[1; 32], &[2; 32], vars.iter().map(|n| (OsString::from(n), OsString::from("60"))));
+        for name in ["CMAC_PRELOAD_FPS", "CMAC_PRELOAD_SHADERS_KEPT"] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+            assert_eq!(ask(&[name]), ask(&[]), "{name}");
+            for list in [cmac_shader::SWITCHES, cmac_shader::LATER_SWITCHES, larp_shader::SWITCHES, lmb_shader::SWITCHES] {
+                assert!(!list.contains(&name), "{name}");
+            }
+        }
+    }
+
+    /// 2026-12-30. The key a shader pass is left out by: the same for the same translators, cards,
+    /// replacements and switches wherever the replacements lie, another for any of them.
+    #[test]
+    fn the_kept_translations_key_follows_all_but_the_replacements_place() {
+        let own = translators(&[1; 32], "code", b"game");
+        let of = |change: &dyn Fn(&mut Parts)| {
+            let mut p = Parts { exe: own, samplers: Vec::new(), modules: [Vec::new(), Vec::new()], ..parts() };
+            p.env.push((b"CMAC_SHADER_REPLACE".to_vec(), b"C:/engine/1/shader-replace".to_vec()));
+            change(&mut p);
+            p.of_translations().identity()
+        };
+        let base = of(&|_| ());
+        assert_eq!(base, of(&|p| p.env[1].1 = b"C:/engine/2/shader-replace".to_vec()), "an update's own folder");
+        let changes: [(&str, &dyn Fn(&mut Parts)); 9] = [
+            ("the shader cache's code", &|p| p.exe = translators(&[2; 32], "code", b"game")),
+            ("a translator's code", &|p| p.exe = translators(&[1; 32], "cod3", b"game")),
+            ("the game's files", &|p| p.exe = translators(&[1; 32], "code", b"gam3")),
+            ("split elsewhere", &|p| p.exe = translators(&[1; 32], "codeg", b"ame")),
+            ("a translation's setting", &|p| p.translation[0] ^= 1),
+            ("a replacement", &|p| p.replacements[0] ^= 1),
+            ("the driver", &|p| p.driver = Some(61665)),
+            ("the card's folder", &|p| p.dir.push(b'2')),
+            ("a switch", &|p| p.env[0].1 = b"2".to_vec()),
+        ];
+        for (name, change) in changes {
+            assert_ne!(base, of(change), "{name}");
+        }
     }
 }

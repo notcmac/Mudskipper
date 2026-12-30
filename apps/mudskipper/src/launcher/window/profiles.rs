@@ -1390,7 +1390,7 @@ pub(super) fn renew(window: HWND) {
     let Ok(root) = home() else { return };
     let c = chosen(window);
     let Some(name) = LIST.with_borrow_mut(|l| looked_at(&root, l, &c, index, &day)) else { return };
-    let take = ask::yes(window, renew_box(index, &name));
+    let take = ask::yes(window, renew_box(index, c.maker, &name));
     act(window, Action::Use(if take { index } else { CUSTOM }));
 }
 
@@ -1850,12 +1850,20 @@ pub(super) fn replace_box(name: &str) -> ask::Popup {
         .cancel(t("launcher.pop.replace.back"))
 }
 
+/// What [`renew_box`] says of the preset `index` on a card of `maker`.
+fn renew_text(index: usize, maker: Maker) -> &'static str {
+    match index {
+        LOW | MEDIUM => "launcher.pop.renew.faster",
+        _ if maker == Maker::NvidiaRtx => "launcher.pop.renew.finer",
+        _ => "launcher.pop.renew.sharper",
+    }
+}
+
 /// The preset `index`, called `name`, has new settings ([`renew`]). Enter and the controller
 /// start on Keep my settings.
-pub(super) fn renew_box(index: usize, name: &str) -> ask::Popup {
-    let text = if index == LOW || index == MEDIUM { "launcher.pop.renew.faster" } else { "launcher.pop.renew.finer" };
+pub(super) fn renew_box(index: usize, maker: Maker, name: &str) -> ask::Popup {
     ask::Popup::question(tf("launcher.pop.renew.title", &[&name]))
-        .text(t(text))
+        .text(t(renew_text(index, maker)))
         .note(tf("launcher.pop.renew.note", &[&name]))
         .yes(t("launcher.pop.renew.go"))
         .cancel(t("launcher.pop.replace.back"))
@@ -3123,29 +3131,84 @@ mod tests {
         }
     }
 
-    /// 2026-12-30: on a card of 7 to 9 GB the card's advice is Performance itself; the output is
-    /// all it can change.
+    /// 2026-12-30: with the preset the first setup marks for a card in use, the card's advice
+    /// changes nothing but the output, which is no preset's. Two limits of the memory stay below
+    /// the preset (`recommend`): rays Low with Balanced on 11 to 13 GB, and textures one level
+    /// down with an AMD card's Potato. One line is above it: rays Low where Balanced has them Off,
+    /// on 10 GB, as shop windows lose their reflections without them and the memory has the room.
+    /// Once applied, there is nothing left.
     #[test]
-    fn the_advice_for_a_small_card_keeps_performance() {
-        use crate::launcher::recommend;
-        SMALL_FOR_TEST.set(true);
-        for (maker, name) in [
-            (Maker::NvidiaRtx, "NVIDIA GeForce RTX 4060"),
-            (Maker::NvidiaRtx, "NVIDIA GeForce RTX 3070"),
-            (Maker::Amd, "AMD Radeon RX 7600"),
-            (Maker::Other, "Intel Arc A750"),
+    fn the_advice_for_a_card_keeps_its_preset() {
+        use crate::launcher::recommend::{self, Set};
+        let (rtx, amd, other) = (Maker::NvidiaRtx, Maker::Amd, Maker::Other);
+        let (rays, textures) = (Some(Set::RayTracing(1)), Some(Set::Textures(1)));
+        for (maker, name, gb, index, below) in [
+            (rtx, "NVIDIA GeForce RTX 3050 Laptop GPU", 4u64, POTATO, None),
+            (rtx, "NVIDIA GeForce RTX 2060", 6, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 3050", 8, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 4060", 8, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 3070", 8, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 3080", 10, MEDIUM, rays),
+            (rtx, "NVIDIA GeForce RTX 2080 Ti", 11, MEDIUM, rays),
+            (rtx, "NVIDIA GeForce RTX 3060", 12, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 4070", 12, MEDIUM, rays),
+            (rtx, "NVIDIA GeForce RTX 4060 Ti", 16, LOW, None),
+            (rtx, "NVIDIA GeForce RTX 5070 Ti", 16, MEDIUM, None),
+            (rtx, "NVIDIA GeForce RTX 5080", 16, MEDIUM, None),
+            (rtx, "NVIDIA GeForce RTX 3090", 24, MEDIUM, None),
+            (rtx, "NVIDIA GeForce RTX 4090", 24, HIGH, None),
+            (other, "NVIDIA GeForce GTX 1650", 4, POTATO, None),
+            (other, "NVIDIA GeForce GTX 1660", 6, LOW, None),
+            (other, "NVIDIA GeForce GTX 1080", 8, LOW, None),
+            (other, "NVIDIA GeForce GTX 1080 Ti", 11, MEDIUM, rays),
+            (amd, "AMD Radeon RX 6400", 4, POTATO, textures),
+            (amd, "AMD Radeon RX 7600", 8, LOW, None),
+            (amd, "AMD Radeon RX 6700", 10, MEDIUM, rays),
+            (amd, "AMD Radeon RX 6700 XT", 12, MEDIUM, rays),
+            (amd, "AMD Radeon RX 7600 XT", 16, LOW, None),
+            (amd, "AMD Radeon RX 9060 XT", 16, LOW, None),
+            (amd, "AMD Radeon RX 6800 XT", 16, MEDIUM, None),
+            (amd, "AMD Radeon RX 7800 XT", 16, MEDIUM, None),
+            (amd, "AMD Radeon RX 7900 XTX", 24, HIGH, None),
+            (other, "Intel Arc A380", 6, LOW, None),
+            (other, "Intel Arc A750", 8, LOW, None),
+            (other, "Intel Arc B570", 10, MEDIUM, rays),
+            (other, "Intel Arc B580", 12, MEDIUM, rays),
+            (other, "Intel Arc A770", 16, MEDIUM, None),
         ] {
-            for gb in 7..=9u64 {
-                let bytes = gb << 30;
-                assert_eq!(recommend::profile_for(recommend::card(name, bytes), Some(1440)), IDS[LOW], "{name} {gb}");
+            let bytes = gb << 30;
+            let card = recommend::card(name, bytes);
+            for lines in [1080, 1440, 2160] {
+                assert_eq!(recommend::profile_for(card, Some(lines)), IDS[index], "{name}");
+                SMALL_FOR_TEST.set(bytes >> 20 < 10_752);
+                LARGE_FOR_TEST.set(bytes >> 20 >= 15_000);
                 let mut c = Choices { maker, ..Choices::default() };
-                preset(&mut c, LOW);
-                let plain = c.clone();
-                recommend::apply(&mut c, &recommend::advice(&plain, name, Some(bytes), Some(1440)));
-                assert_eq!(c, Choices { output: 1, ..plain }, "{name} {gb}");
+                preset(&mut c, index);
+                // (In the tests every card counts as quick enough for it.)
+                if !card.runs_ray_reconstruction() {
+                    more_better::set_ray_reconstruction_whole(&mut c, false);
+                }
+                let advice = recommend::advice(&c, name, Some(bytes), Some(lines));
+                let changes: Vec<Set> = advice.lines.iter().filter(|l| !l.matches && !matches!(l.set, Set::Output(_))).map(|l| l.set).collect();
+                assert_eq!(changes, Vec::from_iter(below), "{name} {gb} at {lines}");
+                recommend::apply(&mut c, &advice);
+                assert_eq!(recommend::advice(&c, name, Some(bytes), Some(lines)).to_apply(), 0, "{name} {gb} at {lines}");
             }
         }
         SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
+    }
+
+    /// 2026-12-30: the question about a preset's new settings speaks of RTX cards to their
+    /// players alone (Potato's asks AMD cards only).
+    #[test]
+    fn the_new_settings_question_names_no_other_makers_cards() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for index in 0..CUSTOM {
+                let says = t(renew_text(index, maker)).contains("RTX");
+                assert_eq!(says, maker == Maker::NvidiaRtx && index != LOW && index != MEDIUM, "{maker:?} {index}");
+            }
+        }
     }
 
     // End to end (2026-12-24): what each preset hands the engine, read from what Play passes
@@ -4534,7 +4597,7 @@ mod tests {
             ("zh-CN", include_str!("../../../../../locales/zh-CN.json")),
             ("zh-TW", include_str!("../../../../../locales/zh-TW.json")),
         ] {
-            for key in ["\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\""] {
+            for key in ["\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
                 let line = text.lines().find_map(|l| l.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{language}: no {key}"));
                 let letters: Vec<char> = line.chars().collect();
                 assert!(!letters.windows(2).any(|w| w[0] == '.' && (w[1].is_alphabetic() || w[1] == '¿')), "{language}: {line}");

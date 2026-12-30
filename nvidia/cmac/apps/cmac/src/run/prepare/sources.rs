@@ -98,6 +98,18 @@ pub(super) fn holders(root: &Path, files: &[(PathBuf, u64)], keep: &Path, mut pr
     Ok(out)
 }
 
+/// `holders` as the kept list says them: names, sizes, times of change and places. None where a
+/// file's size or time is not known.
+pub(super) fn said(root: &Path, holders: &[Holder]) -> Option<Vec<u8>> {
+    let mut index = Index::new();
+    for holder in holders {
+        let changed = Some(changed(&holder.path)).filter(|c| *c != 0)?;
+        let name = holder.path.strip_prefix(root).unwrap_or(&holder.path).to_string_lossy().into_owned();
+        index.insert(name, Entry { len: std::fs::metadata(&holder.path).ok()?.len(), changed, spans: holder.spans.clone() });
+    }
+    Some(encode(&index))
+}
+
 /// When `file` was changed last, in Windows' own ticks; 0 where it is not known.
 fn changed(file: &Path) -> u64 {
     use std::os::windows::fs::MetadataExt;
