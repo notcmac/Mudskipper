@@ -731,12 +731,14 @@ mod tests {
     }
 
     /// The switch's file and `CMAC_CORPUS_DXBC_DIR`, the title's programs as `<name>.dxbc`: which of the file's forms can be
-    /// made, each line by itself, and which are the code of another form.
+    /// made, each line by itself, and which are the code of another form. As in play with
+    /// `CMAC_SHADER_TRANSLATOR=vodka077`.
     #[test]
     #[ignore = "needs the title's programs"]
     fn which_forms_can_be_made() {
         let file = std::env::var(SWITCH).expect(SWITCH);
         let dir = std::env::var("CMAC_CORPUS_DXBC_DIR").expect("CMAC_CORPUS_DXBC_DIR");
+        cmac_shader::emit::set_host_nvidia(true);
         crate::shader_replace::open().unwrap();
         let (mut made, mut seen) = (0, 0);
         for line in std::fs::read_to_string(file.trim_start_matches('@')).unwrap().lines() {

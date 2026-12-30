@@ -24,6 +24,7 @@ mod shortened;
 pub(crate) use shortened::key as shortened_key;
 // The sun's soft shadows leave out tiles zone by zone (`CMAC_SUN_ZONE_SKIP`, off).
 mod sunzones;
+pub(crate) use sunzones::{made as sun_zones_made, runs as sun_zones_runs};
 
 /// Where a raw view's byte shift lies in its own slot word, for a stage with packed shifts
 /// ([`packed_shifts`]): two bits, the shift's bits 2 and 3.

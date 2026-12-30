@@ -443,6 +443,8 @@ impl Pending {
                 // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS` on an NVIDIA card, a measurement: a named program's other
                 // form, which runs with today's by turns; one load without it.)
                 super::nvidia_turns::made(p, &self.shaders, self.graphics.as_ref());
+                // (`CMAC_SUN_ZONE_SKIP`: whether it holds the changed program, for the line at its first dispatch.)
+                crate::vodka077::sun_zones_made(p, &self.shaders);
             }
             let _ = self.made.set(made);
         } else if made.is_some() {

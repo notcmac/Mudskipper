@@ -7,6 +7,8 @@
 //! set CMAC_CORPUS_DXBC_DIR=<an empty folder outside the repository>
 //! cargo test -p larp-shader --test title_corpus -- --ignored
 //! ```
+//! `CMAC_CORPUS_ALSO=<file>` takes further programs, those whose names begin a line of the file (as the file of
+//! `CMAC_NVIDIA_PROGRAM_TURNS` has them, for that switch's own test).
 //!
 //! It only reads the game's file. The record format is `cmac-game`'s `sgd5.rs`.
 
@@ -14,7 +16,7 @@ use std::os::windows::fs::FileExt;
 use std::path::PathBuf;
 
 /// The first 8 bytes of the BLAKE3 of each container, as the logs name it.
-const WANTED: [(u64, &str); 11] = [
+const WANTED: [(u64, &str); 12] = [
     (0xfd83_93c7_f4e0_e3da, "Beer RR: opaque ray"),
     (0x0494_59e0_c78e_0d50, "Beer RR: water ray"),
     (0x1127_6d0c_8bbe_180a, "Beer RR: water ray after SSR"),
@@ -26,6 +28,7 @@ const WANTED: [(u64, &str); 11] = [
     (0x3499_2f2b_65a7_89a5, "full-resolution reflections: the alpha temporal resolve"),
     (0xff6f_df23_ce0b_9048, "full-resolution reflections: the other spatial filter"),
     (0x1aa2_47ed_3653_b616, "LMB's determinism test"),
+    (0x9991_e29f_eaa2_6e3e, "the tiles of the sun's shadows (cmac-gpu, CMAC_SUN_ZONE_SKIP)"),
 ];
 
 /// The programs that a switch changes one by one (`by_program_stock.rs`): three shadow masks, and the 34
@@ -102,7 +105,14 @@ fn take_the_corpus_from_the_games_shader_file() {
     };
     let by_program = BY_PROGRAM.map(|hash| (hash, "changed by a switch of its own"));
     let mesh = MESH_LANES.iter().map(|&(hash, _)| (hash, "a mesh program of several lanes in a thread"));
-    let wanted: Vec<(u64, &str)> = WANTED.into_iter().chain(by_program).chain(mesh).collect();
+    let also = std::env::var("CMAC_CORPUS_ALSO").map_or(String::new(), |file| std::fs::read_to_string(file).unwrap());
+    let also = also.lines().filter_map(|l| u64::from_str_radix(l.get(..16)?, 16).ok()).map(|hash| (hash, "asked for"));
+    let mut wanted: Vec<(u64, &str)> = WANTED.into_iter().chain(by_program).chain(mesh).collect();
+    for one in also {
+        if wanted.iter().all(|w| w.0 != one.0) {
+            wanted.push(one);
+        }
+    }
     let mut found = vec![false; wanted.len()];
     let mut records = 0;
     let mut start = 0;
