@@ -76,6 +76,9 @@
 //! can. A feature a generator refuses to make is not asked of it again
 //! for the same picture, render size and flags; it steps aside meanwhile,
 //! and the other does not take over.
+//!
+//! A generator the card had no memory for goes off as well, but only rests
+//! ([`rest`]): it comes back by itself, a few times, each later than the last.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -110,6 +113,7 @@ const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 // Our `MOST_GENERATED` below stayed 3 then; 5 since 2026-12-22.
 /// `NVSDK_NGX_Result_FAIL_InvalidParameter`.
 const NGX_INVALID_PARAMETER: u32 = 0xBAD0_0005;
+const NGX_OUT_OF_CARD_MEMORY: u32 = 0xBAD0_000D;
 
 /// The most frames generated to one of the title's (a 6x rate). It was 3 (4x) until
 /// 2026-12-22: 5x and 6x What is generated stays within what each generator says it gives
@@ -210,6 +214,70 @@ static FSR_RUNS: Mutex<Option<String>> = Mutex::new(None);
 
 /// Why a generator was given up for the run, once it was.
 static GAVE_UP: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
+
+/// The pauses of the generators that memory was refused to ([`rest`]), and whether there
+/// ever was one: until then nobody asks.
+static RESTS: [Mutex<Rest>; 5] = [const { Mutex::new(Rest { times: 0, until: None }) }; 5];
+static RESTED: AtomicBool = AtomicBool::new(false);
+
+/// The first pause; each in a row is twice as long as the one before.
+const FIRST_REST: Duration = Duration::from_secs(5);
+
+/// The most in a row (the last 160 s): with one more the generator is given up.
+const MOST_RESTS: u32 = 6;
+
+/// A refusal this long after a pause is no longer in a row with it.
+const REST_FORGOTTEN: Duration = Duration::from_secs(60);
+
+struct Rest {
+    /// Pauses in a row.
+    times: u32,
+    until: Option<Instant>,
+}
+
+impl Rest {
+    /// Refused at `now`: how long the pause that begins is; none after too many in a row.
+    fn refused(&mut self, now: Instant) -> Option<Duration> {
+        let in_a_row = self.until.is_some_and(|until| now.saturating_duration_since(until) < REST_FORGOTTEN);
+        self.times = if in_a_row { self.times + 1 } else { 1 };
+        if self.times > MOST_RESTS {
+            return None;
+        }
+        let pause = FIRST_REST * (1 << (self.times - 1));
+        self.until = Some(now + pause);
+        Some(pause)
+    }
+
+    /// What is left of the pause at `now`, if it is not over.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        self.until.and_then(|until| until.checked_duration_since(now)).filter(|left| !left.is_zero())
+    }
+}
+
+/// What is left of `generator`'s pause, if it rests now.
+fn rests(generator: Generator) -> Option<Duration> {
+    if !RESTED.load(Relaxed) {
+        return None;
+    }
+    held(&RESTS[generator.index()]).left(Instant::now())
+}
+
+/// The card had no memory for what `generator` needs (`what`): it goes off at the title's
+/// next present, which lets go of what it holds, and on again after a pause. Given up only
+/// after too many in a row.
+fn rest(generator: Generator, what: &str) {
+    let pause = held(&RESTS[generator.index()]).refused(Instant::now());
+    let Some(pause) = pause else {
+        give_up(generator, format_args!("{what}, also after {MOST_RESTS} pauses"), || None);
+        return;
+    };
+    RESTED.store(true, Relaxed);
+    tracing::warn!(
+        "{} frame generation: {what}; tried again in {} s, the title's frames are presented as they are until then",
+        generator.name(),
+        pause.as_secs()
+    );
+}
 
 /// Frame generation does without [`prepare`] only where the layer does not
 /// answer the title's upscaler.
@@ -352,6 +420,10 @@ pub fn status() -> String {
         Ok(found) => found,
         Err(why) => return cmac_core::i18n::format("status.not_there", &[&why]),
     };
+    if let Some(left) = rests(generator) {
+        let why = format!("{}: the card had no room for it, tried again in {} s", generator.name(), left.as_secs() + 1);
+        return cmac_core::i18n::format("status.not_there", &[&why]);
+    }
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
@@ -390,11 +462,12 @@ pub(crate) fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
-/// The generator asked for, and the count asked for within what it offers.
+/// The generator asked for, and the count asked for within what it offers (0 while it
+/// rests: the other one does not take over for a pause).
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
     match OFFERED[generator.index()].get() {
-        Some(Ok(most)) if can(generator) => (generator, asked().min(*most)),
+        Some(Ok(most)) if can(generator) && rests(generator).is_none() => (generator, asked().min(*most)),
         _ => (generator, 0),
     }
 }
@@ -3335,6 +3408,9 @@ fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: 
                     )
                 },
             );
+        } else if result == NGX_OUT_OF_CARD_MEMORY {
+            // (Else it would not be asked for again until the picture's size changes.)
+            rest(Generator::Dlss, "NGX had no card memory for the feature");
         }
         return None;
     }
@@ -3705,8 +3781,8 @@ fn to_try(
 #[cfg(test)]
 mod give_up_tests {
     use super::{
-        FAILURES_TO_GIVE_UP, Generator, failures_in_a_row, give_up_line, gives_up,
-        refused_at_any_size, result_text, to_try,
+        Duration, FAILURES_TO_GIVE_UP, FIRST_REST, Generator, Instant, REST_FORGOTTEN, Rest, failures_in_a_row, give_up_line,
+        gives_up, refused_at_any_size, result_text, to_try,
     };
 
     #[test]
@@ -3725,6 +3801,46 @@ mod give_up_tests {
         for result in [0x1, 0xBAD0_0000, 0xBAD0_0005, 0xBAD0_000D, 0xBAD0_000E] {
             assert!(!refused_at_any_size(result), "{}", result_text(result));
         }
+    }
+
+    /// One refusal is a pause, not the end: it grows, and only the seventh in a row is one.
+    #[test]
+    fn a_generator_that_had_no_memory_rests_longer_each_time_and_is_then_given_up() {
+        let mut rest = Rest { times: 0, until: None };
+        let mut now = Instant::now();
+        assert_eq!(rest.left(now), None);
+        for seconds in [5, 10, 20, 40, 80, 160] {
+            let pause = Duration::from_secs(seconds);
+            assert_eq!(rest.refused(now), Some(pause));
+            // Not tried again before it is over, and then at once.
+            assert_eq!(rest.left(now), Some(pause));
+            assert_eq!(rest.left(now + pause - Duration::from_millis(1)), Some(Duration::from_millis(1)));
+            assert_eq!(rest.left(now + pause), None);
+            // It takes a while until the next frame with inputs.
+            now += pause + Duration::from_secs(3);
+        }
+        assert_eq!(rest.refused(now), None);
+    }
+
+    #[test]
+    fn a_refusal_long_after_the_last_pause_begins_anew() {
+        let mut rest = Rest { times: 0, until: None };
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            assert_eq!(rest.refused(now), Some(FIRST_REST));
+            now += FIRST_REST + REST_FORGOTTEN;
+        }
+        assert_eq!(rest.refused(now - Duration::from_millis(1)), Some(FIRST_REST * 2));
+    }
+
+    #[test]
+    fn a_generator_that_rests_is_not_given_up() {
+        // (No other test asks for this one, and it is offered in none.)
+        assert_eq!(super::rests(Generator::Fsr), None);
+        super::rest(Generator::Fsr, "no textures, says a test");
+        assert!(super::rests(Generator::Fsr).is_some_and(|left| left <= FIRST_REST));
+        assert!(super::GAVE_UP[Generator::Fsr.index()].get().is_none());
+        assert_eq!(super::rests(Generator::Mvfg), None, "each by itself");
     }
 
     #[test]
@@ -4084,11 +4200,7 @@ pub(crate) fn present(
         return aside(p, failed);
     }
     let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
-        give_up(
-            generator,
-            format_args!("no textures for the generated frames"),
-            || None,
-        );
+        rest(generator, "no textures for the generated frames");
         return aside(p, failed);
     };
     let reset = p.anew || inputs.reset || p.earlier.is_none();
