@@ -1861,8 +1861,8 @@ fn said(list: &HostList, wait: Wait) {
 /// answer for the source is handed in and not asked of the host here) and the copies of Beer
 /// RR's passes (`crate::rrraw`, which ask the host with [`CopyWriters::of`]).
 ///
-/// `compute`: the list is a compute list, which has no graphics stages to name. (No list of ours
-/// is one today: the second host queue is a direct queue, `crate::queues::COMPUTE_TYPE`.)
+/// `compute`: the list is a compute list, which has no graphics stages to name
+/// (`CMAC_ASYNC_COMPUTE=1`, `crate::queues::compute_kind`).
 fn card_copy_scopes(compute: bool, writers: CopyWriters) -> CardCopy {
     let shaders = if compute { SYNC_COMPUTE_SHADING | SYNC_RAYTRACING } else { SYNC_ALL_SHADING };
     CardCopy {
@@ -2318,6 +2318,8 @@ pub(crate) fn holder(list: &HostList) -> &held::Holder {
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    let fitting = compute::call(list7, globals, textures);
+    let (globals, textures) = fitting.as_ref().map_or((globals, textures), |(g, t)| (g, t));
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
     if !globals.is_empty() {
@@ -4003,6 +4005,8 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     if barriers.is_empty() {
         return;
     }
+    let fitting = compute::buffers(list.list.list7(), barriers);
+    let barriers = fitting.as_deref().unwrap_or(barriers);
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
         NumBarriers: barriers.len() as u32,
@@ -4015,6 +4019,7 @@ pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     barrier_class::after(list, sampled);
 }
 
+mod compute;
 pub(crate) mod groups;
 pub(crate) mod held;
 /// The layer's own barriers counted in every build (lane idle-barriers, 2026-12-23).
