@@ -7938,7 +7938,14 @@ impl State {
         self.observe_rr_dispatch(list, hooks);
         let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         let asked = [x, y, z];
-        let [x, y, z] = if threads { groups_of(hooks, asked) } else { asked };
+        let mut groups = if threads { groups_of(hooks, asked) } else { asked };
+        // (2026-12-30, `CMAC_DISPATCH_CAP`: a runaway dispatch of the one program held to a card's
+        // limits runs with no group.)
+        if !crate::indirect::cap::fits(groups) && crate::indirect::PipelineFlags::of(hooks).capped {
+            crate::indirect::cap::left_out("a direct");
+            groups = [0; 3];
+        }
+        let [x, y, z] = groups;
         // (Speed plan p09-a0, CMAC_AMD_W0_COUNTERS on AMD: does ec982aaa's grid cover its destination.)
         if let Some(stage) = hooks.stages.first()
             && crate::amd_speed::twin_frame::census::depth_copy(&stage.shader.hash)
@@ -11538,6 +11545,18 @@ impl State {
                 clamp_ahead::bound(list, &mut self.clamp_ahead, here).map(|(buffer, at)| (Some(buffer), at))
             } else if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
+            } else if kind == DISPATCH
+                && flags.capped
+                && let Some((buffer, at)) = crate::indirect::cap::held(
+                    list,
+                    (&args.buffer, offset),
+                    counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                    (stride, max),
+                )
+            {
+                // (2026-12-30, `CMAC_DISPATCH_CAP`: a copy in which a runaway dispatch is empty.)
+                unclamped = false;
+                Some((Some(buffer), at))
             } else if let Some((buffer, at)) = crate::indirect::unfilled::blanked(
                 list,
                 (&args.buffer, offset),
