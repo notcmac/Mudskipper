@@ -195,6 +195,8 @@ pub mod cardzones;
 mod cardpace;
 // The card's clocks stay up behind menus and black screens.
 mod cardawake;
+// `CMAC_CARD_PRIORITY`: how Windows ranks our work on the card, and whether the game's window is in front.
+mod cardprio;
 // Lane rtstate (2026-12-23): `CMAC_RT_STATE_LOG`, how post and water reads stand (measurement only).
 mod rtstate;
 // The cut plan's tooling items T5, T8, T9 (2026-12-25): `CMAC_CUT_DIAG`, counters and logs only, AMD cards.
