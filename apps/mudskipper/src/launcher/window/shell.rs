@@ -39,7 +39,7 @@ pub(super) const STATE_W: i32 = 540;
 /// PLAY at the top of the left panel, on every page but Home.
 const SMALL_H: i32 = 46;
 /// The room between two halves of PLAY's place, and its corners.
-const HALVES: i32 = 6;
+pub(super) const HALVES: i32 = 6;
 const PLAY_R: i32 = 10;
 /// A tab that is its picture alone, with the gap after it.
 pub(super) const SMALL_TAB_W: i32 = 42;
@@ -768,13 +768,13 @@ fn play_button(ui: &mut Ui, s: &State, at: Rect) {
         if PLAY_NOW_FITS.load(Ordering::Acquire) {
             let hover = ui.hit(now, Own::PlayNow);
             accent(ui, now, hover);
-            words(ui, now, "PLAY NOW", INK_DARK);
+            words(ui, now, t("launcher.play.now"), INK_DARK);
         } else {
             // (Still clickable: the click says why it waits.)
             ui.hit(now, Own::PlayNow);
             ui.c.round_argb(now, PLAY_R, 0xff2b1f3f);
             ui.c.stroke_round_argb(now, PLAY_R, 1.0, 0x24ffffff);
-            words(ui, now, "PLAY NOW", FAINT);
+            words(ui, now, t("launcher.play.now"), FAINT);
         }
         cancel(ui, [at[0] + now_w + HALVES, at[1], at[2] - now_w - HALVES, at[3]]);
     } else if has_progress {

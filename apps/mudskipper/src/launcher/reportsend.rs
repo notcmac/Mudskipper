@@ -466,10 +466,10 @@ mod tests {
         assert!(!rude("zorbleeks") && !rude("azorbleek"));
     }
 
-    /// The report server refuses the same words (`server/reports/worker.js`), and takes as much from one sender.
+    /// The report server refuses the same words (`tools/server/reports/worker.js`), and takes as much from one sender.
     #[test]
     fn the_server_has_the_same_rules() {
-        let server = include_str!("../../../../server/reports/worker.js");
+        let server = include_str!("../../../../tools/server/reports/worker.js");
         let list = server.split("// blocked-words-begin").nth(1).and_then(|s| s.split("// blocked-words-end").next()).unwrap();
         let list: Vec<&str> = list.split('`').nth(1).unwrap().lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         assert_eq!(list, BLOCKED.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>());

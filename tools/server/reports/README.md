@@ -40,6 +40,6 @@ sender with a new internet address has a new code.)
 
 ## Changing it
 
-`powershell -File server\reports\test.ps1` runs the tests (in Edge without a window; nothing has to be installed and nothing goes over
+`powershell -File tools\server\reports\test.ps1` runs the tests (in Edge without a window; nothing has to be installed and nothing goes over
 the network). The list of blocked words is the launcher's, `apps/mudskipper/assets/blocked-words.txt`: a test of the launcher fails
 where the two differ. After a change, paste the file again (step 3).

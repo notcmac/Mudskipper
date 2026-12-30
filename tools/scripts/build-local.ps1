@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $targetPath = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'target'))
 $exePath = [System.IO.Path]::GetFullPath((Join-Path $targetPath 'release\mudskipper.exe'))
 
