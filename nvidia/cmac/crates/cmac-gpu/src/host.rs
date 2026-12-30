@@ -18196,6 +18196,10 @@ impl HostList {
         if crate::twinreaders::on() {
             crate::twinreaders::used(self as *const Self as usize, copy.texture.as_raw() as usize, wanted);
         }
+        // (2026-12-30, `CMAC_TARGET_CENSUS`, a measurement. One byte load with the switch off.)
+        if crate::targetcensus::on() {
+            crate::targetcensus::used(self, copy, wanted);
+        }
         // (Lane rt-distant, `CMAC_AMD_RT_DROP_READS` on an AMD card, a measurement: the textures a
         // program dropped at a top level not built would have written, and their later uses; off,
         // one load.)
