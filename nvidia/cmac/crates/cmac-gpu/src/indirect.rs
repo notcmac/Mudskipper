@@ -51,6 +51,8 @@ pub(crate) use sized::{BySize, Refused, SCENE_DEPTH};
 // And its `PipelineFlags` (`CMAC_PIPELINE_FLAGS`, 2026-12-22).
 mod flags;
 pub(crate) use flags::PipelineFlags;
+// The title's unfilled commands blanked before they run (`CMAC_BLANK_UNFILLED`, 2026-12-30).
+pub(crate) mod unfilled;
 
 // Written for both compilers `D3DCompile` may be: Microsoft's and, under
 // Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
