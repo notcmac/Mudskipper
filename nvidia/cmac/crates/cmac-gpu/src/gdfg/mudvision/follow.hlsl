@@ -1,7 +1,7 @@
 // Mud-Vision's shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, flags bit 1024; gapframe's
 // FOLLOW_HLSL makes the field once per real frame, for both slide paths). t6: N's follow field at the stash's
 // texture size (its used part the stash's share): xy a moving shadow's own motion over its ground d (shares a
-// frame), zw the ground's motion with z plus 32 on the shadow, plus 16 beside it (mv_follow_code). The point p of
+// frame), zw the ground's motion with z plus 32 on the shadow, plus 48 on its soft trailing end, plus 16 beside it (mv_follow_code). The point p of
 // N the colour is read at moves to q = p - a d wherever p or q is the shadow, onto the ground only (N's motion at
 // p and at q the ground's). Bit set only with N's stash given. Where p moved, slide.hlsl skips the shadow maps'
 // change (the colour is already the moved shadow's).
