@@ -579,7 +579,27 @@ fn effective(asked: Duration, shown: u32) -> Duration {
         CAP_RATE.load(Ordering::Relaxed),
         shown,
     );
-    held_back(interval, IN_FRONT.load(Ordering::Relaxed), background())
+    let interval = held_back(interval, IN_FRONT.load(Ordering::Relaxed), background());
+    held_back(interval, false, preparing())
+}
+
+/// 2026-12-30. `CMAC_PRELOAD_FPS`: the most frames a second of the hidden title of a preload run
+/// (`CMAC_PRELOAD=1`), which drew 600 to 1,167 empty ones beside the pipelines being made. The same
+/// words as [`parse_background`]; off unless set, and nothing in play.
+fn preparing() -> Option<Duration> {
+    static CAP: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let var = |name: &str| std::env::var(name).ok();
+        let cap = preparing_of(var("CMAC_PRELOAD").as_deref(), var("CMAC_PRELOAD_FPS").as_deref());
+        if let Some(interval) = cap {
+            tracing::info!(?interval, "frame interval: the hidden title is held to it while pipelines are prepared (CMAC_PRELOAD_FPS)");
+        }
+        cap
+    })
+}
+
+fn preparing_of(preload: Option<&str>, fps: Option<&str>) -> Option<Duration> {
+    parse_background(fps).filter(|_| crate::pipeline::preload_asked(preload))
 }
 
 // The frame-rate cap while another window is in front (`CMAC_UNFOCUSED_FPS`, the "Background frame
@@ -1093,6 +1113,23 @@ mod cap_tests {
         // Uncapped (a tick every microsecond) is held back too; a longer interval is kept.
         assert_eq!(held_back(Duration::from_micros(UNCAPPED), false, thirty), Duration::from_micros(33_333));
         assert_eq!(held_back(Duration::from_micros(66_666), false, thirty), Duration::from_micros(66_666));
+    }
+
+    /// The hidden title's cap: a preload run's alone, and only where a rate is given.
+    #[test]
+    fn the_preparation_cap_holds_only_a_preload_run_that_asks_for_it() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("1001"), Some("fast")] {
+            assert_eq!(preparing_of(Some("1"), off), None, "{off:?}");
+        }
+        for play in [None, Some(""), Some("0"), Some("0 ")] {
+            assert_eq!(preparing_of(play, Some("60")), None, "{play:?}");
+        }
+        let sixty = preparing_of(Some("1"), Some("60"));
+        assert_eq!(sixty, Some(Duration::from_micros(16_667)));
+        assert_eq!(held_back(Duration::from_micros(UNCAPPED), false, sixty), Duration::from_micros(16_667));
+        if std::env::var_os("CMAC_PRELOAD_FPS").is_none() {
+            assert_eq!(preparing(), None);
+        }
     }
 }
 

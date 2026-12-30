@@ -83,8 +83,26 @@ mod fmad_unmark;
 // 2026-12-27 (np-narrow): the runtime files' list, with the debug layer for test builds.
 #[path = "build_support/runtimes.rs"]
 mod runtimes;
+// 2026-12-30: the code the kept translations follow from, as one number.
+#[path = "build_support/translator_code.rs"]
+mod translator_code;
 use runtimes::Runtime;
 use shader_sources::source_files;
+
+/// `CMAC_TRANSLATOR_CODE` (`build_support/translator_code.rs`), empty where a file cannot be read:
+/// no shader pass is left out then.
+fn translators() {
+    let cmac = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    println!("cargo:rerun-if-changed=build_support/translator_code.rs");
+    let code = translator_code::files(&cmac).and_then(|files| {
+        files.iter().for_each(|f| println!("cargo:rerun-if-changed={}", f.display()));
+        translator_code::digest(&cmac, &files)
+    });
+    if let Err(e) = &code {
+        println!("cargo:warning=the translators' code has no number ({e}): every shader pass runs");
+    }
+    println!("cargo:rustc-env=CMAC_TRANSLATOR_CODE={}", code.unwrap_or_default());
+}
 
 fn main() {
     // (`cmac_counting`: the build that counts which code runs hot, `cmac-gpu`'s `counting.rs`,
@@ -98,6 +116,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     source_commit();
+    translators();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");

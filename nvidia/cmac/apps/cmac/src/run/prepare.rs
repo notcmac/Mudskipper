@@ -2,6 +2,7 @@
 //! recipe list needs title discovery.
 
 mod discovery;
+mod kept;
 mod sources;
 
 use super::{Console, keep_graphics_pipelines, pipelines_dir, preload_threads_setting, title_dir};
@@ -47,7 +48,7 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
     // The self-tuning shaders' saved choices (2026-12-23, `cmac_gpu::tune`), read only: the pass
     // makes the chosen siblings and writes nothing there (no file, no end marker).
     cmac_gpu::tune::use_dir_read_only(cfg.cache_dir.join("tuning"));
-    cmac_hle::settings::prepare_shaders(&settings);
+    let effects = cmac_hle::settings::prepare_shaders(&settings);
     // 2026-12-22. The launcher's question before a pass: what the warm
     // manifest's identity follows from, answered before the device is made
     // (`pipeline::preload_inputs`; the device is 6 to 33 s of a pass that
@@ -73,7 +74,7 @@ pub(super) fn run(exe: &Path, console: Option<Console>, cfg: &cmac_core::Config,
     }
     if stage == "shaders" {
         cmac_gpu::cachepack::read_at_start();
-        return shaders(root, &cfg.cache_dir, &cfg.cache_subdir("shaders")?);
+        return shaders(root, &cfg.cache_dir, &cfg.cache_subdir("shaders")?, &effects);
     }
     if d3d12x::preload_before_title() {
         super::preload_before_title();
@@ -122,7 +123,10 @@ fn inputs(root: &Path, cache: &Path) -> Result<Vec<(std::path::PathBuf, u64)>> {
 // (`sources`: `PROGRESS find <bytes> <of>`, only for files not searched before; all 44 GB were
 // read at every pass until now, with nothing to show for it before the last hundredths), and
 // then those places alone, translated.
-fn shaders(root: &Path, cache: &Path, keep: &Path) -> Result<()> {
+//
+// 2026-12-30. The second step is left out where the last pass's translations are all still right
+// (`kept`, only with its switch).
+fn shaders(root: &Path, cache: &Path, keep: &Path, effects: &str) -> Result<()> {
     let workers = pipeline::preparation_pool();
     // (And the driver's cache out of the working set, as in the next stage.)
     pipeline::preparation_translating(workers);
@@ -135,6 +139,16 @@ fn shaders(root: &Path, cache: &Path, keep: &Path) -> Result<()> {
         total >> 20,
         began.elapsed().as_secs_f64()
     );
+    let kept = kept::key(|| Some([effects.as_bytes(), &sources::said(root, &holders)?].concat()));
+    if let Some(key) = &kept {
+        match kept::whole(keep, key) {
+            Ok(n) => {
+                println!("shaders: preparation done, left out: {n} translations are kept and nothing they follow from is another");
+                return Ok(());
+            }
+            Err(why) => println!("shaders: the pass runs, {why}"),
+        }
+    }
     let (allowed, limit) = pipeline::preparation_workers();
     let active = AtomicUsize::new(allowed.min(workers));
     let failed = AtomicU64::new(0);
@@ -217,6 +231,9 @@ fn shaders(root: &Path, cache: &Path, keep: &Path) -> Result<()> {
         hits + fresh > 0 && (unique.len() as u64) > errors,
         "No usable cached translations"
     );
+    if let Some(key) = &kept {
+        kept::finished(keep, key);
+    }
     // Some containers have no supported native stage or use an explicit
     // replacement in Play. Report them separately from successful entries.
     println!(

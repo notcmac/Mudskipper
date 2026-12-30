@@ -708,6 +708,22 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 /// manifest (`pipeline::manifest`): whether they are switched off, whether
 /// and why the folder was not read, and what it holds ([`READ_IDENTITY`]).
 pub(crate) fn identity() -> [u8; 32] {
+    identity_of(READ_IDENTITY.get())
+}
+
+/// 2026-12-30. [`identity`] without the folder's place, which is another for every build, for the
+/// kept translations (`pipeline::kept_translations_key`). None where the folder was not read or is
+/// not what was read any more.
+pub(crate) fn identity_by_contents() -> Option<[u8; 32]> {
+    FOLDER.get()?.as_ref().ok()?;
+    if switched_off() {
+        return Some(identity_of(None));
+    }
+    let dir = folder().ok()?;
+    (folder_identity(&dir) == *READ_IDENTITY.get()?).then(|| identity_of(Some(&folder_digest(&dir, false))))
+}
+
+fn identity_of(read: Option<&[u8; 32]>) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
     // The shadow atlas' layout picks other code for seven programs (2026-12-10, [`ATLAS`]): only
@@ -838,7 +854,7 @@ pub(crate) fn identity() -> [u8; 32] {
         }
         Some(Ok(_)) => {
             hash.update(b"read");
-            hash.update(READ_IDENTITY.get().map_or(&[0u8; 32][..], |id| &id[..]));
+            hash.update(read.map_or(&[0u8; 32][..], |id| &id[..]));
         }
     }
     *hash.finalize().as_bytes()
@@ -848,12 +864,19 @@ pub(crate) fn identity() -> [u8; 32] {
 /// ([`attach_variants`]), each by its path in the folder and its bytes, in
 /// sorted order; a file that does not read counts by its error's kind.
 fn folder_identity(dir: &Path) -> [u8; 32] {
+    folder_digest(dir, true)
+}
+
+/// [`folder_identity`], the folder's own path in it only with `place`.
+fn folder_digest(dir: &Path, place: bool) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     let mut part = |bytes: &[u8]| {
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
-    part(dir.as_os_str().as_encoded_bytes());
+    if place {
+        part(dir.as_os_str().as_encoded_bytes());
+    }
     // (the last two: the shadow atlas' builds in the layer's layout, 2026-12-10, [`ATLAS`])
     for sub in [
         "",
@@ -2296,6 +2319,23 @@ fn hand_choice(
         outcomes.push(o);
     }
     outcomes
+}
+
+// 2026-12-30. The kept translations' digest is the same in another folder with the same files.
+#[cfg(test)]
+#[test]
+fn the_folders_place_is_in_its_identity_and_not_in_its_contents() {
+    let root = std::env::temp_dir().join(format!("cmac-replace-place-{}", std::process::id()));
+    let (a, b) = (root.join("a"), root.join("b"));
+    for dir in [&a, &b] {
+        std::fs::create_dir_all(dir.join("heap-2097152")).unwrap();
+        std::fs::write(dir.join("heap-2097152").join("0873f80dd84a3c5c.compute.dxil"), b"x").unwrap();
+    }
+    assert_ne!(folder_identity(&a), folder_identity(&b));
+    assert_eq!(folder_digest(&a, false), folder_digest(&b, false));
+    std::fs::write(b.join("heap-2097152").join("0873f80dd84a3c5c.compute.dxil"), b"y").unwrap();
+    assert_ne!(folder_digest(&a, false), folder_digest(&b, false));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 // 2026-12-28 (translator plan phase 3). Off (the default, and on every card that is not AMD's)
