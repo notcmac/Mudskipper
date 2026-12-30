@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -299,8 +300,25 @@ pub(in crate::launcher::window::library) fn look(title: &str, files: Vec<(String
     sort(&name_for(title), files, &vise_dirs())
 }
 
+/// Held while a mod is put in or taken out: two at once took each other's records and files.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`TURN`] where nothing is being put in or taken out just now; never waits.
+pub(in crate::launcher) fn idle() -> Option<MutexGuard<'static, ()>> {
+    match TURN.try_lock() {
+        Ok(turn) => Some(turn),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Installs what [`look`] gave, as [`put`] does.
 pub(in crate::launcher::window::library) fn put_in(place: Place, plan: &Plan, old: Option<(Place, &str)>) -> Result<Put> {
+    let _turn = turn();
     let to = vise_dirs();
     let mut vise_on = false;
     if place == Place::Vise {
@@ -322,7 +340,7 @@ pub(in crate::launcher::window::library) fn put_in(place: Place, plan: &Plan, ol
     }
     // (A new version that belongs elsewhere: the old one goes once the new one is in.)
     if let Some((was, old)) = old.filter(|(was, _)| *was != place) {
-        take(was, old)?;
+        take_out(was, old)?;
     }
     Ok(Put { place, name, vise_on })
 }
@@ -340,6 +358,11 @@ pub(in crate::launcher) fn there(place: Place, name: &str) -> Option<bool> {
 /// Takes the mod `name` out: its files are moved to the folder of removed
 /// mods, not deleted.
 pub(in crate::launcher) fn take(place: Place, name: &str) -> Result<()> {
+    let _turn = turn();
+    take_out(place, name)
+}
+
+fn take_out(place: Place, name: &str) -> Result<()> {
     let here = at(place)?;
     match find(&here, name) {
         Some(m) => out(&here, &m, place).map(drop),
