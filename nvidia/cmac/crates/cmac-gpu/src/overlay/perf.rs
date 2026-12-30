@@ -169,9 +169,17 @@ fn poll_key() {
         // away at once (2026-12-11, the user: (words left out)
         //).
         // SAFETY: as above.
-        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
-        key(down(0x78) || down(0x72));
+        let down = |vk: u8| vk != 0 && unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
+        key(KEYS.load(Ordering::Relaxed).to_le_bytes().into_iter().any(down));
     }
+}
+
+/// The panel's keys as [`poll_key`] reads them, 0 for none: F9 and F3 until [`set_keys`].
+static KEYS: AtomicU32 = AtomicU32::new(u32::from_le_bytes([0x78, 0x72, 0, 0]));
+
+/// The keys `controls.ini` has for the panel (`cmac_hle`'s gameinput, `hotkey_panel`).
+pub fn set_keys(keys: [u8; 4]) {
+    KEYS.store(u32::from_le_bytes(keys), Ordering::Relaxed);
 }
 
 /// The time between two readings of F9 by [`poll_key`].

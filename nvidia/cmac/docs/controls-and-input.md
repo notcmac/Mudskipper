@@ -60,6 +60,7 @@ In **F10 → Controls**, mouse sensitivity, invert Y, wheel direction and vehicl
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `CMAC_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 - **`F8`** cycles vehicle camera auto-center between `auto`, `off` and `on`, and saves the choice as `vehicle_auto_center` in `controls.ini`. It works only while the auto-center hook is active (build 1.0.2.1).
 - **`Ctrl` + `F5`** switches on-foot keys on and off. While it's on, keyboard driving and the flight keys are off, so in a vehicle your keys do what they do on foot. It isn't saved, so it is always off when the game starts.
+- **Changing the hotkeys** (`controls.ini`): `hotkey_menu` (`F10`, `F1`), `hotkey_panel` (`F9`, `F3`), `hotkey_recording` (`F2`), `hotkey_mark` (`F4`), `hotkey_specs` (`F5`), `hotkey_mouse_capture` (`F6`), `hotkey_first_person` (`F7`), `hotkey_auto_center` (`F8`) and `hotkey_on_foot` (`Ctrl` + `F5`). Up to four keys each, with commas; `none` leaves the key free for a mod. A key you set is no longer given to the game. `F11` and `Alt` + `Enter` stay the full screen's.
 
 - **Horn / radio / headlights** (Classic PC binds `G`, `Q` and `H`). With keyboard driving enabled, these keys sound the horn, open the radio / vehicle menu, and toggle headlights. While the weapon / item wheel key (`Tab`) is held they keep their on-foot action, so `Tab` + `Q` switches the wheel's panel (RB) on a bike or in a car as it does on foot.
 

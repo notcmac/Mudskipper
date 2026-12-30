@@ -37,6 +37,7 @@ mod pad_cursor;
 mod tuning;
 
 mod bindings_ini;
+pub(crate) mod hotkeys;
 mod partial_trigger;
 mod sprint_toggle;
 mod watch;
@@ -1321,6 +1322,7 @@ fn sync_atomics(s: &LiveStore) {
     tuning::sync(&s.entries);
     sprint_toggle::sync(&s.entries);
     partial_trigger::sync(&s.entries);
+    hotkeys::sync(&s.entries);
     SENS_BITS.store(s.sens.to_bits(), Ordering::Relaxed);
     INVERT_Y.store(s.invert_y, Ordering::Relaxed);
     WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
@@ -3558,7 +3560,7 @@ pub fn handle_window_message(
         wm::WM_SYSKEYDOWN => {
             // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
             // Release capture when opening the menu and mark it to re-capture on close.
-            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open {
+            if wparam == 0x79 /* VK_F10 */ && hotkeys::is(hotkeys::Hotkey::Menu, 0x79) && owns_capture(target) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
             }
@@ -3571,8 +3573,9 @@ pub fn handle_window_message(
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
             // F1 too: it opens the shared menu (ours, kept through the R5-3
-            // merge, 2026-12-07).
-            if wparam == 0x79 /* VK_F10 */ || wparam == 0x70 /* VK_F1 */ {
+            // merge, 2026-12-07). (All these keys as `controls.ini` has them, [`hotkeys`].)
+            let key = u8::try_from(wparam).unwrap_or(0);
+            if hotkeys::is(hotkeys::Hotkey::Menu, key) {
                 if owns_capture(target) && !menu_open {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
@@ -3581,11 +3584,16 @@ pub fn handle_window_message(
                 && !menu_open
                 && !REBIND_CAPTURING.load(Ordering::Relaxed)
             {
-                if wparam == 0x74 /* VK_F5 */ && ctrl_down() {
+                let on_foot = if hotkeys::is_set(hotkeys::Hotkey::OnFoot) {
+                    hotkeys::is(hotkeys::Hotkey::OnFoot, key)
+                } else {
+                    wparam == 0x74 /* VK_F5 */ && ctrl_down()
+                };
+                if on_foot {
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
-                    tracing::info!(active = next, "mouse: force on-foot mode toggled (Ctrl+F5)");
+                    tracing::info!(active = next, "mouse: force on-foot mode toggled (Ctrl+F5, or `hotkey_on_foot`)");
                     return true;
-                } else if wparam == 0x75 /* VK_F6 */ {
+                } else if hotkeys::is(hotkeys::Hotkey::MouseCapture, key) {
                     if is_captured() {
                         if owns_capture(target) {
                             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
@@ -3596,7 +3604,7 @@ pub fn handle_window_message(
                         MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
                         return true;
                     }
-                } else if wparam == 0x77 /* VK_F8 */
+                } else if hotkeys::is(hotkeys::Hotkey::AutoCenter, key)
                     && crate::vehicle::auto_center_hook_active()
                 {
                     let next = crate::vehicle::cycle_auto_center();
