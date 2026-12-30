@@ -15,6 +15,8 @@ A frame rate without its settings is just a number somebody liked. So ours come 
 
 The launcher's **Benchmark** page flies a fixed route by itself, the same every time. Nobody holds a controller, so nobody has a lucky drive. The route we compare versions on goes through downtown, half at noon and half at ten in the evening (it's the one with "downtown" in its name). Mods and frame generation are off while it flies.
 
+Our own numbers are flown with smooth frame pacing off (`CMAC_FRAME_PACING=0`). It holds a frame that comes too early, so the picture runs evenly, and that hides what the engine can do. You have it on when you play, and on the Benchmark page too. One flight with it on, everything else as in our main number: {{PACING_ON}} fps.
+
 When we compare two versions, we fly both on the same PC on the same day, in turns (old, new, new, old), at the same settings. Then we read both logs and check the game really ran with the same settings.
 
 ## What we don't do

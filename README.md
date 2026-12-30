@@ -18,7 +18,7 @@
   </tr>
 </table>
 
-<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 1440p, Quality preset, DLSS Quality, ray tracing High, frame generation off. Real frames, no made-up ones. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
+<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 1440p, Quality preset, DLSS Quality, ray tracing High, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave {{PACING_ON}} fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
 
 <h3 align="center"><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download the setup</a></h3>
 
@@ -66,9 +66,12 @@ In the game, **F1** opens the settings and **F3** shows how fast it's running ([
 - A processor with AVX2: any Ryzen, or an Intel Core from the 4th generation (2013) on
 - 32 GB of memory. 16 works, with lighter settings.
 - A page file of 32 GB (40 with 16 GB of memory). Ready Check sets it for you if you let it.
-- Your own copy of the game, on an SSD
+- Your own copy of the game, version 1.0.2.1, on an SSD
+- 20 GB free for shaders, besides the page file
 
 On 8 GB, play at 1080p with ray tracing off. Every other card is in [best settings by card](docs/best-settings-by-card.md).
+
+**It won't run on** a GeForce GTX, a Radeon before the RX 6000 or anything else without ray tracing. Intel Arc isn't supported. Linux and the Steam Deck: not tested. Online play: no. [More on all of these](docs/help.md#will-it-work-with).
 
 ## Stuck?
 
@@ -97,7 +100,7 @@ Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other peop
 - **VISE**, the mod menu packed in, and **[VIrage](https://github.com/VIrage-bench/VIrage)**, the tool that flies the benchmark's scene.
 - **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Darner](https://github.com/tyr0nsur/Darner)** and **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)**: projects whose speed, memory, picture and AMD work we carry.
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.
-- The launcher's opening tune is by **m3dw1g**.
+- The launcher's opening tune, played until the end of 2026, was made by **m3dw1g**.
 
 **[CREDITS.md](CREDITS.md) has the full list**: every project, its licence and what we took from it. If something of yours is here and is credited wrongly, or not at all, open an issue and we will fix it.
 
@@ -123,6 +126,8 @@ Mudskipper is free software under the **GNU General Public License v3.0 or later
 - libopus (BSD);
 - libdeflate (MIT);
 - SDL (zlib);
+- VISE (MIT);
+- Intel XeSS (Intel Simplified Software License);
 - NVIDIA's DLSS and Streamline runtime files in the release `mudskipper.exe` (NVIDIA's licence, whose text ships with them).
 
 The files the GPL does not cover are named in [docs/asset-policy.md](docs/asset-policy.md).

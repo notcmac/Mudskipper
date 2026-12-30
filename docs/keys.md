@@ -12,6 +12,7 @@ Don't like one? Change it: open **Info** in the launcher, click the key and pres
 | `F6` | Free or lock the mouse |
 | `F7` | First person |
 | `F8` | Car camera centring: auto, stays put, the game's own |
+| `Ctrl` + `F5` | Keys as on foot, in a vehicle too. Off again at the next start |
 | `[` and `]` | Mouse slower, mouse faster |
 | `F11` or `Alt` + `Enter` | Window or full screen (these two are fixed) |
 | `Insert` | VISE mod menu |
@@ -26,7 +27,7 @@ First person and the car camera key need version 1.0.2.1 of the game.
 | `View` + right stick click | `Create` + `R3` | First person |
 | `RB` + d-pad left | `R1` + d-pad left | VISE mod menu |
 
-These change on the **Info** page as well: click the combination and hold the new one. It takes at least two buttons, because a single one would be lost to the game. VISE only knows a few combinations, and the page shows which. Its key and combination can only be changed while the game is closed.
+These change on the **Info** page as well: click the combination and hold the new one. It takes at least two buttons, because a single one would be lost to the game. VISE only knows a few combinations, and the page shows which. One of them, `LB` + d-pad right (`L1` + d-pad right), always opens its menu, whatever you pick. Its key and combination can only be changed while the game is closed.
 
 Turn VISE, its plugins and scripts on or off on the launcher's Mods page.
 

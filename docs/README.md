@@ -8,12 +8,12 @@ Start with the page that fits what you want to do. The project's front page is t
 |---|---|
 | [The launcher, page by page](launcher.md) | Every page of the launcher, the themes, texture detail, the F1 menu, extra settings and the engine |
 | [Keys in the game](keys.md) | The keys, the controller's combinations, and how to change them |
-| [If something goes wrong](help.md) | The usual problems, and how to report a new one |
+| [If something goes wrong](help.md) | The usual problems and how to report a new one, what it doesn't run on, and how to uninstall it |
 | [How we measure](how-we-measure.md) | What stands beside every frame rate we publish, and the older numbers |
 | [Best settings for your graphics card](best-settings-by-card.md) | What to choose on every RTX 20 to 50 and Radeon RX 6000 to 9000 card, for the best picture or the most frames. The same list as plain text is [BEST-SETTINGS.txt](BEST-SETTINGS.txt). |
 | [Release notes](release-notes/) | What changed in each version |
 
-The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine was retired on 2026-12-22) has its own pages in [`nvidia/cmac/docs`](../nvidia/cmac/docs): [setup](../nvidia/cmac/docs/setup-and-quickstart.md), [controls](../nvidia/cmac/docs/controls-and-input.md), [troubleshooting](../nvidia/cmac/docs/troubleshooting-and-crashes.md), [recommended settings](../nvidia/cmac/docs/recommended-settings.md), [every switch](../nvidia/cmac/docs/environment-variables.md) and a [FAQ](../nvidia/cmac/docs/faq.md).
+The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine was retired on 2026-12-22) has its own pages in [`nvidia/cmac/docs`](../nvidia/cmac/docs): [setup](../nvidia/cmac/docs/setup-and-quickstart.md), [controls](../nvidia/cmac/docs/controls-and-input.md), [crash addresses](../nvidia/cmac/docs/troubleshooting-and-crashes.md) (for developers), [how its own advice works](../nvidia/cmac/docs/recommended-settings.md), [every switch](../nvidia/cmac/docs/environment-variables.md) and a [FAQ](../nvidia/cmac/docs/faq.md).
 
 ## How it works
 

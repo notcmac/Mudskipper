@@ -1,6 +1,6 @@
 # Best settings for your graphics card
 
-For Mudskipper 2.2. The launcher knows this list: the first setup picks your card's preset (Potato,
+For Mudskipper 3.0. The launcher knows this list: the first setup picks your card's preset (Potato,
 Performance, Balanced, Quality or Best picture) and fits it to your card, and
 **Ready Check > Recommended settings** has every setting for it. There nothing changes until you
 press Apply. All the presets are at the top of **Settings**.
