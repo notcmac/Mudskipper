@@ -3118,6 +3118,13 @@ impl HostHeap {
                     super::MAKINGS[super::PLACED_AT_WRITE_NULL].fetch_add(1, Relaxed);
                 }
             }
+            // 2026-12-30. No memory for the texture's host copy, which is asked for again
+            // (`crate::resource::copies_again`): the slot is not counted made, else the same
+            // record written again is passed over, and waits for the copy as before a first use.
+            if kept.is_none() && !later && let Some(texture) = view.short_texture() {
+                self.made[index as usize].store(0, std::sync::atomic::Ordering::Relaxed);
+                super::wait_for(texture, handle);
+            }
             let typed = kept.is_some() && typed_buffer(&view);
             write_view(self.shifts.as_ref().map(|s| &*s.1), index, kept.as_ref().map_or(0, |k| k.1), typed);
             let kept = kept.map(|k| k.0);

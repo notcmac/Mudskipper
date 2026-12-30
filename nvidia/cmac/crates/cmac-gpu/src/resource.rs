@@ -5948,6 +5948,21 @@ pub(crate) mod placed_unmap_tests {
         this
     }
 
+    /// One the title created at the address `at` (its device is only asked for being one).
+    pub(crate) fn filled_texture_at_address(at: u64) {
+        // SAFETY: `DESC` is a complete texture description.
+        let desc = ResourceDesc1::from_desc(unsafe { DESC.as_ptr().cast::<ResourceDesc>().read_unaligned() });
+        let mut made = std::ptr::null();
+        let device = std::ptr::dangling();
+        assert_eq!(create_at_address(device, at, &desc, 0, std::ptr::null(), &RESOURCE_IIDS[0], &mut made), S_OK);
+        crate::texevents::state_written(at);
+    }
+
+    /// The pause of the textures refused for want of memory is over.
+    pub(crate) fn hurry_copies() {
+        SHORT_GATE.hurry();
+    }
+
     fn let_anchor_go(this: This) {
         // SAFETY: made by `anchor`, and used by nobody any more.
         drop(unsafe { Box::from_raw(this.cast_mut().cast::<Resource>()) });
