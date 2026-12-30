@@ -6532,7 +6532,7 @@ impl State {
                 // SAFETY: an open list and a live pipeline.
                 unsafe { l.SetPipelineState(selected) };
             };
-            if *selected == p.pso { p.first_bind.run(selected.as_raw() as usize, set) } else { set() }
+            p.first_bind.run(tile, selected.as_raw() as usize, set);
             drop(timed);
             // (The self-tuning's listing, §5b B4g: one pair a graphics bind change, named by its pixel program.)
             if !compute && crate::cardzones::duel::listing() {
