@@ -83,18 +83,55 @@ pub(super) const PARGB: i32 = 11 | (32 << 8) | PixelFormatAlpha as i32 | PixelFo
 const _: () = assert!(PARGB == 0xE_200B);
 /// How many scaled copies are kept: the logo at its two or three sizes.
 const SCALED_MOST: usize = 6;
+/// How many of those painted in a theme's colours are kept: a few themes at two sizes.
+const WORN_MOST: usize = 8;
 
 /// Pictures scaled once to the sizes they are drawn at (2026-12-10, the
 /// launcher rework's polish), by the picture and the size in pixels; made
 /// anew when the DPI changes, as the sizes in pixels do.
+/// The logo in a theme's colours is made from the scaled copy (`fish::wear`), by the theme's
+/// colours too, so another theme never shows the last one's and costs no scaling.
 pub(super) struct Scaled {
     dpi: u32,
     made: Vec<((usize, i32, i32), usize)>,
+    worn: Vec<((usize, i32, i32, [u32; 3]), usize)>,
 }
 
-pub(super) static SCALED: std::sync::Mutex<Scaled> = std::sync::Mutex::new(Scaled { dpi: 0, made: Vec::new() });
+pub(super) static SCALED: std::sync::Mutex<Scaled> = std::sync::Mutex::new(Scaled::new());
 
 impl Scaled {
+    const fn new() -> Self {
+        Scaled { dpi: 0, made: Vec::new(), worn: Vec::new() }
+    }
+
+    /// The copy of `bitmap` as [`Scaled::of`] has it, painted in the theme's `ramp`, made now
+    /// where there is none; the plain copy where it cannot be made or there is no ramp. The
+    /// oldest goes past [`WORN_MOST`].
+    fn worn(&mut self, bitmap: usize, w: i32, h: i32, ramp: Option<[u32; 3]>) -> usize {
+        let plain = self.of(bitmap, w, h);
+        let Some(ramp) = ramp.filter(|_| plain != 0) else { return plain };
+        let key = (bitmap, w, h, ramp);
+        if let Some((_, copy)) = self.worn.iter().find(|(made, _)| *made == key) {
+            return *copy;
+        }
+        let mut copy: *mut GpBitmap = null_mut();
+        // SAFETY: a new picture of ours, made from a live one of that size.
+        if unsafe { GdipCloneBitmapAreaI(0, 0, w, h, PARGB, plain as *mut GpBitmap, &mut copy) } != Ok || copy.is_null() {
+            return plain;
+        }
+        let copy = copy as usize;
+        if !with_pixels(copy, w, h, |pixels| super::fish::wear(pixels, w as usize, h as usize, ramp)) {
+            dispose(copy);
+            return plain;
+        }
+        if self.worn.len() >= WORN_MOST {
+            let (_, oldest) = self.worn.remove(0);
+            dispose(oldest);
+        }
+        self.worn.push((key, copy));
+        copy
+    }
+
     /// The copy of `bitmap` at `w` x `h` pixels, made now where there is
     /// none; 0 where it cannot be made. The oldest goes past [`SCALED_MOST`].
     fn of(&mut self, bitmap: usize, w: i32, h: i32) -> usize {
@@ -119,7 +156,7 @@ impl Scaled {
 
     /// Lets every copy go.
     pub(super) fn forget(&mut self) {
-        for (_, copy) in self.made.drain(..) {
+        for copy in self.made.drain(..).map(|(_, copy)| copy).chain(self.worn.drain(..).map(|(_, copy)| copy)) {
             dispose(copy);
         }
     }
@@ -155,6 +192,28 @@ fn scale(bitmap: usize, w: i32, h: i32) -> usize {
         GdipDeleteGraphics(graphics);
     }
     copy as usize
+}
+
+/// The pixels of a copy made by [`scale`] at `w` x `h`, to be changed in place (premultiplied
+/// blue, green, red and alpha, row after row); `false` where GDI+ does not give them.
+fn with_pixels(copy: usize, w: i32, h: i32, change: impl FnOnce(&mut [u8])) -> bool {
+    let bitmap = copy as *mut GpBitmap;
+    let whole = Rect { X: 0, Y: 0, Width: w, Height: h };
+    let mut data = BitmapData::default();
+    // SAFETY: a picture of ours in this very format, which nothing else draws while it is
+    // locked; its pixels are used only until it is unlocked, and only where its rows follow
+    // each other without a gap.
+    unsafe {
+        if GdipBitmapLockBits(bitmap, &whole, (ImageLockModeRead | ImageLockModeWrite) as u32, PARGB, &mut data) != Ok {
+            return false;
+        }
+        let there = !data.Scan0.is_null() && data.Stride == w * 4;
+        if there {
+            change(std::slice::from_raw_parts_mut(data.Scan0.cast(), w as usize * h as usize * 4));
+        }
+        GdipBitmapUnlockBits(bitmap, &mut data);
+        there
+    }
 }
 
 /// Lets a copy made by [`scale`] go.
@@ -438,7 +497,8 @@ impl Canvas {
     /// pixels ([`scaled`]): the logo is 1024 pixels wide, and making it
     /// small with GDI+'s best filter took about 11 ms at every paint, a
     /// third of a paint (2026-12-10, the launcher rework's polish). Where no
-    /// copy can be made, the picture is drawn from itself as before.
+    /// copy can be made, the picture is drawn from itself as before. The logo is drawn in the
+    /// theme's colours (`skin::fish`).
     pub(super) fn image(&self, bitmap: usize, at: [i32; 4]) {
         if bitmap == 0 {
             return;
@@ -450,7 +510,8 @@ impl Canvas {
         // (Held while drawing: a GDI+ picture is drawn by one thread at a
         // time, and the tests paint on several.)
         let mut made = SCALED.lock().unwrap_or_else(|e| e.into_inner());
-        let copy = made.of(bitmap, w, h);
+        let ramp = if bitmap == super::logo() { super::skin::fish() } else { None };
+        let copy = made.worn(bitmap, w, h, ramp);
         // SAFETY: a process-lifetime GpBitmap, or a copy of it the cache
         // keeps while it is held, drawn onto a live GpGraphics.
         unsafe {
@@ -611,7 +672,130 @@ impl Canvas {
 
 #[cfg(test)]
 mod tests {
+    use mudskipper_menu::skins::{ALL, fish as ramp_of, parts};
+
     use super::*;
+
+    /// The logo at `w` pixels a side with `ramp`, as the window draws it.
+    fn logo_pixels(kept: &mut Scaled, w: i32, ramp: Option<[u32; 3]>) -> Vec<u8> {
+        super::super::tests::gdiplus();
+        // (The logo is drawn by one thread at a time: `Canvas::image`.)
+        let _alone = SCALED.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = kept.worn(super::super::logo(), w, w, ramp);
+        assert_ne!(copy, 0);
+        let mut out = Vec::new();
+        assert!(with_pixels(copy, w, w, |pixels| out = pixels.to_vec()));
+        out
+    }
+
+    /// On Dusk the logo is the scaled copy itself, pixel for pixel; every other theme and every
+    /// accent of one's own paints most of it anew and leaves its shape, the outline and the
+    /// pupils (all that is dark in it) as they are.
+    #[test]
+    fn the_logo_wears_each_theme_and_keeps_its_shape_and_its_outline() {
+        for side in [300, 36] {
+            let mut kept = Scaled::new();
+            let dusk = logo_pixels(&mut kept, side, None);
+            assert_eq!(logo_pixels(&mut kept, side, ramp_of(0, None)), dusk, "Dusk stays");
+            assert_eq!(kept.worn.len(), 0, "and is no copy of its own");
+            for (n, own) in (1..ALL.len()).map(|n| (n, None)).chain([(0, Some([0x20, 0xc0, 0x40])), (5, Some([255; 3])), (9, Some([0; 3]))]) {
+                let id = ALL[n].id;
+                let new = logo_pixels(&mut kept, side, ramp_of(n, own));
+                let (mut solid, mut changed) = (0, 0);
+                for (was, is) in dusk.chunks_exact(4).zip(new.chunks_exact(4)) {
+                    assert_eq!(was[3], is[3], "{id}: the shape");
+                    assert!(is[..3].iter().all(|&v| v <= is[3]), "{id}: premultiplied");
+                    let brightest = was[..3].iter().max().copied().unwrap_or(0);
+                    if was[3] == 255 && brightest <= 60 {
+                        assert_eq!(was, is, "{id}: the outline and the pupils");
+                    } else if was[3] == 255 {
+                        solid += 1;
+                        changed += usize::from(was[..3].iter().zip(&is[..3]).any(|(a, b)| a.abs_diff(*b) > 24));
+                    }
+                }
+                // (Ultraviolet's back is nearly the sunset's own.)
+                assert!(changed * 10 >= solid * 8, "{id} {own:?}: {changed} of {solid} painted");
+            }
+        }
+    }
+
+    /// No bands and no speckles: where the painting goes on evenly from a pixel to the next, the
+    /// theme's does too.
+    #[test]
+    fn the_logos_colours_run_as_smoothly_in_every_theme() {
+        const SIDE: usize = 450;
+        let mut kept = Scaled::new();
+        let dusk = logo_pixels(&mut kept, SIDE as i32, None);
+        let step = |of: &[u8], a: usize, b: usize| (0..3).map(|c| of[a * 4 + c].abs_diff(of[b * 4 + c])).max().unwrap();
+        for n in 1..ALL.len() {
+            let new = logo_pixels(&mut kept, SIDE as i32, ramp_of(n, None));
+            let (mut worst, mut even, mut rough) = (0, 0, 0);
+            for y in 0..SIDE - 1 {
+                for x in 0..SIDE - 1 {
+                    let i = y * SIDE + x;
+                    for next in [i + 1, i + SIDE] {
+                        if dusk[i * 4 + 3] == 255 && dusk[next * 4 + 3] == 255 && step(&dusk, i, next) <= 4 {
+                            let is = step(&new, i, next);
+                            even += 1;
+                            rough += usize::from(is > 16);
+                            worst = worst.max(is);
+                        }
+                    }
+                }
+            }
+            // (A strong colour's one part leaves 0 in a few steps of 20 or 30: not to be seen.)
+            assert!(even > 50_000 && worst <= 40 && rough * 100 <= even, "{}: {rough} of {even}, worst {worst}", ALL[n].id);
+        }
+    }
+
+    /// Trying theme after theme scales nothing again, makes no look twice while it is kept, and
+    /// keeps a few looks at most; the last theme's fish is never another's.
+    #[test]
+    fn a_look_is_made_once_and_a_few_are_kept() {
+        super::super::tests::gdiplus();
+        let _alone = SCALED.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut kept, logo) = (Scaled::new(), super::super::logo());
+        let plain = kept.of(logo, 60, 60);
+        let first = kept.worn(logo, 60, 60, ramp_of(1, None));
+        assert!(first != plain && kept.worn(logo, 60, 60, ramp_of(1, None)) == first, "made once");
+        assert_ne!(kept.worn(logo, 60, 60, ramp_of(1, Some([0xf9, 0x73, 0x16]))), first, "an accent of one's own is a look too");
+        assert_ne!(kept.worn(logo, 36, 36, ramp_of(1, None)), first, "and so is a size");
+        for n in 0..ALL.len() {
+            kept.worn(logo, 60, 60, ramp_of(n, None));
+            assert!(kept.worn.len() <= WORN_MOST);
+        }
+        assert_eq!((kept.of(logo, 60, 60), kept.count()), (plain, 2), "the plain copies stay");
+        kept.forget();
+        assert_eq!((kept.count(), kept.worn.len()), (0, 0));
+    }
+
+    /// All themes' fish on one sheet, each on its own night, as `fish-<w>x<h>`.bgra in the shots
+    /// folder where one is asked for.
+    #[test]
+    fn every_fish_on_one_sheet() {
+        let Some(dir) = std::env::var_os("MUD_LAUNCHER_SHOTS").map(PathBuf::from) else { return };
+        const SIDE: usize = 450;
+        const ACROSS: usize = 4;
+        let (from, high) = (SIDE * 26 / 100, SIDE * 48 / 100);
+        let (w, h) = (SIDE * ACROSS, high * ALL.len().div_ceil(ACROSS));
+        let mut sheet = vec![0u8; w * h * 4];
+        let mut kept = Scaled::new();
+        for (n, skin) in ALL.iter().enumerate() {
+            let fish = logo_pixels(&mut kept, SIDE as i32, ramp_of(n, None));
+            let [r, g, b] = parts(skin.colours[5]);
+            for y in 0..high {
+                for x in 0..SIDE {
+                    let p = &fish[((from + y) * SIDE + x) * 4..][..4];
+                    let to = ((n / ACROSS * high + y) * w + n % ACROSS * SIDE + x) * 4;
+                    for (c, ground) in [b, g, r].into_iter().enumerate() {
+                        sheet[to + c] = (u32::from(p[c]) + u32::from(ground) * (255 - u32::from(p[3])) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("fish-{w}x{h}.bgra")), sheet).unwrap();
+    }
 
     /// A sheen's light stays inside the bar (2026-12-12 afternoon): its blend runs from 0 to 1 in order, clear
     /// at both ends, lit once, and there is none where the band is off the

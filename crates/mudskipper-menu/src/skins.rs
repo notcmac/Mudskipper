@@ -257,6 +257,45 @@ pub const ALL: [Skin; 19] = [
     },
 ];
 
+/// The launcher's mudskipper in each theme, in [`ALL`]'s order: the colours of its back, its middle
+/// and its belly, chosen by eye. (Dusk's are for an accent of the player's own alone: without one
+/// the picture stays as it is painted.)
+const FISH: [[u32; 3]; ALL.len()] = [
+    [0x3f35c8, 0xff3f98, 0xff9e5c], // dusk
+    [0x2340b0, 0x2fa4ff, 0x4fe6cf], // ocean
+    [0x4a1fb8, 0xff3fa8, 0x4fd8ff], // neon
+    [0x3a3f4b, 0x979eac, 0xf0f1f4], // graphite
+    [0x14614a, 0x43c07c, 0xd3e06a], // mangrove
+    [0x8a2410, 0xf97316, 0xffc04d], // ember
+    [0x8a2a72, 0xff5f95, 0xffb27f], // sunset
+    [0x1b4fa0, 0x22c8e8, 0xffe81f], // overdrive
+    [0x4436c0, 0x4fd6ee, 0xff8fe2], // vaporwave
+    [0x6236c4, 0x1fc4ae, 0x98f6c4], // aurora
+    [0x8a2a5e, 0xff7a60, 0xffd58e], // reef
+    [0x1f6b3a, 0xa2f01c, 0xf2f04a], // toxic
+    [0x6a1410, 0xf03a1e, 0xffc9b5], // redline
+    [0x6e4a12, 0xdca838, 0xfaeac0], // gold
+    [0x2f28b0, 0x9468ff, 0x74b4ff], // ultraviolet
+    [0x245382, 0x7dbcf8, 0xe4f5ff], // glacier
+    [0x8a4468, 0xff9dbd, 0xffe6cc], // sakura
+    [0x5c3519, 0xc98d55, 0xf4e0c6], // espresso
+    [0x0f5c28, 0x38d85a, 0xc8ff9a], // terminal
+];
+
+/// The mudskipper's back, middle and belly on skin `skin`; an accent of the player's own takes the
+/// middle's place and its lighter one the belly's. Nothing where the picture stays as it is
+/// painted: on Dusk without such an accent.
+pub fn fish(skin: usize, own: Option<[u8; 3]>) -> Option<[u32; 3]> {
+    let skin = skin.min(ALL.len() - 1);
+    match own {
+        Some(own) => {
+            let own = own_colours(own, skin);
+            Some([FISH[skin][0], own[ACCENT], own[SECOND]])
+        }
+        None => (skin != 0).then_some(FISH[skin]),
+    }
+}
+
 /// The files the launcher keeps the choice in, in its own folder: the skin's id, and an accent of
 /// the player's own (`#rrggbb`; no file where there is none).
 pub const FILE: &str = "launcher-theme.txt";

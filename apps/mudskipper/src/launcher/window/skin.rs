@@ -8,8 +8,9 @@
 //! bars ...) and paints with Dusk's values; the canvas puts each through
 //! [`paint`] as it draws, which gives the chosen skin's colour for each of
 //! Dusk's that it knows and keeps the alpha. Status colours (teal, amber,
-//! red), white ink and the logo stay as they are on every skin, so what a
-//! colour means does not change with the look.
+//! red) and white ink stay as they are on every skin, so what a
+//! colour means does not change with the look. The logo wears the skin's
+//! colours too ([`fish`], `fish.rs`).
 //! (In place of the four-accent `hub::tint` of 2026-12-17, which changed the
 //! accent alone and left the plum ground under it.)
 //!
@@ -90,6 +91,12 @@ pub(super) fn current() -> usize {
 pub(super) fn look() -> usize {
     let own = OWN.get().map_or(0, |(wanted, _)| whole(wanted) as usize + 1);
     CURRENT.get() + (own << 8)
+}
+
+/// The logo's back, middle and belly in what is painted with now; none where it stays as it is
+/// painted (Dusk without an accent of the player's own).
+pub(super) fn fish() -> Option<[u32; 3]> {
+    mudskipper_menu::skins::fish(current(), own())
 }
 
 /// Paints with skin `n` from now on (on this thread), without keeping it.
