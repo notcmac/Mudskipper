@@ -1,4 +1,4 @@
-//! Every `CMAC_AMD_MUDVISION_*` read, [`on`], [`Config`] (interfaces §1.2, L01).
+//! Every `CMAC_AMD_MUDVISION_*` read, [`on`], [`Config`].
 //!
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
@@ -84,14 +84,14 @@ pub(crate) enum Slide1 {
     Gap,
     /// Always N+1's camera where it is known (`super::slide1`).
     Camera,
-    /// `even` (opt-in, off until flown): the gap frame on steady frames, N+1's camera where the camera's step
+    /// `even` (opt-in): the gap frame on steady frames, N+1's camera where the camera's step
     /// is uneven (one step over 1.5x the other: the title's camera stood still for a frame, or caught up two) and
     /// N+1's camera is known, so slides 0-1 move along the same span slide 2 does (`super::slide1::pick`).
     Even,
 }
 /// What the slide along N's own motion does about moving things' edges (`CMAC_AMD_MUDVISION_EDGES`, under the master;
 /// `super::edges`): `all` (the default), `off` (GDFG's gap passes as they are), or one part alone (`holes`,
-/// `dilate`, `reveal`) for A/B flights. With `off`, `CMAC_AMD_MUDVISION_STEADY`'s `sharp` is off on every slide too
+/// `dilate`, `reveal`) to compare. With `off`, `CMAC_AMD_MUDVISION_STEADY`'s `sharp` is off on every slide too
 /// (`steady::with_edges`): the plain gap frame has none, and the slides must agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Edges {
@@ -206,7 +206,7 @@ const ALL: [&str; 27] = [
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
 /// wait on the card, so up to about 2.5 real frames of presents are queued (3 slides: ~10). With 6 buffers DXGI
-/// held the Present call once 4 were queued (2026-12-29 flights: N's Present 9 ms p50 with 4 queued).
+/// held the Present call once 4 were queued (N's Present 9 ms p50 with 4 queued).
 pub(crate) const CARD_BUFFERS: u32 = 12;
 pub(crate) const CARD_LATENCY: u32 = 16;
 
@@ -413,7 +413,8 @@ pub(crate) fn config() -> &'static Config {
             }
         }
         if cfg.master {
-            tracing::info!(?cfg, "Mud-Vision asked for on an AMD card");
+            tracing::info!("Mud-Vision: on for this AMD card");
+            tracing::debug!(?cfg, "Mud-Vision's switches");
         }
         cfg
     })
@@ -555,7 +556,7 @@ pub(crate) fn off_reason() -> OffReason {
     live_reason(decided, MENU_OFF.load(Relaxed), !generator_ok(), super::memory::allowed())
 }
 
-/// Turns Mud-Vision off for the rest of the run, with the reason: a lane that finds it cannot run (no thin
+/// Turns Mud-Vision off for the rest of the run, with the reason: a part that finds it cannot run (no thin
 /// lists, no present queue, the passes failed to build, the swap chain refused). The first reason is kept;
 /// `on()` is false from the next call.
 pub(crate) fn turn_off(reason: OffReason) {
@@ -574,7 +575,7 @@ pub(crate) fn asked() -> bool {
     state() == ON
 }
 
-/// Any M0 measuring switch is on (STAMPS, PROBE, CAMLEAD), with or without the master.
+/// Any measuring switch is on (STAMPS, PROBE, CAMLEAD), with or without the master.
 pub(crate) fn measuring() -> bool {
     let c = config();
     c.stamps || super::probe::effective(c) != ProbeOn::Off || c.camlead
@@ -585,7 +586,7 @@ pub(crate) fn measuring() -> bool {
 /// (Not `on()`: the render-phase detour is installed at start-up, before any generator runs or the memory level
 /// is decided. With every switch off this is false, so the off path is unchanged.)
 pub(crate) fn wants_phases() -> bool {
-    // (CAMLEAD's lead needs the stamps' End mark, so it takes the phase words too: L06 note. PROBE needs the
+    // (CAMLEAD's lead needs the stamps' End mark, so it takes the phase words too. PROBE needs the
     // phase spans for its G-buffer end (`host::mudvision_gbuffer_end`) and the stamps' GbufEnd marks for its
     // pairing (`stamps::take_gbuf_ends`), so PROBE alone brings both.)
     measuring() || asked()
@@ -606,11 +607,11 @@ pub(crate) fn slide_cap(menu_count: u32) -> u8 {
     super::memory::slides_for(super::memory::current(), cap_for(config().slides, menu_count))
 }
 
-/// The menu's "Mud-Vision" choice (interfaces §1.16, L20). Before the switches are read: sets
+/// The menu's "Mud-Vision" choice. Before the switches are read: sets
 /// `CMAC_AMD_MUDVISION=1` in the process environment (`false` removes it). After: `false` turns Mud-Vision off
 /// for now (GDFG runs as without it); `true` turns it back on only if it was asked at the start (the swap chain
 /// was made for it then), else it starts with the next run.
-// (cmac-hle's F1 row reaches it through `crate::ask_mud_vision`, 2026-12-30.)
+// (cmac-hle's F1 row reaches it through `crate::ask_mud_vision`.)
 pub(crate) fn ask(on: bool) {
     if CONFIG.get().is_none() {
         // SAFETY: the menu's choice is applied while the settings are read, before the switches are and before
@@ -820,7 +821,7 @@ mod tests {
         assert_eq!(reason_from(99), OffReason::None);
     }
 
-    /// Review fix: on() needs GDFG's frame generation. Running GDFG on; another generator off; none running:
+    /// on() needs GDFG's frame generation. Running GDFG on; another generator off; none running:
     /// only while frame generation is asked and can run, and never after another generator was seen.
     #[test]
     fn the_generator_gate() {
@@ -829,7 +830,7 @@ mod tests {
         assert!(!generator_ok_of(Some(false), SEEN_GDFG, true));
         // Before the first decision: as frame generation is asked.
         assert!(generator_ok_of(None, SEEN_NONE, true));
-        assert!(!generator_ok_of(None, SEEN_NONE, false), "a flight with frame generation off");
+        assert!(!generator_ok_of(None, SEEN_NONE, false), "frame generation off");
         // GDFG ran, then frame generation was turned off in F1: off.
         assert!(!generator_ok_of(None, SEEN_GDFG, false));
         // GDFG ran, its chain being made again (still asked): kept on, the chain keeps its shape.
@@ -838,7 +839,7 @@ mod tests {
         assert!(!generator_ok_of(None, SEEN_OTHER, true));
     }
 
-    /// Review fix: PROBE alone (no master, no STAMPS) brings the phase words and the stamps.
+    /// PROBE alone (no master, no STAMPS) brings the phase words and the stamps.
     #[test]
     fn probe_alone_is_measuring() {
         let c = cfg(&[(PROBE, "compute")], true);

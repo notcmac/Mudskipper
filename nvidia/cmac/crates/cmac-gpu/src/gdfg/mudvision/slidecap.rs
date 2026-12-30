@@ -227,8 +227,7 @@ struct State {
     /// Presented, waiting for the card.
     flying: Vec<Copy>,
     /// Let go (F2 stopped, or stuck past [`GIVE_UP`]) while the card may still write them: each kept until its
-    /// own fence says its list ran, never waited for (2026-12-30: F2's stop dropped them at once, a device
-    /// removal).
+    /// own fence says its list ran, never waited for (dropping them at once removes the device).
     retiring: Vec<Copy>,
     /// Recorded in a list that never got a fence value (none known when it ran): never let go (counted).
     lost: Vec<Copy>,
@@ -349,8 +348,8 @@ pub(crate) fn end() -> Option<String> {
     }
     ACTIVE.store(false, Relaxed);
     // What has run by now is read. The rest is NOT dropped: a read-back buffer let go while its copy is still
-    // queued on the card is a page fault and a device removal (2026-12-30, F2's second press with 3 copies
-    // out). Each retires behind its own fence, polled, never waited for ([`poll`] at the next presents).
+    // queued on the card is a page fault and a device removal.
+    // Each retires behind its own fence, polled, never waited for ([`poll`] at the next presents).
     let (ready, at) = with(|s| {
         let recorded = s.recorded.is_some();
         let (ready, at) = stop_copies(&mut s.flying, &mut s.retiring, recorded, copy_ran);
@@ -986,9 +985,9 @@ mod tests {
         v.iter().map(|c| c.fence).collect()
     }
 
-    /// 2026-12-30: F2's second press with 3 copies on the card dropped their read-back buffers at once (a device
-    /// removal). At the stop only those whose fence is reached are read; the rest retire, each let go only once
-    /// its own fence is reached, and the one recorded and not yet presented is left for its fence.
+    /// F2 stopping with copies on the card must not drop their read-back buffers (a device removal). At the
+    /// stop only those whose fence is reached are read; the rest retire, each let go only once its own
+    /// fence is reached, and the one recorded and not yet presented is left for its fence.
     #[test]
     fn stop_with_copies_pending_lets_none_go_before_its_fence() {
         let mut flying = vec![out(10), out(11), out(12), out(9)];

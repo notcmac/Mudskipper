@@ -1,8 +1,8 @@
-//! M3 revealed fill (interfaces §1.17, L25; `PLAN.md` M3 "Revealed fill"). Behind `CMAC_AMD_MUDVISION_FILL`
+//! Revealed fill. Behind `CMAC_AMD_MUDVISION_FILL`
 //! (off by default) under the master; AMD only through [`super::switches`].
 //!
 //! - [`surfaces_for`]: for the slides after shown frame N, frame N+1's G-buffer albedo and normal (copied at
-//!   N+1's phase-82 cut by `inputs::record_copy`, L10, in the same list as N+1's motion and depth, so
+//!   N+1's phase-82 cut by `inputs::record_copy`, in the same list as N+1's motion and depth, so
 //!   `inputs::NextMotion::ready` covers them), for the slide's t11/t12. None with FILL off, so the slide never sets
 //!   its FILL flag. [`surfaces_of_next`] takes N+1's id itself, as `inputs::next_motion` does.
 //! - `fill.hlsl` (`mv_fill`): the colour of a revealed point from those surfaces, lit by the light ratio of the
@@ -57,7 +57,7 @@ pub(crate) fn surfaces_of_next(next: FrameId) -> Option<[ID3D12Resource; 2]> {
     copied(next)
 }
 
-/// L10's copies (`inputs::surfaces`), made by `inputs::record_copy` with FILL on.
+/// The copies (`inputs::surfaces`), made by `inputs::record_copy` with FILL on.
 fn copied(n: FrameId) -> Option<[ID3D12Resource; 2]> {
     super::inputs::surfaces(n)
 }
@@ -198,7 +198,7 @@ fn make_counter(device: &ID3D12Device) -> Option<Counter> {
     }
 }
 
-/// The slide's u1 (L12's descriptor table, beside u0): our counter's UAV at `at`, made the first time.
+/// The slide's u1 (the descriptor table, beside u0): our counter's UAV at `at`, made the first time.
 /// False (nothing written; the slide keeps its null u1): FILL off, or the counter could not be made.
 pub(crate) fn write_count_uav(device: &ID3D12Device, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> bool {
     if !wanted() {

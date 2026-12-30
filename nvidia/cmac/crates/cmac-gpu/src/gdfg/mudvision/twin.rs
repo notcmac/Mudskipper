@@ -1,7 +1,7 @@
-//! A CPU twin of the warp maths for the slide shader's tests (`slide.hlsl`; L30, used by L12, L13 and L27).
+//! A CPU twin of the warp maths for the slide shader's tests (`slide.hlsl`).
 //! Test builds only (`mod.rs`: `#[cfg(test)] mod twin;`).
 //!
-//! What it mirrors, line for line in f32 (the HLSL of L12's `slide.hlsl`/`common.hlsl` as of the wave, 2026-12-29):
+//! What it mirrors, line for line in f32 (the HLSL of `slide.hlsl` and `common.hlsl`):
 //! - the constants (`MvConst`, 62 words, matrices first, as their rows) and the flag bits;
 //! - the helpers: point loads, a clamped bilinear `SampleLevel`, the Catmull-Rom `mv_cubic` from 9 bilinear taps,
 //!   the stash's used share (`pad` as two unorm16), nearness of either depth, class and reactive level;
@@ -9,14 +9,14 @@
 //!   none, the motion 8 pixels to each side, and with the stash N's own motion at x turned back); of the starts
 //!   that land (within a pixel and a twentieth of the step), the nearest N+1 surface; the colour from N at
 //!   q + m(q); with N's stash, a landing that N had covered is revealed (N around at 4..32 pixels, else the
-//!   background carried on). N+1's motion in shares is its texel times `motion_scale` (L12 note 2);
+//!   background carried on). N+1's motion in shares is its texel times `motion_scale`;
 //! - `mv_find_own` (modes 1 and 2): x = q + a v(q), v N's stash motion or the camera override's for unclassed
 //!   points;
 //! - the per-pixel `slide`: the HUD rule (3 x 3 difference of N's final against its HUD-less picture past
 //!   `ui_tol`), the input camera's uv offset (`mv_input_rotate`), fill, the classed-not-landed rule, the reactive
 //!   pull, shadow, reflections (`mv_reflect`, mirrored here), then the HUD laid back.
 //!
-//! Fill and shadow are caller-given closures (their lanes test their own maths; with none given they are what an
+//! Fill and shadow are caller-given closures (their files test their own maths; with none given they are what an
 //! unbound fragment gives: no fill, colour unchanged). The card comparison (`tests::the_twin_matches_the_card`)
 //! runs the real joined shader and this twin on the same inputs. Hardware bilinear weights carry 8 bits of sub-texel precision; the twin's
 //! are exact, so compare card output with a small tolerance (or at texel centres, where both are exact).
@@ -24,7 +24,7 @@
 //! Conventions: uv in shares of the picture, (0, 0) the top left corner; motion textures hold the title's
 //! vectors, scaled by `motion_scale` to pixels of the render grid; N+1's motion is backward (N+1 to N).
 
-// (A library for other lanes' tests: not every item has a caller in this file.)
+// (A library for other files' tests: not every item has a caller in this file.)
 #![allow(dead_code)]
 
 /// `common.hlsl`'s `MV_FLAG_*`.
@@ -106,7 +106,7 @@ const BIG: f32 = 3.4e38;
 
 /// `slide.hlsl`'s `MV_DEPTH_TOL`: how much nearer N's surface may be before a landing counts as covered in N.
 pub(crate) const DEPTH_TOL: f32 = 0.1;
-/// Root constants (`common.hlsl`, "L00 changes" 2).
+/// Root constants (`common.hlsl`).
 pub(crate) const CONSTANTS: usize = 62;
 pub(crate) const UNIT: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
@@ -179,7 +179,7 @@ impl Img {
     }
 }
 
-/// What `MvConst` holds, before packing (the same fields as L12's `slide::Consts`).
+/// What `MvConst` holds, before packing (the same fields as `slide::Consts`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Consts {
     pub cam_override: [[f32; 4]; 4],
@@ -1602,7 +1602,7 @@ mod tests {
         assert!(close(got, [0.2 + 0.25, 0.2 + 0.125, 0.2]), "{got:?}");
         assert!(close(i.reflect_at(c, [24, 16], right), c), "the same reflection: no change");
         assert!(close(i.reflect_at(c, [4, 16], right), c), "no reflection at p: weight 0");
-        // src is in shares: a pixel-valued src (the reviewed bug) is outside the picture and changes nothing.
+        // src is in shares: a pixel-valued src is outside the picture and changes nothing.
         assert!(close(i.reflect_at(c, [24, 16], [4.5, 16.5]), c));
         // Never below 0.
         let dark = Img::new(S, S, |x, _| if x < 16 { [1.0, 1.0, 1.0, 1.0] } else { [0.3, 0.3, 0.3, 1.0] });
@@ -1610,7 +1610,7 @@ mod tests {
         assert_eq!(i.reflect_at([0.1, 0.1, 0.1], [24, 16], left), [0.0, 0.0, 0.0]);
         i.c.flags = 0;
         assert_eq!(i.reflect_at(c, [24, 16], left), c, "off: unchanged");
-        // The fragment reads src as shares (review fix) and the slide hands it src from the search.
+        // The fragment reads src as shares and the slide hands it src from the search.
         assert!(include_str!("reflect.hlsl").contains("float2 uv_s = src;"));
         assert!(include_str!("slide.hlsl").contains("c = mv_reflect(c, p, src);"));
     }

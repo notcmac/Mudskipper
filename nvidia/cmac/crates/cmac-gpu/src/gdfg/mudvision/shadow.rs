@@ -1,4 +1,4 @@
-//! M3 shadows (interfaces §1.17, L23): N+1's sun cascade shadow maps and their matrices, so slides 2-3 can
+//! Shadows: N+1's sun cascade shadow maps and their matrices, so slides 2-3 can
 //! move a shadow that moved between N and N+1 (a car's shadow on still ground) instead of carrying N's.
 //!
 //! How it works, behind `CMAC_AMD_MUDVISION_SHADOW` (off by default; only under the master, so AMD only):
@@ -94,7 +94,7 @@ pub(crate) fn wanted() -> bool {
         && super::memory::shadow_copy_allowed(super::memory::current())
 }
 
-/// The slide's flag bits this lane decides (`common.hlsl`: 1 SHADOW, 2 SHADOW_MASK): SHADOW only with the switch
+/// The slide's flag bits this file decides (`common.hlsl`: 1 SHADOW, 2 SHADOW_MASK): SHADOW only with the switch
 /// and the maps found for this slide; SHADOW_MASK only with its switch, the maps, and the game's mask done in
 /// time (no mask source yet: callers pass false). Pure.
 #[allow(dead_code)] // (slide.rs sets the same bits from `Extra::shadow`; kept for the mask source, L23 note 5.)
@@ -278,7 +278,7 @@ impl Gate {
         self.frames = self.frames.saturating_add(1);
         self.found = self.found.saturating_add(u32::from(found));
     }
-    /// No matrix in [`GIVE_UP_FRAMES`] frames: the cascades are not what this lane looks for.
+    /// No matrix in [`GIVE_UP_FRAMES`] frames: the cascades are not what this file looks for.
     pub(crate) fn gave_up(&self) -> bool {
         self.found == 0 && self.frames >= GIVE_UP_FRAMES
     }
@@ -523,7 +523,7 @@ fn set_for(s: &mut Store, device: &windows::Win32::Graphics::Direct3D12::ID3D12D
 /// first two cascade textures (`id`'s, N+1's) into slot `id % 3`, bracketing the title's textures with
 /// `crate::barriers::bracket(.., ACCESS_COPY_SOURCE)` and putting them back. False: nothing to copy (no
 /// cascade matrix found this frame, an array or multi-level map, no room for another copy set) → no slide
-/// uses shadows against this frame; or (review 2026-12-29) the slot already holds `id` or a later frame: a
+/// uses shadows against this frame; or the slot already holds `id` or a later frame: a
 /// second copy point of one frame is refused (counted in [`refused`]) rather than rewrite textures a slide may
 /// be reading on the present queue with no wait against it. Everything is checked before anything is recorded,
 /// so the tracked states only change on true (the list is submitted only then).
@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_draw_on_a_thread_that_last_translated_a_cascade_is_not_a_cascade() {
-        // The review's case: a thread whose last chunk was in cascade 23 now translates a G-buffer chunk. The
+        // A thread whose last chunk was in cascade 23 now translates a G-buffer chunk. The
         // chunk hand-off sets the recording's phase (`cardzones::title_records`); the draw takes that one.
         let before = crate::cardzones::title_records(Some("phase 23: cascade shadows 0"));
         assert_eq!(cascade_of(crate::cardzones::scope()), 23);

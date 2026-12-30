@@ -1,4 +1,4 @@
-//! The slide pass: pipelines, descriptors, record (interfaces §1.10, L12).
+//! The slide pass: pipelines, descriptors, record.
 //!
 //! One compute pass of our own (`slide` in [`SOURCE`]) on the caller's open list, into the caller's texture
 //! (`generated[k]`): N's HUD-less picture warped to time `a` along N+1's backward motion (mode 0), or along N's
@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, s};
 
-/// The slide shader: one fragment per lane, joined (there is no `#include` handler). Compiled with
+/// The slide shader: one fragment per part, joined (there is no `#include` handler). Compiled with
 /// `crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))` the first time `on()` asks for a slide.
 pub(crate) const SOURCE: &str = concat!(
     include_str!("common.hlsl"),
@@ -46,15 +46,15 @@ pub(crate) struct SlideInputs<'a> {
     pub a: f32,
     pub mode: u32,
     pub cam_override: Option<[[f32; 4]; 4]>,
-    /// M3/M4 inputs, all Option.
+    /// Optional inputs.
     pub extra: Extra<'a>,
 }
 
 pub(crate) struct Extra<'a> {
     pub shadow: Option<crate::gdfg::mudvision::shadow::Maps<'a>>,
     pub surfaces: Option<[&'a ID3D12Resource; 2]>,
-    /// A reflection layer the caller has already checked (tests, the offline harness). Mud-Vision's own slides
-    /// leave it None: the slide pass asks for N+1's layer itself ([`reflect_layer`], M3 `CMAC_AMD_MUDVISION_REFLECT`).
+    /// A reflection layer the caller has already checked (tests). Mud-Vision's own slides
+    /// leave it None: the slide pass asks for N+1's layer itself ([`reflect_layer`], `CMAC_AMD_MUDVISION_REFLECT`).
     pub reflect: Option<&'a ID3D12Resource>,
     pub rot: Option<[f32; 2]>,
     /// N's follow field (shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`; `follow.hlsl`), in a
@@ -93,7 +93,7 @@ pub(crate) const MODE_CAMERA: u32 = 2;
 const UI_TOL: f32 = 0.02;
 /// Every stencil class pulls toward N's own point (GDFG's stash keeps only the classes it was told).
 const STENCIL_ALL: u32 = 0xFF;
-/// Root constants (`common.hlsl`, see "L00 changes" 2).
+/// Root constants (`common.hlsl`).
 const CONSTANTS: usize = 62;
 /// Descriptors a set takes: 16 shader resources, then 2 unordered-access views.
 const SRVS: u32 = 16;
@@ -236,7 +236,7 @@ fn window_of(samples: &VecDeque<u32>) -> Option<[u32; 2]> {
 struct Timer {
     heap: ID3D12QueryHeap,
     back: ID3D12Resource,
-    /// Ticks a second of the graphics queue (see the L12 interface note: the queues of one card share it on AMD).
+    /// Ticks a second of the graphics queue (the queues of one card share it on AMD).
     frequency: u64,
     next: u32,
     written: [bool; PAIRS as usize],
@@ -430,7 +430,7 @@ fn next_key(n: &crate::gdfg::mudvision::inputs::NextMotion) -> (*mut std::ffi::c
     (n.motion.as_raw(), n.depth.as_raw(), n.ready.queue, n.ready.value)
 }
 
-/// M3 reflections (PLAN.md M3, `reflect.rs`'s research note): the slide pass's own call for N+1's ray-traced
+/// Reflections (`reflect.rs`): the slide pass's own call for N+1's ray-traced
 /// reflection layer. Only for a mode-0 slide of the newest presented N (the motion handed in must be N+1's own
 /// copy, so a slide of an older N never reads a newer frame's layer), and only when `reflect::usable` finds the
 /// layer stamped final before this slide's record point. Otherwise None: N's reflections slide with their surface
@@ -480,7 +480,7 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
 /// caller shows N again instead (counted).
 ///
 /// States: N's pictures and `out` are taken in the states given and left in them; N's stash is in a compute
-/// shader's read (`gdfg::with_stash`); N+1's motion and depth copies and the M3 inputs are taken as already in
+/// shader's read (`gdfg::with_stash`); N+1's motion and depth copies and the optional inputs are taken as already in
 /// `NON_PIXEL_SHADER_RESOURCE` (their owners leave them so). The list's descriptor heaps are set to ours.
 pub(crate) fn record(i: &SlideInputs) -> bool {
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
@@ -674,7 +674,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
 #[cfg(test)]
 pub(crate) static CARD_STASH: Mutex<()> = Mutex::new(());
 
-/// The root constants of the last slide recorded while a capture is asked (`capture.rs`, L27).
+/// The root constants of the last slide recorded while a capture is asked (`capture.rs`).
 static LAST_CONSTANTS: Mutex<Option<[u32; CONSTANTS]>> = Mutex::new(None);
 
 /// The last captured slide's root constants (62 words, `common.hlsl` order); None unless a capture is asked.
@@ -696,7 +696,7 @@ pub(crate) fn cost_window() -> Option<[u32; 2]> {
 mod tests {
     use super::*;
 
-    /// The joined source compiles as it is (the skeleton's identity fragments, then each lane's).
+    /// The joined source compiles as it is.
     #[test]
     fn source_compiles() {
         let code = crate::host::compile(super::SOURCE, s!("slide"), s!("cs_5_1")).expect("slide shader");

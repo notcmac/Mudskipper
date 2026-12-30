@@ -4,9 +4,7 @@
 //! and its `CMAC_AMD_MUDVISION_*` sub-switches ([`switches`]); on any other card every switch reads off and
 //! nothing here runs. GDFG's own behaviour is unchanged when Mud-Vision is off.
 //!
-//! The interfaces and the lane split are in `research/lookahead/interfaces.md` (§1); each submodule names its
-//! section. This file and [`events`] are the skeleton's and stay as they are; every other file starts inert
-//! (`None`/`false`/no-op, every switch off) and is filled in by its own lane.
+//! Every submodule is inert while its switch is off (`None`, `false`, or does nothing).
 
 pub(crate) mod camera;
 pub(crate) mod capture;
@@ -34,7 +32,7 @@ pub(crate) mod slidecap;
 pub(crate) mod stamps;
 pub(crate) mod steady;
 pub(crate) mod switches;
-/// A CPU twin of the warp maths for the slide shader's tests (L30).
+/// A CPU twin of the warp maths for the slide shader's tests.
 #[cfg(test)]
 mod twin;
 
@@ -60,10 +58,9 @@ pub(crate) enum OffReason {
     XessFg = 8,
 }
 
-/// For [`present`], which cannot see `crate::dlssfg`'s privates: what a slide needs of N (interfaces §1.9).
-/// Defined here so `dlssfg.rs` (L15), [`present`] (L16) and [`slide1`] (L13) share one frozen definition;
-/// `dlssfg.rs` may re-export it.
-#[allow(dead_code)] // (§1.9 interface: `out_index`, `format`, `has_ui_plane` are not read by any slide path yet.)
+/// For [`present`], which cannot see `crate::dlssfg`'s privates: what a slide needs of N.
+/// Defined here so `dlssfg.rs`, [`present`] and [`slide1`] share one definition; `dlssfg.rs` may re-export it.
+#[allow(dead_code)] // (`out_index`, `format`, `has_ui_plane` are not read by any slide path yet.)
 pub(crate) struct SlideSources<'a> {
     pub kept: &'a ID3D12Resource,
     pub hudless: Option<&'a ID3D12Resource>,
@@ -76,7 +73,7 @@ pub(crate) struct SlideSources<'a> {
     pub stash_game: u64,
 }
 
-/// The narrow view of `dlssfg`'s `Presenting` that [`present`] uses (interfaces §1.9); `dlssfg.rs` implements it.
+/// The narrow view of `dlssfg`'s `Presenting` that [`present`] uses; `dlssfg.rs` implements it.
 pub(crate) trait PresentingMv {
     fn sources(&self) -> Option<SlideSources<'_>>;
     /// The frame the next [`PresentingMv::show_kept`] / [`PresentingMv::show_slide`] / [`PresentingMv::sources`] are of
@@ -91,7 +88,7 @@ pub(crate) trait PresentingMv {
     fn window(&self) -> ([u32; 2], DXGI_FORMAT);
     fn focused(&self) -> bool;
     /// The swap chain's presentation mode (`IDXGISwapChainMedia::GetFrameStatisticsMedia`'s composition mode + 1:
-    /// 1 composed by the desktop compositor, 2 overlay, 3 none; 0 not read). For 1022 aux 4 (2026-12-29: a topmost
-    /// overlay made every flight composed; PresentMon is not needed to tell).
+    /// 1 composed by the desktop compositor, 2 overlay, 3 none; 0 not read). For 1022 aux 4 (a topmost
+    /// overlay makes the picture composed).
     fn presentation_mode(&self) -> u8;
 }
