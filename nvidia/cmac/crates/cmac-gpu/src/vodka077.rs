@@ -22,6 +22,8 @@ use larp_shader::emit as theirs;
 // Shortened forms of programs in their translations' place (`CMAC_SHORTENED_PROGRAMS`, off).
 mod shortened;
 pub(crate) use shortened::key as shortened_key;
+// The sun's soft shadows leave out tiles zone by zone (`CMAC_SUN_ZONE_SKIP`, off).
+mod sunzones;
 
 /// Where a raw view's byte shift lies in its own slot word, for a stage with packed shifts
 /// ([`packed_shifts`]): two bits, the shift's bits 2 and 3.
@@ -187,10 +189,10 @@ pub(crate) fn strips(container: &[u8], asked: Strips) -> Strips {
 }
 
 /// `emit::rules_for`: the digest of its rules by hash for the program, and its shortened form where one may run in its
-/// place ([`shortened`]).
+/// place ([`shortened`]), or the change to its code ([`sunzones`]).
 pub(crate) fn rules_for(container: &[u8]) -> [u8; 32] {
     let rules = theirs::rules_for(container);
-    match shortened::mark(container) {
+    match sunzones::mark(container).or_else(|| shortened::mark(container)) {
         Some(mark) => *blake3::Hasher::new().update(&rules).update(&mark).finalize().as_bytes(),
         None => rules,
     }
@@ -203,6 +205,13 @@ pub(crate) fn differs_by_diagnostics(container: &[u8]) -> bool {
 
 pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: Strips) -> Result<HostShader, String> {
     ready();
+    if let Some(changed) = sunzones::in_place(container) {
+        // (With other bytes it has another name, so nothing is put in a second time.)
+        match translate(&changed, quad, unpromoted, strips) {
+            Ok(made) => return Ok(made),
+            Err(why) => tracing::warn!("CMAC_SUN_ZONE_SKIP: the title's own code runs, the changed one has no translation: {why}"),
+        }
+    }
     let translate = || match quad {
         true => theirs::translate_quad_masked(container),
         false if own_waves(container) => theirs::translate_own_waves(container),
@@ -232,6 +241,18 @@ pub(crate) fn translate_shortened(container: &[u8]) -> Result<HostShader, String
     }
     let reduced = usual.stage == larp_shader::HwStage::Ms && outputs(container) > outputs(&usual.dxil);
     Ok(ours(shortened::beside(container, usual)?, reduced))
+}
+
+/// 2026-12-30. The program that sorts the tiles of the sun's shadows, leaving out tiles zone by zone ([`sunzones`]), for
+/// turns likewise.
+pub(crate) fn translate_sun_zones(container: &[u8]) -> Result<HostShader, String> {
+    ready();
+    let changed = sunzones::changed(container)?;
+    let (unpromoted, strips) = (keeps_unpromoted(container), Strips::default());
+    if crate::shader_cache::host_shader(container)?.dxil != translate(container, false, unpromoted, strips)?.dxil {
+        return Err("another translation of it runs today".to_owned());
+    }
+    translate(&changed, false, unpromoted, strips)
 }
 
 /// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`: the same

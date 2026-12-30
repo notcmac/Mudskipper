@@ -6,7 +6,11 @@
 //! - `vodka`: by vodka 0.7.7's translator, for a program LARP More Better's makes today;
 //! - `plain`: by LARP More Better's translator without a tuning;
 //! - `{"sink_lca":"Off",...}`: by the same with these tunings alone, as `CMAC_LMB_SHADER_TUNE_JSON` names them;
-//! - `short`: its shortened form in the folder `CMAC_SHORTENED_PROGRAMS`, which then stands in no translation's place.
+//! - `short`: its shortened form in the folder `CMAC_SHORTENED_PROGRAMS`, which then stands in no translation's place;
+//! - `zones`: for the program that sorts the tiles of the sun's shadows, `CMAC_SUN_ZONE_SKIP`'s
+//!   (`crate::vodka077::translate_sun_zones`);
+//! - `with:<hash>`: today's form in both, by the turns of the program named there: what that one's other form costs or
+//!   saves in this one, which works on what it wrote.
 //!
 //! **The turns.** Blocks of [`BLOCK`] frames. Of every two blocks one is the other form's, in an order of each
 //! program's own ([`others_turn`]): what the turns of one program do to the next one's time falls on both its forms
@@ -27,7 +31,7 @@
 //!
 //! Cache: NONE. The other forms are made anew in each run and kept nowhere, and no pipeline of today's is another by it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -69,6 +73,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) enum Form {
     Vodka,
     Short,
+    Zones,
+    /// Today's, by the turns of the program of this hash.
+    With(u64),
     /// By LARP More Better's translator, with the tunings of this JSON object (none: without one).
     Lmb(Option<String>),
 }
@@ -85,6 +92,8 @@ struct Program {
     phase: AtomicU8,
     /// Its outputs differ: the other form is never run again.
     differs: AtomicBool,
+    /// A pipeline of it has its other form.
+    stands: AtomicBool,
     /// Something changed since the last report, which says nothing of it then.
     moved: AtomicBool,
     /// What came of the comparison, and why pipelines of it have no other form.
@@ -101,6 +110,8 @@ const BOTH: u8 = 2;
 /// The pipelines of the same programs, which share their two rows in the card's times.
 struct Row {
     program: &'static Program,
+    /// Whose turns they are: the program itself, or the one it goes with ([`Form::With`]).
+    lead: &'static Program,
     today: &'static str,
     other: &'static str,
     /// Pipelines whose other form is still to be made, and those that have none: the rows compare nothing then.
@@ -114,6 +125,8 @@ pub(crate) struct Turn {
     pso: usize,
     other: OnceLock<&'static HostPipeline>,
     lds_atomics: AtomicBool,
+    /// The frame of its last direct dispatch.
+    dispatched: AtomicU64,
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -135,6 +148,10 @@ fn parsed(text: &str) -> (Vec<(u64, Form, String)>, Vec<String>) {
             "vodka" => Some(Form::Vodka),
             "short" => Some(Form::Short),
             "plain" => Some(Form::Lmb(None)),
+            "zones" => Some(Form::Zones),
+            with if with.starts_with("with:") => {
+                with.strip_prefix("with:").filter(|h| h.len() == 16).and_then(|h| u64::from_str_radix(h, 16).ok()).map(Form::With)
+            }
             knobs if knobs.starts_with('{') && knobs.ends_with('}') => Some(Form::Lmb(Some(knobs.to_owned()))),
             _ => None,
         };
@@ -194,6 +211,7 @@ fn programs() -> &'static [Program] {
             stage: OnceLock::new(),
             phase: AtomicU8::new(IDLE),
             differs: AtomicBool::new(false),
+            stands: AtomicBool::new(false),
             moved: AtomicBool::new(true),
             outputs: Mutex::new("not compared yet".to_owned()),
             refused: Mutex::default(),
@@ -229,6 +247,7 @@ pub(super) fn made(p: &HostPipeline, shaders: &[Arc<Shader>], state: Option<&Arc
         let text = |form: &str| -> &'static str { Box::leak(format!("{name}{form}").into_boxed_str()) };
         Box::leak(Box::new(Row {
             program,
+            lead: program.lead().unwrap_or(program),
             today: text(TODAY),
             other: text(OTHER),
             pending: AtomicU32::new(0),
@@ -240,6 +259,7 @@ pub(super) fn made(p: &HostPipeline, shaders: &[Arc<Shader>], state: Option<&Arc
         pso: p.pso.as_raw() as usize,
         other: OnceLock::new(),
         lds_atomics: AtomicBool::new(false),
+        dispatched: AtomicU64::new(0),
     }));
     if p.turn.set(turn).is_err() {
         return;
@@ -247,6 +267,9 @@ pub(super) fn made(p: &HostPipeline, shaders: &[Arc<Shader>], state: Option<&Arc
     READY.store(true, Relaxed);
     if stages.next().is_some() {
         return turn.has_none("two of its programs are named");
+    }
+    if program.lead().is_none() {
+        return turn.has_none("the file has no other form of the program it goes with");
     }
     if !plain {
         return turn.has_none("today's pipeline is not made of its programs' plain translations");
@@ -257,6 +280,7 @@ pub(super) fn made(p: &HostPipeline, shaders: &[Arc<Shader>], state: Option<&Arc
         match make(turn, at, &shaders, state.as_deref(), &shape) {
             Ok(other) => {
                 let _ = turn.other.set(Box::leak(Box::new(other)));
+                turn.row.program.stands.store(true, Relaxed);
             }
             Err(why) => turn.has_none(&why),
         }
@@ -304,6 +328,19 @@ impl Turn {
 }
 
 impl Program {
+    /// Whose turns it takes: its own, or those of the program it goes with, if the file gives that one another form.
+    fn lead(&'static self) -> Option<&'static Program> {
+        match self.form {
+            Form::With(hash) => programs().iter().find(|p| p.hash == hash && !matches!(p.form, Form::With(_))),
+            _ => Some(self),
+        }
+    }
+
+    /// Its two forms run by turns, neither compared nor given up.
+    fn runs_both(&self) -> bool {
+        self.phase.load(Relaxed) == IDLE && !self.differs.load(Relaxed)
+    }
+
     /// Its stage `stock` in the other form.
     fn stage(&self, stock: &Shader) -> Result<&(Arc<Shader>, Option<&'static str>), String> {
         let made = self.stage.get_or_init(|| {
@@ -330,9 +367,15 @@ impl Program {
 fn make(turn: &'static Turn, at: usize, shaders: &[Arc<Shader>], state: Option<&GraphicsState>, shape: &Shape) -> Result<HostPipeline, String> {
     let program = turn.row.program;
     let stock = &shaders[at];
-    let (stage, difference) = program.stage(stock)?;
     let mut shaders = shaders.to_vec();
-    shaders[at] = stage.clone();
+    let difference = match program.form {
+        Form::With(_) => None,
+        _ => {
+            let (stage, difference) = program.stage(stock)?;
+            shaders[at] = stage.clone();
+            *difference
+        }
+    };
     let made = {
         let _compile = super::guard::Compile::begin();
         HostPipeline::new(&shaders, state, false)
@@ -346,6 +389,9 @@ fn make(turn: &'static Turn, at: usize, shaders: &[Arc<Shader>], state: Option<&
     super::prebind::ahead(&other);
     // Whether its outputs can be compared.
     let verdict = match difference.or_else(|| pipeline_difference(shape, &Shape::of(&other))) {
+        _ if matches!(program.form, Form::With(_)) => Err("one form".to_owned()),
+        // (It writes other lists of tiles, which is the point of it: only the picture can say whether that is right.)
+        _ if program.form == Form::Zones => Err("other lists of tiles as meant, not compared".to_owned()),
         _ if !other.compute => Err("a draw's are not compared".to_owned()),
         Some(field) => Err(format!("other bindings ({field}), not compared")),
         None => {
@@ -357,14 +403,10 @@ fn make(turn: &'static Turn, at: usize, shaders: &[Arc<Shader>], state: Option<&
             }
         }
     };
-    let mut compared = lock(&COMPARED);
     match verdict {
-        // (The first pipeline of a program is compared for all.)
-        Ok(_) if compared.taken.contains(&program.hash) => {}
         Ok(lds_atomics) => {
             turn.lds_atomics.store(lds_atomics, Relaxed);
-            compared.taken.push(program.hash);
-            compared.waiting.push_back(turn);
+            lock(&COMPARED).waiting.push(turn);
         }
         Err(why) => *lock(&program.outputs) = why,
     }
@@ -381,15 +423,16 @@ fn others_turn(hash: u64, frame: u64) -> bool {
     (block ^ x) & 1 == 1
 }
 
-/// What a dispatch or draw of pipeline `stock` binds, `today` being what it would: the other form in its blocks, none
-/// for today's.
-pub(crate) fn pick(stock: &HostPipeline, today: &HostPipeline) -> Option<&'static HostPipeline> {
-    let turn = *stock.turn.get()?;
+/// What a dispatch or draw of pipeline `stock` binds, `today` being what it would: the other form in its blocks.
+pub(crate) fn pick<'a>(stock: &'a HostPipeline, today: &'a HostPipeline) -> &'a HostPipeline {
+    let Some(turn) = stock.turn.get() else { return today };
+    let Row { program, lead, .. } = turn.row;
+    // (One that goes with another runs the same in both blocks: the stock pipeline, which its second one repeats.)
+    let today = if matches!(program.form, Form::With(_)) { stock } else { today };
     let _ = today.card_name.get_or_init(|| turn.row.today);
-    let program = turn.row.program;
-    let other = *turn.other.get()?;
-    let alone = program.phase.load(Relaxed) != IDLE || program.differs.load(Relaxed);
-    (!alone && others_turn(program.hash, crate::queue::presented())).then_some(other)
+    let Some(other) = turn.other.get() else { return today };
+    let turns = program.runs_both() && lead.runs_both();
+    if turns && others_turn(lead.hash, crate::queue::presented()) { other } else { today }
 }
 
 /// An indirect dispatch of `stock` cannot run its other form.
@@ -405,6 +448,7 @@ pub(crate) fn not_indirect(stock: &HostPipeline) {
 /// The comparison a direct dispatch of `stock` is to run, once it is this program's turn.
 pub(crate) fn compare(stock: &HostPipeline) -> Option<crate::tune::siblings::Check> {
     let turn = *stock.turn.get()?;
+    turn.dispatched.store(crate::queue::presented(), Relaxed);
     let phase = turn.row.program.phase.load(Relaxed);
     if phase == IDLE || !check::wants(turn.pso) {
         return None;
@@ -421,18 +465,17 @@ pub(crate) fn compare(stock: &HostPipeline) -> Option<crate::tune::siblings::Che
     })
 }
 
-/// The comparisons: the program under way with the frame it began in and the refusals counted before, and those that wait.
+/// The comparisons: the program under way with the frame it began in and the refusals counted before, and those that wait
+/// until they are dispatched directly. The first pipeline of a program is compared for all.
 struct Compared {
     now: Option<(&'static Turn, u64, [u64; 16])>,
-    waiting: VecDeque<&'static Turn>,
-    taken: Vec<u64>,
+    waiting: Vec<&'static Turn>,
     /// The check's memory is held.
     open: bool,
     ever: bool,
 }
 
-static COMPARED: Mutex<Compared> =
-    Mutex::new(Compared { now: None, waiting: VecDeque::new(), taken: Vec::new(), open: false, ever: false });
+static COMPARED: Mutex<Compared> = Mutex::new(Compared { now: None, waiting: Vec::new(), open: false, ever: false });
 
 /// What is next for a program in `phase`: the next phase, or what came of it (true: its outputs differ). `own` and
 /// `other`: the comparisons of today's form with itself and of the other form, those alike and those that differ.
@@ -490,21 +533,24 @@ pub(crate) fn frame() {
             }
         }
     }
-    if c.now.is_none() {
-        match c.waiting.pop_front() {
-            Some(turn) if check::arm_turns(turn.pso, EVERY) => {
-                turn.row.program.moved.store(true, Relaxed);
-                turn.row.program.phase.store(ITSELF, Relaxed);
-                (c.open, c.ever) = (true, true);
-                c.now = Some((turn, frame, check::refusals()));
-            }
-            Some(turn) => *lock(&turn.row.program.outputs) = "not compared, the self-tuning has the check".to_owned(),
-            None if c.open => {
-                c.open = false;
-                check::close();
-            }
-            None => {}
+    if c.now.is_some() {
+        return;
+    }
+    let runs = |t: &&Turn| t.dispatched.load(Relaxed) + 2 > frame && frame > 2;
+    if let Some(turn) = c.waiting.iter().copied().find(runs) {
+        let program = turn.row.program;
+        c.waiting.retain(|t| t.row.program.hash != program.hash);
+        if check::arm_turns(turn.pso, EVERY) {
+            program.moved.store(true, Relaxed);
+            program.phase.store(ITSELF, Relaxed);
+            (c.open, c.ever) = (true, true);
+            c.now = Some((turn, frame, check::refusals()));
+        } else {
+            *lock(&program.outputs) = "not compared, the self-tuning has the check".to_owned();
         }
+    } else if c.open && c.waiting.is_empty() {
+        c.open = false;
+        check::close();
     }
 }
 
@@ -592,9 +638,11 @@ pub(crate) fn report(rows: &[(f64, f64, f64, String)]) {
         }
     }
     let mut text = "program\tform\tverdict\ttoday_ms\tother_adds_ms\tgive_or_take\treports\toutputs\twithout\n".to_owned();
+    let still = |p: &Program| !p.moved.swap(false, Relaxed) && p.runs_both() && p.stands.load(Relaxed);
+    let still: HashMap<u64, bool> = programs().iter().map(|p| (p.hash, still(p))).collect();
     for program in programs() {
-        let moved = program.moved.swap(false, Relaxed) || program.phase.load(Relaxed) != IDLE || program.differs.load(Relaxed);
-        if let Some(sum) = sums.get(&program.hash).filter(|_| !moved) {
+        let both = still[&program.hash] && program.lead().is_some_and(|lead| still[&lead.hash]);
+        if let Some(sum) = sums.get(&program.hash).filter(|_| both) {
             lock(&program.reports).push(*sum);
         }
         text.push_str(&say(program, number));
@@ -614,7 +662,8 @@ mod tests {
     #[test]
     fn a_file_names_programs_and_forms() {
         let text = "\u{feff}# round 1\n0123456789abcdef vodka\n00000000000000aa  {\"sink_lca\":\"Off\"}\r\n\
-                    00000000000000bb plain\n00000000000000cc short\n0123456789abcdef plain\n12 vodka\n00000000000000dd {\"a\"\n";
+                    00000000000000bb plain\n00000000000000cc short\n0123456789abcdef plain\n12 vodka\n00000000000000dd {\"a\"\n\
+                    00000000000000ee zones\n00000000000000ff with:00000000000000ee\n0000000000000011 with:ee\n";
         let (programs, unread) = parsed(text);
         let forms: Vec<_> = programs.iter().map(|p| (p.0, p.1.clone())).collect();
         assert_eq!(
@@ -624,9 +673,11 @@ mod tests {
                 (0xaa, Form::Lmb(Some("{\"sink_lca\":\"Off\"}".to_owned()))),
                 (0xbb, Form::Lmb(None)),
                 (0xcc, Form::Short),
+                (0xee, Form::Zones),
+                (0xff, Form::With(0xee)),
             ]
         );
-        assert_eq!(unread, ["0123456789abcdef plain", "12 vodka", "00000000000000dd {\"a\""]);
+        assert_eq!(unread, ["0123456789abcdef plain", "12 vodka", "00000000000000dd {\"a\"", "0000000000000011 with:ee"]);
     }
 
     #[test]

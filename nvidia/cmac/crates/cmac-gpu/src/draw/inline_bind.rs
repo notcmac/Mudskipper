@@ -67,7 +67,7 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
         if let Some(check) = nvidia_turns::compare(p) {
             return Picked { p, hooks: today, ticket: None, check: Some(check) };
         }
-        return Picked { p: nvidia_turns::pick(p, today).unwrap_or(today), hooks: today, ticket: None, check: None };
+        return Picked { p: nvidia_turns::pick(p, today), hooks: today, ticket: None, check: None };
     }
     Picked { p: today, hooks: today, ticket: None, check: None }
 }
@@ -118,7 +118,10 @@ fn forced_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline, on: boo
 /// both have it in one place).
 #[inline(never)]
 fn turned_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline) -> &'a HostPipeline {
-    let Some(other) = nvidia_turns::pick(stock, today) else { return today };
+    let other = nvidia_turns::pick(stock, today);
+    if std::ptr::eq(other, today) {
+        return today;
+    }
     let (a, b) = (indirect_layout(today), indirect_layout(other));
     let counts = a.group_base.is_some() || b.group_base.is_some();
     let fits = a.writes_buffers == b.writes_buffers && (!counts || crate::amd_speed::draw_indirect::indirect_siblings::refusal(&a, &b).is_none());
@@ -153,8 +156,7 @@ pub(super) fn pick_pair(p: &HostPipeline) -> &HostPipeline {
     }
     // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS`, a measurement, as at a dispatch: one load more without it.)
     if nvidia_turns::ready() {
-        let today = inline_pair(p);
-        return nvidia_turns::pick(p, today).unwrap_or(today);
+        return nvidia_turns::pick(p, inline_pair(p));
     }
     inline_pair(p)
 }

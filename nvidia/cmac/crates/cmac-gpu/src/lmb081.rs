@@ -834,6 +834,8 @@ pub(crate) fn other_form(container: &[u8], form: &crate::pipeline::nvidia_turns:
     let knobs = match form {
         Form::Vodka => return crate::shader_cache::host_shader(container),
         Form::Short => return crate::vodka077::translate_shortened(container),
+        Form::Zones => return crate::vodka077::translate_sun_zones(container),
+        Form::With(_) => return Err("it is today's form".to_owned()),
         Form::Lmb(knobs) => knobs.as_deref(),
     };
     let hash = blake3::hash(container).to_hex()[..16].to_owned();
