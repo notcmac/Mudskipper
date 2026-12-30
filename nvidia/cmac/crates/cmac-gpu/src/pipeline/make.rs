@@ -6779,6 +6779,37 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+/// The particles' alpha prepass with motion vectors and distorted coordinates
+/// (`ptfx_PS_AlphaPrepass_alphathreshold_mv_uvdistort`), reported to freeze RTX 50 cards
+/// (0x887A0006) when a car's glass breaks. Skipped there unless `CMAC_RTX50_GLASS_PREPASS=1`.
+/// Without it these particles lay down no depth and no motion ahead of their colour, which other
+/// programs draw.
+const RTX50_GLASS_PREPASS: &str = "aad44729dfb5ab59";
+
+/// Whether the program `hash` is left out as [`RTX50_GLASS_PREPASS`]: `rtx50`, the card is one of
+/// that series; `kept`, the switch keeps it.
+fn rtx50_glass_out(hash: &str, rtx50: bool, kept: bool) -> bool {
+    rtx50 && !kept && hash.eq_ignore_ascii_case(RTX50_GLASS_PREPASS)
+}
+
+/// [`rtx50_glass_out`] for this host's card. Said once in the log on an RTX 50 card.
+fn rtx50_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static CARD: OnceLock<(bool, bool)> = OnceLock::new();
+    let (rtx50, kept) = *CARD.get_or_init(|| {
+        let rtx50 = crate::host::host().is_some_and(|h| h.is_nvidia_blackwell());
+        let kept = rtx50 && cmac_core::switch::on("CMAC_RTX50_GLASS_PREPASS");
+        if rtx50 {
+            tracing::info!(
+                kept,
+                "pipelines: the breaking glass's particle prepass {RTX50_GLASS_PREPASS} on this RTX 50 card is {} (CMAC_RTX50_GLASS_PREPASS=1 keeps it)",
+                if kept { "drawn" } else { "left out" }
+            );
+        }
+        (rtx50, kept)
+    });
+    rtx50 && shaders.iter().any(|s| rtx50_glass_out(&s.hash, rtx50, kept))
+}
+
 /// Mesh program at whose `DispatchMesh` AMD's RX 9000 driver lost the device (a page fault,
 /// 0x887A0006): every GPU crash record with breadcrumbs from an RX 9000 card that stopped at
 /// one of two programs stopped at this one or at [`AMD_MESH_ASKED`].
@@ -6860,6 +6891,9 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (CMAC_AMD_GLASS_PREPASS=1 keeps it)");
+    }
+    if rtx50_glass_left_out(shaders) {
+        return Some("RTX 50: the breaking glass's particle prepass was reported to freeze the card (CMAC_RTX50_GLASS_PREPASS=1 keeps it)");
     }
     None
 }
@@ -8784,6 +8818,23 @@ mod leave_out_tests {
         assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
         assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
         assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
+    }
+
+    // `CMAC_RTX50_GLASS_PREPASS`.
+    #[test]
+    fn rtx_50_cards_alone_go_without_the_breaking_glass_prepass() {
+        use super::{AMD_GLASS_PREPASS, RTX50_GLASS_PREPASS, rtx50_glass_out};
+        assert!(rtx50_glass_out(RTX50_GLASS_PREPASS, true, false));
+        assert!(rtx50_glass_out("AAD44729DFB5AB59", true, false));
+        // The switch keeps it, and no other card and no other program loses anything.
+        assert!(!rtx50_glass_out(RTX50_GLASS_PREPASS, true, true));
+        assert!(!rtx50_glass_out(RTX50_GLASS_PREPASS, false, false));
+        assert!(!rtx50_glass_out(AMD_GLASS_PREPASS, true, false));
+        // The card is told by its name, as elsewhere in this engine.
+        assert!(crate::host::is_nvidia_blackwell_description("NVIDIA GeForce RTX 5070 Ti"));
+        for other in ["NVIDIA GeForce RTX 4070 Ti", "NVIDIA GeForce RTX 3060", "AMD Radeon RX 9070 XT", "NVIDIA RTX 5000 Ada Generation"] {
+            assert!(!crate::host::is_nvidia_blackwell_description(other), "{other}");
+        }
     }
 
     // `CMAC_AMD_LEAVE_OUT`.
