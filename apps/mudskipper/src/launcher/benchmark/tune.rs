@@ -619,7 +619,7 @@ mod tests {
         let first = keep(&own, "Card 1", &text("Card 1", &[B, A])).unwrap();
         let other = keep(&own, "Card 2", &text("Card 2", &[A])).unwrap();
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "# card: Card 1\n# with the measured tunings\n1111111111111111\n2222222222222222\n");
-        assert_eq!(lists(&own, "Card 1"), [first.clone()]);
+        assert_eq!(lists(&own, "Card 1"), std::slice::from_ref(&first));
         // Tuned again: another name, and the old one gone; the other card's stays.
         let again = keep(&own, "Card 1", &text("Card 1", &[C])).unwrap();
         assert_ne!(again, first);
