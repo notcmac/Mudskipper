@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -22,7 +22,7 @@ use mudskipper_core::i18n::{format as tf, text as t};
 use super::super::choices::Choices;
 use super::super::update::json;
 use super::super::{BUSY, CREATE_NO_WINDOW, addons, cmac};
-use super::{Entry, Figures, Plan, Status, Step, stopping};
+use super::{Entry, Figures, How, Plan, Status, Step, stopping};
 
 pub(in crate::launcher) const VERSION: &str = "0.7.3";
 const PACKAGE: &str = "virage-v0.7.3-win-x64";
@@ -53,6 +53,95 @@ const MINUTES: [u32; TRACKS.len()] = [11, 6, 12, 3, 3, 3, 3, 2, 2, 3];
 
 pub(in crate::launcher) fn minutes(track: usize) -> u32 {
     MINUTES[track.min(MINUTES.len() - 1)]
+}
+
+/// About how much of [`MINUTES`] is the game's start, which a long flight has once (min).
+const START: u32 = 2;
+
+fn round(track: usize) -> u32 {
+    minutes(track).saturating_sub(START).max(1)
+}
+
+/// How often a flight of about `asked` minutes goes over the track in its one game.
+pub(in crate::launcher) fn rounds(track: usize, asked: u32) -> u32 {
+    asked.div_ceil(round(track)).max(1)
+}
+
+/// About how long that flight takes, the game's start with it (min).
+pub(in crate::launcher) fn long_minutes(track: usize, asked: u32) -> u32 {
+    START + rounds(track, asked) * round(track)
+}
+
+/// When a long flight that is still not over is ended: the tool's own limit for the start, and
+/// twice the time it should take.
+fn longest(track: usize, asked: u32) -> Duration {
+    Duration::from_secs(60 * u64::from(15 + 2 * long_minutes(track, asked)))
+}
+
+/// A long flight's name in the results: no track's, so that it is compared with its like alone.
+pub(in crate::launcher) fn long_name(track: usize, asked: u32) -> String {
+    format!("{}-{asked}-min", TRACKS[track.min(TRACKS.len() - 1)])
+}
+
+/// The name in a table's head, and whether it is a list's: `pass` and true for `[[pass]]`. (Not
+/// for a line of numbers in a longer value.)
+fn head(line: &str) -> Option<(&str, bool)> {
+    let line = line.split('#').next()?.trim();
+    let (name, list) = match line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+        Some(name) => (name.trim(), true),
+        None => (line.strip_prefix('[')?.strip_suffix(']')?.trim(), false),
+    };
+    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    plain.then_some((name, list))
+}
+
+/// The track file `text` with its list `times` times over: the zones of the tool's own three tracks
+/// (`[[include]]`), or the passes of one zone (`[[passes]]`), both flown in order in one game. A
+/// track without such a list is refused before the game starts, with the names of the parts it has.
+fn repeated(text: &str, times: u32) -> Result<String> {
+    let of_a_pass = |name: &str| matches!(name.split('.').next(), Some("include" | "pass" | "passes"));
+    let (mut rest, mut passes) = (String::new(), String::new());
+    let mut heads: Vec<&str> = Vec::new();
+    let mut in_a_pass = false;
+    for line in text.lines() {
+        if let Some((name, list)) = head(line) {
+            // (`[passes.a]` without a list before it: each has a name of its own, and none can be there twice.)
+            in_a_pass = of_a_pass(name) && (!passes.is_empty() || (list && !name.contains('.')));
+            if !heads.contains(&name) {
+                heads.push(name);
+            }
+        }
+        let to = if in_a_pass { &mut passes } else { &mut rest };
+        to.push_str(line);
+        to.push('\n');
+    }
+    ensure!(!passes.is_empty(), "this track cannot be flown over and over in one game: it has no list of passes (its parts: {})", heads.join(", "));
+    Ok(rest + &passes.repeat(times as usize))
+}
+
+/// `text` with each zone it names (`track = "zones/jason-house"`, beside the track file in `folder`)
+/// named by its whole path, so that the file can lie in another folder.
+fn zones_in_full(text: &str, folder: &Path) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let zone = line.trim().strip_prefix("track = \"").and_then(|l| l.strip_suffix('"'));
+        match zone.map(|zone| folder.join(zone)).filter(|zone| zone.with_extension("toml").is_file()) {
+            Some(zone) => out.push_str(&format!("track = \"{}\"", zone.display().to_string().replace('\\', "/"))),
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Writes the track file of a long flight into the result's folder `dir`; the tool's own is only read.
+fn long_track(track: &Path, at: usize, asked: u32, dir: &Path) -> Result<PathBuf> {
+    let text = std::fs::read_to_string(track).with_context(|| format!("reading {}", track.display()))?;
+    let text = zones_in_full(&text, track.parent().unwrap_or(Path::new("")));
+    let text = repeated(&text, rounds(at, asked)).with_context(|| track.display().to_string())?;
+    let to = dir.join(format!("{}.toml", long_name(at, asked)));
+    std::fs::write(&to, text).with_context(|| format!("writing {}", to.display()))?;
+    Ok(to)
 }
 
 /// The place in [`TRACKS`] of the track `name`.
@@ -206,6 +295,11 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
     let name = TRACKS[at.min(TRACKS.len() - 1)];
     let track = package.join(if at < 3 { "tracks" } else { "tracks\\zones" }).join(format!("{name}.toml"));
     ensure!(track.is_file(), "the track is not there: {}", track.display());
+    // (Its warm-up is over the track once.)
+    let long = match plan.how {
+        How::Long(_, asked) => Some((long_track(&track, at, asked, dir)?, longest(at, asked))),
+        _ => None,
+    };
     let _taken = Taken::take()?;
     // (Another launcher's game, or one started by hand: both would be measured.)
     ensure!(!super::super::pcchecks::running().iter().any(|p| p == "cmac.exe"), "{}", t("launcher.bench.busy"));
@@ -250,6 +344,10 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         clear_leftover(&mods.join("virage.dll"))?;
         let runs = dir.join(if run == 0 { "warm-up".to_owned() } else { format!("run {run}") });
         std::fs::create_dir_all(&runs)?;
+        let (track, most) = match &long {
+            Some((long, most)) if run > 0 => (long, Some(*most)),
+            _ => (&track, None),
+        };
         let mut tool = Command::new(package.join("virage.exe"));
         // Play's environment, the player's mods left out (`CMAC_MODS_DIR_ONLY`).
         tool.env_clear().envs(play.get_envs().filter_map(|(k, v)| Some((k, v?))));
@@ -268,7 +366,7 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         if vendor == Some(0x1002) {
             tool.env("CMAC_AMD_SCENE_FLIGHT", "1");
         }
-        tool.arg("--track").arg(&track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
+        tool.arg("--track").arg(track).arg("--executable").arg(&engine.exe).arg("--game").arg(&game);
         // (A folder with no settings in it is refused by the tool.)
         if own_settings.is_some() {
             tool.arg("--title-settings").arg(&title);
@@ -282,7 +380,7 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         std::io::Write::write_all(&mut runner, format!("{}\n", cache_said(&cache, cache_from)).as_bytes())?;
         tracing::info!("{}", cache_said(&cache, cache_from));
         tool.stdout(runner).stderr(std::fs::File::create(runs.join("runner-errors.log"))?);
-        let code = supervise(tool)?;
+        let code = supervise(tool, most)?;
         if stopping() {
             return Ok(());
         }
@@ -395,18 +493,21 @@ fn engine_args(all: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// Runs `tool` to its end, or ends it with the game where the series is
-/// stopped; its exit code.
-fn supervise(mut tool: Command) -> Result<i32> {
+/// stopped, or not over after `most` (an error); its exit code.
+fn supervise(mut tool: Command, most: Option<Duration>) -> Result<i32> {
     let mut child = tool.spawn().context("the scene tool could not be started")?;
     let tree = Tree::of(&child);
+    let began = Instant::now();
     loop {
         if let Some(code) = child.try_wait()? {
             return Ok(code.code().unwrap_or(-1));
         }
-        if stopping() {
+        let late = most.is_some_and(|most| began.elapsed() >= most);
+        if stopping() || late {
             drop(tree);
             let _ = child.kill();
             let _ = child.wait();
+            ensure!(stopping(), "the flight was not over after {} min and was ended", began.elapsed().as_secs() / 60);
             return Ok(-1);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -559,6 +660,60 @@ mod tests {
         assert_eq!(game_settings(vec![shots.clone(), none.clone(), game.clone()]), Some(game.clone()));
         assert_eq!(title_name(&game).as_deref(), Some("7952987A"));
         assert_eq!(game_settings(vec![shots, none]), None);
+    }
+
+    /// 2026-12-29: `--minutes`, at its limits and on every track.
+    #[test]
+    fn a_long_flight_lasts_as_asked_and_has_an_end() {
+        assert_eq!((rounds(0, 1), rounds(0, 9), rounds(0, 10), rounds(0, 40)), (1, 1, 2, 5));
+        for (track, name) in TRACKS.iter().enumerate() {
+            for asked in [1, 40, 240] {
+                let long = long_minutes(track, asked);
+                assert!(long >= asked + START && long <= asked + minutes(track) + START, "{name} for {asked}: {long}");
+                assert!(longest(track, asked) >= Duration::from_secs(60 * 2 * u64::from(long)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_flights_track_has_its_passes_over_and_over() {
+        let track = "\u{feff}name = \"a\"\r\n[scene]\r\nhour = 12\r\n\r\n[[pass]] # one\r\npath = [\r\n  [1.0, 2.0]\r\n]\r\n[pass.from]\r\nx = 1\r\n[[pass]]\r\npath = []\r\n[limits]\r\nms = 5\r\n";
+        let rest = "\u{feff}name = \"a\"\n[scene]\nhour = 12\n\n[limits]\nms = 5\n";
+        let passes = "[[pass]] # one\npath = [\n  [1.0, 2.0]\n]\n[pass.from]\nx = 1\n[[pass]]\npath = []\n";
+        assert_eq!(repeated(track, 1).unwrap(), format!("{rest}{passes}"));
+        assert_eq!(repeated(track, 3).unwrap(), format!("{rest}{passes}{passes}{passes}"));
+        // One without such a list is refused, and what it has is said.
+        for other in ["[scene]\nhour = 1\n[[points]]\nx = 1\n", "[scene]\n[passes.a]\nx = 1\n[[points]]\n"] {
+            let why = repeated(other, 3).unwrap_err().to_string();
+            assert!(why.contains("scene") && why.contains("points"), "{why}");
+        }
+        assert!(repeated("", 3).is_err());
+    }
+
+    #[test]
+    fn a_long_flights_track_is_a_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("virage-reference.toml");
+        std::fs::write(&own, "[[passes]]\nx = 1\n").unwrap();
+        let long = long_track(&own, 0, 40, dir.path()).unwrap();
+        assert_eq!(long, dir.path().join("virage-reference-40-min.toml"));
+        assert_eq!(std::fs::read_to_string(&long).unwrap().matches("[[passes]]").count(), 5);
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "[[passes]]\nx = 1\n");
+    }
+
+    #[test]
+    fn a_long_flight_names_its_zones_by_their_whole_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("zones")).unwrap();
+        std::fs::write(dir.path().join("zones").join("a-1.toml"), "").unwrap();
+        let own = dir.path().join("virage-reference.toml");
+        std::fs::write(&own, "[override]\nmotion = \"camera\"\n\n[[include]]\ntrack = \"zones/a-1\"\n\n[[include]]\ntrack = \"zones/gone\"\n").unwrap();
+        let text = std::fs::read_to_string(long_track(&own, 0, 40, dir.path()).unwrap()).unwrap();
+        let whole = dir.path().join("zones/a-1").display().to_string().replace('\\', "/");
+        assert_eq!(text.matches("[override]").count(), 1);
+        assert_eq!(text.matches("[[include]]").count(), 2 * 5);
+        assert_eq!(text.matches(&format!("track = \"{whole}\"")).count(), 5);
+        assert_eq!(text.matches("track = \"zones/gone\"").count(), 5, "a zone that is not there stays as written");
     }
 
     #[test]

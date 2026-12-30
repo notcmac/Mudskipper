@@ -98,6 +98,11 @@ enum Command {
         /// The engine to measure: cmac, or native (CMAC Native). As set without it.
         #[arg(long)]
         engine: Option<String>,
+        /// Fly the track over and over in one game, for about this many minutes
+        /// (1 to 240), to see what grows as the game goes on: one run, not to be
+        /// compared with ordinary ones (2026-12-29).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240), conflicts_with = "repeats")]
+        minutes: Option<u32>,
     },
     /// Find which of the game's shaders this PC's own NVIDIA RTX card runs faster
     /// in another version, by flying the same scene again and again, and have
@@ -288,7 +293,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Packs { require } => launcher::packs(&require),
         #[cfg(windows)]
-        Command::Benchmark { track, repeats, warm, capped, extra, engine } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra, engine.as_deref()),
+        Command::Benchmark { track, repeats, warm, capped, extra, engine, minutes } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra, engine.as_deref(), minutes),
         #[cfg(windows)]
         Command::Tune { track, forget } => launcher::tune_here(&track, forget),
         Command::ZipLogs => ziplogs::run(),
@@ -350,6 +355,24 @@ mod tests {
         assert!(check_policy([&outside]).is_ok());
         let err = check_policy([&outside, &inside, &inside]).unwrap_err();
         assert_eq!(err.to_string(), "2 policy violation(s)");
+    }
+
+    /// 2026-12-29: `benchmark --minutes`, within its limits and for one run; not given, one
+    /// ordinary run as before.
+    #[cfg(windows)]
+    #[test]
+    fn a_long_benchmark_is_asked_for_in_minutes() {
+        let asked = |args: &[&str]| match Cli::try_parse_from(["mudskipper", "benchmark"].into_iter().chain(args.iter().copied())) {
+            Ok(Cli { command: Command::Benchmark { minutes, repeats, warm, .. } }) => Some((minutes, repeats, warm)),
+            _ => None,
+        };
+        assert_eq!(asked(&[]), Some((None, 1, false)));
+        assert_eq!(asked(&["--repeats", "3"]), Some((None, 3, false)));
+        assert_eq!(asked(&["--minutes", "1"]), Some((Some(1), 1, false)));
+        assert_eq!(asked(&["--minutes", "240", "--warm"]), Some((Some(240), 1, true)));
+        for bad in [&["--minutes", "0"][..], &["--minutes", "241"], &["--minutes", "long"], &["--minutes", "40", "--repeats", "2"]] {
+            assert!(asked(bad).is_none(), "{bad:?}");
+        }
     }
 }
 
