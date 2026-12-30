@@ -49,7 +49,16 @@ pub(crate) mod flag {
     pub const STEADY_MASKS: u32 = crate::gdfg::mudvision::steady::flag::MASKS;
     pub const STEADY_REVEAL: u32 = crate::gdfg::mudvision::steady::flag::REVEAL;
     pub const STEADY_GLASS: u32 = crate::gdfg::mudvision::steady::flag::GLASS;
+    pub const STEADY_HALO: u32 = crate::gdfg::mudvision::steady::flag::HALO;
+    pub const STEADY_GAPS: u32 = crate::gdfg::mudvision::steady::flag::GAPS;
 }
+
+/// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
+const STEADY_HALO_SHARE: f32 = 0.15;
+/// `steady.hlsl`'s `MV_STEADY_GAPS_TEXELS`: GAPS' sides looked for within this many texels, its rings as far.
+const STEADY_GAPS_TEXELS: i32 = 3;
+/// `steady.hlsl`'s `MV_STEADY_GAPS_MIN`: a landing moving less (texels) has no direction for GAPS.
+const STEADY_GAPS_MIN: f32 = 0.5;
 
 /// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
 const STEADY_NEARER: f32 = 1.02;
@@ -531,6 +540,66 @@ impl Inputs<'_> {
         self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
     }
 
+    /// `mv_steady_own_near_at`: N's own phase-82 nearness at render texel t (clamped).
+    fn steady_own_near_at(&self, t: [i32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let t = [t[0].clamp(0, r[0].max(1.0) as i32 - 1), t[1].clamp(0, r[1].max(1.0) as i32 - 1)];
+        let d = self.n_depth.map_or(0.0, |img| img.load(t)[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `mv_steady_halo`: N's own depth at `was` saw the landed surface, and the stash's surface there moved with the
+    /// landed one within max(a texel, STEADY_HALO_SHARE of bm).
+    fn steady_halo(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * (mt[0] * mt[0] + mt[1] * mt[1]).sqrt());
+        self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
+    }
+
+    /// `mv_steady_gaps`: the landing bq in a tiny gap of N+1 (nearer by 2 % on both sides within 1 to 3 texels along
+    /// bm): the centre of the nearest render texel of N around `was` (its own, then rings of 1 to 3, 8 directions)
+    /// whose own depth is bn's within the tolerance; None: not tiny, or none such.
+    fn steady_gaps(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> Option<[f32; 2]> {
+        let r = self.c.render_size;
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if !(l >= STEADY_GAPS_MIN) {
+            return None;
+        }
+        let dir = [mt[0] / l, mt[1] / l];
+        let b = sat2(bq);
+        let c = [b[0] * r[0], b[1] * r[1]];
+        let f = bn * STEADY_NEARER + 1e-6;
+        let side = |k: f32| self.steady_side([(c[0] + dir[0] * k).floor() as i32, (c[1] + dir[1] * k).floor() as i32]) > f;
+        let plus = (1..=STEADY_GAPS_TEXELS).any(|k| side(k as f32));
+        let minus = (1..=STEADY_GAPS_TEXELS).any(|k| side(-(k as f32)));
+        if !(plus && minus) {
+            return None;
+        }
+        let size = [r[0].max(1.0) as i32, r[1].max(1.0) as i32];
+        let u = sat2(was);
+        let w = [((u[0] * r[0]).floor() as i32).clamp(0, size[0] - 1), ((u[1] * r[1]).floor() as i32).clamp(0, size[1] - 1)];
+        let tol = bn * DEPTH_TOL + 1e-6;
+        let at_depth = |q: [i32; 2]| (self.steady_own_near_at(q) - bn).abs() <= tol;
+        let centre = |t: [i32; 2]| [(t[0] as f32 + 0.5) / r[0], (t[1] as f32 + 0.5) / r[1]];
+        if at_depth(w) {
+            return Some(centre(w));
+        }
+        const DIRS: [[i32; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+        for k in 1..=STEADY_GAPS_TEXELS {
+            for d in DIRS {
+                let q = [w[0] + d[0] * k, w[1] + d[1] * k];
+                if q[0] >= 0 && q[1] >= 0 && q[0] < size[0] && q[1] < size[1] && at_depth(q) {
+                    return Some(centre(q));
+                }
+            }
+        }
+        None
+    }
+
     /// `mv_steady_sharp`: c (the Catmull-Rom sample at uv) plus what it has over the bilinear one, within the 2 x 2
     /// texels of N around uv.
     pub fn steady_sharp(&self, uv: [f32; 2], c: [f32; 3]) -> [f32; 3] {
@@ -617,6 +686,10 @@ impl Inputs<'_> {
             if covered && self.c.has(flag::STEADY_GLASS) && self.n_depth.is_some() && self.steady_glass(src, bm, bn) {
                 covered = false;
             }
+            // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
+            if covered && self.c.has(flag::STEADY_HALO) && self.n_depth.is_some() && self.steady_halo(src, bm, bn) {
+                covered = false;
+            }
             if covered && self.c.has(flag::STEADY_STILL) && self.steady_still(src, bm) {
                 covered = false;
             }
@@ -630,6 +703,13 @@ impl Inputs<'_> {
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
             if !covered {
                 return Next { seen: true, src, n1, landed: true, kept_far: false };
+            }
+            // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)
+            if self.c.has(flag::STEADY_GAPS)
+                && self.n_depth.is_some()
+                && let Some(g) = self.steady_gaps(bq, bm, bn, src)
+            {
+                return Next { seen: false, src: g, n1, landed: true, kept_far: false };
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
             let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];

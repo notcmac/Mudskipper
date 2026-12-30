@@ -55,6 +55,19 @@
 //   stash surface moved with the landed one (within a render texel), revealed nothing. The stash's 3 x 3 over a mover's
 //   trailing soft edge (another motion) stays covered, so no ghost of that edge (twin: comparing the raw depths alone
 //   left a 12 pixel ghost of a fast box's edge). (Fix plan slide 2, C5.)
+// - HALO (bit 28; t5 as GLASS): leaves against the sky (the foliage regression of slide 2). A landing covered only
+//   by the stash's 3 x 3 (N's own phase-82 depth at `was` saw the landed surface, within MV_STEADY_GLASS_TOL) whose
+//   stash surface moved with the landed one within max(1 texel, 0.15 of the landing's motion) revealed nothing: a
+//   camera pan that speeds up (stash N-1 to N, bm N+1 to N) differs by more than a texel over a fast pan, and a classed
+//   canopy is no STILL, so the sky above a treetop went to the reveal search (the treetop outlined on slide 2). A
+//   mover's trailing edge (another motion, by its whole motion) stays covered.
+// - GAPS (bit 29; t5 as GLASS): a covered landing seen through a tiny gap (N+1's raw nearness nearer than the
+//   landing's by 2 % on both sides of it within 1 to 3 render texels along its motion: leaves over a moving road)
+//   takes the nearest render texel of N (itself, then rings of 1, 2, 3 texels, 8 directions) whose own phase-82 depth
+//   is the landing's within MV_STEADY_GLASS_TOL, at its centre; else the reveal search as before. The stash's 3 x 3
+//   closes such gaps, so the search found no N point at the road's depth and pasted the leaves. A landing that did
+//   not move (under 0.5 texel) is no gap of this kind, and a mover's trailing band (as wide as its motion, 4 texels
+//   and up) is not tiny.
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
@@ -63,6 +76,8 @@
 #define MV_FLAG_STEADY_MASKS (1u << 25)
 #define MV_FLAG_STEADY_REVEAL (1u << 26)
 #define MV_FLAG_STEADY_GLASS (1u << 27)
+#define MV_FLAG_STEADY_HALO (1u << 28)
+#define MV_FLAG_STEADY_GAPS (1u << 29)
 // (slide.hlsl's MV_DEPTH_TOL, defined after this fragment.)
 #define MV_STEADY_GLASS_TOL 0.1
 // (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
@@ -72,6 +87,12 @@
 #define MV_STEADY_STILL_TEXELS 1.0
 // (REVEAL's same mover: N's nearness at most this much over the landing's, one surface over one frame.)
 #define MV_STEADY_SAME_TOL 0.3
+// (HALO's motion tolerance: this share of the landing's motion, at least MV_STEADY_STILL_TEXELS.)
+#define MV_STEADY_HALO_SHARE 0.15
+// (GAPS: the gap's sides looked for within this many render texels, and the rings around `was` as far; a landing
+// moving less than MV_STEADY_GAPS_MIN texels has no direction.)
+#define MV_STEADY_GAPS_TEXELS 3
+#define MV_STEADY_GAPS_MIN 0.5
 
 // N+1's nearness at render texel t (clamped to the grid).
 float mv_steady_near_at(int2 t) {
@@ -164,6 +185,61 @@ float mv_steady_own_near(float2 uv) {
 bool mv_steady_glass(float2 was, float2 bm, float bn) {
     float2 d = (mv_stash_at(was).xy + bm) * render_size;
     return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < MV_STEADY_STILL_TEXELS;
+}
+// N's own phase-82 nearness at render texel t (clamped).
+float mv_steady_own_near_at(int2 t) {
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    float d = MvDepthN.Load(int3(clamp(t, int2(0, 0), last), 0)).r;
+    return isnan(d) ? 0.0 : mv_near_next(d);
+}
+// HALO: N's own depth at `was` saw the landed surface (bn), and the stash's nearer surface there moved with the landed
+// one (bm) within max(a render texel, MV_STEADY_HALO_SHARE of bm): only the stash's 3 x 3 covered it.
+bool mv_steady_halo(float2 was, float2 bm, float bn) {
+    float2 d = (mv_stash_at(was).xy + bm) * render_size;
+    float tol = max(MV_STEADY_STILL_TEXELS, MV_STEADY_HALO_SHARE * length(bm * render_size));
+    return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < tol;
+}
+// GAPS: the landing bq (motion bm, nearness bn) in a tiny gap of N+1: a texel nearer than bn by 2 % on both sides of it
+// within 1 to MV_STEADY_GAPS_TEXELS render texels along its motion. Then src the centre of the nearest render texel of
+// N around `was` (its own, then rings of 1 to 3, 8 directions) whose own depth is bn's within MV_STEADY_GLASS_TOL, and
+// true; else false (src `was`).
+bool mv_steady_gaps(float2 bq, float2 bm, float bn, float2 was, out float2 src) {
+    src = was;
+    float2 mt = bm * render_size;
+    float l = length(mt);
+    bool tiny = false;
+    if (l >= MV_STEADY_GAPS_MIN) {
+        float2 dir = mt / l;
+        float2 c = saturate(bq) * render_size;
+        float f = bn * MV_STEADY_NEARER + 1e-6;
+        bool plus = false;
+        bool minus = false;
+        [unroll] for (int k = 1; k <= MV_STEADY_GAPS_TEXELS; k++) {
+            plus = plus || mv_steady_side(int2(floor(c + dir * float(k)))) > f;
+            minus = minus || mv_steady_side(int2(floor(c - dir * float(k)))) > f;
+        }
+        tiny = plus && minus;
+    }
+    bool got = false;
+    if (tiny) {
+        int2 size = int2(max(render_size, 1.0));
+        int2 w = clamp(int2(floor(saturate(was) * render_size)), int2(0, 0), size - 1);
+        float tol = bn * MV_STEADY_GLASS_TOL + 1e-6;
+        int2 t = w;
+        got = abs(mv_steady_own_near_at(w) - bn) <= tol;
+        int2 dirs[8] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
+        [unroll] for (int r = 1; r <= MV_STEADY_GAPS_TEXELS; r++) {
+            [unroll] for (int d = 0; d < 8; d++) {
+                int2 q = w + dirs[d] * r;
+                if (!got && all(q >= int2(0, 0)) && all(q < size) && abs(mv_steady_own_near_at(q) - bn) <= tol) {
+                    t = q;
+                    got = true;
+                }
+            }
+        }
+        if (got) src = (float2(t) + 0.5) / render_size;
+    }
+    return got;
 }
 // REVEAL: N's nearer surface at `was` is classed and moved with the landed one (bm, N+1's backward motion) to within
 // a render texel over the frame, and N's nearness there within MV_STEADY_SAME_TOL of the landing's (bn): the same
