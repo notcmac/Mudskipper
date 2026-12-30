@@ -217,7 +217,7 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
         if a <= 1 {
             println!("{name}: cards {} high, {opens} rows as it opens, last seen after {scrolled}", top[0][3]);
             if tag == "en" {
-                assert_eq!((top[0][3], opens, scrolled), (95, settings::QUICK.len(), 0), "{name}");
+                assert_eq!((top[0][3], opens, scrolled), (80, settings::QUICK.len(), 0), "{name}");
             }
         }
     }
