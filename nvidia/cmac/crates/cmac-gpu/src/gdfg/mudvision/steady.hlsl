@@ -43,7 +43,10 @@
 //   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1). A covered
 //   landing whose nearer N surface is classed and moved with the landed one (within a render texel, as STILL) is
 //   that surface with its depth changed (a car pulling away, the view backing off a parked car): not revealed, the
-//   landing taken (review of C1: the car's rim had road pasted over it).
+//   landing taken (review of C1: the car's rim had road pasted over it). Only within MV_STEADY_SAME_TOL in nearness:
+//   the stash motion is N-1 to N and bm N+1 to N, so the motion alone took a car starting off (still N-1 to N, its
+//   road still too) for the road it uncovered; one surface's nearness changes little over a frame, the road
+//   behind a near thing is farther (review 2 of C1).
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
@@ -56,6 +59,8 @@
 #define MV_STEADY_SHARP 1.0
 #define MV_STEADY_NEARER 1.02
 #define MV_STEADY_STILL_TEXELS 1.0
+// (REVEAL's same mover: N's nearness at most this much over the landing's, one surface over one frame.)
+#define MV_STEADY_SAME_TOL 0.3
 
 // N+1's nearness at render texel t (clamped to the grid).
 float mv_steady_near_at(int2 t) {
@@ -136,10 +141,12 @@ void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout f
     }
 }
 // REVEAL: N's nearer surface at `was` is classed and moved with the landed one (bm, N+1's backward motion) to within
-// a render texel over the frame: the same mover, nearer in N (it receded), nothing it covered.
-bool mv_steady_same_mover(float2 was, float2 bm) {
+// a render texel over the frame, and N's nearness there within MV_STEADY_SAME_TOL of the landing's (bn): the same
+// mover, nearer in N (it receded), nothing it covered.
+bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
     float4 st = mv_stash_at(was);
-    return (mv_class_of(st.w) & stencil_mask) != 0u && length((st.xy + bm) * render_size) < MV_STEADY_STILL_TEXELS;
+    return (mv_class_of(st.w) & stencil_mask) != 0u && length((st.xy + bm) * render_size) < MV_STEADY_STILL_TEXELS
+        && mv_near_stash(st.z) <= bn * (1.0 + MV_STEADY_SAME_TOL) + 1e-6;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
