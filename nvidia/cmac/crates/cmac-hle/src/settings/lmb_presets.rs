@@ -4,7 +4,7 @@
 //! Beside the source: choosing one keeps what its rows held before, in one line
 //! of the menu's own file ([`BEFORE`]), and choosing one of cmac's own presets (or
 //! the default) after it puts that back, on every row that still holds the
-//! preset's value; a row the player changed since stays as he set it. Cmac's own
+//! preset's value; a row the player changed since stays as it was set. Cmac's own
 //! presets cover fewer rows than these, so without it their levels would stay
 //! mixed with what is left of these.
 //!

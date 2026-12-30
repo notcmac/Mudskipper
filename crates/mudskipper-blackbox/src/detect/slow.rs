@@ -762,7 +762,7 @@ fn fallback_50_of(lw: &Lows) -> Vec<Verdict> {
         lw.low1_fps(),
         lw.low01_fps()
     );
-    v.cause = "the 50 fps fallback is the user's call only; the goal stays 55 fps".into();
+    v.cause = "the goal is 55 fps; 50 fps is only the fallback".into();
     v.confidence = 1.0;
     let over: Vec<&Label> = lw.labels.iter().filter(|l| l.frame_us > FALLBACK_US).collect();
     fill(&mut v, &over);

@@ -22,8 +22,8 @@
 //! benchmark (a 49 GB commit limit, 32 GB of RAM and a small page file; about 1.4 to 3.9
 //! GB left in play) had the valve engaged for the rest of the session, and each sweep's
 //! let-go gave back 0 to 16 MB while the title made every host list, draw state and send
-//! buffer again on its next frame: one frame of 66 to 103 ms every second. The other
-//! dev's word was "memory release and it refills". Now a let-go that gives back little
+//! buffer again on its next frame: one frame of 66 to 103 ms every second, the memory
+//! let go and filled again each time. Now a let-go that gives back little
 //! doubles the wait before the next (2 s up to 5 min); one that gives back 64 MB or more
 //! keeps the sweep's pace; under a quarter of the floor (1 GiB), or 512 MB less left than
 //! at the last let-go, one is made at once.

@@ -3122,7 +3122,7 @@ fn same_but_place(old_key: &[u32; 14], old: &[u32; 10], new_key: &[u32; 14], new
 /// that picks its textures by index reads whatever slot its data names, and
 /// no list's binds show which. The new texture is a piece of a heap that
 /// stays (`crate::texheap`) and holds what the texture before it held, so
-/// read before its copy it shows that texture's texels: seen by the user as
+/// read before its copy it shows that texture's texels: seen as
 /// textures flashing garbage where they load in, in a driven run with
 /// nothing kept and the heaps not growing (`crate::cardmem`), 1.8 such
 /// makings a frame, and not with them held. A slot that showed another
