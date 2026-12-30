@@ -9,8 +9,7 @@
 //!   compile in play;
 //! - top right: the one corner line (the recording, the timed test, the
 //!   pictures) and the system specs (F5), as before UI-8b (put back on
-//!   2026-12-07, the user's word: the fps and specs panels (words left out)
-//!; bottom right is kept for a later panel, no engine uses it).
+//!   2026-12-07, with the fps panel; bottom right is kept for a later panel, no engine uses it).
 
 /// A panel's background (Mudskipper's HUD glass), and how solid it is
 /// where the engine can blend (Mudskipper; cmac's panels are solid).

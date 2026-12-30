@@ -1,4 +1,4 @@
-//! Swarm-6 D07 (2026-12-22): the title's own enhanced global barriers that
+//! D07 (2026-12-22): the title's own enhanced global barriers that
 //! already hold the indirect argument fetch, counted as the in-place
 //! records' wait (the GPU crate's `indirect::title_wait`,
 //! `MUD_PLACE_TITLE_WAIT`, off by default; `dry` counts only, `1` counts

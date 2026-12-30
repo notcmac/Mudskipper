@@ -4,7 +4,7 @@
 //! menus' pictures sent to the card (event `menu_repaint`, 406; detector
 //! `menu_repaint`, 296).
 //!
-//! Why: of the 264 frames of 80 ms or more in the user's city drives 7-10
+//! Why: of the 264 frames of 80 ms or more in the city drives 7-10
 //! (2026-12-21), 193 (73 %) came while our F1/F11 menu was open, 2.9 % of the
 //! frames. In them the card stood 70-80 ms with work queued and nothing timed
 //! running (card ~100 ms against ~20, every ~10 frames), MakeResident of new

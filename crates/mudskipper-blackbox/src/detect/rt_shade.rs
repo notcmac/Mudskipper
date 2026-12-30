@@ -2,7 +2,7 @@
 //! is near black, by the second, and what of ours lines up with the seconds
 //! that are mostly black.
 //!
-//! The user's drives of 2026-12-18/19 with host ray tracing: in drive 2
+//! The drives of 2026-12-18/19 with host ray tracing: in drive 2
 //! (`MUD_VRAM_FIXED_AIM`, `MUD_HOLE_RECLAIM`, `MUD_WINDOWS_HOT_GUARD`,
 //! `MUD_WINDOWS_HOT_BACK`, `MUD_RT_SLAB_PRESS_WASTE`) and drive 5
 //! (`MUD_VRAM_STEADY`, `MUD_WINDOWS_HOT_BACK`) the shade went black in places

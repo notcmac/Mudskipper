@@ -453,7 +453,7 @@ fn a_bare_file_name_opens() {
     assert_eq!(opened.unwrap().frames().len(), s.frames().len());
 }
 
-/// Lane v154-lows: the user's numbers of every run (0.1% low, 1% low,
+/// Lane v154-lows: the numbers of every run (0.1% low, 1% low,
 /// mean, highest, stutters, hitches of 50 ms or more, frames over 18.2 and
 /// 20.0 ms) from a session, in the summary, the JSON, the markdown and the
 /// page.

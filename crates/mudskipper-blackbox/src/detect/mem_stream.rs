@@ -1,4 +1,4 @@
-//! Lane p4-mem (swarm 6 D11 Stage A, 2026-12-22): the T6 scan, memory and
+//! Lane p4-mem (D11 Stage A, 2026-12-22): the T6 scan, memory and
 //! streaming against the slow frames (18.2 ms and more, the 55 fps goal).
 //!
 //! The GPU crate's `memstream_bb` (`MUD_MEMSTREAM_BB=1`, off by default)

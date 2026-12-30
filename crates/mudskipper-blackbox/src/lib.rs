@@ -2,8 +2,7 @@
 //! frame and typed events, kept in bounded in-memory rings and written by one
 //! background thread (`mud-bb`) to compressed session files, one chunk per
 //! second, with nothing dropped by rate limits. No D3D here: the GPU crate
-//! fills the records, the report and detectors read the files
-//! (`docs/blackbox.md`).
+//! fills the records, the report and detectors read the files.
 //!
 //! Producers (any thread; each call is a few atomic stores, no lock, no
 //! allocation, and a no-op until [`start`]):

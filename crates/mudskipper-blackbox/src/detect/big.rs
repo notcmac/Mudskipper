@@ -1,4 +1,4 @@
-//! Lane rw-big (2026-12-21): memory spent to save work on the user's PC
+//! Lane rw-big (2026-12-21): memory spent to save work on a large PC
 //! (24 GB card, 64 GB RAM; the 12 GB ceiling lifted): the card cache sized
 //! from the budget (event `card_cache_big`, 385, `MUD_CARD_CACHE_BIG`), the
 //! big recycle bin of host ray tracing's whole buffers (event

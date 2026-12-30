@@ -7,8 +7,7 @@
 //! by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
 //! rounds the diagonals.
 //!
-//! 2026-12-11, the user's note (words left out): (words left out), with (words left out)
-//!: the grid's text (cmac's classic panels on both
+//! 2026-12-11, one look for all menus: the grid's text (cmac's classic panels on both
 //! of cmac's builds: the classic F1 menu, its controls and review pages, and
 //! the panels drawn where the painted look cannot start) no longer uses these
 //! pixel letters. [`cell_mask`] draws every character in a system face
@@ -191,8 +190,8 @@ pub fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     out
 }
 
-/// The grid's monospace faces, the first one installed taken (2026-12-11, the
-/// user's note (words left out): (words left out)): Cascadia Mono, Windows' own screen
+/// The grid's monospace faces, the first one installed taken
+/// (2026-12-11): Cascadia Mono, Windows' own screen
 /// face for code and terminals (Windows 11), then Consolas (every Windows
 /// since Vista), then the older fixed faces.
 pub const MONO_FACES: [&str; 4] = ["Cascadia Mono", "Consolas", "Lucida Console", "Courier New"];
@@ -207,8 +206,7 @@ pub const BASELINE_OF_18: u32 = 14;
 /// character's columns wide (one, or two for a wide character) and the glyph's
 /// height high (18 before scaling, twice that in a head row's large span).
 ///
-/// 2026-12-11, the user's note (words left out): (words left out) ("make it look 1 to 1
-/// same for all menus"): a character one column wide is drawn in the first of
+/// 2026-12-11, one look for all menus: a character one column wide is drawn in the first of
 /// [`MONO_FACES`] installed, smoothed by GDI at this very size (crisp at every
 /// scale, no pixel letters blown up), centred across the cell, its baseline
 /// [`BASELINE_OF_18`] of 18 down; a wide one (CJK) as [`rasterize_unicode`]
@@ -321,8 +319,7 @@ mod windows_gdi {
         fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
         fn GdiFlush() -> i32;
-        // For the grid's monospace cells (2026-12-11, the user's note (words left out)
-        //: (words left out)): the text placed by its baseline and middle.
+        // For the grid's monospace cells (2026-12-11): the text placed by its baseline and middle.
         fn SetTextAlign(hdc: *mut c_void, align: u32) -> u32;
     }
 
@@ -386,7 +383,7 @@ mod windows_gdi {
     }
 
     /// The grid cells' face: the first of [`super::MONO_FACES`] installed
-    /// (2026-12-11, the user's note (words left out): (words left out)).
+    /// (2026-12-11).
     fn mono_face() -> &'static [u16] {
         static MONO: OnceLock<Vec<u16>> = OnceLock::new();
         MONO.get_or_init(|| installed(&super::MONO_FACES))
@@ -418,8 +415,7 @@ mod windows_gdi {
         Some(mask)
     }
 
-    /// `c` in a grid cell, monospace (2026-12-11, the user's note (words left out):
-    /// (words left out); see [`super::cell_mask`]).
+    /// `c` in a grid cell, monospace (2026-12-11; see [`super::cell_mask`]).
     pub fn rasterize_cell(c: char, width_px: u32, height_px: u32) -> Option<Vec<u8>> {
         if width_px == 0 || height_px == 0 {
             return None;
@@ -555,7 +551,7 @@ mod windows_gdi {
     }
 }
 
-// 2026-12-11, the user's note (words left out): (words left out): the grid's letters now
+// 2026-12-11: the grid's letters now
 // come from a system monospace face through GDI ([`cell_mask`]); these check
 // that a letter comes out, inside its cell, on the baseline the head rows
 // line up by, and that a second draw is the kept one.

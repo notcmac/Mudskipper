@@ -1,4 +1,4 @@
-//! Lane D08-A (swarm 6, 2026-12-22): verdicts on the title CPU trio our
+//! Lane D08-A (2026-12-22): verdicts on the title CPU trio our
 //! NVIDIA engine runs on by default (`MUD_FENCE_WAIT`, `MUD_CLWB_SKIP`,
 //! `MUD_CLZERO_FAST`) and on the RT phase's priority raise (part B,
 //! `MUD_PHASE_BOOST`). Each stays off until the city route proves it; these

@@ -1,4 +1,4 @@
-//! Lane d02-input (swarm 6, 2026-12-22): the keyboard layer's counters and
+//! Lane d02-input (2026-12-22): the keyboard layer's counters and
 //! controls.ini's reloads and imports.
 //!
 //! - `kbm_strip` (552), from event `kbm_counts` (667, `MUD_INPUT_COUNTERS`):
