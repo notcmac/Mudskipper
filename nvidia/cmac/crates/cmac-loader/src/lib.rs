@@ -53,6 +53,7 @@ mod crash;
 mod crash_dump;
 mod crash_exit;
 mod detour;
+mod driver_end;
 mod frame_batch_take;
 mod frame_pools;
 mod gone_things;
@@ -88,6 +89,7 @@ pub use crash::{
     report_unhandled, report_unhandled_crashes, tag_known_title_faults,
 };
 pub use crash_exit::{TitleFilter, end_unhandled};
+pub use driver_end::report_driver_aborts;
 pub use scrub::folders as crash_report_folders;
 pub use after::{AfterStats, after_stats, call_after, freeze_sites};
 pub use console_insn::exchange_code;

@@ -609,10 +609,12 @@ const RUNTIME_ONLY_VODKA9_ENGINE: [&str; 12] = [
 /// Nor do the guards for crashes of the title's own code and the places for its sound (`apps/cmac`
 /// `title_guards.rs`), and the time a crash gets before the process ends (`cmac_loader` `crash_exit.rs`):
 /// none touches a shader's bytes nor how a pipeline is described.
-const RUNTIME_ONLY_TITLE_CRASHES: [&str; 24] = [
+const RUNTIME_ONLY_TITLE_CRASHES: [&str; 25] = [
     "CMAC_TITLE_CRASH_GUARDS",
     "CMAC_SOUND_PLACES",
     "CMAC_CRASH_EXIT_S",
+    // (A report when the driver ends the game by itself: 2026-12-30.)
+    "CMAC_DRIVER_ABORT",
     // (What the title uses although it is gone, and the way of a thing just made: 2026-12-27.)
     "CMAC_GONE_THINGS",
     "CMAC_SCRIPT_NULL",
@@ -2472,6 +2474,7 @@ mod tests {
             ("CMAC_DRIVER_WORK", "0"),
             ("CMAC_HIT_RECORD_ENDS", "0"),
             ("CMAC_CRASH_EXIT_S", "0"),
+            ("CMAC_DRIVER_ABORT", "0"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
