@@ -44,8 +44,8 @@
 // - GLASS (bit 27; t5 bound, else slide.rs drops the bit): the covered test compared N's stash, written after the
 //   glass is drawn, with N+1's phase-82 depth, copied before it: a car's window looked covered and took the reveal
 //   search (road pasted from 4 to 32 pixels away, or N's unmoved pixel: black, ragged blocks on moving cars' glass).
-//   N's own phase-82 depth (the copy made for N's own frame, held while its slot still holds N and done on the card;
-//   present.rs record_next) is like for like: a landing the stash calls covered that N's own depth does not, whose
+//   N's own phase-82 depth (copied into its own ring, inputs.rs, leased to each slide that binds it until that
+//   slide's list has run, and done on the card; present.rs record_next) is like for like: a landing the stash calls covered that N's own depth does not, whose
 //   stash surface moved with the landed one (within a render texel), revealed nothing. The stash's 3 x 3 over a mover's
 //   trailing soft edge (another motion) stays covered, so no ghost of that edge (twin: comparing the raw depths alone
 //   left a 12 pixel ghost of a fast box's edge). (Fix plan slide 2, C5.)

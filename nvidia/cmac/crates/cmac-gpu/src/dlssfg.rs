@@ -3175,10 +3175,16 @@ impl Presenting {
                 }
             })()
         };
+        // (Mud-Vision's GLASS: the copies of N's own depth a slide recorded in this list binds, held until the list
+        // has run, behind its own signal; never waited for. None with the master off or GLASS off.)
+        let leases = mudvision::inputs::take_leases();
         match ran.unwrap_or_else(Ran::Unsent) {
             Ran::Sent => {
                 self.sent += 1;
                 own.sent = self.sent;
+                if let Some(leases) = leases {
+                    self.retire(leases);
+                }
                 self.last_on = Some(on);
                 if let Some(s) = self.mv_split.as_mut() {
                     let on_gfx = turn.is_none();
@@ -3219,6 +3225,9 @@ impl Presenting {
                     let OwnList { allocator, list, .. } = self.lists.swap_remove(index);
                     if let Some(queue) = self.own.as_deref() {
                         queue.keeps(allocator, list);
+                        if let Some(leases) = leases {
+                            queue.keeps_read(leases);
+                        }
                         if let Some(pictures) = self.pictures.clone() {
                             queue.keeps_read(Box::new(pictures));
                         }

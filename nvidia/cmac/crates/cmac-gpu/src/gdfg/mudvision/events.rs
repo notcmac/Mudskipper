@@ -18,7 +18,7 @@ pub(crate) const SLIDES: u16 = 1006;
 pub(crate) const QUEUE: u16 = 1007;
 /// aux 0: p motion_matches_fsr, depth_matches_fsr, cut_at_phase, frames; aux 1 (the copy's skips, `inputs`): p again,
 /// sizes_refused, surfaces_dropped, remake_wait; aux 2 (STEADY's GLASS, `inputs`): N's own depth for N's slides, p
-/// used, not_held, not_done, late_or_size.
+/// used, not_held, not_done, size_or_all_held.
 pub(crate) const TARGET: u16 = 1008;
 /// p present_us_p99, blocked, buffers, latency_set.
 pub(crate) const PRESENT: u16 = 1009;
