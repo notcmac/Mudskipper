@@ -19,6 +19,7 @@ pub(crate) mod frame;
 pub(crate) mod gates;
 pub(crate) mod inputcam;
 pub(crate) mod inputs;
+pub(crate) mod masks;
 pub(crate) mod memory;
 pub(crate) mod phase;
 pub(crate) mod present;
@@ -31,6 +32,7 @@ pub(crate) mod slide;
 pub(crate) mod slide1;
 pub(crate) mod slidecap;
 pub(crate) mod stamps;
+pub(crate) mod steady;
 pub(crate) mod switches;
 /// A CPU twin of the warp maths for the slide shader's tests (L30).
 #[cfg(test)]

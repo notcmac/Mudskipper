@@ -1983,7 +1983,10 @@ impl Interp {
         let viewing = view() == 6;
         let mask = if viewing { 255 } else { stencil_mask_here() };
         let plane = stencil_plane(df).filter(|_| mask != 0);
-        let levels = (viewing || reactive_on_here()) && (g.reactive.is_some() || g.transparency.is_some());
+        // (Mud-Vision's stash, numbered from `MV_STASH_BASE`, is given masks only with its STEADY `masks` part
+        // (`mudvision::masks`) and always keeps them; GDFG's own frames never reach that number.)
+        let mv = g.frame >= crate::dlssfg::MV_STASH_BASE;
+        let levels = (viewing || reactive_on_here() || mv) && (g.reactive.is_some() || g.transparency.is_some());
         let reactive = g.reactive.filter(|_| levels);
         let transparency = g.transparency.filter(|_| levels);
         let bits = u8::from(plane.is_some()) + 2 * u8::from(reactive.is_some()) + 4 * u8::from(transparency.is_some());

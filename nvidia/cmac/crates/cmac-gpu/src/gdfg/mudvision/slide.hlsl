@@ -15,6 +15,8 @@
 // a classed point (stencil_mask) that did not land keeps N's own point (never the road pasted into a car).
 // Wherever N's final picture differs from its HUD-less picture over 3 x 3 by more than ui_tol, N's final point,
 // unmoved.
+// Mode 0 with `CMAC_AMD_MUDVISION_STEADY` (steady.hlsl): a thin surface of N+1's 3 x 3 landed on, a covered
+// landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -108,6 +110,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
             bm = m;
         }
     }
+    // (STEADY's DIL: onto a thin surface of N+1 around the landing, steady.hlsl.)
+    if (mv_has(MV_FLAG_STEADY_DIL)) mv_steady_land(x, s, found, bq, bm, bn);
     n1 = found ? bn : far;
     land = found ? bq : x;
     // (The background's surface: in N+1 at x - s bg, in N at x + a bg.)
@@ -118,6 +122,10 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land) {
         float2 was = bq + bm;
         // (Covered in N: N's surface there nearer than this one.)
         bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
+        // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
+        if (covered && mv_has(MV_FLAG_STEADY_STILL) && mv_steady_still(was, bm)) covered = false;
+        // (STEADY's MASKS: what the game's masks call reactive or transparent is never revealed.)
+        if (covered && mv_has(MV_FLAG_STEADY_MASKS) && mv_level_of(mv_stash_at(was).w) >= MV_STEADY_MASK_LEVEL - 1e-4) covered = false;
         if (!covered) {
             src = was;
             seen = true;
@@ -205,13 +213,15 @@ void slide(uint3 id : SV_DispatchThreadID) {
         c = filled;
     } else {
         c = mv_cubic(src);
+        if (mv_has(MV_FLAG_STEADY_SHARP)) c = mv_steady_sharp(src, c);
     }
     if (mv_has(MV_FLAG_STASH)) {
         float w = mv_stash_at(x).w;
         float3 own = max(MvN.Load(int3(p, 0)).rgb, 0.0);
         if (!found && (mv_class_of(w) & stencil_mask) != 0u) c = own;
         // (Level 1 of 7 is also what the stash holds with no masks given: only 2 and up pull.)
-        c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));
+        // (Not with STEADY's REACT: the gap slides never pull, steady.hlsl.)
+        if (!mv_has(MV_FLAG_STEADY_REACT)) c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));
     }
     // (The shadow fragment gets the slide's own N+1 landing and N+1's raw depth there; found in mode 0 means
     // landed and not covered, so src is that landing's point in N. Otherwise it finds the landing itself.)

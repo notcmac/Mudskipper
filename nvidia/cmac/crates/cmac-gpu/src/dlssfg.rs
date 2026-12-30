@@ -1347,6 +1347,9 @@ struct Inputs {
     /// is on (0 otherwise), and its activation then ([`peek_for_nr`]).
     serial: u64,
     nr_epoch: u64,
+    /// Mud-Vision's copies of the game's reactive and transparency masks (`mudvision::masks`; the STEADY switch's
+    /// `masks` part), for its stash alone.
+    masks: Option<Arc<mudvision::masks::MaskCopies>>,
 }
 
 /// 2026-12-20. The pool of input copy pairs: a pair no list, pending input or present
@@ -1545,6 +1548,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // copies. Reflex 2 Frame Warp reads them too. Read before what is wanted: a change after
     // it makes this recording stale.
     let epoch = INPUT_EPOCH.load(Acquire);
+    // (Mud-Vision's mask copies of this dispatch, if made: taken first, so none is left for a later one.)
+    let masks = mudvision::masks::take();
     // (The test scripts' view line, `CMAC_VIEW_PROBE`; 2026-12-22.)
     crate::testtools::dispatched(d.fov, d.render);
     if !wants_inputs() {
@@ -1616,6 +1621,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         consumed: TITLE_FRAME_INPUTS.get().map_or_else(crate::framewarp::snapshot_consumed, |kept| kept.consumed),
         serial,
         nr_epoch,
+        masks,
     };
     // Frame Warp learns the camera's motion from each dispatch's view: none across a cut.
     let warp = crate::framewarp::active().then(|| {
@@ -2246,7 +2252,7 @@ fn split_done(main: u64, gfx: u64, inflight: &VecDeque<(u64, bool)>, sent: u64) 
 
 /// The stash numbers Mud-Vision gives N's motion: apart from GDFG's own (counted up from 1 in
 /// `crate::gdfg`), so a stash of one is never taken for the other's after a switch between them.
-const MV_STASH_BASE: u64 = 1 << 48;
+pub(crate) const MV_STASH_BASE: u64 = 1 << 48;
 static MV_STASH: AtomicU64 = AtomicU64::new(0);
 
 fn next_mv_stash() -> u64 {
@@ -4855,8 +4861,8 @@ pub(crate) fn present(
                             grid: inputs.vectors_size,
                             scale: inputs.vectors_scale,
                             inverted: inputs.depth_inverted,
-                            reactive: None,
-                            transparency: None,
+                            reactive: inputs.masks.as_ref().and_then(|m| m.reactive.as_ref()).map(|r| (r, mudvision::masks::REST)),
+                            transparency: inputs.masks.as_ref().and_then(|m| m.transparency.as_ref()).map(|t| (t, mudvision::masks::REST)),
                             camera: inputs.gdfg_camera,
                         });
                         mv_stash = if stashed { game } else { 0 };

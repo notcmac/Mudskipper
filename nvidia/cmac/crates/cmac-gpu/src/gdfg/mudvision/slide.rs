@@ -28,6 +28,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("fill.hlsl"),
     include_str!("inputcam.hlsl"),
     include_str!("follow.hlsl"),
+    include_str!("steady.hlsl"),
     include_str!("slide.hlsl")
 );
 
@@ -564,6 +565,10 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     if let Some(f) = i.extra.follow.filter(|_| i.n_stash.is_some()) {
         srvs[6] = Some((f, crate::gdfg::gapframe::FIELD_FORMAT));
         flags |= flag::FOLLOW;
+    }
+    // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before.)
+    if i.mode == MODE_NEXT {
+        flags |= super::steady::flags();
     }
     let consts = Consts {
         cam_override: i.cam_override.unwrap_or(UNIT),

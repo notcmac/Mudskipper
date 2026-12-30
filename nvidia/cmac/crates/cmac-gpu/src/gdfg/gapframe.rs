@@ -751,9 +751,9 @@ pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -
 // two byte for byte); with the switch off the slide records through `record_with_camera` as before.
 
 /// What the edge passes put in place of their source's text, each found exactly once there (in `SOURCE` and
-/// in `camera_source`'s): the depth helper after `maxc`, the ahead pass's bits (ext.w: 1 reveal), and what a
-/// point no surface lands on takes; and (ext.w bit 2) the shadows' step on the chosen point before its colour is
-/// read ([`FOLLOW_HLSL`]).
+/// in `camera_source`'s): the depth helper after `maxc`, the ahead pass's bits (ext.w: 1 reveal, 2 the shadows'
+/// step, 4 STEADY's sharp), and what a point no surface lands on takes; and the shadows' step on the chosen point
+/// before its colour is read ([`FOLLOW_HLSL`]), then the sharpening of that sample (`mudvision::steady`).
 const EDGE_EDITS: [(&str, &str); 4] = [
     (
         "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
@@ -793,6 +793,21 @@ bool mv_follow_q(float2 p, float s, out float2 q, out float2 ground) {
 bool mv_same(float2 a, float2 b, float2 size) {
     return length((a - b) * size) <= max(1.0, 0.2 * max(length(a * size), length(b * size)));
 }
+// STEADY's sharp (ext.w bit 4; `mudvision::steady`, the same as `steady.hlsl`'s `mv_steady_sharp`): the resample's
+// softening given back, what the Catmull-Rom sample has over the bilinear one at uv once more, held within the 2 x 2
+// texels around uv (no ringing). At a texel's centre both are the texel: nothing changes there.
+#define MV_SHARP 1.0
+float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
+    float3 b = max(T.SampleLevel(lin, uv, 0).rgb, 0.0);
+    int2 last = int2(sz.xy) - 1;
+    int2 i0 = int2(floor(uv * sz.xy - 0.5));
+    float3 t00 = max(T.Load(int3(clamp(i0, int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t10 = max(T.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t01 = max(T.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 t11 = max(T.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), last), 0)).rgb, 0.0);
+    float3 lo = min(min(t00, t10), min(t01, t11)), hi = max(max(t00, t10), max(t01, t11));
+    return clamp(c + MV_SHARP * (c - b), lo, hi);
+}
 "#,
     ),
     (
@@ -802,6 +817,8 @@ bool mv_same(float2 a, float2 b, float2 size) {
     float2 mv_fq, mv_fg;
     if ((mv_bits & 2u) != 0u && mv_follow_q(bp, s, mv_fq, mv_fg) && mv_same(at_b(mv_fq).xy, mv_fg, rs) && mv_same(at_b(bp).xy, mv_fg, rs)) bp = mv_fq;
     float3 o = cubic(T2, bp);
+    // (STEADY's sharp: ext.w bit 4.)
+    if ((mv_bits & 4u) != 0u) o = mv_sharp(T2, bp, o);
 "#,
     ),
     (
@@ -1260,9 +1277,10 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
     fill_outside(slot, || build_edges(device, camera))
 }
 
-/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4).
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool) -> f32 {
-    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow))
+/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp
+/// (`CMAC_AMD_MUDVISION_STEADY`'s part).
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool) -> f32 {
+    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp))
 }
 
 /// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate; 0: no mending pass.
@@ -1309,6 +1327,7 @@ pub(crate) fn record_edges(
     const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
     let tr = crate::host::transition;
     let words = camera.map(CameraOverride::words);
+    let sharp = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::SHARP != 0;
     let mend_bits = edge_mend_bits(edges);
     super::with_stash(list, r.game, |stash| {
         let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
@@ -1350,7 +1369,7 @@ pub(crate) fn record_edges(
             Some(n) if r.ui.is_none() => p.follow_field(list, (&stash.tex, used), depth, (r.hudless.0, hd.Format), n, words.as_ref()),
             _ => None,
         };
-        let bits = edge_ahead_bits(edges, field.is_some());
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp);
         if field.is_some() {
             FOLLOW_GAP_SLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
