@@ -1061,19 +1061,31 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
     float bd = 1e9;
     float2 vo = float2(0.0, 0.0);
     int2 bq = p;
+    int2 bdv = int2(0, 0);
+    int blo = 0, bhi = 0;
     [unroll] for (int d2 = 0; d2 < 8; d2++) {
         bool hit = false;
+        int rlo = 0;
         [unroll] for (int k4 = 0; k4 < 8; k4++) {
-            int2 q = clamp(p + ring[d2] * max(1, (int)(radii[k4] * k + 0.5)), int2(0, 0), m);
+            int rr = max(1, (int)(radii[k4] * k + 0.5));
+            int2 q = clamp(p + ring[d2] * rr, int2(0, 0), m);
             float4 t = T0.Load(int3(q, 0));
             float dq = length(float2(q - p));
             if (!hit && mv_mover(t.xy, vg, sz.xy)) {
                 hit = true;
-                if (dq < bd) { bd = dq; vo = t.xy; bq = q; }
+                if (dq < bd) { bd = dq; vo = t.xy; bq = q; bdv = ring[d2]; blo = rlo; bhi = rr; }
             }
+            if (!hit) rlo = rr;
         }
     }
     if (bd > 1e8) { O[id] = none; return; }
+    // (The first hit lies up to twice as far as the mover's edge, deep inside it: the edge, by halving between the
+    // last miss and the hit, so that the half-way texel below is half-way to the caster, not into it.)
+    [unroll] for (int b1 = 0; b1 < 5; b1++) {
+        int mid = (blo + bhi) / 2;
+        int2 q = clamp(p + bdv * mid, int2(0, 0), m);
+        if (mv_mover(T0.Load(int3(q, 0)).xy, vg, sz.xy)) { bhi = mid; bq = q; } else blo = mid;
+    }
     int2 h = p + (bq - p) / 2;
     if (!(mv_mover(T0.Load(int3(h, 0)).xy, vg, sz.xy) || T1.Load(int3(h, 0)).r < lit)) { O[id] = none; return; }
     float2 d = vo - vg;
@@ -1098,8 +1110,9 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
             }
             // (A little off the edge, into the lit side behind and the dark side ahead: the same ground point in
             // the last frame is as light as now when the shadow is still, darker behind or lighter ahead when it
-            // moved with its caster.)
-            float off = clamp(0.5 * length(d * sz.xy), 0.75, 2.0);
+            // moved with its caster. Up to a quarter of the ring off, past a soft edge's penumbra, and at most half
+            // the motion: still inside the band the shadow moved over.)
+            float off = clamp(0.5 * length(d * sz.xy), 0.75, 0.25 * float(r1));
             float2 e = pc + sg * u * (side == 0 ? hi + off : max(lo - off, 0.0));
             float4 te = T0.Load(int3(clamp(int2(floor(e)), int2(0, 0), m), 0));
             if (mv_same(te.xy, vg, sz.xy)) {

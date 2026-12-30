@@ -183,8 +183,10 @@ pub(crate) mod twin {
             return none;
         }
         let (mut bd, mut vo, mut bq) = (1e9f32, [0.0f32; 2], p);
+        let (mut bdv, mut blo, mut bhi) = ([0i32; 2], 0i32, 0i32);
         for dir in RING {
             let mut hit = false;
+            let mut rlo = 0;
             for r in [2, 4, 8, 16, 32, 64, 128, 192] {
                 let rr = 1.max((r as f32 * k + 0.5) as i32);
                 let q = clamp([p[0] + dir[0] * rr, p[1] + dir[1] * rr]);
@@ -196,12 +198,27 @@ pub(crate) mod twin {
                         bd = dq;
                         vo = v2(t);
                         bq = q;
+                        (bdv, blo, bhi) = (dir, rlo, rr);
                     }
+                }
+                if !hit {
+                    rlo = rr;
                 }
             }
         }
         if bd > 1e8 {
             return none;
+        }
+        // (The mover's edge between the last miss and the hit.)
+        for _ in 0..5 {
+            let mid = (blo + bhi) / 2;
+            let q = clamp([p[0] + bdv[0] * mid, p[1] + bdv[1] * mid]);
+            if mover(v2(stash.load(q[0], q[1])), vg, size) {
+                bhi = mid;
+                bq = q;
+            } else {
+                blo = mid;
+            }
         }
         // (HLSL's int division truncates toward zero, as Rust's.)
         let h = [p[0] + (bq[0] - p[0]) / 2, p[1] + (bq[1] - p[1]) / 2];
@@ -237,7 +254,7 @@ pub(crate) mod twin {
                         lo = mid;
                     }
                 }
-                let off = (0.5 * len(dt)).clamp(0.75, 2.0);
+                let off = (0.5 * len(dt)).clamp(0.75, 0.25 * r1 as f32);
                 let e = along(if side == 0 { hi + off } else { (lo - off).max(0.0) });
                 let te = stash.load(e[0].floor() as i32, e[1].floor() as i32);
                 if same(v2(te), vg, size) {
@@ -780,6 +797,13 @@ mod tests {
         /// The box at time 0 (pixels): x, y, width, height.
         bx: [f32; 4],
         shadow_len: f32,
+        /// The shadow's light, a share of the road's (0.3).
+        core: f32,
+        /// A lighter band (0.6 of the road) this many pixels tall right under the box (the gap under a bumper; 0
+        /// none).
+        band: f32,
+        /// The shadow's trailing end fades from `core` to the road's light over this many pixels (0 none).
+        ramp: f32,
         tree: bool,
         parked: bool,
         patch: bool,
@@ -796,6 +820,9 @@ mod tests {
                 car: [0.0, -8.0 / out[1] as f32],
                 bx: [96.0, 40.0, 60.0, 30.0],
                 shadow_len: 36.0,
+                core: 0.3,
+                band: 0.0,
+                ramp: 0.0,
                 tree: false,
                 parked: false,
                 patch: false,
@@ -816,6 +843,14 @@ mod tests {
                 shadow_len: 140.0,
                 ..ShadowScene::new()
             }
+        }
+
+        /// [`ShadowScene::large`] as the 2026-12-30 flight's van: 24 pixels a frame (16 render texels), its
+        /// shadow 0.45 of the road's light, a band 0.6 of it 12 pixels tall under the box, and a soft 24-pixel
+        /// trailing end.
+        fn van() -> ShadowScene {
+            let large = ShadowScene::large();
+            ShadowScene { car: [0.0, -24.0 / large.out[1] as f32], core: 0.45, band: 12.0, ramp: 24.0, ..large }
         }
 
         fn px(&self) -> [f32; 2] {
@@ -859,7 +894,19 @@ mod tests {
             if self.patch && (10.0..30.0).contains(&g[0]) && (70.0..100.0).contains(&g[1]) {
                 c = 0.12;
             }
-            let shade = inr(sh, px) || (self.tree && inr(tree, g)) || (self.parked && inr(parked_shadow, g));
+            if inr(sh, px) {
+                let y = px[1] - sh[2];
+                let fade = self.shadow_len - self.ramp;
+                let s = if y < self.band {
+                    0.6
+                } else if y >= fade {
+                    self.core + (1.0 - self.core) * (y - fade) / self.ramp
+                } else {
+                    self.core
+                };
+                return c * s;
+            }
+            let shade = (self.tree && inr(tree, g)) || (self.parked && inr(parked_shadow, g));
             if shade { c * 0.3 } else { c }
         }
 
@@ -988,6 +1035,48 @@ mod tests {
         let area = ((mid[1] - mid[0]) * r * (mid[3] - mid[2]) * r) as usize;
         let m = scene.marked(&field, mid);
         assert!(m * 10 >= area * 9, "the middle is marked: {m} of about {area}");
+    }
+
+    /// The flight's van (2026-12-30): its long shadow's far half and tip are marked and move with it. Without the
+    /// edge search, the mover search's first hit lay deep inside the box (radius 64 or 128), so the half-way
+    /// texel landed in the light band under the bumper and whole strips were left on the road (down to 16 % marked);
+    /// with the trailing evidence point only 2 texels past the soft end, the last frame there was neither darker
+    /// nor as light. Left as it is (the veto and penumbra change, deferred): the soft end itself, lighter than
+    /// half the road (never marked), and single texels where the road's texture lifts the half-way texel or the
+    /// shadow over that line.
+    #[test]
+    fn the_van_shadow_tip_moves_whole() {
+        let scene = ShadowScene::van();
+        let a = 0.75;
+        let (before, _) = scene.slide(a, false);
+        let (after, field) = scene.slide(a, true);
+        let (_, sh) = scene.rects(0.0);
+        let s = [scene.render[0] as f32 / scene.px()[0], scene.render[1] as f32 / scene.px()[1]];
+        let span = |a: f32, b: f32, s: f32| ((b * s) as i32 - (a * s).ceil() as i32).max(0) as usize;
+        let texels = |r: [f32; 4]| span(r[0], r[1], s[0]) * span(r[2], r[3], s[1]);
+        // (The core of the far half, 8 pixels in from the sides, up to the soft end, in 4-row strips.)
+        let (x0, x1) = (sh[0] + 8.0, sh[1] - 8.0);
+        let fade = sh[3] - scene.ramp;
+        let mut y = sh[2] + 0.5 * scene.shadow_len;
+        let (mut far_m, mut far_n, mut short) = (0, 0, Vec::new());
+        while y + 4.0 <= fade {
+            let r = [x0, x1, y, y + 4.0];
+            let (m, n) = (scene.marked(&field, r), texels(r));
+            if m * 100 < n * 60 {
+                short.push((y, m, n));
+            }
+            (far_m, far_n) = (far_m + m, far_n + n);
+            y += 4.0;
+        }
+        // (The tip: the core's last 30 pixels before the soft end.)
+        let tip = [x0, x1, fade - 30.0, fade];
+        let (tm, tn) = (scene.marked(&field, tip), texels(tip));
+        let (wb, wa) = (scene.wrong_in(&before, a, scene.around(a)), scene.wrong_in(&after, a, scene.around(a)));
+        eprintln!("van: far half marked {far_m} of {far_n}, tip {tm} of {tn}; wrong pixels before {wb} after {wa}");
+        assert!(short.is_empty(), "far-half strips under 60 % marked (first row, marked, texels): {short:?}");
+        assert!(far_m * 10 >= far_n * 9, "the far half is marked: {far_m} of {far_n}");
+        assert!(tm * 10 >= tn * 9, "the tip is marked: {tm} of {tn}");
+        assert!(wa * 10 <= wb * 6, "the shadow moves: after {wa} against before {wb}");
     }
 
     /// Still shadows stay: a tree's shadow the box drives along, a parked car's shadow beside its path, a dark
