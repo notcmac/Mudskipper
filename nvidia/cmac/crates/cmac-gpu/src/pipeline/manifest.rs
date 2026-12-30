@@ -1059,6 +1059,9 @@ const RUNTIME_ONLY_NATIVE_NEXT: [&str; 4] =
 /// Nor do these (2026-12-30): at which priority a late read and Streamline's idle flip tracker run, and
 /// that card memory Windows moved to the PC's comes back. The same programs and descriptions.
 const RUNTIME_ONLY_PORTS30: [&str; 3] = ["CMAC_DSTORAGE_LATE_FIRST", "CMAC_QUIET_TRACKER", "CMAC_CARD_RECLAIM"];
+/// Nor do the pictures of a benchmark flight (2026-12-30; `crate::capture::flight`): which presents are
+/// read back, and the folder they go to.
+const RUNTIME_ONLY_FLIGHT_PICTURES: [&str; 2] = ["CMAC_FLIGHT_PICTURES", "CMAC_FLIGHT_PICTURES_DIR"];
 /// Nor do those with these prefixes.
 // Reflex 2 Frame Warp's tuning and its DLL's folder: read at the present, no pipeline's
 // description.
@@ -2092,6 +2095,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_NATIVE_NEXT.contains(&key.as_str())
         // (Late reads, the idle flip tracker and memory moved off the card, 2026-12-30.)
         && !RUNTIME_ONLY_PORTS30.contains(&key.as_str())
+        // (The pictures of a benchmark flight, 2026-12-30.)
+        && !RUNTIME_ONLY_FLIGHT_PICTURES.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -2797,6 +2802,7 @@ mod tests {
             .chain(RUNTIME_ONLY_NVIDIA_TRIAL)
             .chain(RUNTIME_ONLY_NATIVE_NEXT)
             .chain(RUNTIME_ONLY_PORTS30)
+            .chain(RUNTIME_ONLY_FLIGHT_PICTURES)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

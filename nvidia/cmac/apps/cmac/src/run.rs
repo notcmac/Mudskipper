@@ -421,6 +421,10 @@ pub fn run(
         let camera = crate::hooks::viewports(&hash, image.base()) && crate::hooks::frame_hooked();
         cmac_hle::modules::dstorage::camera_known(camera, &hash);
     }
+    // The pictures of a benchmark flight go by the same camera (2026-12-30); nothing unless asked for.
+    if cmac_gpu::capture::flight::on() {
+        crate::hooks::viewports(&hash, image.base());
+    }
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     // The title's own flush before a draw, counted (`CMAC_NATIVE_COUNT=1`, off). SAFETY: the mapped title

@@ -26012,6 +26012,8 @@ impl Host {
         // it, unless the frame is read back at once. A Photo Mode picture that waits for
         // a frame takes this one: read back at once as well, so it is the frame the title
         // drew and not one sent ahead or shown behind generated ones.
+        // (A picture of a benchmark flight, 2026-12-30, is asked for here as such a photo.)
+        crate::capture::flight::at_present(frame);
         let photo = crate::capture::photo::claim_pending();
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame) || photo.is_some();
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
