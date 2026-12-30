@@ -1,6 +1,4 @@
-//! The vehicles' own names for the mod menu (2026-12-12, the user's to-do
-//! list: (words left out)
-//!).
+//! The vehicles' own names for the mod menu (2026-12-12).
 //!
 //! The game keeps no names in its code or in its model data, only hashes, so
 //! the menu named a vehicle by its kind and number ("Car 3 of 233"). What the
@@ -58,7 +56,7 @@ const MOST_NAME: usize = 40;
 const FEWEST_NAMED: usize = 8;
 
 /// The package archives' first four bytes, written as byte values: nothing in
-/// the repository names the format (the user's rule, 2026-12-11; as
+/// the repository names the format (since 2026-12-11; as
 /// mudskipper-game's `package::MAGIC`).
 const MAGIC: [u8; 4] = *b"\x39\x46\x50\x52";
 
@@ -536,9 +534,8 @@ pub(crate) fn wants_probe() -> bool {
 }
 
 /// Looks once a run at the vehicle the player sits in for its name's key,
-/// where the models' data named none (2026-12-12 late evening, the user:
-/// (words left out); that
-/// run's search found no place in 327 models' data, and offline neither half
+/// where the models' data named none (2026-12-12 late evening, after a run in which
+/// no vehicle had a name; its search found no place in 327 models' data, and offline neither half
 /// of a model's hash is a key in the game's 3.47 million text labels). The
 /// vehicle's own data, and what its pointers point to, is read as words as
 /// [`words_of`] reads a model's, and each word the text tables know is said

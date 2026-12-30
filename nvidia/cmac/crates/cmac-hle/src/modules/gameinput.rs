@@ -384,8 +384,8 @@ fn maps_keys() -> bool {
     mixed_maps_keys(mouse::controls_mode(), mixed_input_enabled(), ACTIVITY.any_recent(now()), HOST_PAD_USED.load(Ordering::Relaxed))
 }
 
-/// Mixed input (`CMAC_MIXED_INPUT=1`; off by default, this engine's mode flip kept until the
-/// user's feel check): with `CMAC_CONTROLS=auto` a pad press no longer takes the keyboard's
+/// Mixed input (`CMAC_MIXED_INPUT=1`; off by default, this engine's mode flip kept until it
+/// is tried in play): with `CMAC_CONTROLS=auto` a pad press no longer takes the keyboard's
 /// mapping away for 300 ms, so a held pad stick, the keys and the mouse all count at once, and a
 /// held key that is not a move key (push to talk) no longer flips the prompts back to the keyboard
 /// while the pad is used.
@@ -834,8 +834,8 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     (held, pad_buttons, raw_vks)
 }
 
-/// Noclip's controls held in one poll (`crate::title_cheats`, 2026-12-09,
-/// the user: (words left out)): W A S D or the left stick move along the
+/// Noclip's controls held in one poll (`crate::title_cheats`,
+/// 2026-12-09): W A S D or the left stick move along the
 /// camera, Space or RB up, Ctrl or LB down, Shift or the left stick's click
 /// faster. The title gets them too (the player only walks in the air).
 /// The pads' A and X held at the last poll, for [`map_marks`].
@@ -856,9 +856,7 @@ static START_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// Start newly pressed while the pipelines hold the title's input (`held`):
 /// the "compile all" notice shows (`cmac_gpu::pipeline::start_pressed_while_held`;
-/// 2026-12-13, the user: (words left out)
-/// 
-///). Followed every poll, so a
+/// 2026-12-13). Followed every poll, so a
 /// press held from before the hold counts once it is let go and pressed again.
 fn start_presses(pads: &[Option<PadState>; PADS], keys: &[KeyState], held: bool) {
     let down = start_down(pads, keys);
@@ -1392,14 +1390,13 @@ impl Hub {
             crate::title_cheats::set_fly_controls(if blocked { 0 } else { fly_controls(&pads, &keys) });
         }
         // The exit button, read while the seat belt is on: a leave of the
-        // player's soon after it is their own (2026-12-12 evening, the user:
-        // (words left out)).
+        // player's soon after it is their own (2026-12-12 evening).
         if crate::title_cheats::seat_belt() && !blocked && exit_held(&pads, &keys) {
             crate::title_cheats::note_exit_held();
         }
         // A or X newly pressed on the map (Cross or Square on a PlayStation
         // pad) marks the waypoint under the map's cursor for the mod menu's
-        // Teleport to waypoint (2026-12-09, the user: (words left out)).
+        // Teleport to waypoint (2026-12-09: it said that no waypoint was set).
         if !blocked {
             map_marks(&pads);
             // 2026-12-18: F1, host activity and map navigation use full travel.
@@ -1574,8 +1571,8 @@ impl State {
 /// 2026-12-11, round 3 upstream sync.)
 ///
 /// A PlayStation pad connected at the start is read by our own HID reader
-/// (`playstation`, beside XInput) instead of SDL (2026-12-08, the user: (words left out)
-///). Only that reader writes the
+/// (`playstation`, beside XInput) instead of SDL (2026-12-08: the
+/// triggers gave no haptic feedback). Only that reader writes the
 /// title's adaptive-trigger effects and light bar to the pad; the SDL source
 /// sends rumble alone. The game's logs showed the effects arriving for L2 and
 /// R2 while SDL held the pad. SDL3.dll now always comes with cmac (packed in
@@ -1584,8 +1581,7 @@ impl State {
 fn host() -> Box<dyn Source> {
     // 2026-12-20: whether or not a PlayStation pad is connected yet. Chosen once,
     // at the start, SDL held a DualSense plugged in after it for the whole run,
-    // and the triggers stayed dead (the owner: (words left out)
-    //; the 18:07 run's pad came 70 s in). Our reader
+    // and the triggers stayed dead (in one run the pad came 70 s in). Our reader
     // scans for pads every `SCAN` and reads Xbox pads through XInput; a pad only
     // SDL knows (Switch, generic) wants `CMAC_DUALSENSE=0`, the launcher's
     // "PlayStation input: SDL".

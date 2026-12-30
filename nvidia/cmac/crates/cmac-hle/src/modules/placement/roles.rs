@@ -12,7 +12,7 @@
 //! and `CMAC_JOB_PRIO` (the job workers' level, -2 to 2; 0). The places are build 1.0.2.1's; in
 //! another build no thread starts at them.
 //!
-//! On by default since 2026-12-22 (the owner: everything on), as in the source; no measured pair of
+//! On by default since 2026-12-22, as in the source; no measured pair of
 //! runs yet. What the source's order rests on is not so here (review, 2026-12-22):
 //! - there the storage workers run below normal, so job workers at normal stay above them (its
 //!   comment at `SetThreadPriority`: "remaining above dstorage/pipelines (7)"); ours run at normal

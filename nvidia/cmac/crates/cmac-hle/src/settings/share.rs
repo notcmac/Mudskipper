@@ -30,8 +30,8 @@ use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
 const NOTE_COLUMNS: usize = 74;
 
 /// The file the export writes, beside `settings.ini`. (CMAC Engine,
-/// 2026-12-12: the user asked for CMAC wherever the engine's old name was
-/// said, so the export is named and headed for CMAC now.)
+/// 2026-12-12: CMAC took the place of the engine's old name,
+/// so the export is named and headed for CMAC now.)
 pub(super) const FILE_NAME: &str = "cmac-settings-export.ini";
 /// The format's name and version, in `[cmac-settings]`.
 const FORMAT: &str = "cmac-settings";

@@ -195,7 +195,7 @@ fn on_unless_off(raw: Option<&str>) -> bool {
 }
 
 /// A switch that is off unless it says on (`1`, `on`, `true`, `yes`): the pad's speaker
-/// (2026-12-23, the owner: phone calls came out of the controller unasked).
+/// (2026-12-23: phone calls came out of the controller unasked).
 fn off_unless_on(raw: Option<&str>) -> bool {
     parse_haptics_setting(raw) == HapticsSetting::ForceOn
 }

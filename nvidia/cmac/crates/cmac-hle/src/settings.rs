@@ -78,9 +78,8 @@ struct Opt {
     /// and the number.
     env: Option<(String, f64)>,
     /// A value typed in the menu over the option's choices: the frame-rate
-    /// cap's "Custom frame-rate cap" row (2026-12-12, the to-do list: "fps
-    /// cap, allow user input in f1 settings under frame rate cap in
-    /// display"; `menu::set_typed_cap`), kept in the menu's own file. `None`
+    /// cap's "Custom frame-rate cap" row (2026-12-12;
+    /// `menu::set_typed_cap`), kept in the menu's own file. `None`
     /// for every other option and while it is off.
     typed: Option<f64>,
 }
@@ -333,9 +332,8 @@ fn preset_picks(opts: &[Opt], preset: f64) -> Vec<(usize, Pick)> {
         Some((o, pick))
     });
     // High raises the rest of the levels to high where the title has them
-    // lower; every other preset gives them the title's own (2026-12-12, the
-    // to-do list: "graphics preset high but all graphics stay on console
-    // style"; `HIGH_RAISES`).
+    // lower; every other preset gives them the title's own (2026-12-12: with
+    // the preset on high they stayed at the console's; `HIGH_RAISES`).
     let high = preset as usize == HIGH_PRESET;
     let raised = HIGH_RAISES.iter().filter_map(move |key| {
         let o = opts.iter().position(|o| o.def.key == *key)?;
@@ -2384,8 +2382,7 @@ mod our_tests {
 
     #[test]
     fn high_raises_the_rest_to_high_and_never_lowers() {
-        // (2026-12-12, the to-do list: "graphics preset high but all graphics
-        // stay on console style".)
+        // (2026-12-12: with the preset on high they stayed at the console's.)
         let mut opts: Vec<Opt> = SETTINGS
             .iter()
             .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None, typed: None })
@@ -3022,7 +3019,7 @@ mod tests {
         Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None, typed: None }
     }
 
-    /// (2026-12-12, the to-do list's typed frame-rate cap) A typed cap goes
+    /// (2026-12-12, the typed frame-rate cap) A typed cap goes
     /// in over the cap's choice and under a variable's; only 20 to 500 is one.
     #[test]
     fn a_typed_cap_is_written_over_the_choice() {

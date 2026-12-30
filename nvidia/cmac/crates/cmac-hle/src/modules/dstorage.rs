@@ -1327,8 +1327,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// `CMAC_DSTORAGE_ORDER=oldest` (the default since 2026-12-10, as Mudskipper's
-/// is, at the user's word: (words left out)
-///; `fair` or `0`: the lane that started the fewest bytes first,
+/// is, for fewer hitches; `fair` or `0`: the lane that started the fewest bytes first,
 /// as before and upstream; from Mudskipper's
 /// `MUD_DSTORAGE_ORDER`, engine exchange §4.3): the workers start the reads
 /// of queues of one priority oldest submitted first, not the queue that has
@@ -1659,7 +1658,7 @@ impl Lanes {
 /// take. Cmac starts one worker per logical processor, so as many wake.
 fn wake_one() -> bool {
     static ONE: OnceLock<bool> = OnceLock::new();
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    // On by default again, as in the previous build (Mudskipper(1)): both engines keep the previous build's switch settings (2026-12-07).
     *ONE.get_or_init(|| !matches!(std::env::var("CMAC_DSTORAGE_WAKE").as_deref().map(str::trim), Ok("all")))
 }
 

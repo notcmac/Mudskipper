@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use mudskipper_menu::badge::Metal;
 
 const RATE: u32 = 48_000;
-/// The loudest sample, of 1: quiet beside a game (MY ESTIMATE of what is pleasant).
+/// The loudest sample, of 1: quiet beside a game (an estimate of what is pleasant).
 const PEAK: f32 = 0.2;
 
 /// The bells after the drop, in Hz, and when each begins, in seconds.
