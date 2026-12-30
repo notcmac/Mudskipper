@@ -43,6 +43,7 @@ pub(crate) mod flag {
     pub const FOLLOW: u32 = 1024;
     /// `steady.hlsl`'s (`steady::flag`).
     pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
+    pub const STEADY_SURFACE: u32 = crate::gdfg::mudvision::steady::flag::SURFACE;
     pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
     pub const STEADY_STILL: u32 = crate::gdfg::mudvision::steady::flag::STILL;
     pub const STEADY_SHARP: u32 = crate::gdfg::mudvision::steady::flag::SHARP;
@@ -326,7 +327,8 @@ pub(crate) struct Next {
     pub n1: f32,
     /// A start landed (after DIL), seen in N or not.
     pub landed: bool,
-    /// Landed, covered in N, and no N point at its depth within 32 pixels (src the background carried on).
+    /// Landed, covered in N, and no N point at its depth within 32 pixels (src the background carried on), or (SURFACE)
+    /// only one not of the landed surface by N's own depth (src that point).
     pub kept_far: bool,
 }
 
@@ -598,6 +600,11 @@ impl Inputs<'_> {
         self.steady_own_near(was) <= bn * (1.0 + DEPTH_TOL) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() < tol
     }
 
+    /// `mv_steady_surface`: N's own phase-82 nearness at t is the landed surface's (bn) within the tolerance.
+    fn steady_surface(&self, t: [f32; 2], bn: f32) -> bool {
+        (self.steady_own_near(t) - bn).abs() <= bn * DEPTH_TOL + 1e-6
+    }
+
     /// `mv_steady_gaps`: the landing bq in a tiny gap of N+1 (nearer by 2 % on both sides within 1 to 3 texels along
     /// bm): the centre of the nearest render texel of N around `was` (its own, then rings of 1 to 3, 8 directions)
     /// whose own depth is bn's within the tolerance; None: not tiny, or none such.
@@ -763,7 +770,10 @@ impl Inputs<'_> {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
                     if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) {
-                        return Next { seen: false, src: t, n1, landed: true, kept_far: false };
+                        // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
+                        // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
+                        let other = self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
+                        return Next { seen: false, src: t, n1, landed: true, kept_far: other };
                     }
                 }
                 r *= 2;

@@ -76,7 +76,8 @@ float2 mv_own_motion(float2 uv) {
 // Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness, land the N+1 point it
 // landed on. False: src the revealed point's source (around, or the background carried on); land x when nothing
 // landed. landed: a start landed (after DIL), seen in N or not; kept_far: it landed, N had covered it and the search
-// found no N point at its depth within 32 pixels (src the background carried on).
+// found no N point at its depth within 32 pixels (src the background carried on), or (STEADY's SURFACE) only one
+// that is not of the landed surface by N's own depth (src that point).
 bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out bool landed, out bool kept_far) {
     float s = 1.0 - a;
     float2 px = 1.0 / out_size;
@@ -157,6 +158,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                     near_found = true;
                 }
             }
+            bool searched = false;
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
@@ -164,10 +166,14 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                         && !(behind && mv_steady_behind(t, bm, bn))) {
                         src = t;
                         near_found = true;
+                        searched = true;
                     }
                 }
             }
             kept_far = !near_found;
+            // (STEADY's SURFACE: the search's point not of the landed surface by N's own depth is no N point at its
+            // depth: kept_far, so a classed point keeps N's own; src stays that point for the rest, as before.)
+            if (searched && mv_has(MV_FLAG_STEADY_SURFACE) && !mv_steady_surface(src, bn)) kept_far = true;
         }
     }
     return seen;

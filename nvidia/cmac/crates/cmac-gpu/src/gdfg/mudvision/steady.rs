@@ -29,6 +29,10 @@ pub(crate) const STEADY: &str = "CMAC_AMD_MUDVISION_STEADY";
 /// The shader's flag bits (`steady.hlsl`'s `MV_FLAG_STEADY_*`), high so they never meet the lanes' low bits.
 pub(crate) mod flag {
     pub const DIL: u32 = 1 << 20;
+    /// With REVEAL: a classed point takes the reveal search's N point only where N's own phase-82 depth there is the
+    /// landed surface's (within 10 %); else N's own point, as before REVEAL (leaves: the search lands on the sky,
+    /// a billboard, the far hills beyond the bush, a speckle in the canopy).
+    pub const SURFACE: u32 = 1 << 21;
     pub const REACT: u32 = 1 << 22;
     pub const STILL: u32 = 1 << 23;
     pub const SHARP: u32 = 1 << 24;
@@ -47,7 +51,7 @@ pub(crate) mod flag {
     /// its depth by N's own phase-82 depth (leaves over a moving road).
     pub const GAPS: u32 = 1 << 29;
     /// The parts that read N's own phase-82 depth (t5): its copy is made and bound when any is on.
-    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS;
+    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS | SURFACE;
     /// A landing whose N surface is another mover nearer by only 1 % (a tyre over its road) is covered too, and the
     /// reveal search skips such points.
     pub const BEHIND: u32 = 1 << 30;
@@ -55,7 +59,7 @@ pub(crate) mod flag {
     /// (under a texel wide: a drop wire's soft picture in N lands on the wire, not on the ground beside it).
     pub const ACROSS: u32 = 1 << 31;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS;
+    pub const ALL: u32 = DIL | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -65,8 +69,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 21] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across"];
-    const BITS: [u32; 21] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+    const WORDS: [&str; 22] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "surface"];
+    const BITS: [u32; 22] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::SURFACE];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -136,6 +140,8 @@ mod tests {
         assert_eq!(parse(Some("behind"), true), flag::BEHIND);
         assert_ne!(flag::ALL & flag::BEHIND, 0, "behind on by default");
         assert_eq!(parse(Some("across"), true), flag::ACROSS);
+        assert_eq!(parse(Some("surface"), true), flag::SURFACE);
+        assert_ne!(flag::ALL & flag::SURFACE, 0, "surface on by default");
         assert_ne!(flag::ALL & flag::ACROSS, 0, "across on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
@@ -170,7 +176,9 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_GAPS (1u << 29)"));
         assert_eq!(flag::HALO, 1 << 28);
         assert_eq!(flag::GAPS, 1 << 29);
-        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS);
+        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS | flag::SURFACE);
+        assert!(src.contains("#define MV_FLAG_STEADY_SURFACE (1u << 21)"));
+        assert_eq!(flag::SURFACE, 1 << 21);
         // (HALO's and GAPS' constants are the twin's.)
         assert!(src.contains("#define MV_STEADY_HALO_SHARE 0.15") && src.contains("#define MV_STEADY_GAPS_TEXELS 3") && src.contains("#define MV_STEADY_GAPS_MIN 0.5"));
         assert!(src.contains("#define MV_FLAG_STEADY_BEHIND (1u << 30)"));
@@ -1400,6 +1408,15 @@ mod tests {
                 let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
                 i.slide()
             };
+            // (With N's own depth held (N's raw depth), as on the card: SURFACE's search keeps the road it finds.)
+            let own = Img::new(QW, QH, |tx, ty| [if raw(tx as i32, ty as i32, 0.0) { cn } else { rn }, 0.0, 0.0, 0.0]);
+            let held = |a: f32, flags: u32| {
+                let mut c = Consts::plain([PW, PH], a, 0, flags);
+                c.render_size = [QW as f32, QH as f32];
+                c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
+                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), n_depth: Some(&own), c, ..Default::default() };
+                i.slide()
+            };
             for a in [0.5f32, 0.75] {
                 // (The road the car uncovered by a: road at a, its point at N (along the road's motion) the car's,
                 // 2 pixels in from the picture's edge; and the car's own pixels at a, 3 in from its edge.)
@@ -1421,7 +1438,186 @@ mod tests {
                 assert!(before * 2 >= uncovered.len(), "classed {classed} a {a}: the ghost without BEHIND ({before} of {})", uncovered.len());
                 assert_eq!(after, 0, "classed {classed} a {a}: a copy of the rear with BEHIND");
                 assert_eq!(kept, core.len(), "classed {classed} a {a}: the car itself");
+                let h = held(a, BASE | flag::ALL);
+                assert_eq!(ghost(&h), 0, "classed {classed} a {a}: a copy of the rear, own depth held");
+                assert_eq!(core.iter().filter(|&&(x, y)| h.at(x, y)[0] > 0.95).count(), core.len(), "classed {classed} a {a}: own depth held");
             }
         }
+    }
+
+    // ---- SURFACE (the leaf speckles of slide 2, 2026-12-30 new build): a classed covered landing that HALO, GLASS,
+    // STILL, REVEAL's same mover and GAPS all let through goes to the reveal search, and in foliage that search lands
+    // on another surface (the far hills past the bush's edge, the billboard behind a canopy): one bright pixel of it
+    // in the leaves. With SURFACE the search's point is taken only at the landed surface's own depth (N's phase-82
+    // depth within 10 %); else N's own point, as before REVEAL. On the wide picture (render 64 x 12, 2x).
+
+    /// A surface at a picture point: (nearness, x velocity in render texels a frame, the stash's class word, colour).
+    type Surf = (f32, f32, f32, f32);
+
+    /// The wide scene of `at` (every surface over picture point (x, y) at time t): N's picture the nearest's colour,
+    /// N's stash the nearest of its 3 x 3 (motion, nearness, class), N+1's and N's own depth raw, N+1's motion the
+    /// nearest's; at N+1 the texels `punct` says take the second nearest (jitter punctures through the leaves).
+    fn wide2(at: &dyn Fn(f32, f32, f32) -> Vec<Surf>, punct: &dyn Fn(i32, i32) -> bool) -> Wide {
+        let pick = |x: f32, y: f32, t: f32, second: bool| -> Surf {
+            let mut v = at(x, y, t);
+            v.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if second && v.len() > 1 { v[1] } else { v[0] }
+        };
+        let raw = |tx: i32, ty: i32, t: f32, second: bool| {
+            let (tx, ty) = (tx.clamp(0, TRW as i32 - 1), ty.clamp(0, RH as i32 - 1));
+            pick((tx * 2 + 1) as f32, (ty * 2 + 1) as f32, t, second)
+        };
+        let n = Img::new(TW, H, |x, y| {
+            let v = pick(x as f32 + 0.5, y as f32 + 0.5, 0.0, false).3;
+            [v, v, v, 1.0]
+        });
+        let stash = Img::new(TRW, RH, |tx, ty| {
+            let mut b = raw(tx as i32, ty as i32, 0.0, false);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let s = raw(tx as i32 + dx, ty as i32 + dy, 0.0, false);
+                    if s.0 > b.0 {
+                        b = s;
+                    }
+                }
+            }
+            [b.1 / TRW as f32, 0.0, b.0, b.2]
+        });
+        let next = |tx: u32, ty: u32| raw(tx as i32, ty as i32, 1.0, punct(tx as i32, ty as i32));
+        let motion = Img::new(TRW, RH, |tx, ty| [-next(tx, ty).1, 0.0, 0.0, 0.0]);
+        let depth = Img::new(TRW, RH, |tx, ty| [next(tx, ty).0, 0.0, 0.0, 0.0]);
+        let own = Img::new(TRW, RH, |tx, ty| [raw(tx as i32, ty as i32, 0.0, false).0, 0.0, 0.0, 0.0]);
+        Wide(Scene { n, stash, motion, depth, n_depth: Some(own) })
+    }
+
+    /// Bright pixels (over 0.7: the hills, the billboard) inside a box of the picture (x from..to at a, y rows).
+    fn bright_in(s: &Img, xs: std::ops::Range<f32>, ys: std::ops::Range<u32>) -> usize {
+        ys.flat_map(|y| (0..TW).map(move |x| (x, y))).filter(|&(x, _)| xs.contains(&(x as f32 + 0.5))).filter(|&(x, y)| s.at(x, y)[0] > 0.7).count()
+    }
+
+    /// A classed bush beside the road under a camera strafe (parallax): the bush (nearness 0.6) 3 texels a frame, the
+    /// verge right behind it (0.3) 1, the far hills (0.02, bright) still. N has the bush whole; N+1's raw depth has
+    /// single-texel jitter punctures in it onto the verge. A punctured landing is covered (N had the bush there), its
+    /// N surface the bush within GAPS' 3 texels around: the reveal search, which lands on the hills past the bush's
+    /// edge (the verge beside the bush is inside the stash's 3 x 3 of it). Without SURFACE: bright speckles in the bush.
+    #[test]
+    fn a_bush_beside_the_road_under_parallax_has_no_far_speckles() {
+        let at = |x: f32, y: f32, t: f32| {
+            let mut v = vec![(0.02f32, 0.0f32, 0.0f32, 0.85 + 0.05 * (0.3 * x).sin())];
+            let u = x - 2.0 * t;
+            if (40.0..104.0).contains(&u) {
+                v.push((0.3, 1.0, 0.0, 0.4 + 0.05 * (0.7 * u + 0.3 * y).sin()));
+            }
+            let u = x - 6.0 * t;
+            if (48.0..96.0).contains(&u) && (4.0..20.0).contains(&y) {
+                v.push((0.6, 3.0, 8.0, 0.12 + 0.05 * (1.1 * u + 0.8 * y).sin()));
+            }
+            v
+        };
+        let punct = |tx: i32, ty: i32| (4..=7).contains(&ty) && (tx * 7 + ty * 3).rem_euclid(5) == 0;
+        let s = wide2(&at, &punct);
+        let mut before_all = 0;
+        for a in [0.5f32, 0.75] {
+            // (The bush's inside at a: 3 texels in from its sides, picture rows 6-13.)
+            let (l, r) = (48.0 + 6.0 * a + 6.0, 96.0 + 6.0 * a - 6.0);
+            let off = s.slide(a, BASE | (flag::ALL & !flag::SURFACE));
+            let before = bright_in(&off, l..r, 6..14);
+            let all = s.slide(a, BASE | flag::ALL);
+            let after = bright_in(&all, l..r, 6..14);
+            before_all += before;
+            assert_eq!(after, 0, "a {a}");
+            // (Everywhere else, 6 pixels in from the picture's sides: no more pixels off the true picture at a.)
+            let wrong = |img: &Img| {
+                (0..H)
+                    .flat_map(|y| (6..TW - 6).map(move |x| (x, y)))
+                    .filter(|&(x, y)| !((6..14).contains(&y) && (l..r).contains(&(x as f32 + 0.5))))
+                    .filter(|&(x, y)| {
+                        let mut v = at(x as f32 + 0.5, y as f32 + 0.5, a);
+                        v.sort_by(|p, q| q.0.total_cmp(&p.0));
+                        (img.at(x, y)[0] - v[0].3).abs() > 0.06
+                    })
+                    .count()
+            };
+            let (wo, wa) = (wrong(&off), wrong(&all));
+            eprintln!("bush a {a}: far speckles in the bush without SURFACE {before}, with it {after}; wrong elsewhere {wo} -> {wa}");
+            assert!(wa <= wo, "a {a}: elsewhere {wo} -> {wa}");
+        }
+        assert!(before_all >= 4, "the scene shows the speckles ({before_all})");
+    }
+
+    /// A lit classed canopy against a bright billboard at night, the view still, the wind swaying the front leaves 1.5
+    /// texels a frame over the still back leaves 2 % farther. A landing on a back leaf where N had a front leaf is
+    /// BEHIND's other mover: covered, the reveal search, and the stash's 3 x 3 of the canopy is the swaying front leaf
+    /// everywhere (skipped), so it lands on the billboard past the canopy's edge. Without SURFACE: white speckles in the
+    /// canopy (the night contrast makes each one show).
+    #[test]
+    fn a_lit_canopy_against_a_bright_billboard_has_no_billboard_speckles() {
+        let at = |x: f32, y: f32, t: f32| {
+            let mut v = vec![(0.001f32, 0.0f32, 0.0f32, 0.02f32)];
+            if (16.0..112.0).contains(&x) {
+                v.push((0.2, 0.0, 0.0, 1.0));
+            }
+            if (32.0..96.0).contains(&x) && (4.0..20.0).contains(&y) {
+                v.push((0.49, 0.0, 8.0, 0.3 + 0.03 * (0.9 * x + 0.4 * y).sin()));
+                let u = x - 3.0 * t;
+                if ((u / 2.0).floor() as i32 + (y / 2.0).floor() as i32 * 3).rem_euclid(4) < 2 {
+                    v.push((0.5, 1.5, 8.0, 0.55));
+                }
+            }
+            v
+        };
+        let s = wide2(&at, &|_, _| false);
+        let mut before_all = 0;
+        for a in [0.25f32, 0.5, 0.75] {
+            let before = bright_in(&s.slide(a, BASE | (flag::ALL & !flag::SURFACE)), 38.0..90.0, 6..18);
+            let all = s.slide(a, BASE | flag::ALL);
+            let after = bright_in(&all, 38.0..90.0, 6..18);
+            eprintln!("canopy a {a}: billboard speckles in the canopy without SURFACE {before}, with it {after}");
+            before_all += before;
+            assert_eq!(after, 0, "a {a}");
+            // (The billboard around the canopy is the billboard.)
+            assert!((16..30).chain(98..110).all(|x| (0..H).all(|y| all.at(x, y)[0] > 0.95)), "a {a}: the billboard");
+        }
+        assert!(before_all >= 4, "the scene shows the speckles ({before_all})");
+    }
+
+    /// SURFACE's guards: the scenes whose reveal search finds the landed surface (the car-rear, the starting and the
+    /// receding car, the pole beside a car, the tyre band) with N's own depth held are as without it, byte for byte;
+    /// and without N's own depth (slide.rs drops the bit then) SURFACE does nothing.
+    #[test]
+    fn surface_keeps_the_reveals_that_find_the_landed_surface() {
+        let road_car = |near: f32, vel: f32, span: (f32, f32)| [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near, vel, span: Some(span), tex: car }];
+        let scenes: Vec<Vec<Layer>> = vec![
+            road_car(0.3, -4.0, (16.0, 24.0)).into(),
+            road_car(0.102, -6.0, (20.0, 32.0)).into(),
+            vec![
+                Layer { near: 0.1, vel: 0.0, span: None, tex: road },
+                Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car },
+                Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole },
+            ],
+            vec![Layer { near: 0.1, vel: 1.0, span: None, tex: road }, Layer { near: 0.5, vel: 3.0, span: Some((20.0, 26.0)), tex: pole }],
+        ];
+        for layers in &scenes {
+            for classed in [false, true] {
+                let mut s = layered(layers);
+                if classed {
+                    s.stash = Img::new(RW, RH, |x, y| {
+                        let mut v = s.stash.at(x, y);
+                        if v[2] > 0.1 {
+                            v[3] = 8.0;
+                        }
+                        v
+                    });
+                }
+                let own = Img::new(RW, RH, |tx, _| [top(layers, (tx * 2 + 1) as f32, 0.0).map_or(0.0, |(k, _)| layers[k].near), 0.0, 0.0, 0.0]);
+                let held = s.with_own(own);
+                for a in [0.25f32, 0.5, 0.75] {
+                    assert_eq!(held.slide(a, BASE | flag::ALL), held.slide(a, BASE | (flag::ALL & !flag::SURFACE)), "classed {classed} a {a}");
+                }
+            }
+        }
+        // (Not held: nothing.)
+        let t = treetop().unheld();
+        assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::SURFACE)));
     }
 }
