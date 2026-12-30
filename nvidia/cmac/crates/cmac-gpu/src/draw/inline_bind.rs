@@ -7,6 +7,7 @@
 //! table would be pointed at.
 use super::*;
 use crate::pipeline::inline_v2::{self, InlinePlan, InlineView, Take};
+use crate::pipeline::nvidia_turns;
 
 /// The pipeline a dispatch of `p` runs: its inline sibling where one was made before the world, else `p`. One load of a
 /// flag where there is none in the run. `beer`: Beer RR follows the program, whose pipelines are that chain's own.
@@ -60,6 +61,14 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
     {
         return Picked { p: today, hooks: today, ticket: None, check: Some(check) };
     }
+    // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS`, a measurement: a named program's two forms by turns, and the comparison
+    // of what they write, around the stock pipeline's own dispatch. One load more without it.)
+    if !beer && nvidia_turns::ready() {
+        if let Some(check) = nvidia_turns::compare(p) {
+            return Picked { p, hooks: today, ticket: None, check: Some(check) };
+        }
+        return Picked { p: nvidia_turns::pick(p, today).unwrap_or(today), hooks: today, ticket: None, check: None };
+    }
     Picked { p: today, hooks: today, ticket: None, check: None }
 }
 
@@ -71,6 +80,9 @@ pub(super) fn pick_dispatch(p: &HostPipeline, beer: bool) -> Picked<'_> {
 #[inline]
 pub(super) fn pick_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline, beer: bool) -> &'a HostPipeline {
     use crate::amd_speed::draw_indirect::indirect_siblings as is;
+    if !beer && nvidia_turns::ready() {
+        return turned_indirect(stock, today);
+    }
     let on = is::SWITCH.on();
     if !is::looks(beer, crate::tune::siblings::ready(), on, !on && crate::amd_speed::w0::on()) {
         return today;
@@ -101,6 +113,22 @@ fn forced_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline, on: boo
     sibling
 }
 
+/// [`pick_indirect`] with a program's two forms by turns (`CMAC_NVIDIA_PROGRAM_TURNS`): the other form where the parts
+/// of the dispatch that read `today` after the bind do the same by it (the word of the first group is not written, or
+/// both have it in one place).
+#[inline(never)]
+fn turned_indirect<'a>(stock: &'a HostPipeline, today: &'a HostPipeline) -> &'a HostPipeline {
+    let Some(other) = nvidia_turns::pick(stock, today) else { return today };
+    let (a, b) = (indirect_layout(today), indirect_layout(other));
+    let counts = a.group_base.is_some() || b.group_base.is_some();
+    let fits = a.writes_buffers == b.writes_buffers && (!counts || crate::amd_speed::draw_indirect::indirect_siblings::refusal(&a, &b).is_none());
+    if fits {
+        return other;
+    }
+    nvidia_turns::not_indirect(stock);
+    today
+}
+
 /// What an indirect dispatch of `p` binds by ([`pick_indirect`]'s layout check).
 fn indirect_layout(p: &HostPipeline) -> crate::amd_speed::draw_indirect::indirect_siblings::Layout {
     use windows::core::Interface;
@@ -122,6 +150,11 @@ fn indirect_layout(p: &HostPipeline) -> crate::amd_speed::draw_indirect::indirec
 pub(super) fn pick_pair(p: &HostPipeline) -> &HostPipeline {
     if crate::tune::siblings::draws_ready() {
         return pick_tuned_pair(p);
+    }
+    // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS`, a measurement, as at a dispatch: one load more without it.)
+    if nvidia_turns::ready() {
+        let today = inline_pair(p);
+        return nvidia_turns::pick(p, today).unwrap_or(today);
     }
     inline_pair(p)
 }

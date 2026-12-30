@@ -2182,6 +2182,8 @@ pub(crate) mod inline_v2;
 pub(crate) mod raw;
 // What a second pipeline of a program shares with the stock one; the self-tuning's siblings (2026-12-23).
 pub(crate) mod abi;
+// Two forms of a program by turns on an NVIDIA card, a measurement (`CMAC_NVIDIA_PROGRAM_TURNS`).
+pub(crate) mod nvidia_turns;
 pub(crate) mod samplers;
 // A pipeline the driver may never be done with (2026-12-28).
 mod stuck;

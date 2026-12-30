@@ -2176,6 +2176,8 @@ pub(crate) fn report() {
     // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
     // below says the heaviest forty.
     kinds_filed(frames, &all, &details);
+    // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS`: what the two forms of its programs took. One load without it.)
+    crate::pipeline::nvidia_turns::report(&all);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Costs {
         frames,
         queues: [queues[0].0, queues[1].0],
@@ -2644,18 +2646,7 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
         if p.stages.is_empty() {
             return if p.compute { "dispatches" } else { "draws" };
         }
-        let names = program_names();
-        let timed = times() || sparse();
-        let mut text = String::with_capacity(DRAWS.len() + 32 * p.stages.len());
-        if !p.compute {
-            text.push_str(DRAWS);
-        }
-        for (i, s) in p.stages.iter().enumerate() {
-            if i != 0 {
-                text.push_str(" + ");
-            }
-            append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
-        }
+        let text = name_of(p);
         // (2026-12-25, cut plan T2 for the sums: one text for every pipeline of the same
         // programs, so that its address can be the mark's key, [`mark_by_name`].)
         if marks_by_name() {
@@ -2663,6 +2654,23 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
         }
         Box::leak(text.into_boxed_str())
     }))
+}
+
+/// The programs of a pipeline as [`pipeline`] has them, and nothing kept.
+pub(crate) fn name_of(p: &crate::pipeline::host::HostPipeline) -> String {
+    let names = program_names();
+    let timed = times() || sparse();
+    let mut text = String::with_capacity(DRAWS.len() + 32 * p.stages.len());
+    if !p.compute {
+        text.push_str(DRAWS);
+    }
+    for (i, s) in p.stages.iter().enumerate() {
+        if i != 0 {
+            text.push_str(" + ");
+        }
+        append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
+    }
+    text
 }
 
 /// The one kept copy of `text`: the same address for the same text (2026-12-25,

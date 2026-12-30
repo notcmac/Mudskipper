@@ -220,6 +220,20 @@ pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: 
     Ok(ours(made, reduced))
 }
 
+/// 2026-12-30. The shortened form of the program of `container` ([`shortened`]), for turns with the one it runs today
+/// (`crate::pipeline::nvidia_turns`). Only where the translator's plain translation is what the layer would run of it:
+/// a program that is kept to another one (its constant views' bounds, the sun's tiles, a screen effect left out) has
+/// none, as in play.
+pub(crate) fn translate_shortened(container: &[u8]) -> Result<HostShader, String> {
+    ready();
+    let usual = theirs::translate(container).map_err(|e| e.to_string())?;
+    if crate::shader_cache::host_shader(container)?.dxil != usual.dxil {
+        return Err("this translator's plain translation of it is not what would run".to_owned());
+    }
+    let reduced = usual.stage == larp_shader::HwStage::Ms && outputs(container) > outputs(&usual.dxil);
+    Ok(ours(shortened::beside(container, usual)?, reduced))
+}
+
 /// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`: the same
 /// title program with the same instructions changed as this tree's own translator changes for
 /// it. An error where one is missing.

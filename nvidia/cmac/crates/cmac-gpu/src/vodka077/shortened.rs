@@ -205,12 +205,13 @@ fn all() -> &'static HashMap<u64, Own> {
     })
 }
 
-/// The form that may run in place of the program of `container`.
+/// The form that may run in place of the program of `container`. (Not where it runs by turns with it.)
 fn taken(container: &[u8]) -> Option<&'static Own> {
     if all().is_empty() {
         return None;
     }
-    all().get(&number(container))
+    let program = number(container);
+    all().get(&program).filter(|_| !crate::pipeline::nvidia_turns::turns_short(program))
 }
 
 /// What a key takes in for `own`.
@@ -231,7 +232,7 @@ pub(super) fn mark(container: &[u8]) -> Option<[u8; 32]> {
 
 /// What the list of prepared pipelines takes in for all forms in place: nothing where there are none.
 pub(crate) fn key() -> Option<[u8; 32]> {
-    let mut programs: Vec<_> = all().iter().collect();
+    let mut programs: Vec<_> = all().iter().filter(|(p, _)| !crate::pipeline::nvidia_turns::turns_short(**p)).collect();
     programs.sort_unstable_by_key(|(program, _)| **program);
     let mut hash = blake3::Hasher::new();
     for (program, own) in &programs {
@@ -284,6 +285,14 @@ fn fitting(own: &Own, container: &[u8], made: &theirs::HostShader) -> Result<Vec
         return Err("it takes in or hands on other values");
     }
     Ok(own.code.clone())
+}
+
+/// `made`, the usual translation of `container`, with its shortened form's code: for turns with today's form
+/// (`crate::pipeline::nvidia_turns`).
+pub(super) fn beside(container: &[u8], mut made: theirs::HostShader) -> Result<theirs::HostShader, &'static str> {
+    let own = all().get(&number(container)).ok_or("CMAC_SHORTENED_PROGRAMS has no form of it")?;
+    made.dxil = fitting(own, container, &made)?;
+    Ok(made)
 }
 
 /// `made`, the usual translation of `container`, with the shortened form's code where one stands in its place.

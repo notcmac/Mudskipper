@@ -440,6 +440,9 @@ impl Pending {
                 // (Translator plan phase 3, 2026-12-28, `CMAC_AMD_HAND_TWIN` on an AMD card: the named compute
                 // hand program made beside its translation, likewise; one load without it.)
                 crate::amd_speed::shader_replace::hand_twin::made(p);
+                // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS` on an NVIDIA card, a measurement: a named program's other
+                // form, which runs with today's by turns; one load without it.)
+                super::nvidia_turns::made(p, &self.shaders, self.graphics.as_ref());
             }
             let _ = self.made.set(made);
         } else if made.is_some() {

@@ -1054,6 +1054,9 @@ pub(crate) struct HostPipeline {
     /// A quad mask variant (`super::quad_pipeline`) of a title pipeline with
     /// no pixel stage, which it was given (`super::quad_mask_stage`).
     pub(crate) quad_stage: bool,
+    /// Its turns with another form of one of its programs (`super::nvidia_turns`, a measurement, 2026-12-30): set
+    /// where it is published, never without the switch.
+    pub(crate) turn: std::sync::OnceLock<&'static super::nvidia_turns::Turn>,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -1883,6 +1886,7 @@ impl HostPipeline {
                 samples: 1,
                 sample_mask: u32::MAX,
                 quad_stage: false,
+                turn: std::sync::OnceLock::new(),
                 card_name: std::sync::OnceLock::new(),
                 card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
@@ -2027,6 +2031,7 @@ impl HostPipeline {
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
+                turn: std::sync::OnceLock::new(),
                 card_name: std::sync::OnceLock::new(),
                 card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
@@ -2226,6 +2231,7 @@ impl HostPipeline {
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
+            turn: std::sync::OnceLock::new(),
             card_name: std::sync::OnceLock::new(),
             card_family: std::sync::OnceLock::new(),
             // (2026-12-06: found at its first dispatch with rays off, crate::light.)
