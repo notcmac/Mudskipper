@@ -388,12 +388,26 @@ impl OwnSlot {
     }
 }
 
-/// Own-depth slots for `depth` N+1 slots in use: one more. N's slides may still be recorded until N + depth's present
+/// Own-depth slots no copy may take for `depth` N+1 slots in use (the frames whose slides may still be recorded:
+/// [`own_pick`]'s `late`; the ring is [`own_ring_len`], with spares): one more. N's slides may still be recorded until N + depth's present
 /// (with the picture ring, 3: until N+3's, `present` / `ring_reused`), and N + depth's phase-82 copy comes before that
 /// present, so it must find a slot other than N's: N, ..., N + depth - 1 and one free. (Without the ring, 2: N's
 /// slides go before N+1's present, so 3 is one to spare.) Pure.
 fn own_slots(depth: usize) -> usize {
     depth.max(1) + 1
+}
+
+/// Own slots made beyond [`own_slots`]: a slide's lease is let go only behind its list's signal, and that list runs
+/// up to the card's lag (p95 ~40 ms, 1-3 title frames) after N + depth's present. With [`own_slots`] alone the one slot
+/// old enough for frame id's copy is id - [`own_slots`]'s, so a lease still held there skipped id's copy (1008 aux 2
+/// `size_or_all_held`): id's slide 2 lost GLASS, HALO, GAPS, SURFACE and STAY (the 12-30 flight's quad 594: the leaf
+/// speckles back on one steady quad, 4 copies skipped in that window).
+const OWN_SPARE: usize = 2;
+
+/// The own ring's length for `depth` N+1 slots: [`own_slots`] (the frames whose slides may still be recorded, the
+/// `late` of [`own_pick`]) and [`OWN_SPARE`] for leases still held. Pure.
+fn own_ring_len(depth: usize) -> usize {
+    own_slots(depth) + OWN_SPARE
 }
 
 /// Title frames a retired own ring is kept at most while a copy into it was recorded and never signalled (its
@@ -567,7 +581,7 @@ impl Copies {
         // (GLASS: N's own depth, made like N+1's depth copies; none made leaves the ring empty, the stash's test.)
         if glass_wanted() {
             let bytes = placed_bytes(&like(descs[1]));
-            let own: Option<Vec<OwnSlot>> = (0..own_slots(self.depth))
+            let own: Option<Vec<OwnSlot>> = (0..own_ring_len(self.depth))
                 .map(|_| make(descs[1]).map(|t| OwnSlot { tex: Arc::new(OwnTex(t, bytes)), frame: None, ready: None, render: None }))
                 .collect();
             self.own = own.unwrap_or_default();
@@ -700,7 +714,8 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         None
     } else {
         let held: Vec<_> = copies.own.iter().map(|o| (o.frame, o.leased())).collect();
-        match own_pick(&held, id, held.len() as u64) {
+        // (Frames within own_slots of id may still have slides recorded; the ring's spare slots are for leases.)
+        match own_pick(&held, id, own_slots(slots_used) as u64) {
             Some(i) => {
                 let o = &mut copies.own[i];
                 o.frame = Some(id);
@@ -1279,6 +1294,42 @@ mod tests {
         assert_eq!(own_pick(&three, FrameId(13), late), None);
         // (Without the ring: 2 N+1 slots, 3 own.)
         assert_eq!(own_slots(2), 3);
+    }
+
+    /// Quad 594 of the 12-30 flight (1008 aux 2: 4 copies skipped with every own slot held, 4 slides without N's own
+    /// depth, in the window holding it): each frame's lease let go only when its slide list has run on the card, a few
+    /// frames after its last slide is recorded (N + 3's present). With the ring at `own_slots` the one slot old enough
+    /// was still leased and the copy skipped; with the spares every frame is copied, and never into a slot a lease
+    /// holds or whose frame may still get a slide.
+    #[test]
+    fn a_lease_held_past_its_frames_skips_no_copy() {
+        let late = own_slots(3) as u64;
+        for (len, lag, want_all) in [(own_slots(3), 1u64, false), (own_ring_len(3), 1, true), (own_ring_len(3), 2, true)] {
+            // (frame, the frame whose copy lets its lease go)
+            let mut slots: Vec<(Option<FrameId>, u64)> = vec![(None, 0); len];
+            let mut skipped = 0;
+            for id in 10..200u64 {
+                let held: Vec<_> = slots.iter().map(|&(f, free_at)| (f, f.is_some() && id < free_at)).collect();
+                match own_pick(&held, FrameId(id), late) {
+                    Some(at) => {
+                        if let Some(f) = slots[at].0 {
+                            assert!(f.0 + late <= id && id >= slots[at].1, "frame {id} wrote frame {}'s slot too soon", f.0);
+                        }
+                        // (Its last slide at id + 3's present; the list runs `lag` frames after.)
+                        slots[at] = (Some(FrameId(id)), id + 3 + lag + 1);
+                    }
+                    None => skipped += 1,
+                }
+            }
+            eprintln!("own ring {len} slots, lease lag {lag} frames: {skipped} of 190 copies skipped");
+            if want_all {
+                assert_eq!(skipped, 0, "ring {len}, lag {lag}");
+            } else {
+                assert!(skipped > 0, "the scene shows the skips ({skipped})");
+            }
+        }
+        assert_eq!(own_ring_len(3), 6);
+        assert_eq!(own_ring_len(2), 5);
     }
 
     #[test]
