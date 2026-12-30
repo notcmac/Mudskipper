@@ -1,5 +1,6 @@
 //! A graphics driver that ends the game by itself leaves a crash report too
-//! (`CMAC_DRIVER_ABORT`, on unless `0`; 2026-12-30).
+//! (`CMAC_DRIVER_ABORT=1`, off unless asked for; 2026-12-30). Off, no library is
+//! looked at and none is changed.
 //!
 //! A driver that finds itself where it cannot go on (NVIDIA's `nvwgf2umx.dll`
 //! calls into an object of its own that is already gone, inside
@@ -48,12 +49,13 @@ static REAL: AtomicUsize = AtomicUsize::new(0);
 
 type Ask = unsafe extern "system" fn(u32) -> i32;
 
-/// Starts the thread that looks for the driver's libraries; once, after the
-/// crash log is set up.
-pub fn report_driver_aborts() {
-    if !cmac_core::switch::on_unless_off("CMAC_DRIVER_ABORT") {
-        tracing::info!("driver aborts: not reported (CMAC_DRIVER_ABORT=0)");
-        return;
+/// Starts the thread that looks for the driver's libraries, with
+/// `CMAC_DRIVER_ABORT=1` alone; once, after the crash log is set up. Whether
+/// there is one.
+pub fn report_driver_aborts() -> bool {
+    if !cmac_core::switch::exact_on("CMAC_DRIVER_ABORT", "1") {
+        tracing::info!("driver aborts: not reported, the driver is left as it is (on with CMAC_DRIVER_ABORT=1)");
+        return false;
     }
     let started = std::thread::Builder::new().name("cmac-driver-end".into()).stack_size(256 << 10).spawn(|| {
         let began = Instant::now();
@@ -65,8 +67,15 @@ pub fn report_driver_aborts() {
             std::thread::sleep(pause);
         }
     });
-    if let Err(error) = started {
-        tracing::warn!(%error, "driver aborts: no thread to look for the driver's libraries, they are not reported");
+    match started {
+        Ok(_) => {
+            tracing::info!("driver aborts: a library of the driver that ends the game leaves a crash report (CMAC_DRIVER_ABORT=1)");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "driver aborts: no thread to look for the driver's libraries, they are not reported");
+            false
+        }
     }
 }
 
@@ -279,14 +288,40 @@ mod tests {
 
     /// What the runtime's `abort` goes on with after its question.
     const ABORT: [u8; 11] = [0x85, 0xC0, 0x74, 0x07, 0xB9, 7, 0, 0, 0, 0xCD, 0x29];
+    /// The same with the jump the other way round (`jne` for `je`), over the `int 29h` that stands
+    /// there all the same. No test ends a process by one: Windows may write a dump of its own for
+    /// that, into a folder of the user's where it takes the place of the oldest.
+    const JUMPED_OVER: [u8; 11] = [0x85, 0xC0, 0x75, 0x07, 0xB9, 7, 0, 0, 0, 0xCD, 0x29];
     const FOLDER: &str = "CMAC_TEST_DRIVER_END";
     const WAY: &str = "CMAC_TEST_DRIVER_END_WAY";
+    const SWITCH: &str = "CMAC_TEST_DRIVER_END_SWITCH";
     const WENT_ON: i32 = 7;
-    const FAST_FAIL: i32 = 0xC000_0409_u32 as i32;
+
+    /// Unset, and with every word but `1`, nothing is started. (In processes of their own: the
+    /// environment is the process's.)
+    #[test]
+    fn it_is_off_unless_asked_for() {
+        if let Ok(on) = std::env::var(SWITCH) {
+            assert_eq!(report_driver_aborts().to_string(), on);
+            return;
+        }
+        for (value, on) in [(None, false), (Some(""), false), (Some("0"), false), (Some("yes"), false), (Some("1"), true)] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "driver_end::tests::it_is_off_unless_asked_for", "--test-threads=1"]);
+            child.env(SWITCH, on.to_string()).env_remove("CMAC_DRIVER_ABORT");
+            if let Some(value) = value {
+                child.env("CMAC_DRIVER_ABORT", value);
+            }
+            let output = child.output().unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && said.contains("1 passed"), "{value:?}: {said}");
+        }
+    }
 
     #[test]
     fn only_a_fast_fail_behind_the_question_is_an_end() {
         assert_eq!(fast_fail(&ABORT), Some(7));
+        assert_eq!(fast_fail(&JUMPED_OVER), Some(7));
         // The check of a function's stack: another number.
         assert_eq!(fast_fail(&[0x85, 0xC0, 0x74, 0x07, 0xB9, 2, 0, 0, 0, 0xCD, 0x29, 0xCC]), Some(2));
         assert_eq!(fast_fail(&[0x85, 0xC0, 0x74, 0x02, 0xCD, 0x29]), Some(0));
@@ -328,7 +363,7 @@ mod tests {
         code.extend((IsProcessorFeaturePresent as *const () as usize).to_le_bytes());
         code.extend([0xFF, 0xD0]);
         if way != "only asks" {
-            code.extend(ABORT);
+            code.extend(JUMPED_OVER);
         }
         code.extend([0x48, 0x83, 0xC4, 0x28, 0xC3]);
         // SAFETY: a page of our own with whole instructions in it, which keep the stack as they found it.
@@ -371,7 +406,7 @@ mod tests {
     #[test]
     fn a_library_that_ends_the_game_leaves_a_report_and_a_dump() {
         let (code, log, dumps) = ended("ends", "small");
-        assert_eq!(code, Some(FAST_FAIL), "it ends as it would have: {log}");
+        assert_eq!(code, Some(WENT_ON), "the library goes on after its question: {log}");
         assert_eq!(log.matches("cmac: unhandled exception 0xc0000409 at ").count(), 1, "{log}");
         // Its calls begin in the library that asked, not in this file.
         let place = log.split_once(" 0xc0000409 at ").unwrap().1.split_whitespace().next().unwrap();
@@ -386,7 +421,7 @@ mod tests {
     #[test]
     fn a_dump_that_is_not_wanted_is_not_written() {
         let (code, log, dumps) = ended("ends", "0");
-        assert_eq!(code, Some(FAST_FAIL), "{log}");
+        assert_eq!(code, Some(WENT_ON), "{log}");
         assert!(log.contains("cmac: unhandled exception 0xc0000409 at ") && log.contains("no memory dump: off"), "{log}");
         assert_eq!(dumps.len(), 0);
     }
@@ -398,10 +433,10 @@ mod tests {
         assert_eq!((code, log.as_str(), dumps.len()), (Some(WENT_ON), "", 0));
     }
 
-    /// As it was before: such an end left nothing at all.
+    /// As it is with the switch off: nothing is said of such an end.
     #[test]
     fn without_this_nothing_is_left() {
         let (code, log, dumps) = ended("nobody stands in", "small");
-        assert_eq!((code, log.as_str(), dumps.len()), (Some(FAST_FAIL), "", 0));
+        assert_eq!((code, log.as_str(), dumps.len()), (Some(WENT_ON), "", 0));
     }
 }

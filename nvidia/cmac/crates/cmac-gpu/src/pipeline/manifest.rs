@@ -2474,7 +2474,7 @@ mod tests {
             ("CMAC_DRIVER_WORK", "0"),
             ("CMAC_HIT_RECORD_ENDS", "0"),
             ("CMAC_CRASH_EXIT_S", "0"),
-            ("CMAC_DRIVER_ABORT", "0"),
+            ("CMAC_DRIVER_ABORT", "1"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }

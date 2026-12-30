@@ -88,7 +88,7 @@ program inside the driver (`nvwgf2umx.dll`, 0xC0000409) was seen in one of three
 on and not again; its cause is not known. (2026-12-30: it was seen once more, with no check on. Both
 times the driver stopped itself inside `SetPipelineState`, at an object of its own that was already
 gone; the same end was seen on 2026-12-18, before there was a native path, so these parts are not
-needed for it. `CMAC_DRIVER_ABORT` now makes such an end leave a report and a dump.)
+needed for it. With `CMAC_DRIVER_ABORT=1`, off unless set, such an end leaves a report and a dump.)
 
 (What follows was measured with Repeats in, and is older.)
 
