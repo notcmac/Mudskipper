@@ -9,7 +9,7 @@
 //! Now every card gets a whole set, by its maker, its generation, whether it is a slower
 //! card of its generation (an xx50 or xx60) and its memory: the console profile, the
 //! output, the upscaler, ray tracing, frame generation, the detail distance, the
-//! streaming budget and the textures. 10 to 13 GB cards keep Series X with the game's own
+//! streaming budget and the textures. Cards of 10 GB and more have the game's own
 //! streaming budget, as another port runs them (it lowers nothing on a card of 10 GiB or
 //! more). (A budget of 3000 MB was given here for a few hours on 2026-12-19. The Series X
 //! profile's 6236 MB is the title's total pool, its bookkeeping of the arena; what it
@@ -17,10 +17,12 @@
 //! those to 48%, the textures' from 1855 to 892 MB: coarser textures where a 12 GB card
 //! has the room. Measured on the rig as a 12 GB card, Series X at 1440p, DLSS Quality,
 //! rays Low and the detail distance High: 8.5 GB of the card in use, another port GB.)
-//! Only 8 GB cards and less keep Series S. Those of 7 to 9 GB get what their preset
-//! ("Performance", [`profile_for`]) sets, line for line (2026-12-30): the first setup puts this
-//! table over the preset, and full textures, the detail distance at High, rays Low and a
-//! finer upscaler took back what the preset is for. Textures go down only under 10 GB.
+//!
+//! 2026-12-30: every card gets what the preset the first setup marks for it ([`profile_for`])
+//! sets, so that a player of that preset is told to change nothing: Series S and textures a
+//! level down with Performance also on an xx50, xx60 or x600 of 10 GB and more. The output is
+//! no preset's. Two limits of the memory stay below the preset: rays Low, not Medium, with
+//! Balanced on 11 to 13 GB, and textures a level down with an AMD card's Potato.
 //!
 //! 2026-12-24, an RTX 5070 Ti taken for smaller cards (`CMAC_CARD_LIKE_MB`),
 //! Series S at 1080p, a city flight: as an RTX 4060 (7,188 MB for the game)
@@ -36,9 +38,9 @@
 //! owner's word of that day, (words left out); whoever has it on keeps it.
 //!
 //! The same day (the owner: (words left out)): Balanced on every card of 10 GB or
-//! more that is none of the slower ones, the CMAC profile on the fastest and on a 1080p screen
-//! ([`profile_for`]); and one table for every maker, since one engine plays on them all. AMD's
-//! was that of the engine it had: High rays on a 16 GB card, none on a 12 GB one.
+//! more that is none of the slower ones, the CMAC profile on the fastest ([`profile_for`]);
+//! and one table for every maker, since one engine plays on them all. AMD's was that of the
+//! engine it had: High rays on a 16 GB card, none on a 12 GB one.
 //!
 //! Nothing changes until the player presses Apply.
 
@@ -122,8 +124,6 @@ pub(super) struct Card {
     /// Memory in whole GB.
     pub(super) gb: u64,
     pub(super) amd: bool,
-    /// An RX 6000: AMD's first with ray tracing, and slow at it.
-    pub(super) slow_rays: bool,
 }
 
 /// The card `name` of `bytes` of memory, as the table groups it.
@@ -137,12 +137,12 @@ pub(super) fn card(name: &str, bytes: u64) -> Card {
     let gb = (bytes + GB / 2) / GB;
     let amd = upper.contains("RADEON") || upper.contains("AMD");
     match number("RTX") {
-        Some(n) if (2000..6000).contains(&n) => Card { rtx: n / 1000 * 10, slow: matches!(n % 1000 / 10, 5 | 6), gb, amd: false, slow_rays: false },
+        Some(n) if (2000..6000).contains(&n) => Card { rtx: n / 1000 * 10, slow: matches!(n % 1000 / 10, 5 | 6), gb, amd: false },
         _ => {
             // (An RX 9060 is named as NVIDIA's are; an RX 7600 is not.)
             let rx = number("RX").unwrap_or(0);
             let class = if rx >= 9000 { rx % 100 / 10 } else { rx % 1000 / 100 };
-            Card { rtx: 0, slow: matches!(class, 5 | 6), gb, amd, slow_rays: (6000..7000).contains(&rx) }
+            Card { rtx: 0, slow: matches!(class, 5 | 6), gb, amd }
         }
     }
 }
@@ -150,67 +150,45 @@ pub(super) fn card(name: &str, bytes: u64) -> Card {
 /// The settings the table gives `card` on a screen of `screen_h` lines.
 pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
     let tall = screen_h.is_none_or(|h| h >= 1440);
-    let at_1440 = |yes: bool| Set::Output(if yes && tall { 2 } else { 1 });
-    let console = GRAPHICS.iter().position(|g| g.0 == "console").unwrap_or(2);
-    let mut out = vec![Set::Graphics(console)];
-    // Quality on the fastest cards and on a 1080p screen, else Balanced (as the CMAC profile
-    // and Balanced gave until 2026-12-24).
-    let quality = card.gb >= 10 && !card.slow && (card.gb >= 23 && card.rtx != 30 || screen_h.is_some_and(|h| h < 1440));
-    let upscaler = Set::Upscaler(if quality { 1 } else { 2 });
-    match card.gb {
-        // Under the 8 GB the game needs: Series S at 1080p, textures down.
-        ..=6 => out.extend([
-            Set::Console(true),
-            Set::Output(1),
-            Set::Upscaler(3),
-            Set::RayTracing(0),
-            Set::Draw(1),
-            Set::Stream(None),
-            Set::Textures(1),
-        ]),
-        // 8 GB: Series S keeps the render targets small (Series X gave 2 to
-        // 12 fps in 10 reports); everything else as "Performance" has it on such a
-        // card, so that the first setup does not undo the preset (module comment).
-        7..=9 => out.extend([
-            Set::Console(true),
-            Set::Output(1),
-            Set::Upscaler(3),
-            Set::RayTracing(0),
-            Set::RayReconstruction(false),
-            Set::Draw(0),
-            Set::Stream(None),
-            Set::Textures(1),
-        ]),
-        // 10 to 13 GB: Series X with the game's own streaming budget (it fits: module
-        // comment), rays at Low on every card, as another port always runs them: with Off
-        // every ray misses, and shop windows lose their reflections and lit signs their
-        // glow (2026-12-19, the rig as a 12 GB card: Low cost about 3 of 57 fps and fit,
-        // 8.5 GB of the card at 1440p).
-        10..=13 => out.extend([
-            Set::Console(false),
-            at_1440(!card.slow),
-            upscaler,
-            Set::RayTracing(1),
-            Set::RayReconstruction(card.runs_ray_reconstruction()),
-            Set::Draw(0),
-            Set::Stream(None),
-            Set::Textures(0),
-        ]),
-        // 16 GB and more: Series X with the game's own budget, rays Medium (Low on a
-        // slower card or an RX 6000, never Off: above; High before 2026-12-21, the owner: it would cost
-        // players too much of their frame rate) and the console's detail distances (High
-        // until 2026-12-23, Ultra before).
-        _ => out.extend([
-            Set::Console(false),
-            at_1440(true),
-            upscaler,
-            Set::RayTracing(if card.slow || card.slow_rays { 1 } else { 2 }),
-            Set::RayReconstruction(card.runs_ray_reconstruction()),
-            Set::Draw(0),
-            Set::Stream(None),
-            Set::Textures(0),
-        ]),
-    }
+    // The output is no preset's: 1080p under 10 GB and on a slower card under 14 GB.
+    let output = if tall && (card.gb >= 14 || card.gb >= 10 && !card.slow) { 2 } else { 1 };
+    let preset = profile_for(card, screen_h);
+    let potato = preset == "potato";
+    let series_s = potato || preset == "low";
+    let graphics = GRAPHICS.iter().position(|g| g.0 == if potato { "low" } else { "console" }).unwrap_or(2);
+    let upscaler = match preset {
+        "potato" => 6,
+        "low" => 3,
+        "medium" => 2,
+        _ => 1,
+    };
+    let rays = match card.gb {
+        // As the presets on a card under 10.5 GB (`window::profiles::small_card`).
+        ..=10 => 0,
+        _ if series_s => 1,
+        // Less than Balanced has: the memory's limit (module comment; 2026-12-19, the rig as a
+        // 12 GB card: Low cost about 3 of 57 fps and fit, 8.5 GB of the card at 1440p).
+        11..=13 => 1,
+        // (High before 2026-12-21, the owner: it would cost players too much of their frame rate.)
+        _ => 2,
+    };
+    let textures = match preset {
+        // (An AMD card's Potato has them full; on so small a card one level down stays.)
+        "potato" if !card.amd => 2,
+        "potato" | "low" => 1,
+        _ => 0,
+    };
+    let mut out = vec![
+        Set::Graphics(graphics),
+        Set::Console(series_s),
+        Set::Output(output),
+        Set::Upscaler(upscaler),
+        Set::RayTracing(rays),
+        Set::RayReconstruction(rays > 0 && card.runs_ray_reconstruction()),
+        Set::Draw(0),
+        Set::Stream(None),
+        Set::Textures(textures),
+    ];
     // (NVIDIA RTX's alone: no line of it on another card.)
     out.retain(|set| card.rtx > 0 || !matches!(set, Set::RayReconstruction(_)));
     out
@@ -220,7 +198,7 @@ impl Card {
     /// Whether Ray Reconstruction is worth its time on this card: an RTX 40 or 50 that is
     /// none of the slower ones, with the memory for it. (Its model takes an older card far
     /// longer; it can be turned on there by hand.)
-    fn runs_ray_reconstruction(self) -> bool {
+    pub(super) fn runs_ray_reconstruction(self) -> bool {
         self.rtx >= 40 && !self.slow && self.gb >= 10
     }
 }
@@ -357,18 +335,18 @@ mod tests {
 
     #[test]
     fn cards_are_told_apart_by_generation_speed_and_memory() {
-        assert_eq!(card("NVIDIA GeForce RTX 4070", 12 * GB), Card { rtx: 40, slow: false, gb: 12, amd: false, slow_rays: false });
-        assert_eq!(card("NVIDIA GeForce RTX 3060 Ti", 8 * GB), Card { rtx: 30, slow: true, gb: 8, amd: false, slow_rays: false });
-        assert_eq!(card("NVIDIA GeForce RTX 5070 Ti", 16 * GB), Card { rtx: 50, slow: false, gb: 16, amd: false, slow_rays: false });
+        assert_eq!(card("NVIDIA GeForce RTX 4070", 12 * GB), Card { rtx: 40, slow: false, gb: 12, amd: false });
+        assert_eq!(card("NVIDIA GeForce RTX 3060 Ti", 8 * GB), Card { rtx: 30, slow: true, gb: 8, amd: false });
+        assert_eq!(card("NVIDIA GeForce RTX 5070 Ti", 16 * GB), Card { rtx: 50, slow: false, gb: 16, amd: false });
         assert!(card("AMD Radeon RX 7600", 8 * GB).slow);
         assert!(card("AMD Radeon RX 9060 XT", 16 * GB).slow && !card("AMD Radeon RX 9070 XT", 16 * GB).slow && !card("AMD Radeon RX 7900 XTX", 24 * GB).slow);
-        assert!(card("AMD Radeon RX 6800 XT", 16 * GB).slow_rays && !card("AMD Radeon RX 9060 XT", 16 * GB).slow_rays);
     }
 
-    /// No card of 10 GB or more is sent to the Series S profile or gets lower textures.
+    /// No card of 10 GB or more but the slower ones, whose preset is Performance, is sent to the
+    /// Series S profile or gets lower textures.
     #[test]
     fn mid_range_cards_keep_their_fidelity() {
-        for (name, gb) in [("RTX 4070", 12), ("RTX 4070 Ti", 12), ("RTX 3080", 10), ("RTX 3060", 12), ("RTX 5070", 12), ("RTX 4080", 16)] {
+        for (name, gb) in [("RTX 4070", 12), ("RTX 4070 Ti", 12), ("RTX 3080", 10), ("RTX 5070", 12), ("RTX 4080", 16)] {
             let s = sets(name, gb);
             assert!(s.contains(&Set::Console(false)), "{name}");
             assert!(s.contains(&Set::Draw(0)), "{name}: the console's, as the CMAC profile");
@@ -384,8 +362,7 @@ mod tests {
             assert!(sets(name, gb).contains(&Set::Stream(None)), "{name}");
         }
         assert!(sets("RTX 4070", 12).contains(&Set::Output(2)));
-        // Ray Reconstruction on the cards that have the time and the memory for it; nothing
-        // said of it where there are no rays.
+        // Ray Reconstruction on the cards that have the time and the memory for it.
         for (name, gb, wanted) in [
             ("RTX 4070", 12, Some(true)),
             ("RTX 5070 Ti", 16, Some(true)),
@@ -393,17 +370,17 @@ mod tests {
             ("RTX 3080", 10, Some(false)),
             ("RTX 3090", 24, Some(false)),
             ("RTX 4060", 8, Some(false)),
-            ("RTX 2060", 6, None),
+            ("RTX 2060", 6, Some(false)),
         ] {
             let said = sets(name, gb).into_iter().find_map(|s| if let Set::RayReconstruction(on) = s { Some(on) } else { None });
             assert_eq!(said, wanted, "{name}");
         }
         // Medium (the Series X) on every card of 10 GB or more that is none of the slower ones,
-        // High (the PS5 Pro) on the fastest; DLSS or FSR Quality at 1080p and on the fastest.
+        // High (the PS5 Pro) on the fastest; the upscaler's mode is the preset's on every screen.
         for (name, gb, lines, upscaler, preset) in [
             ("RTX 4070 Ti", 12, 1440, 2, "medium"),
             ("RTX 5070", 12, 2160, 2, "medium"),
-            ("RTX 4070 Ti", 12, 1080, 1, "medium"),
+            ("RTX 4070 Ti", 12, 1080, 2, "medium"),
             ("RTX 3080", 10, 1440, 2, "medium"),
             ("RTX 5070 Ti", 16, 1440, 2, "medium"),
             ("RTX 5080", 16, 2160, 2, "medium"),
@@ -411,11 +388,11 @@ mod tests {
             ("RTX 4090", 24, 2160, 1, "high"),
             ("RX 6700 XT", 12, 1440, 2, "medium"),
             ("RX 9070 XT", 16, 1440, 2, "medium"),
-            ("RX 7800 XT", 16, 1080, 1, "medium"),
+            ("RX 7800 XT", 16, 1080, 2, "medium"),
             ("RX 7900 XTX", 24, 1440, 1, "high"),
-            ("RX 9060 XT", 16, 1440, 2, "low"),
+            ("RX 9060 XT", 16, 1440, 3, "low"),
             ("RX 7600", 8, 1080, 3, "low"),
-            ("RTX 4060 Ti", 16, 1440, 2, "low"),
+            ("RTX 4060 Ti", 16, 1440, 3, "low"),
             ("RTX 4060", 8, 1440, 3, "low"),
             ("RTX 2060", 6, 1080, 3, "low"),
         ] {
@@ -429,17 +406,25 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.contains(&Set::RayTracing(3)), "{name}");
         }
-        // No RTX card of 10 GB or more is told to turn rays Off (every ray
-        // misses then: no reflections in windows).
-        for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
+        // No RTX card of 11 GB or more is told to turn rays Off (every ray
+        // misses then: no reflections in windows); under 10.5 GB the presets have none.
+        assert!(sets("RTX 3080", 10).contains(&Set::RayTracing(0)));
+        for (name, gb) in [("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
             assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
         }
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::Stream(None)));
-        // 2026-12-23. An AMD card by the same table: rays Low on 12 GB and on an RX 6000, Medium
+        // 2026-12-23. An AMD card by the same table: rays Low on 12 GB and on an x600, Medium
         // from 16 GB on, never High or Off; nothing said of Ray Reconstruction, which it has not.
-        for (name, gb, rays) in [("RX 6700 XT", 12, 1), ("RX 6800 XT", 16, 1), ("RX 9060 XT", 16, 1), ("RX 7800 XT", 16, 2), ("RX 9070", 16, 2), ("RX 7900 XTX", 24, 2)] {
+        for (name, gb, rays, series_s) in [
+            ("RX 6700 XT", 12, 1, false),
+            ("RX 6800 XT", 16, 2, false),
+            ("RX 9060 XT", 16, 1, true),
+            ("RX 7800 XT", 16, 2, false),
+            ("RX 9070", 16, 2, false),
+            ("RX 7900 XTX", 24, 2, false),
+        ] {
             let s = sets(name, gb);
-            assert!(s.contains(&Set::RayTracing(rays)) && s.contains(&Set::Console(false)) && s.contains(&Set::Draw(0)), "{name}");
+            assert!(s.contains(&Set::RayTracing(rays)) && s.contains(&Set::Console(series_s)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.iter().any(|x| matches!(x, Set::RayReconstruction(_))), "{name}");
         }
         // 8 GB: as "Performance" there, on a quick card and a slow one alike (2026-12-30).
