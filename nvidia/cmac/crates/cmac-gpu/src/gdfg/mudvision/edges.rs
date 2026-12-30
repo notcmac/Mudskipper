@@ -312,6 +312,8 @@ pub(crate) mod twin {
         let stp = 6.0 * r1 as f32 / 24.0;
         let pc = [p[0] as f32 + 0.5, p[1] as f32 + 0.5];
         let (mut moved, mut still) = (0, 0);
+        // (How far the dark run reaches behind p: the leading edge's evidence point stays within it.)
+        let mut back = 0.0f32;
         for side in 0..2 {
             let sg = if side == 0 { -1.0 } else { 1.0 };
             let along = |t: f32| [pc[0] + sg * u[0] * t, pc[1] + sg * u[1] * t];
@@ -336,7 +338,7 @@ pub(crate) mod twin {
                     }
                 }
                 let off = (0.5 * len(dt)).clamp(0.75, 0.25 * r1 as f32);
-                let e = along(if side == 0 { hi + off } else { (lo - off).max(0.0) });
+                let e = along(if side == 0 { hi + off } else { (lo - off).max(-back) });
                 let te = stash.load(e[0].floor() as i32, e[1].floor() as i32);
                 if same(v2(te), vg, size) {
                     let (n, l) = (at(now, e), at(prev, sub(e, mul(vg, size))));
@@ -347,6 +349,9 @@ pub(crate) mod twin {
                         still += 1;
                     }
                 }
+            }
+            if side == 0 {
+                back = lo;
             }
         }
         if moved > 0 && still == 0 { [d[0], d[1], vg[0] + 32.0, vg[1]] } else { none }
@@ -975,6 +980,10 @@ mod tests {
         band: f32,
         /// The shadow's trailing end fades from `core` to the road's light over this many pixels (0 none).
         ramp: f32,
+        /// The box's bottom this many pixels tall carries `spin` times its own motion over the road in the stash
+        /// (its wheels: a turning tyre's motion, not the body's; 0 none), its picture the box's.
+        wheels: f32,
+        spin: f32,
         tree: bool,
         parked: bool,
         patch: bool,
@@ -994,6 +1003,8 @@ mod tests {
                 core: 0.3,
                 band: 0.0,
                 ramp: 0.0,
+                wheels: 0.0,
+                spin: 1.0,
                 tree: false,
                 parked: false,
                 patch: false,
@@ -1101,7 +1112,10 @@ mod tests {
             let raw = Img::new(w, h, |x, y| {
                 let px = [(x as f32 + 0.75) / w as f32 * self.px()[0], (y as f32 + 0.25) / h as f32 * self.px()[1]];
                 let inr = |r: [f32; 4]| px[0] >= r[0] && px[0] < r[1] && px[1] >= r[2] && px[1] < r[3];
-                if inr(b) {
+                if inr(b) && self.wheels > 0.0 && px[1] >= b[3] - self.wheels {
+                    let v = [self.bg[0] + self.spin * (self.car[0] - self.bg[0]), self.bg[1] + self.spin * (self.car[1] - self.bg[1])];
+                    [v[0], v[1], 0.5, 1.0]
+                } else if inr(b) {
                     [self.car[0], self.car[1], 0.5, 1.0]
                 } else if self.parked && inr(parked) {
                     [self.bg[0], self.bg[1], 0.5, 1.0]
@@ -1275,6 +1289,61 @@ mod tests {
             eprintln!("soft end a {a}: marked {m} of {texels}; wrong pixels without the step {wb}, with it {wa}");
             assert!(m * 10 >= texels * 8, "a {a}: the soft end is marked: {m} of {texels}");
             assert!(wa * 4 <= wb, "a {a}: the soft end moves: with the step {wa} against without {wb}");
+        }
+    }
+
+    /// The 2026-12-30 flight's oncoming van (book 102539, 00535-00537 and every third real frame after): its short
+    /// shadow ahead of it, moving with it 3 pixels a frame over a road the camera moves 2, and its bottom (the
+    /// wheels) carrying 8 times that motion over the road in the stash (the flight's dark rectangles stood 20-30
+    /// pixels a frame ahead against the shadow's 3-4, measured in the book). The mover search's nearest hit from
+    /// the shadow's back rows is that bottom, so their d is 8 times the shadow's step. Those rows lay nearer the
+    /// leading edge than the evidence point's offset (half of d), which was clamped onto the texel itself: lit in
+    /// the last frame, it voted moved, and the slide laid dark copies of them far ahead on the lit road. Now the
+    /// point stays half of d behind the edge, within the dark run: dark in the last frame too, so those rows are
+    /// not marked, and the slide adds no dark pixel ahead of the shadow (those left are the gap frame's own, the
+    /// same with the step off). With the bottom's honest motion the shadow is still marked and moves.
+    #[test]
+    fn an_oncoming_vans_shadow_leaves_no_blocks_ahead() {
+        let px = 136.0f32;
+        let van = ShadowScene { bg: [0.0, 2.0 / px], car: [0.0, 5.0 / px], shadow_len: 9.0, wheels: 3.0, spin: 8.0, ..ShadowScene::new() };
+        // (Darkened pixels on the lit road ahead of the shadow's true place at a.)
+        let blocks = |scene: &ShadowScene, got: &Img, a: f32| {
+            let (_, sh) = scene.rects(a);
+            let truth = scene.picture(a);
+            let w = scene.out[0];
+            let mut n = 0;
+            for y in (sh[3] + 2.0) as usize..(sh[3] + 40.0) as usize {
+                for x in (sh[0] - 4.0) as usize..(sh[1] + 4.0) as usize {
+                    n += usize::from(truth.px[y * w + x][0] - got.px[y * w + x][0] > 0.12);
+                }
+            }
+            n
+        };
+        // (Marked with more than twice the shadow's own step over the road.)
+        let step = 3.0 / px;
+        let (stash, pic) = (van.stash(), van.picture(0.0));
+        let field = twin::follow_field(&stash, &pic, Some(&van.picture(-1.0)), 1.0);
+        let wrong_d = field.px.iter().filter(|t| twin::code(t[2]) > 1.5 && t[1].abs() > 2.0 * step).count();
+        let mut added = Vec::new();
+        for a in [0.25f32, 0.5, 0.75] {
+            let (on, _) = van.slide(a, true);
+            let (off, _) = van.slide(a, false);
+            added.push((a, blocks(&van, &on, a), blocks(&van, &off, a)));
+        }
+        eprintln!("van: texels marked with the wheels' d {wrong_d}; dark pixels ahead (a, step on, off) {added:?}");
+        assert_eq!(wrong_d, 0, "the shadow is marked with the wheels' motion");
+        assert!(added.iter().all(|&(_, on, off)| on <= off), "the step laid dark copies ahead of the shadow: {added:?}");
+        let honest = ShadowScene { spin: 1.0, ..van.clone() };
+        let (_, sh) = honest.rects(0.0);
+        for a in [0.5f32, 0.75] {
+            let (before, _) = honest.slide(a, false);
+            let (after, field) = honest.slide(a, true);
+            let (b, a_) = (honest.wrong_in(&before, a, honest.around(a)), honest.wrong_in(&after, a, honest.around(a)));
+            let m = honest.marked(&field, sh);
+            eprintln!("honest a {a}: wrong before {b} after {a_}, ahead {}, marked {m}", blocks(&honest, &after, a));
+            assert!(m >= 100, "the honest shadow is marked ({m})");
+            assert!(a_ * 2 <= b, "the honest shadow moves: after {a_} against before {b}");
+            assert_eq!(blocks(&honest, &after, a), 0);
         }
     }
 
