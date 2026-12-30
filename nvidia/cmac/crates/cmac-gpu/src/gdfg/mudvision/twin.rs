@@ -49,6 +49,7 @@ pub(crate) mod flag {
     pub const STEADY_MASKS: u32 = crate::gdfg::mudvision::steady::flag::MASKS;
     pub const STEADY_REVEAL: u32 = crate::gdfg::mudvision::steady::flag::REVEAL;
     pub const STEADY_GLASS: u32 = crate::gdfg::mudvision::steady::flag::GLASS;
+    pub const STEADY_BEHIND: u32 = crate::gdfg::mudvision::steady::flag::BEHIND;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_NEARER`: how much nearer N+1's nearest of 3 x 3 must be to be taken.
@@ -57,6 +58,9 @@ const STEADY_NEARER: f32 = 1.02;
 const STEADY_STILL_TEXELS: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_SAME_TOL`: REVEAL's same mover, N's nearness at most this much over the landing's.
 const STEADY_SAME_TOL: f32 = 0.3;
+/// `steady.hlsl`'s `MV_STEADY_MOVER_NEARER` and `MV_STEADY_BEHIND_SHARE`: BEHIND's other mover.
+const STEADY_MOVER_NEARER: f32 = 0.01;
+const STEADY_BEHIND_SHARE: f32 = 0.25;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
@@ -497,6 +501,16 @@ impl Inputs<'_> {
             && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
     }
 
+    /// `mv_steady_behind`: N's surface at t another mover than the landed one (bm, bn): its stash motion off bm by
+    /// more than a render texel and a quarter of bm, and nearer by STEADY_MOVER_NEARER.
+    fn steady_behind(&self, t: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let (r, st) = (self.c.render_size, self.stash_at(t));
+        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        let b = [bm[0] * r[0], bm[1] * r[1]];
+        let lim = STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt());
+        self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
+    }
+
     /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
     /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
     /// have been revealed there.
@@ -612,6 +626,11 @@ impl Inputs<'_> {
             // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
             let mut covered = self.near_stash(self.stash_at(src)[2]) > limit;
+            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
+            let behind = self.c.has(flag::STEADY_BEHIND);
+            if !covered && behind && self.steady_behind(src, bm, bn) {
+                covered = true;
+            }
             // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
             // (STEADY's GLASS: N's own depth from before the glass says what N covered.)
             if covered && self.c.has(flag::STEADY_GLASS) && self.n_depth.is_some() && self.steady_glass(src, bm, bn) {
@@ -627,7 +646,7 @@ impl Inputs<'_> {
             if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm, bn) {
                 covered = false;
             }
-            let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
+            let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
             if !covered {
                 return Next { seen: true, src, n1, landed: true, kept_far: false };
             }
