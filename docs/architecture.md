@@ -22,15 +22,15 @@ date.
 
 | Part | Role |
 |------|------|
-| `apps/mudskipper` | the launcher, and the commands `config`, `doctor`, `packs`, `zip-logs`, `observe`, `report` |
+| `apps/mudskipper` | the launcher, and the commands `config`, `doctor`, `packs`, `benchmark`, `tune`, `zip-logs`, `observe`, `report` |
 | `crates/mudskipper-core` | config, asset-policy guard, logging, the display language |
 | `crates/mudskipper-menu` | the menus both the launcher and cmac draw (cmac takes it by path) |
 | `crates/mudskipper-blackbox` | the black box (cmac takes it by path) |
 | `nvidia/cmac` | the CMAC Engine, its own Cargo workspace |
-| `xtask` | asset-policy check, git hooks, the documented-switches test, engine names |
+| `tools/xtask` | asset-policy check, git hooks, the documented-switches test, engine names |
 
-`mudskipper.exe` carries cmac, NVIDIA's DLSS files, AMD's FidelityFX files and
-the VISE kit as compressed packs (`apps/mudskipper/build.rs`), and unpacks
+`mudskipper.exe` carries cmac, NVIDIA's DLSS files, AMD's FidelityFX files,
+Intel's XeSS files and the VISE kit as compressed packs (`apps/mudskipper/build.rs`), and unpacks
 them under `%LOCALAPPDATA%\mudskipper` the first time it needs them
 (`apps/mudskipper/src/launcher/cmac/pack.rs`). `mudskipper packs --require
 cmac,fsr` is the release check that both packs every card needs are inside.
