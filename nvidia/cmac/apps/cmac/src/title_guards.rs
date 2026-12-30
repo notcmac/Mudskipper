@@ -1,6 +1,6 @@
 //! Guards of the title's own code, each for one fault. All but the last two are another
 //! port's and off there; here the parachute's and the instance list's are on unless `0`
-//! (the owner's word of 2026-12-22), and so are the last two; the others only when their
+//! (since 2026-12-22), and so are the last two; the others only when their
 //! switch asks:
 //!
 //! - `CMAC_TITLE_WATCHDOG=lock-retry`: a worker that spins on the title's recursive lock

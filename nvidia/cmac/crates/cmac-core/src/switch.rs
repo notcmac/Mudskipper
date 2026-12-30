@@ -43,8 +43,7 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
 /// Read a switch that is on unless turned off: on when unset, otherwise as
 /// [`on`] reads it (an off word, or an empty value, turns it off; an unknown
 /// word warns and reads as on). For the switches turned on by default on
-/// 2026-12-12 evening, the user: (words left out)
-///.
+/// 2026-12-12 evening together, without a trial of each.
 pub fn on_unless_off(name: &str) -> bool {
     value_on_unless_off(name, std::env::var_os(name).as_deref())
 }

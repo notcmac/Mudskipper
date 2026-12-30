@@ -228,7 +228,7 @@ fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + S
 
 /// How many threads translate (`jobs`, else every one of `logical` processors). With `pipelines` each also has the
 /// host driver compile, which commits memory of its own: at most as many as a run's workers (every processor, 2 to
-/// 24, since 2026-12-20, the owner: 16 workers on a 16-thread PC; an explicit `jobs` 1 to 24), and of those what the
+/// 24, since 2026-12-20: 16 workers on a 16-thread PC; an explicit `jobs` 1 to 24), and of those what the
 /// commit headroom allows (`slots`, `cmac_gpu::pipeline::compile_slots`). At least one.
 fn worker_threads(jobs: Option<usize>, logical: usize, pipelines: bool, slots: impl Fn(usize) -> usize) -> usize {
     if !pipelines {

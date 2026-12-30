@@ -294,8 +294,7 @@ fn cached(runtime: &Runtime, cache: &Path, fetch: bool) -> Result<PathBuf, Strin
 /// `apps/mudskipper/assets/mudskipper.ico`) as resource 1, which the title's
 /// window, its taskbar button and Explorer show, and a version block named
 /// "Mudskipper × CMAC" (Task Manager's name for the process; "CMAC" since
-/// 2026-12-12, the user: (words left out). The file
-/// itself stays cmac.exe, the user: (words left out)). Compiled by the
+/// 2026-12-12; the file itself stays cmac.exe). Compiled by the
 /// Windows SDK's `rc.exe`; without it the build goes on without them, said.
 fn resources() {
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
@@ -1122,7 +1121,7 @@ fn replacements() {
             }
         }
     }
-    // 2026-12-28 (the to-do list's X16). The composite's own two builds once more, with dxc's
+    // 2026-12-28 (X16). The composite's own two builds once more, with dxc's
     // precise mark taken off their FMads and off nothing else (the same step), into `amd-fma-7c64/`
     // and its `heap-2097152/`, never into the folder itself: only an AMD card with
     // `CMAC_AMD_COMPOSITE_FMA` reads them (`cmac-gpu` `shader_replace`), so every other output and

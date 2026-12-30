@@ -76,8 +76,7 @@ fn has_clzero() -> bool {
 }
 
 /// `CMAC_CLEAR_NATIVE` (`CMAC_CLEAR_NATIVE`; off unless 1, and in the speed pack
-/// `CMAC_SPEED_PACK=1`). CMAC Engine, 2026-12-12, the user: (words left out)
-///. The
+/// `CMAC_SPEED_PACK=1`). CMAC Engine, 2026-12-12, from the decompile and its study. The
 /// title clears a render context about 420 times a frame with five `clzero` loops; on a processor
 /// without `clzero` (every Intel one) each loop is an illegal-instruction exception that
 /// `cmac_loader`'s `console_insn` turns into the zeroing, five a call, about 2,100 a frame. This
@@ -438,8 +437,7 @@ fn sim_step_switch(value: Option<&str>) -> bool {
 }
 
 /// Makes the title's shortest game-time step follow an uncapped frame rate
-/// (2026-12-08, the user: (words left out)
-///). The title steps each of its
+/// (2026-12-08: at a high frame rate the game ran too fast). The title steps each of its
 /// timers by the real time since the last frame, but by at least
 /// `1 / rate`, the rate made at title+0x2241fd0 from the frame-rate
 /// setting. Cmac's "uncapped" writes the setting's 0 (the title's "no
@@ -450,7 +448,7 @@ fn sim_step_switch(value: Option<&str>) -> bool {
 /// time), as Mudskipper's own engine does on AMD cards
 /// (`mudskipper-loader`'s `frame_rate`, `Kind::SimRate`, part of
 /// `MUD_FRAME_INTERVAL_MS`); a cap (30, 60, ...) gives its own rate, as
-/// before. On by default (the user's word); `CMAC_SIM_STEP=0` leaves it.
+/// before. On by default; `CMAC_SIM_STEP=0` leaves it.
 /// Call before the title runs.
 pub fn sim_step_follows_rate(blake3_hex: &str, base: usize) {
     if !sim_step_switch(std::env::var("CMAC_SIM_STEP").ok().as_deref()) {

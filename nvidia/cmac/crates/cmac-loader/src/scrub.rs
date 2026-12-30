@@ -390,15 +390,15 @@ mod tests {
             assert_eq!(said, want, "{text}");
             assert_eq!(done_as(&said, "anna.smith", game, data), want, "{want}");
         }
-        // A file that only begins with the account's name is a file (the
-        // owner's account is `Cmac`, and so is the engine's name).
+        // A file that only begins with the account's name is a file (an
+        // account can be named as the engine is).
         assert_eq!(done_as(r"E:\Tools\cmac.exe+0x10", "Cmac", game, data), r"<folder>\cmac.exe+0x10");
         assert_eq!(done_as(r"E:\Tools\cmac", "Cmac", game, data), "<folder>");
         assert!(named("Anna.Smith", "anna.smith") && named("anna.smith is here", "anna.smith"));
         assert!(!named("anna.smith.dll", "anna.smith") && !named("anna", "anna.smith") && !named("", "a"));
     }
 
-    /// The two lines that named the player in the owner's own crash log.
+    /// The two lines that named the player in a crash log.
     #[test]
     fn the_lines_that_named_the_player_do_not_any_more() {
         assert_eq!(

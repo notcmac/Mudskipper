@@ -1724,7 +1724,7 @@ mod tests {
         assert_eq!(all.map(|(_, f)| (f.rva, f.rva + f.entry.len())), [(0xAD_5100, 0xAD_5106), (0x262_6830, 0x262_6835), (0x262_6930, 0x262_6935)]);
     }
 
-    /// The pool on the owner's game (test build 2's log of 2026-12-22, the range allocator hook's
+    /// The pool in the game (test build 2's log of 2026-12-22, the range allocator hook's
     /// line: capacity 5603, watermark 2800, heads 5601 and 5602) is the model's for 1,400 records.
     #[test]
     fn the_model_has_the_shape_the_owners_log_shows() {

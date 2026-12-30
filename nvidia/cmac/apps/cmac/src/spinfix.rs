@@ -150,7 +150,7 @@ static FRAMEHEAP_STATE: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_BUFFER_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static FRAMEHEAP_ALLOC_ORIG: AtomicUsize = AtomicUsize::new(0);
 
-// 2026-12-26 (the AMD speed plan's start-up guard, AMD cards only; the user approved it): a title
+// 2026-12-26 (the AMD speed plan's start-up guard, AMD cards only): a title
 // thread can ask a frame heap for room before the title has set the heap up (its init,
 // title+0xcc8170, and the first turn of its frame ring, title+0x26784b0, have not run: base and
 // state word 0). The title's allocator then breaks at its own `int3` (title+0x31f50), with no

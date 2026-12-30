@@ -19,10 +19,12 @@
 //! - a step left out while it holds the lock gives it back;
 //! - a second half whose step does not hold the lock takes it first.
 //!
-//! The note is the job's, not the node's: several jobs can do the same step on
-//! one node, one with the lock and the others asleep on it. With one note for
-//! all of them the first to end took the others' away, and each of those then
-//! waited for a lock it held itself and left it held.
+//! The note is the job's, not the node's. In the title's code a node has one
+//! job (its setter stores the job in the node), so this guards a case not seen
+//! in the title: several jobs at the same step on one node, one with the lock
+//! and the others asleep on it. With one note for all of them the first to end
+//! would take the others' away, and each of those would then wait for a lock
+//! it held itself and leave it held.
 //!
 //! All else, and every answer that does not change, is the title's own.
 

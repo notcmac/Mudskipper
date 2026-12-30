@@ -23,7 +23,7 @@ pub(crate) const AGILITY_NUPKG: &str =
 /// (`SDL3.dll`, `cmac-hle` `gameinput/sdl.rs`). The launcher packs both with
 /// `cmac.exe` from `target/release` (`apps/mudskipper/build.rs` `cmac_pack`),
 /// and packs none of cmac's files where one is missing. They were only ever
-/// copied there by hand (`nvidia/cmac-port-notes.md`), so a fresh checkout's
+/// copied there by hand, so a fresh checkout's
 /// release build had `cmac.exe` alone and its launcher was built without
 /// cmac: NVIDIA cards played Mudskipper's engine. The same releases and
 /// hashes as the launcher's Ready Check components (vodka 0.7.7's catalogue).

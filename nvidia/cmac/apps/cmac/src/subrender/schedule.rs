@@ -3453,7 +3453,7 @@ const LIGHT_PARTS: [(usize, &str); 4] = [(0, "A1"), (3, "A2"), (1, "B"), (2, "C"
 // EARLIER in the title's code bound it afterwards in the same frame. And
 // unless `CMAC_LIGHT_BLOCK_ORDER` says otherwise, a later part does not set
 // such a block before the earlier parts have set it or are done (on by
-// default since 2026-12-22, the owner's word: everything on).
+// default since 2026-12-22).
 
 /// `CMAC_LIGHT_BLOCK_ORDER`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
