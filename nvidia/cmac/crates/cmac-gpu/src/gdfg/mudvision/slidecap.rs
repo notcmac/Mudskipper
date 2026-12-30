@@ -193,11 +193,10 @@ pub(crate) struct Tags {
 
 /// F2 records with the switch on: presents are taken.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Presents on the Mud-Vision path while recording, taken, missed, kept.
+/// Presents on the Mud-Vision path while recording, taken, missed.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
-static KEPT: AtomicU64 = AtomicU64::new(0);
 /// Some copy is still held here (recorded, flying or retiring): the hooks keep running after F2 stops until
 /// every one of them has been let go behind its own fence.
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -321,7 +320,7 @@ pub(crate) fn begin(log: &Path, began: Instant) -> Option<String> {
         s.retiring.extend(left);
         s.planned = Planned::default();
     });
-    for c in [&SEEN, &TAKEN, &MISSED, &KEPT] {
+    for c in [&SEEN, &TAKEN, &MISSED] {
         c.store(0, Relaxed);
     }
     ACTIVE.store(true, Relaxed);
@@ -408,11 +407,11 @@ pub(crate) fn save() {
     if rate() == Rate::Off {
         return;
     }
-    let Some((log, began)) = with(|s| s.log.take()) else { return };
+    let Some((log, _)) = with(|s| s.log.take()) else { return };
     if TAKEN.load(Relaxed) == 0 {
         return;
     }
-    let _ = tell(Told::Save(log, began));
+    let _ = tell(Told::Save(log));
 }
 
 /// The pacer's word, before it shows N (`slide` None, `at` the time N was held to) or slide `slide` of N
@@ -613,7 +612,7 @@ fn clock() -> [u16; 7] {
 
 enum Told {
     Ran(Box<Copy>),
-    Save(PathBuf, Instant),
+    Save(PathBuf),
 }
 
 fn tell(what: Told) -> bool {
@@ -660,12 +659,10 @@ fn keep(from: &mpsc::Receiver<Told>) {
                 };
                 kept.push_back(p);
                 make_room(&mut kept, room);
-                KEPT.store(kept.len() as u64, Relaxed);
             }
-            Told::Save(log, _began) => {
+            Told::Save(log) => {
                 with(|s| s.free.clear());
                 let all = std::mem::take(&mut kept);
-                KEPT.store(0, Relaxed);
                 save_all(all, &log);
             }
         }

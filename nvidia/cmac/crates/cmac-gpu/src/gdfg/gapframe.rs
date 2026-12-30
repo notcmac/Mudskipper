@@ -700,7 +700,7 @@ fn fill_outside<T>(slot: &Mutex<Option<Result<T, ()>>>, make: impl FnOnce() -> R
 
 /// Mud-Vision's warm-up (AMD only; nothing else calls it): builds the gap passes slide 1 uses, and the camera
 /// passes with `camera`, on the caller's thread, off the pacer and its presenting lock (the first slide used to
-/// build them inside its present: a 1.7-2.4 s stall, 2026-12-29). True once all asked for are built.
+/// build them inside its present: a stall of over a second). True once all asked for are built.
 pub(crate) fn mudvision_warm(device: &ID3D12Device, camera: bool) -> bool {
     let cfg = super::mudvision::switches::config();
     let edges = cfg.edges.any();
@@ -2290,7 +2290,7 @@ mod tests {
     /// to 8 texels a frame, top to bottom), then still with 3 movers only (most of the ground beyond the mover
     /// search's reach). Prints the times, the marks and hashes of the field (all of it, and its moving shadows'
     /// texels alone, which the spread's races never touch): the same before and after a change that keeps the
-    /// field bit for bit. (2026-12-30, RX 7900 XTX, against the passes before at 8f239ccc in the same run: 0.665,
+    /// field bit for bit. (Measured on an RX 7900 XTX, against the passes before in the same run: 0.665,
     /// 0.676 and 0.595 ms before; 0.429, 0.440 and 0.227 after; the same marks.)
     #[test]
     #[ignore = "on-card timing, run by hand"]
@@ -2510,7 +2510,7 @@ mod tests {
     fn the_camera_mode_moves_the_scene_by_the_next_camera() {
         let Some(plain) = gap_frame(false, 0.5, 900_011) else { return };
         let still = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0), &cam(0.0)).unwrap();
-        // (Never a game of 0 mod 4: that stash slot is the slide pass tests' own, L12 note 9.)
+        // (Never a game of 0 mod 4: that stash slot is the slide pass tests' own.)
         let Some(same) = gap_frame_by(false, 0.5, 900_014, Some(still)) else { return };
         assert!(plain.iter().zip(&same).all(|(a, b)| a.abs_diff(*b) <= 1), "no camera move: the gap frame");
         let panned = crate::gdfg::mudvision::slide1::override_of(&cam(0.0), &cam(0.0625), &cam(0.0)).unwrap();

@@ -381,8 +381,8 @@ impl Passes {
         fits
     }
 
-    /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and a null u1) in the next set; the table's first.
-    /// The descriptor set of one slide; `fill`: u1 is the revealed fill's counter (`fill::write_count_uav`), else null.
+    /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and u1) in the next set; the table's first.
+    /// `fill`: u1 is the revealed fill's counter (`fill::write_count_uav`), else null.
     fn table(
         &mut self,
         srvs: &[Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize],

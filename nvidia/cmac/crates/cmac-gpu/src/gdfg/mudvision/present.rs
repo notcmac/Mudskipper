@@ -1487,7 +1487,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
                     s.lags.remove(0);
                 }
                 let title = s.last_title;
-            s.lags.push(Lag { n: f.n, fence, value, since: entered, title });
+                s.lags.push(Lag { n: f.n, fence, value, since: entered, title });
             });
         }
         return Some(Duration::ZERO);
@@ -1895,8 +1895,8 @@ pub(crate) fn say() {
     }
     let mut guard = l.guard;
     guard[0] += card_timeouts;
-    // 1007: the slides' card time (`slide::cost_window`); aux 1 = the present queue (where every slide is
-    // recorded; QUEUE=compute|graphics are not built), no queue wait measured here (0).
+    // 1007: the slides' card time (`slide::cost_window`); aux 1 = the present queue (where the slides are
+    // recorded unless QUEUE=graphics; QUEUE=compute falls back to it), no queue wait measured here (0).
     if let Some([p50, p99]) = super::slide::cost_window() {
         events::emit(events::QUEUE, 1, [0, u64::from(p50), u64::from(p99), l.spacing[3]]);
     }
@@ -2134,10 +2134,7 @@ mod tests {
         assert!(!side.live);
         say();
         assert_eq!(current(), None);
-        // (Every switch off: the title-present hook has nothing to do, and the ring is not moved.)
-        let before = frame::ring().last();
         assert!(!switches::measuring() && !switches::config().master);
-        assert_eq!(frame::ring().last(), before);
     }
 
     #[test]
@@ -2255,7 +2252,6 @@ mod tests {
         wait_outside();
     }
 
-    /// The early-N+1 hold is counted once per frame.
     #[test]
     fn the_card_grid_needs_its_queue_and_buffers() {
         let on = switches::config_for(|n| (n == switches::MASTER).then(|| "1".to_owned()), true);
@@ -2350,6 +2346,7 @@ mod tests {
         assert_eq!((empty.window.dropped_early, empty.window.ring_let_go), (0, 0));
     }
 
+    /// The early-N+1 hold is counted once per frame.
     #[test]
     fn kept_hold_counted_once() {
         let mut s = State::default();

@@ -46,15 +46,6 @@ const WINDOW: Duration = Duration::from_secs(5);
 /// Motion targets kept as proven (a title may ping-pong two).
 const PROVEN: usize = 4;
 
-/// The title resources slides read, learned per run.
-#[allow(dead_code)] // (A snapshot for diagnostics: `depth` and `surfaces` are not read yet.)
-pub(crate) struct Targets {
-    pub motion: Option<ID3D12Resource>,
-    pub depth: Option<ID3D12Resource>,
-    /// M3 fill: albedo, normal (G-buffer MRT 0/1).
-    pub surfaces: Vec<ID3D12Resource>,
-}
-
 /// The pure part of the target check: which motion targets a dispatch proved, and the 1008 counts.
 #[derive(Default, Debug)]
 struct Verdicts {
@@ -255,17 +246,6 @@ fn learned() -> MutexGuard<'static, Learned> {
 
 fn ptr(t: &Arc<HostTexture>) -> usize {
     t.texture.as_raw() as usize
-}
-
-/// The title resources learned so far (host textures).
-#[allow(dead_code)] // (A snapshot for diagnostics; no caller yet.)
-pub(crate) fn targets() -> Targets {
-    let l = learned();
-    Targets {
-        motion: l.motion.as_ref().map(|t| t.texture.clone()),
-        depth: l.depth.as_ref().or(l.fsr_depth.as_ref()).map(|t| t.texture.clone()),
-        surfaces: l.surfaces.iter().map(|t| t.texture.clone()).collect(),
-    }
 }
 
 /// draw.rs `velocity_camera` site (phase 81's full-screen pass): its render target 0 and depth view's title
@@ -471,13 +451,6 @@ static COPIES: Mutex<Copies> = Mutex::new(Copies {
 
 fn copies_lock() -> MutexGuard<'static, Copies> {
     COPIES.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Our copies, once made.
-#[allow(dead_code)] // (§1.7 interface; slides read `next_motion`.)
-pub(crate) fn copies() -> Option<MutexGuard<'static, Copies>> {
-    let c = copies_lock();
-    c.made_for.is_some().then_some(c)
 }
 
 impl Copies {
@@ -768,7 +741,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
     true
 }
 
-/// The list's group signal arrived (HostList::after_group_signal): mv_ready(id) = sent.
+/// The list's fence group was signalled (`host.rs`, `mudvision_sent`): mv_ready(id) = sent.
 pub(crate) fn copied(id: FrameId, sent: Sent) {
     {
         let mut copies = copies_lock();
@@ -1239,7 +1212,6 @@ mod tests {
     #[test]
     fn an_own_slot_a_slide_holds_is_never_written() {
         let f = |n: u64| Some(FrameId(n));
-        // (Empty first, then the oldest frame; never the one already holding this frame.)
         // (Empty first, then the oldest frame old enough; never the one already holding this frame.)
         assert_eq!(own_pick(&[(f(3), false), (None, false), (f(8), false)], FrameId(9), 3), Some(1));
         assert_eq!(own_pick(&[(f(4), false), (f(2), false), (f(8), false)], FrameId(9), 3), Some(1));
@@ -1434,7 +1406,7 @@ mod tests {
         copied(FrameId(3), Sent { queue: 0, value: 1 });
         assert!(next_motion(FrameId(3)).is_none());
         assert!(surfaces(FrameId(3)).is_none());
-        assert!(copies().is_none());
-        assert!(targets().motion.is_none());
+        assert!(copies_lock().made_for.is_none());
+        assert!(learned().motion.is_none());
     }
 }
