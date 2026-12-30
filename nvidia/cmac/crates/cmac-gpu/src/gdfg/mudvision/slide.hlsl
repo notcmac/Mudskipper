@@ -17,7 +17,8 @@
 // unmoved.
 // Mode 0 with `CMAC_AMD_MUDVISION_STEADY` (steady.hlsl): a thin surface of N+1's 3 x 3 landed on, a covered
 // landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened; with N's own
-// phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass) not revealed.
+// phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass, a treetop's halo) not
+// revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -128,6 +129,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
         // (STEADY's GLASS: N's own depth from before the glass, like N+1's, says what N covered.)
         if (covered && mv_has(MV_FLAG_STEADY_GLASS) && mv_steady_glass(was, bm, bn)) covered = false;
+        // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
+        if (covered && mv_has(MV_FLAG_STEADY_HALO) && mv_steady_halo(was, bm, bn)) covered = false;
         // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
         if (covered && mv_has(MV_FLAG_STEADY_STILL) && mv_steady_still(was, bm)) covered = false;
         // (STEADY's MASKS: what the game's masks call reactive or transparent is never revealed.)
@@ -140,6 +143,14 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         } else {
             float2 dirs[4] = { float2(-px.x, 0.0), float2(px.x, 0.0), float2(0.0, -px.y), float2(0.0, px.y) };
             bool near_found = false;
+            // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)
+            if (mv_has(MV_FLAG_STEADY_GAPS)) {
+                float2 g;
+                if (mv_steady_gaps(bq, bm, bn, was, g)) {
+                    src = g;
+                    near_found = true;
+                }
+            }
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);

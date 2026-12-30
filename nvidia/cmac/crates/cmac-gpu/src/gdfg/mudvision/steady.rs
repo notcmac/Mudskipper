@@ -11,7 +11,10 @@
 //! given back, on the gap slides too; only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap
 //! frame, which has no sharpening, so the mode-0 slides are not sharpened either and every slide is as soft as
 //! before: [`with_edges`]), `glass` (a covered landing judged against N's own phase-82 depth, copied before the glass
-//! as N+1's is, where its copy is still held and done: a moving car's window not revealed; else the stash's test).
+//! as N+1's is, where its copy is still held and done: a moving car's window not revealed; else the stash's test),
+//! `halo` (with N's own depth: a landing covered only by the stash's 3 x 3, its surface moving with the landed one
+//! within 15 %, not revealed: no outline round a treetop against the sky), `gaps` (with N's own depth: a landing seen
+//! through a tiny gap takes the nearest N texel at its depth: the road through the leaves).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -34,8 +37,16 @@ pub(crate) mod flag {
     /// A covered landing is judged against N's own phase-82 depth (before the glass, as N+1's), where its copy is
     /// still held and done (`present::record_next`; else the stash's test as before): glass is not revealed.
     pub const GLASS: u32 = 1 << 27;
+    /// A covered landing N's own phase-82 depth saw, whose stash surface moved with it within max(1 texel, 15 % of
+    /// its motion), covered only by the stash's 3 x 3: not revealed (a treetop's halo against the sky).
+    pub const HALO: u32 = 1 << 28;
+    /// A covered landing seen through a tiny gap of N+1 (1 to 3 texels along its motion) takes the nearest N texel at
+    /// its depth by N's own phase-82 depth (leaves over a moving road).
+    pub const GAPS: u32 = 1 << 29;
+    /// The parts that read N's own phase-82 depth (t5): its copy is made and bound when any is on.
+    pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS;
+    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -45,8 +56,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 17] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass"];
-    const BITS: [u32; 17] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS];
+    const WORDS: [&str; 19] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps"];
+    const BITS: [u32; 19] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -109,6 +120,10 @@ mod tests {
         assert_ne!(flag::ALL & flag::REVEAL, 0, "reveal on by default");
         assert_eq!(parse(Some("glass"), true), flag::GLASS);
         assert_ne!(flag::ALL & flag::GLASS, 0, "glass on by default");
+        assert_eq!(parse(Some("halo"), true), flag::HALO);
+        assert_ne!(flag::ALL & flag::HALO, 0, "halo on by default");
+        assert_eq!(parse(Some("gaps"), true), flag::GAPS);
+        assert_ne!(flag::ALL & flag::GAPS, 0, "gaps on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -138,6 +153,13 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_REVEAL (1u << 26)"));
         assert!(src.contains("#define MV_FLAG_STEADY_GLASS (1u << 27)"));
         assert_eq!(flag::GLASS, 1 << 27);
+        assert!(src.contains("#define MV_FLAG_STEADY_HALO (1u << 28)"));
+        assert!(src.contains("#define MV_FLAG_STEADY_GAPS (1u << 29)"));
+        assert_eq!(flag::HALO, 1 << 28);
+        assert_eq!(flag::GAPS, 1 << 29);
+        assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS);
+        // (HALO's and GAPS' constants are the twin's.)
+        assert!(src.contains("#define MV_STEADY_HALO_SHARE 0.15") && src.contains("#define MV_STEADY_GAPS_TEXELS 3") && src.contains("#define MV_STEADY_GAPS_MIN 0.5"));
         // (GLASS's tolerance is slide.hlsl's covered test's.)
         assert!(src.contains("#define MV_STEADY_GLASS_TOL 0.1") && include_str!("slide.hlsl").contains("#define MV_DEPTH_TOL 0.1"));
         // (No other flag of the slide shader is that high.)
@@ -773,7 +795,8 @@ mod tests {
         let s = glass_car();
         let old = Scene { n_depth: None, ..glass_car() };
         for a in [0.25f32, 0.5, 0.75] {
-            let reveal_on = flag::ALL & !flag::GLASS;
+            // (Without every part that reads N's own depth: HALO, a looser GLASS, keeps the window too.)
+            let reveal_on = flag::ALL & !flag::OWN_DEPTH;
             let reveal_off = reveal_on & !flag::REVEAL;
             let (on, k) = window_wrong(&s.slide(a, BASE | reveal_on), a);
             let (off, _) = window_wrong(&s.slide(a, BASE | reveal_off), a);
@@ -917,6 +940,173 @@ mod tests {
             eprintln!("receding car a {a}: car pixels lost {} with every part, {} without REVEAL, of {}", lost(&all), lost(&off), from - 1 - left);
             assert_eq!(lost(&all), 0, "a {a}: road pasted into the receding car");
             assert_eq!((from..24).filter(|&x| all.at(x, 12)[0] > 0.8).count(), 0, "a {a}: a copy of its rear");
+        }
+    }
+
+    // ---- HALO and GAPS (the foliage regression of slide 2, 2026-12-30): leaves against the sky and over a road. On a
+    // wider picture, 128 x 24 (render 64 x 12, 2x), N's own phase-82 depth held.
+
+    const TW: u32 = 128;
+    const TRW: u32 = 64;
+
+    /// A scene on the wider picture.
+    struct Wide(Scene);
+    impl Wide {
+        fn slide(&self, a: f32, flags: u32) -> Img {
+            let s = &self.0;
+            let mut c = Consts::plain([TW, H], a, 0, flags);
+            c.render_size = [TRW as f32, RH as f32];
+            c.motion_scale = [1.0 / TRW as f32, 1.0 / RH as f32];
+            let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), n_depth: s.n_depth.as_ref(), c, ..Default::default() };
+            i.slide()
+        }
+        /// The scene with N's own depth not held (as slide.rs drops the bits then).
+        fn unheld(self) -> Wide {
+            Wide(Scene { n_depth: None, ..self.0 })
+        }
+    }
+
+    const PAN_N: f32 = 10.0;
+    const PAN_N1: f32 = 11.5;
+    fn sky(u: f32, y: f32) -> f32 {
+        0.55 + 0.25 * (0.9 * y + 0.3 * u).sin()
+    }
+
+    /// A camera pan of a classed treetop against a textured sky: the canopy render rows 6-11, its ragged top row 5 in
+    /// every other world column (so N+1, 11.5 texels on, has it in the other half of its columns: N+1 misses every
+    /// other top texel N has). The pan speeds up: 10 texels N-1 to N (the stash's motion), 11.5 N to N+1 (N+1's), so
+    /// STILL (a classed canopy), GLASS and REVEAL's same mover (1.5 texels apart) do not hold. N's stash the nearest of
+    /// its 3 x 3 (the canopy, class 1, a row above the canopy's top: the halo); N+1's and N's own depth raw.
+    fn treetop() -> Wide {
+        // (Canopy at render texel (tx, ty), t frames after N: the world under it moved PAN_N1 t texels.)
+        let canopy = |tx: i32, ty: i32, t: f32| ty >= 6 || (ty == 5 && ((tx as f32 + 0.5 - PAN_N1 * t).floor() as i32).rem_euclid(2) == 0);
+        let near = |tx: i32, ty: i32, t: f32| if canopy(tx, ty, t) { 0.3 } else { 0.01 };
+        let n = Img::new(TW, H, |x, y| {
+            if canopy(x as i32 / 2, y as i32 / 2, 0.0) {
+                [0.1, 0.3, 0.1, 1.0]
+            } else {
+                let v = sky(x as f32 + 0.5, y as f32 + 0.5);
+                [v, v, v, 1.0]
+            }
+        });
+        let stash = Img::new(TRW, RH, |tx, ty| {
+            let mut best = 0.0f32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    best = best.max(near((tx as i32 + dx).clamp(0, TRW as i32 - 1), (ty as i32 + dy).clamp(0, RH as i32 - 1), 0.0));
+                }
+            }
+            [PAN_N / TRW as f32, 0.0, best, if best >= 0.3 { 8.0 } else { 0.0 }]
+        });
+        let motion = Img::fill(TRW, RH, [-PAN_N1, 0.0, 0.0, 0.0]);
+        let depth = Img::new(TRW, RH, |tx, ty| [near(tx as i32, ty as i32, 1.0), 0.0, 0.0, 0.0]);
+        let own = Img::new(TRW, RH, |tx, ty| [near(tx as i32, ty as i32, 0.0), 0.0, 0.0, 0.0]);
+        Wide(Scene { n, stash, motion, depth, n_depth: Some(own) })
+    }
+
+    /// Sky pixels above the canopy (picture rows 0-9, render rows 0-4) at a that are not the sky moved there: (bad,
+    /// counted). Only where the sky's point was in N's picture and is in N+1's (6 pixels in).
+    fn sky_wrong(s: &Img, a: f32) -> (usize, usize) {
+        let (mut bad, mut k) = (0, 0);
+        for y in 0..10 {
+            for x in 6..TW - 6 {
+                let u = x as f32 + 0.5 - 2.0 * PAN_N1 * a;
+                if u < 6.0 || x as f32 + 0.5 + 2.0 * PAN_N1 * (1.0 - a) > (TW - 6) as f32 {
+                    continue;
+                }
+                k += 1;
+                if (s.at(x, y)[0] - sky(u, y as f32 + 0.5)).abs() > 0.06 {
+                    bad += 1;
+                }
+            }
+        }
+        (bad, k)
+    }
+
+    #[test]
+    fn a_treetop_against_the_sky_has_no_halo_in_slide_2() {
+        let t = treetop();
+        let unheld = treetop().unheld();
+        for a in [0.25f32, 0.5, 0.75] {
+            let (before, k) = sky_wrong(&t.slide(a, BASE | (flag::ALL & !flag::HALO)), a);
+            let all = t.slide(a, BASE | flag::ALL);
+            let (after, _) = sky_wrong(&all, a);
+            let (alone, _) = sky_wrong(&t.slide(a, BASE | flag::HALO), a);
+            let (none, _) = sky_wrong(&unheld.slide(a, BASE | flag::ALL), a);
+            eprintln!("treetop a {a}: sky wrong without HALO {before}, with it {after} (HALO alone {alone}), not held {none}; of {k}");
+            assert!(before >= 10, "a {a}: the scene shows the halo ({before})");
+            assert_eq!(after, 0, "a {a}");
+            assert_eq!(alone, 0, "a {a}");
+            assert_eq!(none, before, "a {a}: not held, HALO does nothing");
+            // (The canopy below its ragged top is the canopy.)
+            assert!((6..TW - 6).flat_map(|x| (14..H).map(move |y| (x, y))).all(|(x, y)| all.at(x, y)[0] < 0.15), "a {a}: the canopy");
+        }
+    }
+
+    /// Render columns of the leaf grid that are gaps: L L G L L L G G over and over (gaps of 1 and 2 texels).
+    fn leaf_gap(tx: i32) -> bool {
+        matches!(tx.rem_euclid(8), 2 | 6 | 7)
+    }
+    /// The road's texture at world picture x (gentle: a texel's shift changes it under 0.02).
+    fn tarmac(u: f32) -> f32 {
+        0.3 + 0.08 * (0.12 * u).sin()
+    }
+    const ROAD_VEL: f32 = 3.0;
+
+    /// A still leaf grid (nearness 0.6, colour 0.9) over a textured road (0.2) moving right 3 texels a frame (6
+    /// pixels). N's stash the nearest of its 1 x 3 (its leaves close every gap); N+1's and N's own depth raw.
+    fn leaves() -> Wide {
+        let n = Img::new(TW, H, |x, _| {
+            let v = if leaf_gap(x as i32 / 2) { tarmac(x as f32 + 0.5) } else { 0.9 };
+            [v, v, v, 1.0]
+        });
+        let raw = |tx: i32| if leaf_gap(tx) { 0.2 } else { 0.6 };
+        let stash = Img::new(TRW, RH, |tx, _| {
+            let near = (tx as i32 - 1..=tx as i32 + 1).map(|q| raw(q.clamp(0, TRW as i32 - 1))).fold(0.0f32, f32::max);
+            if near >= 0.6 { [0.0, 0.0, near, 0.0] } else { [ROAD_VEL / TRW as f32, 0.0, near, 0.0] }
+        });
+        let motion = Img::new(TRW, RH, |tx, _| if leaf_gap(tx as i32) { [-ROAD_VEL, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let depth = Img::new(TRW, RH, |tx, _| [raw(tx as i32), 0.0, 0.0, 0.0]);
+        Wide(Scene { n, stash, motion, depth: depth.clone(), n_depth: Some(depth) })
+    }
+
+    /// Gap pixels on row 12 at a that are not the moved road within 0.1, of those whose road point N+1 shows (in a
+    /// gap 6 (1 - a) pixels on; elsewhere no N+1 surface lands there): (bad, counted).
+    fn gap_wrong(s: &Img, a: f32) -> (usize, usize) {
+        let (mut bad, mut k) = (0, 0);
+        for x in 6..TW - 6 {
+            let at_n1 = x as f32 + 0.5 + 2.0 * ROAD_VEL * (1.0 - a);
+            if !leaf_gap(x as i32 / 2) || at_n1 >= TW as f32 || !leaf_gap((at_n1 / 2.0).floor() as i32) {
+                continue;
+            }
+            k += 1;
+            if (s.at(x, 12)[0] - tarmac(x as f32 + 0.5 - 2.0 * ROAD_VEL * a)).abs() > 0.1 {
+                bad += 1;
+            }
+        }
+        (bad, k)
+    }
+
+    #[test]
+    fn leaf_gaps_over_a_moving_road_take_the_road_beside_them() {
+        let s = leaves();
+        let unheld = leaves().unheld();
+        for a in [0.25f32, 0.5, 0.75] {
+            let (before, k) = gap_wrong(&s.slide(a, BASE | (flag::ALL & !flag::GAPS)), a);
+            let all = s.slide(a, BASE | flag::ALL);
+            let (after, _) = gap_wrong(&all, a);
+            let (none, _) = gap_wrong(&unheld.slide(a, BASE | flag::ALL), a);
+            eprintln!("leaf gaps a {a}: road wrong without GAPS {before}, with it {after}, not held {none}; of {k}");
+            assert!(k >= 6, "a {a}: {k}");
+            assert!(after <= 2, "a {a}: {after}");
+            // (At a = 0.25 the road moved under a texel since N: its point mostly still in the same gap of N.)
+            if a >= 0.5 {
+                assert!(before >= after + 4, "a {a}: the scene shows the pasted leaves ({before} of {k})");
+            }
+            assert_eq!(none, before, "a {a}: not held, GAPS does nothing");
+            // (The leaves stay leaves: no road pasted onto a leaf pixel whose neighbours are leaf too.)
+            let leaf = |x: u32| (x - 1..=x + 1).all(|p| !leaf_gap(p as i32 / 2));
+            assert!((6..TW - 6).filter(|&x| leaf(x)).all(|x| all.at(x, 12)[0] > 0.8), "a {a}: the leaves");
         }
     }
 

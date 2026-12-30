@@ -804,9 +804,9 @@ pub(crate) fn next_motion(id: FrameId) -> Option<NextMotion> {
     })
 }
 
-/// Whether STEADY's GLASS asks for N's own depth (the master on, an AMD card, the bit set).
+/// Whether STEADY's GLASS, HALO or GAPS asks for N's own depth (the master on, an AMD card, a bit set).
 fn glass_wanted() -> bool {
-    super::steady::flags() & super::steady::flag::GLASS != 0
+    super::steady::flags() & super::steady::flag::OWN_DEPTH != 0
 }
 
 /// The own slot frame `id`'s copy goes into (pure; `slots`: each one's frame and whether a slide holds it): never one a
@@ -996,8 +996,8 @@ fn say_skips() {
         p
     };
     super::events::emit_note(super::events::TARGET, 1, p, "skips: again, sizes, surfaces_dropped, remake_wait");
-    // (aux 2, only with STEADY's GLASS: how often N's slides read N's own depth.)
-    if super::steady::flags() & super::steady::flag::GLASS != 0 {
+    // (aux 2, only with STEADY's GLASS, HALO or GAPS: how often N's slides read N's own depth.)
+    if super::steady::flags() & super::steady::flag::OWN_DEPTH != 0 {
         let now: [u64; 5] = std::array::from_fn(|i| OWN[i].load(Relaxed));
         let p = {
             let mut said = OWN_SAID.lock().unwrap_or_else(|e| e.into_inner());
