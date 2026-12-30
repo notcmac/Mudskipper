@@ -4499,8 +4499,9 @@ void comp_main()
         uint _17887 = min((((_108 + 608u) >> 5u) << 2u), 2147483584u);
         precise float _17888 = 0.5f + float(_17483);
         uint _17890 = uint(_17888);
-        uint _17895 = 4294967040u + LDS_79(512u);
-        bool _17901 = (255u < LDS_79(512u)) ? (!(_826 > _17895)) : true;
+        uint tile_entry = shadow_rays_tile_entry(LDS_79(512u), 0u);
+        uint _17895 = 4294967040u + tile_entry;
+        bool _17901 = (255u < tile_entry) ? (!(_826 > _17895)) : true;
         if (!_17901)
         {
             uint4 _17911 = asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_119 >> 2u) * 4 + 0))), 5u));

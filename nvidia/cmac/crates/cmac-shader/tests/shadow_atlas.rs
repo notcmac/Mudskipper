@@ -280,3 +280,88 @@ fn replacements_give_the_lighting_its_own_byte() {
     assert!(packed.contains("return q == 63u ? 255u : 2u * ((n + one) / (2u * one));"));
     assert!(packed.contains("return (q << 2u) | k;"));
 }
+
+/// The code lines of `comp_main` of a replacement, trimmed, each with the depth of the braces it stands in.
+fn body(text: &str) -> Vec<(usize, &str)> {
+    let start = text.find("void comp_main()").expect("comp_main");
+    let mut depth = 0;
+    let mut lines = Vec::new();
+    for line in text[start..].lines().skip(1) {
+        let code = line.split("//").next().unwrap().trim();
+        depth -= code.matches('}').count();
+        if !code.is_empty() {
+            lines.push((depth, code));
+        }
+        depth += code.matches('{').count();
+        if depth == 0 {
+            return lines;
+        }
+    }
+    panic!("comp_main has no end");
+}
+
+const WAIT: &str = "GroupMemoryBarrierWithGroupSync();";
+
+/// The lanes of a group wait for each other between a write of the tile's figures and another
+/// lane's read or write of them, at places every lane of the group comes to.
+#[test]
+fn the_tile_figures_are_whole_before_another_lane_reads_them() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let read = |hash: &str| std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+    for (hash, mac) in [("0e64f14fae060d04", "LDS_91("), ("96ccb14ef981fd85", "LDS_92(")] {
+        let text = read(hash);
+        let lines = body(&text);
+        // What the program does with the figures, in order, up to the tile's entry: a clear (c), an atomic
+        // (a), a read (r) or a wait (|), one letter for several of a kind.
+        let mut order = String::new();
+        for (depth, line) in &lines {
+            let letter = match line {
+                l if *l == WAIT => {
+                    // The function's one branch around it is on a constant of the pass.
+                    assert_eq!(*depth, 2, "{hash}: a wait not every lane may come to");
+                    '|'
+                }
+                l if l.starts_with("Interlocked") && l.contains(mac) => 'a',
+                l if l.starts_with(mac) => 'c',
+                l if l.contains(mac) => 'r',
+                _ => continue,
+            };
+            if !order.ends_with(letter) {
+                order.push(letter);
+            }
+        }
+        // (The last two: the entry's store and its read, which goes through the leader.)
+        assert_eq!(order, "c|a|r|c|a|rcr", "{hash}");
+        assert_eq!(lines.iter().filter(|(_, l)| l.starts_with("if (!(_142 == 1u))")).count(), 1, "{hash}");
+    }
+    // Low's: the entry and the traced depths, then the halves cleared since.
+    let text = read("559d9f0184e15fe3");
+    let lines = body(&text);
+    let waits: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].1 == WAIT).collect();
+    let [entry, halves] = waits[..] else { panic!("{} waits", waits.len()) };
+    assert_eq!((lines[entry].0, lines[entry + 1].1), (1, "uint _5692 = _67[0u];"));
+    assert_eq!((lines[entry + 2].0, lines[entry + 2].1), (1, "if (!(256u > _5692))"));
+    assert_eq!((lines[halves].0, lines[halves - 1].1), (2, "InterlockedOr(_67[_5846], 0u << _5849, _5854);"));
+    assert!(!lines[..halves].iter().any(|(_, l)| l.starts_with("return")), "a lane that never comes");
+    assert!(!lines[entry..].iter().any(|(_, l)| l.starts_with("_67[0u] =")), "the entry changes after the wait");
+}
+
+/// Every lane takes the tile's entry from the lane that wrote it.
+#[test]
+fn the_tile_entry_comes_from_the_lane_that_wrote_it() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    for (hash, read, uses) in [
+        ("0e64f14fae060d04", "uint tile_entry = shadow_rays_tile_entry(LDS_91(_19578), _261 << 3u);", 2),
+        ("96ccb14ef981fd85", "uint tile_entry = shadow_rays_tile_entry(LDS_92(_22651), _237 << 3u);", 2),
+        ("002e93a6cc2aa355", "uint tile_entry = shadow_rays_tile_entry(LDS_79(512u), 0u);", 2),
+        ("dbdbf36298727135", "uint tile_entry = shadow_rays_tile_entry(LDS_77(512u), 0u);", 2),
+    ] {
+        let text = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+        let lines = body(&text);
+        let at = lines.iter().position(|(_, l)| *l == read).unwrap_or_else(|| panic!("{hash}: no read"));
+        let mac = &read[read.find("LDS_").unwrap()..][..7];
+        let rest = &lines[at + 1..];
+        assert_eq!(rest.iter().filter(|(_, l)| l.contains("tile_entry")).count(), uses, "{hash}");
+        assert!(!rest.iter().any(|(_, l)| l.contains(mac)), "{hash}: group memory read past the entry");
+    }
+}

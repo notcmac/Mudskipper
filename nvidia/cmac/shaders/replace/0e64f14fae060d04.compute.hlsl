@@ -5645,15 +5645,23 @@ void comp_main()
         LDS_91(_19213) = 0u;
         uint _19216 = (_19183 + 8u) >> 2u;
         LDS_91(_19216) = 0u;
+        // The console's one wave runs in step. On a PC the lanes of the group wait for each other here and at the four
+        // places below, between a write of a tile's figures and another lane's read or write of them: without it a lane
+        // reads figures that are not whole, and 8 x 8 blocks show. (All 32 lanes come here: `_142` is one value for the
+        // pass.) From OreoFR (Mandy), ka1qux and Coroq, taken through Suspect (GPL-3.0-or-later).
+        GroupMemoryBarrierWithGroupSync();
         uint _19218;
         InterlockedMin(LDS_91(_19208), (_19178 < _19167) ? _19178 : _19167, _19218);
         uint _19222 = (_19174 + 2072u) >> 2u;
         uint _19224;
         InterlockedMax(LDS_91(_19222), (_19182 > _19167) ? _19182 : _19167, _19224);
+        GroupMemoryBarrierWithGroupSync();
         uint _19228 = LDS_91(_19208);
         uint _19229 = LDS_91(_19211);
+        GroupMemoryBarrierWithGroupSync();
         LDS_91(_19208) = 4294967295u;
         LDS_91(_19211) = 0u;
+        GroupMemoryBarrierWithGroupSync();
         uint _19232;
         InterlockedAdd(LDS_91(_19213), uint((_19187 == 0.0f) ? 0.0f : _19188), _19232);
         uint _19237;
@@ -5662,6 +5670,7 @@ void comp_main()
         InterlockedMin(LDS_91(_19208), (_19203 < _19164) ? _19203 : _19164, _19238);
         uint _19239;
         InterlockedMax(LDS_91(_19222), (_19207 > _19164) ? _19207 : _19164, _19239);
+        GroupMemoryBarrierWithGroupSync();
         uint _19240 = LDS_91(_19213);
         uint _19242 = LDS_91(_19208);
         uint _19243 = LDS_91(_19211);
@@ -5835,8 +5844,9 @@ void comp_main()
         uint _19588 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
         precise float _19589 = 0.5f + float(_19165);
         uint _19591 = uint(_19589);
-        bool _19595 = 255u < LDS_91(_19578);
-        uint _19596 = 4294967040u + LDS_91(_19578);
+        uint tile_entry = shadow_rays_tile_entry(LDS_91(_19578), _261 << 3u);
+        bool _19595 = 255u < tile_entry;
+        uint _19596 = 4294967040u + tile_entry;
         bool _19598 = _984 > _19596;
         bool _19602 = _19595 ? (!_19598) : true;
         if (!_19602)

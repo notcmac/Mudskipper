@@ -8469,8 +8469,9 @@ void comp_main()
                 uint _33675 = min((((_106 + 608u) >> 5u) << 2u), 2147483584u);
                 precise float _33676 = 0.5f + float(_33231);
                 uint _33678 = uint(_33676);
-                uint _33683 = 4294967040u + LDS_77(512u);
-                bool _33689 = (255u < LDS_77(512u)) ? (!(_963 > _33683)) : true;
+                uint tile_entry = shadow_rays_tile_entry(LDS_77(512u), 0u);
+                uint _33683 = 4294967040u + tile_entry;
+                bool _33689 = (255u < tile_entry) ? (!(_963 > _33683)) : true;
                 if (!_33689)
                 {
                     uint _33694 = asuint(asfloat(table_lists.Load<uint>((_117 >> 2u) * 4 + 0)));

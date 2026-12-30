@@ -7211,15 +7211,23 @@ void comp_main()
         LDS_92(_22268) = 0u;
         uint _22271 = (_22238 + 16u) >> 2u;
         LDS_92(_22271) = 0u;
+        // The console's one wave runs in step. On a PC the lanes of the group wait for each other here and at the four
+        // places below, between a write of a tile's figures and another lane's read or write of them: without it a lane
+        // reads figures that are not whole, and 8 x 8 blocks show. (All 32 lanes come here: the pass's constants alone
+        // decide it.) From OreoFR (Mandy), ka1qux and Coroq, taken through Suspect (GPL-3.0-or-later).
+        GroupMemoryBarrierWithGroupSync();
         uint _22273;
         InterlockedMin(LDS_92(_22263), (_22221 < _22187) ? _22221 : _22187, _22273);
         uint _22277 = (_22213 + 2096u) >> 2u;
         uint _22279;
         InterlockedMax(LDS_92(_22277), (_22229 > _22187) ? _22229 : _22187, _22279);
+        GroupMemoryBarrierWithGroupSync();
         uint _22285 = LDS_92(_22263);
         uint _22286 = LDS_92(_22266);
+        GroupMemoryBarrierWithGroupSync();
         LDS_92(_22263) = 4294967295u;
         LDS_92(_22266) = 0u;
+        GroupMemoryBarrierWithGroupSync();
         uint _22287;
         InterlockedAdd(LDS_92(_22268), uint((_22246 == 0.0f) ? 0.0f : _22247), _22287);
         uint _22292;
@@ -7228,6 +7236,7 @@ void comp_main()
         InterlockedMin(LDS_92(_22263), (_22256 < _22179) ? _22256 : _22179, _22293);
         uint _22294;
         InterlockedMax(LDS_92(_22277), (_22245 > _22179) ? _22245 : _22179, _22294);
+        GroupMemoryBarrierWithGroupSync();
         uint _22295 = LDS_92(_22268);
         uint _22297 = LDS_92(_22263);
         uint _22298 = LDS_92(_22266);
@@ -7400,6 +7409,7 @@ void comp_main()
         uint _22644 = min((((_118 + 576u) >> 5u) << 2u), 2147483584u);
         uint _22649 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
         uint _22651 = (_22213 + 2112u) >> 2u;
+        uint tile_entry = shadow_rays_tile_entry(LDS_92(_22651), _237 << 3u);
         uint _22994;
         uint _22654 = 0u;
         uint _22656 = 0u;
@@ -7411,10 +7421,10 @@ void comp_main()
         for (;;)
         {
             bool _22658 = _22656 == 2u;
-            _22659 = 4294967040u + LDS_92(_22651);
+            _22659 = 4294967040u + tile_entry;
             bool _22660 = _22656 == 3u;
             bool _22662 = _22656 == 4u;
-            _22663 = 255u < LDS_92(_22651);
+            _22663 = 255u < tile_entry;
             bool _22666 = _22656 == 5u;
             _22667 = _22391 > _22659;
             bool _22670 = _22656 == 6u;
