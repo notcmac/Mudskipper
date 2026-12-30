@@ -22,7 +22,10 @@
 //! sets, so that a player of that preset is told to change nothing: Series S and textures a
 //! level down with Performance also on an xx50, xx60 or x600 of 10 GB and more. The output is
 //! no preset's. Two limits of the memory stay below the preset: rays Low, not Medium, with
-//! Balanced on 11 to 13 GB, and textures a level down with an AMD card's Potato.
+//! Balanced on 11 to 13 GB, and textures a level down with an AMD card's Potato. One line is
+//! above it: rays Low, not Off, on a card of 10 GB that is no slower one. With rays Off shop
+//! windows lose their reflections, and a flight as a 10 GB card used 6.5 GB at 1440p with
+//! rays Low.
 //!
 //! 2026-12-24, an RTX 5070 Ti taken for smaller cards (`CMAC_CARD_LIKE_MB`),
 //! Series S at 1080p, a city flight: as an RTX 4060 (7,188 MB for the game)
@@ -164,11 +167,13 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
     };
     let rays = match card.gb {
         // As the presets on a card under 10.5 GB (`window::profiles::small_card`).
-        ..=10 => 0,
+        ..=9 => 0,
+        10 if card.slow => 0,
         _ if series_s => 1,
-        // Less than Balanced has: the memory's limit (module comment; 2026-12-19, the rig as a
+        // On 10 GB more than Balanced has, for the reflections in shop windows (module comment).
+        // From 11 GB on less than Balanced has: the memory's limit (2026-12-19, the rig as a
         // 12 GB card: Low cost about 3 of 57 fps and fit, 8.5 GB of the card at 1440p).
-        11..=13 => 1,
+        10..=13 => 1,
         // (High before 2026-12-21, the owner: it would cost players too much of their frame rate.)
         _ => 2,
     };
@@ -406,9 +411,11 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.contains(&Set::RayTracing(3)), "{name}");
         }
-        // No RTX card of 11 GB or more is told to turn rays Off (every ray
-        // misses then: no reflections in windows); under 10.5 GB the presets have none.
-        assert!(sets("RTX 3080", 10).contains(&Set::RayTracing(0)));
+        // No RTX card of 10 GB or more is told to turn rays Off (every ray
+        // misses then: no reflections in windows).
+        for (name, gb) in [("RTX 3080", 10), ("RX 6700", 10)] {
+            assert!(sets(name, gb).contains(&Set::RayTracing(1)), "{name}");
+        }
         for (name, gb) in [("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
             assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
         }

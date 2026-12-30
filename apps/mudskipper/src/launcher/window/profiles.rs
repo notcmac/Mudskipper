@@ -3134,7 +3134,9 @@ mod tests {
     /// 2026-12-30: with the preset the first setup marks for a card in use, the card's advice
     /// changes nothing but the output, which is no preset's. Two limits of the memory stay below
     /// the preset (`recommend`): rays Low with Balanced on 11 to 13 GB, and textures one level
-    /// down with an AMD card's Potato. Once applied, there is nothing left.
+    /// down with an AMD card's Potato. One line is above it: rays Low where Balanced has them Off,
+    /// on 10 GB, as shop windows lose their reflections without them and the memory has the room.
+    /// Once applied, there is nothing left.
     #[test]
     fn the_advice_for_a_card_keeps_its_preset() {
         use crate::launcher::recommend::{self, Set};
@@ -3146,7 +3148,7 @@ mod tests {
             (rtx, "NVIDIA GeForce RTX 3050", 8, LOW, None),
             (rtx, "NVIDIA GeForce RTX 4060", 8, LOW, None),
             (rtx, "NVIDIA GeForce RTX 3070", 8, LOW, None),
-            (rtx, "NVIDIA GeForce RTX 3080", 10, MEDIUM, None),
+            (rtx, "NVIDIA GeForce RTX 3080", 10, MEDIUM, rays),
             (rtx, "NVIDIA GeForce RTX 2080 Ti", 11, MEDIUM, rays),
             (rtx, "NVIDIA GeForce RTX 3060", 12, LOW, None),
             (rtx, "NVIDIA GeForce RTX 4070", 12, MEDIUM, rays),
@@ -3161,6 +3163,7 @@ mod tests {
             (other, "NVIDIA GeForce GTX 1080 Ti", 11, MEDIUM, rays),
             (amd, "AMD Radeon RX 6400", 4, POTATO, textures),
             (amd, "AMD Radeon RX 7600", 8, LOW, None),
+            (amd, "AMD Radeon RX 6700", 10, MEDIUM, rays),
             (amd, "AMD Radeon RX 6700 XT", 12, MEDIUM, rays),
             (amd, "AMD Radeon RX 7600 XT", 16, LOW, None),
             (amd, "AMD Radeon RX 9060 XT", 16, LOW, None),
@@ -3169,7 +3172,7 @@ mod tests {
             (amd, "AMD Radeon RX 7900 XTX", 24, HIGH, None),
             (other, "Intel Arc A380", 6, LOW, None),
             (other, "Intel Arc A750", 8, LOW, None),
-            (other, "Intel Arc B570", 10, MEDIUM, None),
+            (other, "Intel Arc B570", 10, MEDIUM, rays),
             (other, "Intel Arc B580", 12, MEDIUM, rays),
             (other, "Intel Arc A770", 16, MEDIUM, None),
         ] {
