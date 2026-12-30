@@ -80,7 +80,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 WelcomeLabel1=Install [name]
-WelcomeLabel2=This installs the Mudskipper launcher [ver] for your account.%n%nNo administrator rights are needed. Your saves and settings are kept.%n%nMudskipper contains no game files: you need your own copy of the game.
+WelcomeLabel2=This installs the Mudskipper launcher [ver] for your account.%n%nNo administrator rights are needed. Your saves and settings are kept.%n%nIt doesn't come with the game: you need your own copy.
 FinishedHeadingLabel=Mudskipper is installed
 FinishedLabel=Mudskipper is ready. The first start on a new version prepares shaders on the loading screen; later starts are quicker.
 

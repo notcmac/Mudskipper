@@ -1,6 +1,6 @@
 Before you install
 
-Mudskipper is a launcher and compatibility layer. It contains no game files: you need your own, legally obtained copy of the game.
+Mudskipper is a launcher and compatibility layer. It doesn't come with the game: you need your own copy, legally obtained.
 
 Windows may show "Windows protected your PC" because this setup is not signed yet. Choose "More info", then "Run anyway".
 
@@ -19,4 +19,4 @@ Licence
 Mudskipper is free software under the GNU General Public License, version 3 or later. The full text is installed as LICENSE.txt. You do not need to accept it to use Mudskipper.
 
 Third-party components
-The launcher carries NVIDIA DLSS and Streamline, AMD FidelityFX, the Direct3D 12 Agility SDK and SDL 3, each under its own licence (see CREDITS.md in the install folder).
+The launcher carries NVIDIA DLSS and Streamline, AMD FidelityFX, Intel XeSS (Intel Simplified Software License), the VISE mod menu (MIT), the Direct3D 12 Agility SDK and SDL 3, each under its own licence (see CREDITS.md in the install folder).

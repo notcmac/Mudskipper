@@ -94,13 +94,13 @@ Each library's licence text is kept beside its files.
 
 ## Not shipped
 
-**NVIDIA DLSS and Streamline** are NVIDIA's. Their files are not in this repository and are never downloaded. The release's `mudskipper.exe` carries NVIDIA's DLSS and Streamline runtime files with their licence texts, under NVIDIA's licence for them; a build made from this repository has them only if you add your own copy (a `dlss` folder, see the README).
+**NVIDIA DLSS and Streamline** are NVIDIA's. Their files are not in this repository and are never downloaded. The release's `mudskipper.exe` carries NVIDIA's DLSS and Streamline runtime files with their licence texts, under NVIDIA's licence for them; a build made from this repository has them only if you add your own copy (a `dlss` folder, see [Build it yourself](docs/building.md#the-three-folders-that-are-not-here)).
 
 **The game** is not here in any form, and never will be. See [docs/asset-policy.md](docs/asset-policy.md).
 
 ## Music
 
-The launcher's **opening tune** was made by **m3dw1g**. It plays when the launcher opens, whichever engine the card plays (AMD and NVIDIA), and the launcher's Info page credits it too.
+The launcher's **opening tune**, played until the end of 2026, was made by **m3dw1g**.
 
 ## Tools
 

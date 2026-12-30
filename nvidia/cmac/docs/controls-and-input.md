@@ -1,5 +1,7 @@
 # Controls, Mouse & Keyboard, DualSense & Trainer Guide
 
+This page came with the engine. Our own keys, and how to change them, are in [Keys in the game](../../../docs/keys.md). The `Cmac` folder, its `.cmd` files and its `launch.ps1` are not in Mudskipper: the launcher starts the game, and a switch written here as `$env:NAME = 'value'` goes in **Settings > Advanced > Extra settings** as `NAME=value`.
+
 ---
 
 ## 1. Mouse & Keyboard (`CMAC_CONTROLS=auto|mnk|pad`)
@@ -98,7 +100,7 @@ Original exported icon classes follow the live style too, including hint UI that
 Enhanced `cmac.exe` includes **native HID support** over **both USB and Bluetooth** — no third-party remappers needed!
 
 1. **Close DS4Windows and Steam completely** before launching! Both tools intercept or create virtual Xbox controllers that conflict with native HID polling.
-2. Connect your DualSense or DualShock 4 via USB or Bluetooth and launch `series-s.cmd` or `series-x.cmd`.
+2. Connect your DualSense or DualShock 4 via USB or Bluetooth and start the game.
 3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** when `CMAC_PROMPTS=auto` detects a PlayStation controller.
 4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected — including pads woken from sleep or plugged in **after** `cmac` starts (build `1.0.2.1`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected, and with `CMAC_CONTROLS=auto`, `CMAC_PROMPTS=auto` switches to PlayStation prompts once the pad is used):
    - **Adaptive Triggers** (`CMAC_DS_TRIGGERS=1`, default auto): byte-accurate PS5 trigger effects (`Weapon`, `Feedback`, `MultiFeedback`, `Slope`, `Vibration`, `MultiVibration`) on L2 & R2 over USB and Bluetooth. Active triggers are automatically released (`0x05`) and rumble motors stopped when the game exits so triggers do not stay stiff.
@@ -107,7 +109,7 @@ Enhanced `cmac.exe` includes **native HID support** over **both USB and Bluetoot
    - **Dynamic Light Bar**: follows the title's live PS5 light bar effects (e.g. flashing red/blue police lights) unless overridden via `CMAC_DS_LIGHTBAR`.
    - **USB Audio Haptics (`PadHaptics`)** (`CMAC_DS_HAPTICS=1`, default auto): streams the title's `PadHaptics` submix to channels 3–4 (the actuators) of the 4-channel USB DualSense audio endpoint when connected over USB. Channels 1–2 are zeroed, so the **DualSense built-in speaker stays silent**.
    - **Capacitive Touchpad** (`CMAC_DS_TOUCHPAD`, default `auto`/`on`, USB and Bluetooth): on the world map (build `1.0.2.1`), **1-finger drag** pans the map and **2-finger pinch** zooms smoothly around the center reticle; during gameplay, deliberate **4-direction 1-finger swipes** emit D-pad taps (up/down/left/right) with deadzone and duration filtering to ignore accidental thumb brushes. Set `CMAC_DS_TOUCHPAD=map` for map pan/pinch only, `split` to also split right-half clicks to `Menu` (left half stays `View`), or `0`/`off` to disable capacitive gestures (physical click stays `View`).
-   - **Not with `SDL3.dll`:** the trigger effects and the light bar are sent by cmac's own HID reader, which only runs while pads are read through XInput. If `SDL3.dll` is in `Cmac\bin\` (or in the folder `CMAC_SDL_PATH` names) and starts, SDL becomes the pad source and reads the gamepads it recognizes, a DualSense included, and cmac's HID reader is not started, so the triggers and light bar get nothing from the game. `play.log` tells which path is active: `host pads: from SDL <version> (<path>)` means SDL, while `PlayStation pad connected` and `PlayStation pad active: ...` mean the HID reader. To get them, remove or rename `SDL3.dll`, or point `$env:CMAC_SDL_PATH` in `launch.ps1` at an empty folder. See #1083 for reading PlayStation pads over HID even with SDL present.
+   - **Our own reader, not SDL:** PlayStation pads are read by the engine's own HID reader, also when they are plugged in later. That is what makes the triggers and the light bar work. `SDL3.dll` comes with Mudskipper and does not get in the way: it is used only with **PlayStation input** set to **SDL** (`CMAC_DUALSENSE=0`) or with `CMAC_DS_TRIGGERS=0`, and then a DualSense has no trigger effects and no light bar from the game. The log says which one reads: `host pads: PlayStation pads are read from HID ...` is ours, `host pads: from SDL <version> (<path>)` is SDL.
 5. **Optional Customization** (live in **`F10 → Controls → Pad`**, or via `Cmac\bin\launch.ps1`):
    - **DualSense trigger intensity** (`CMAC_DS_TRIGGER_STRENGTH`): scale adaptive trigger strength live between `Strong` (default), `Medium`, `Weak`, or `Off`
    - **DualSense light bar** (`CMAC_DS_LIGHTBAR`): switch live between `Dynamic (game)`, `Off`, `Blue`, `Red`, `Amber`, `Magenta`, `White` (or set any `#RRGGBB` hex color in env)
@@ -121,25 +123,24 @@ Enhanced `cmac.exe` includes **native HID support** over **both USB and Bluetoot
 
 ## 3. Other Controllers via SDL3 (Switch Pro, 8BitDo, Generic Bluetooth/USB Pads)
 
-Without extra files, `cmac.exe` reads pads through **XInput**, which only sees Xbox controllers (and pads that pretend to be one). A Nintendo Switch Pro Controller, 8BitDo pads in Switch/Android mode, or a generic Bluetooth gamepad can work everywhere else in Windows and still do nothing in the game.
+As it comes, the engine reads Xbox controllers (and pads that pretend to be one) through **XInput** and PlayStation controllers with its own reader. A Nintendo Switch Pro Controller, 8BitDo pads in Switch/Android mode, or a generic Bluetooth gamepad can work everywhere else in Windows and still do nothing in the game.
 
-`cmac.exe` can read those through **SDL3**'s gamepad API. It loads `SDL3.dll` at startup if the file is there; the package does not ship it.
+Those are read through **SDL3**'s gamepad API. `SDL3.dll` comes with Mudskipper, so there is nothing to download:
 
-1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (cmac is built against SDL 3.4's headers; take a 3.4.x or newer release).
-2. Extract **`SDL3.dll`** only, into **`Cmac\bin\`** (next to `cmac.exe`). To keep it somewhere else, set `$env:CMAC_SDL_PATH` in `Cmac\bin\launch.ps1` to that folder.
-3. Start the game as usual. `Cmac\logs\play.log` says which reader is in use:
-   - without the DLL: `host pads: from XInput, and DualShock 4 / DualSense over HID: SDL3.dll not loaded from …` (with `CMAC_DUALSENSE=0`: `host pads: from XInput only …`)
-   - with it, when a pad connects: `host pads: connected: <pad name>`
-4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
+1. In the launcher, open **Settings > Controller** and set **PlayStation input** to **SDL** (the switch is `CMAC_DUALSENSE=0`). The row may need **Show all settings**.
+2. Start the game as usual. When a pad connects, the log says `host pads: connected: <pad name>`.
+3. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
+
+Back to a PlayStation controller? Set the row to **DualSense** again, or its triggers stay dead.
 
 Notes:
 - **Button prompts follow the last device used** with `CMAC_CONTROLS=auto`. A pad read through SDL cannot say it is a PlayStation pad, so it gets Xbox prompts unless a PlayStation pad was seen over HID at start; force the style you want in `launch.ps1`: `$env:CMAC_PROMPTS = 'playstation'`. With `CMAC_CONTROLS=mnk` or `pad`, prompts are chosen once at start.
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
-- **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
+- **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave **PlayStation input** at **DualSense** if you play with a PlayStation pad.
 
 ### Steam Controller (2026 / Gen 2) on Windows
 
-If Steam's desktop layout sends keyboard or mouse input, you can use the controller directly through SDL for the sticks, d-pad and face buttons. Exit Steam, install the Windows x64 SDL3 DLL as described above, connect the controller and start your usual Series S or Series X launcher. SDL 3.4.22 was tested with the wireless puck.
+If Steam's desktop layout sends keyboard or mouse input, you can use the controller directly through SDL for the sticks, d-pad and face buttons. Exit Steam, set **PlayStation input** to **SDL** as described above, connect the controller and press PLAY. This was tested in the project the engine came from, with SDL 3.4.22 and the wireless puck; Mudskipper carries SDL 3.4.20.
 
 In `Cmac\logs\play.log`, `host pads: from SDL` identifies the SDL version and DLL path, and `host pads: connected: <pad name>` confirms CMAC opened the controller. The messages can appear in either order.
 
@@ -149,7 +150,7 @@ With **Controls** and **Button icons** both set to **Auto**, using an SDL-recogn
 
 Pair both original Switch Joy-Cons with Windows over Bluetooth. SDL's default HIDAPI settings combine them into one **Nintendo Switch Joy-Con (L/R)** controller. Individual Joy-Cons have different layouts and are not automatically assigned this style. Family travels with each input snapshot, so a replacement controller cannot inherit a disconnected Nintendo pad's identity.
 
-Choose **Nintendo** in **Button icons**, or set `CMAC_PROMPTS=nintendo` (aliases `switch`, `switch-pro`), for a fixed style at the next launch. This also works when a receiver or streaming application presents the controller as Xbox and hides its Nintendo identity. Automatic detection needs SDL3.dll; no additional controller driver is introduced here.
+Choose **Nintendo** in **Button icons**, or set `CMAC_PROMPTS=nintendo` (aliases `switch`, `switch-pro`), for a fixed style at the next launch. This also works when a receiver or streaming application presents the controller as Xbox and hides its Nintendo identity. Automatic detection needs **PlayStation input** at **SDL**; no additional controller driver is introduced here.
 
 Labels assume positional input mapping. A custom SDL mapping that swaps the face buttons to match their printed letters should instead use Xbox prompts (`CMAC_PROMPTS=xbox`).
 
@@ -157,7 +158,7 @@ Labels assume positional input mapping. A custom SDL mapping that swaps the face
 
 SDL reports face buttons **by position**: the bottom button is Xbox **A**, which on a Nintendo pad is printed **B**. So when the game shows "A", you press the button labelled B (and X/Y are swapped the same way). The shoulders, triggers, `+`/`−` and stick clicks already line up (L/R = LB/RB, ZL/ZR = LT/RT, `+` = Menu, `−` = View).
 
-To have the printed letters match the on-screen Xbox letters instead, give SDL a mapping with A↔B and X↔Y swapped. SDL reads `SDL_GAMECONTROLLERCONFIG` from the environment when it starts, and `launch.ps1` only clears `CMAC_*` variables, so add this line to `Cmac\bin\launch.ps1` next to the other `$env:` lines. It covers the **Nintendo Switch Pro Controller** over Bluetooth (`0500…`) and USB (`0300…`):
+To have the printed letters match the on-screen Xbox letters instead, give SDL a mapping with A↔B and X↔Y swapped. SDL reads `SDL_GAMECONTROLLERCONFIG` from the environment when it starts. In PowerShell, set it with this line and start `mudskipper.exe` from the same window (we have not tried this with the launcher). It covers the **Nintendo Switch Pro Controller** over Bluetooth (`0500…`) and USB (`0300…`):
 
 ```powershell
 $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switch Pro Controller,a:b1,b:b0,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,leftshoulder:b9,leftstick:b7,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b10,rightstick:b8,righttrigger:a5,rightx:a2,righty:a3,start:b6,x:b3,y:b2,misc1:b11,`n0300b7e67e0500000920000000006803,Nintendo Switch Pro Controller,a:b1,b:b0,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,leftshoulder:b9,leftstick:b7,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b10,rightstick:b8,righttrigger:a5,rightx:a2,righty:a3,start:b6,x:b3,y:b2,misc1:b11,"
@@ -165,8 +166,7 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 
 - The mapping is SDL's own default for this pad with only `a`/`b` and `x`/`y` exchanged; `` `n `` separates the two lines.
 - Other pads have their own GUID (the first field). Take that pad's default SDL mapping and swap the same four entries.
-- Remove the line to go back to positional buttons. It is read only at startup.
-- Updating cmac replaces `launch.ps1`, so add the line again after an update.
+- Start the launcher without it to go back to positional buttons. It is read only at startup.
 
 ---
 

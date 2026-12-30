@@ -1,14 +1,14 @@
 # Best settings for your graphics card
 
-For Mudskipper 2.2. The launcher knows this list: the first setup picks your card's preset (Potato,
+For Mudskipper 3.0. The launcher knows this list: the first setup picks your card's preset (Potato,
 Performance, Balanced, Quality or Best picture) and fits it to your card, and
 **Ready Check > Recommended settings** has every setting for it. There nothing changes until you
 press Apply. All the presets are at the top of **Settings**.
 
 > **These are starting points, not measurements.** They come from the size of your card's memory, its
 > generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has
-> measured every card here, and 2.2 has not been measured on a Radeon card. The same list, with what
-> to do when memory is full, ships with each release as [BEST-SETTINGS.txt](BEST-SETTINGS.txt).
+> measured every card here. The only Radeon measured is an RX 7900 XTX, with 2.2.4. The same list, with
+> what to do when memory is full, is in [BEST-SETTINGS.txt](BEST-SETTINGS.txt).
 
 One engine plays on every card since 2.2, the CMAC Engine: DLSS on NVIDIA RTX cards, FSR on Radeon
 cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
@@ -24,11 +24,13 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 - An RX x600 counts as an xx60 card. An RX 7900 XT (20 GB) goes with the 16 GB cards.
 - On a 1080p screen, a card of 10 GB or more takes 1080p; the rest stays as in the table.
 - An RTX card has no Medium ray tracing: Medium and High are the same there, and the launcher says High.
-- **Draw distance** is Console on every card. **Texture detail** is 1 level down on 6 and 8 GB cards and
-  on every xx50 and xx60, and Full on the others.
+- **Draw distance** is Console on every card. **Texture detail** is 1 level down (−1) on 6 and 8 GB
+  cards and on every xx50 and xx60, and Default on the others. +1 and +2 load finer textures further
+  away and use more video memory. The list never picks them for you: try them with 16 GB or more.
 - **Frame generation** is off in this list: it puts more frames on screen without making the game run
   faster. Turn it on after the rest feels right. DLSS on RTX 40 and 50, Mudskipper's own (GDFG) on
-  every other card.
+  RTX 20 and 30. On Radeon: Mudskipper's own too, or Mud-Vision if you choose it under Frame
+  generator. Mud-Vision is experimental.
 - 8 GB cards play as an Xbox Series S because as a Series X they gave 2 to 12 fps in 10 player reports.
 - Ray tracing stays at Low rather than Off from 10 GB up: with it off, shop windows lose their
   reflections and lit signs their glow.
