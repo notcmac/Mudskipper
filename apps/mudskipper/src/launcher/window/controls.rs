@@ -13,6 +13,8 @@ thread_local! {
     /// The open list the keys are in ([`in_list`]): which one, and where
     /// the keyboard is in it with what is being typed.
     static LIST: RefCell<Option<(u8, comfort::List)>> = const { RefCell::new(None) };
+    /// The space has just pressed something ([`typed`]).
+    static SPACE: Cell<bool> = const { Cell::new(false) };
 }
 
 // 2026-12-22. An open list by keyboard: in the Play settings menu, Up and Down move a row and stop at the ends, Home and End
@@ -21,12 +23,18 @@ thread_local! {
 // `settings::keys`). Before, the arrows went by the places of the regions, Home, End and letters did nothing, and a letter
 // that is a key of the window's (Q, E, H) did its own work under the open list.
 
-/// The list that is open: which (0 the Play settings menu; 1 was Settings'
-/// profile menu until 2026-12-25) and its rows from the top, each with what a
+/// A setting's open drop-down ([`open_list`]).
+const DROP: u8 = 1;
+
+/// The list that is open: which (0 the Play settings menu, [`DROP`] a
+/// setting's values) and its rows from the top, each with what a
 /// press on it is and its name. A row that cannot be pressed now is not among them.
 fn open_list() -> Option<(u8, Vec<(Hit, String)>)> {
     if hub::modal() {
         return None;
+    }
+    if drop_down::is_open() {
+        return Some((DROP, drop_down::rows()));
     }
     play_menu::is_open().then(|| (0, play_menu::rows()))
 }
@@ -103,6 +111,15 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
             0x24 => Key::Home,
             0x23 => Key::End,
             13 => Key::Enter,
+            // (A page of a list that is longer than its room.)
+            0x21 | 0x22 if which == DROP => {
+                if let Some(n) = drop_down::page(key == 0x22) {
+                    FOCUS.set(Some(rows[n].0));
+                    drop_down::light(window, n);
+                }
+                again(window);
+                return true;
+            }
             // (Left and right have nowhere to go in a list; the letters,
             // digits and the space come as `WM_CHAR`.)
             0x25 | 0x27 | 32 | 0x30..=0x5a => return true,
@@ -110,7 +127,8 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
         }
     };
     let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
-    let lit = FOCUS.get().and_then(|hit| rows.iter().position(|(row, _)| *row == hit));
+    // (A drop-down always has a line lit: the one tried on, by the mouse or the keys.)
+    let lit = if which == DROP { drop_down::tried() } else { FOCUS.get().and_then(|hit| rows.iter().position(|(row, _)| *row == hit)) };
     let did = LIST.with_borrow_mut(|list| {
         if list.as_ref().is_none_or(|(of, _)| *of != which) {
             *list = Some((which, comfort::List::open(lit.unwrap_or(0))));
@@ -118,7 +136,14 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
         list.as_mut().map_or(Step::Nothing, |(_, list)| step(list, lit, key, &names, std::time::Instant::now()))
     });
     match did {
-        Step::Light(n) => FOCUS.set(Some(rows[n].0)),
+        Step::Light(n) => {
+            FOCUS.set(Some(rows[n].0));
+            if which == DROP {
+                drop_down::light(window, n);
+            }
+        }
+        // (Its line may be scrolled out of sight, with no region to press.)
+        Step::Choose(n) if which == DROP => drop_down::choose(window, n),
         Step::Choose(n) => {
             let hit = rows[n].0;
             let region = kit_tables().regions().iter().find(|r| r.hit == hit).copied();
@@ -135,6 +160,10 @@ fn in_list(window: HWND, key: usize, typed: bool) -> bool {
 /// `WM_CHAR`: a letter, a digit or the space typed where a list is open
 /// (2026-12-22); `true` where it was the list's.
 pub(super) fn typed(window: HWND, character: usize) -> bool {
+    // (The character of the space that has just opened a list: it chooses nothing in it.)
+    if SPACE.take() && character == 32 {
+        return true;
+    }
     in_list(window, character, true)
 }
 
@@ -232,6 +261,7 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
         }
         13 | 32 => {
             let Some(hit) = FOCUS.get() else { return false };
+            SPACE.set(key == 32);
             let region = kit_tables()
                 .regions()
                 .iter()
@@ -366,8 +396,8 @@ pub(super) fn poll(window: HWND) {
         (0x2000, 27),
     ] {
         // (The shoulder buttons are Q and E, which a box's line would take as
-        // letters: 2026-12-22.)
-        if changed & flag != 0 && !(ask::modal() && matches!(vk, 0x51 | 0x45)) {
+        // letters: 2026-12-22. An open drop-down too.)
+        if changed & flag != 0 && !((ask::modal() || drop_down::is_open()) && matches!(vk, 0x51 | 0x45)) {
             // SAFETY: post a key, never a pointer. No action may hold a
             // reference into the paint tables when a dialog takes focus.
             unsafe {
