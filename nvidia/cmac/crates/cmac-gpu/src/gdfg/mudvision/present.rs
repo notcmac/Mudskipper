@@ -21,7 +21,7 @@
 //! - Before each Present the pacer waits on the swap chain's frame-latency waitable object, 2 ms at most
 //!   (a timeout is counted, black box 1019, and the present goes ahead: never a hang). That wait and the
 //!   last spin to a record point are made outside `dlssfg`'s presenting lock ([`wait_outside`]), so the
-//!   title's present is never held behind them.
+//!   title's present is never held behind them. With VSync the place is waited for in full instead ([`wait_place`]).
 //! - `CMAC_AMD_MUDVISION_GRID=card` (the default under the master; `cpu`: the processor's grid above): N's slides are
 //!   sent at once after N, each behind a GPU wait on a gate that `cardgrid`'s thread lets go at N's run on the
 //!   card + the slide's planned distance − the measured run lead, so they reach the screen spread over N's interval
@@ -68,6 +68,9 @@ use crate::dlssfg::{SLIDE_HUDLESS_STATE as HUDLESS_REST, SLIDE_KEPT_STATE as PIC
 
 /// The longest the pacer waits on the frame-latency waitable object before a Present.
 const WAITABLE_MS: u32 = 2;
+/// With VSync, the longest wait for a place in the swap chain's queue ([`wait_place`]): more than two refreshes of
+/// any screen, and an end if none comes.
+const PLACE_MS: u32 = 100;
 /// Closer than this to a record point, the pacer waits it out itself (`clock::wait_until`, outside the
 /// presenting lock) instead of sleeping on its condition variable, whose wake is coarser.
 const SPIN_WITHIN: Duration = Duration::from_millis(1);
@@ -259,12 +262,21 @@ fn waited_from(status: windows::Win32::Foundation::WAIT_EVENT) -> Waited {
     }
 }
 
-/// Waits on the swap chain's frame-latency waitable object, at most [`WAITABLE_MS`].
-fn wait_waitable(object: Option<HANDLE>) -> Waited {
+/// Waits on the swap chain's frame-latency waitable object, at most `ms` ([`WAITABLE_MS`] or [`PLACE_MS`]).
+fn wait_waitable(object: Option<HANDLE>, ms: u32) -> Waited {
     let Some(object) = object.filter(|h| !h.is_invalid()) else { return Waited::Ready };
-    // SAFETY: a waitable object handle we hold open (our duplicate, `duplicate`), or a test's event.
-    let status = unsafe { windows::Win32::System::Threading::WaitForSingleObject(object, WAITABLE_MS) };
+    // SAFETY: a waitable object handle we hold open (our duplicate, `duplicate`), the swap chain's while its
+    // presenter or the presenting lock is held (`wait_place`), or a test's event.
+    let status = unsafe { windows::Win32::System::Threading::WaitForSingleObject(object, ms) };
     waited_from(status)
+}
+
+/// With VSync, before each Present on a chain with the waitable object: waits until fewer pictures than its frame
+/// latency are queued ahead of the screen, [`PLACE_MS`] at most; whether that came. The caller holds what keeps
+/// the chain. (Such a chain's Present never waits by itself, and each one made without its place stays in the queue
+/// for good: given up after 2 ms, the queue grew past any latency.)
+pub(crate) fn wait_place(host: &Host) -> bool {
+    wait_waitable(waitable(host), PLACE_MS) == Waited::Ready
 }
 
 /// The swap chain's frame-latency waitable object (`Host::frame_latency_waitable`): only valid until the
@@ -298,22 +310,24 @@ fn close_handle(h: HANDLE) {
 fn display() -> Display {
     static PRIMARY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     static TEARING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let vsync = crate::host::vsync_requested();
     let hwnd = crate::host::presentation_hwnd() as usize;
     let own = if hwnd == 0 { None } else { crate::outputrate::exact_refresh(hwnd) };
     let refresh_hz = own.map_or_else(
         || *PRIMARY.get_or_init(|| crate::hwinfo::detect().display.map_or(0, |d| d.refresh_hz) as f32),
-        whole_hz,
+        |r| hz_of(r, vsync),
     );
     let tearing = *TEARING.get_or_init(tearing_supported);
-    let vsync = crate::host::vsync_requested();
     // (VRR is not readable through DXGI; the tearing support stands in for it.)
     Display { refresh_hz, vrr: tearing && !vsync, vsync, tearing: tearing && !vsync }
 }
 
-/// The rate in whole Hz, as the primary screen's is read: at 59.94 a cap of 30 is a thousandth short of two
-/// refreshes, and the grid would plan no slide at all (pure; tested).
-fn whole_hz(r: crate::outputrate::Refresh) -> f32 {
-    (r.num as f32 / r.den as f32).round()
+/// The screen's rate for the grid (pure; tested): with VSync the true one, as each picture is shown for whole
+/// refreshes of it (59.94 taken for 60 plans more pictures than are shown; `clock::counted_hz` keeps the slide of
+/// a cap at half of it); without, whole Hz, as the primary screen's is read.
+fn hz_of(r: crate::outputrate::Refresh, vsync: bool) -> f32 {
+    let hz = r.num as f32 / r.den as f32;
+    if vsync { hz } else { hz.round() }
 }
 
 /// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`, less `CMAC_NO_TEARING` (as the swap chain is made, host.rs).
@@ -828,7 +842,7 @@ pub(crate) fn wait_outside() {
     }
     let mut timed_out = false;
     if let Some(h) = o.waitable {
-        timed_out = wait_waitable(Some(h)) != Waited::Ready;
+        timed_out = wait_waitable(Some(h), WAITABLE_MS) != Waited::Ready;
         close_handle(h);
     }
     state(|s| {
@@ -854,7 +868,17 @@ fn ask_outside(o: Outside) {
 /// May a present be made now? `until`: a record point still to spin to. The spin and the waitable wait (once
 /// per present) are asked of the pacer outside its lock ([`wait_outside`]); false until they are done.
 fn ready_to_present(host: &Host, until: Option<Instant>) -> bool {
-    let need_wait = !state(|s| s.waited);
+    let mut need_wait = !state(|s| s.waited);
+    // (With VSync: here, under the lock, as the Present of a plain chain would wait. The title's next present waits
+    // behind it only while the queue is full, so a title faster than the screen is held to it as always.)
+    if need_wait && crate::host::vsync_requested() {
+        let in_time = wait_place(host);
+        state(|s| {
+            s.waited = true;
+            s.window.waitable_timeouts += u64::from(!in_time);
+        });
+        need_wait = false;
+    }
     let handle = if need_wait { waitable(host).filter(|h| !h.is_invalid()).and_then(duplicate) } else { None };
     if until.is_none() && handle.is_none() {
         if need_wait {
@@ -1177,7 +1201,11 @@ fn end_frame_id(n: FrameId, recording: u64, stamped: u64) -> Option<FrameId> {
 fn timed_present(show: impl FnOnce() -> Option<(Instant, i32)>) -> Option<(Instant, i32, Duration)> {
     state(|s| s.waited = false);
     let start = Instant::now();
-    let shown = show()?;
+    let Some(shown) = show() else {
+        // (Nothing presented: with VSync the place waited for is the next present's.)
+        state(|s| s.waited = crate::host::vsync_requested());
+        return None;
+    };
     Some((shown.0, shown.1, start.elapsed()))
 }
 
@@ -1226,7 +1254,7 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
     let sim_step = super::simstep::step_of(n).unwrap_or(interval);
     let times =
         FrameTimes { shown_n, sim_step, real_interval_ema: interval, motion_ready_at: motion_ready_at(host, n, shown_n) };
-    let gate = gate_for(p, n, stash_game, interval, d.refresh_hz);
+    let gate = gate_for(p, n, stash_game, interval, clock::counted_hz(&d));
     let gated_open = gate == Gate::Open && made > 0;
     // (The slide passes are built off the pacer first: no slide until they are, never a compile in a present.)
     let warm = !gated_open || passes_warm(host);
@@ -2101,16 +2129,21 @@ mod tests {
         assert_eq!(waited_from(WAIT_TIMEOUT), Waited::TimedOut);
         assert_eq!(waited_from(WAIT_FAILED), Waited::Failed);
         assert_eq!(waited_from(WAIT_ABANDONED), Waited::Failed);
-        assert_eq!(wait_waitable(None), Waited::Ready);
+        assert_eq!(wait_waitable(None, PLACE_MS), Waited::Ready);
         // A real event never set: the wait gives up after about WAITABLE_MS.
         // SAFETY: a fresh unnamed manual-reset event, closed below.
         let event = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, None) }.expect("event");
         let start = Instant::now();
-        assert_eq!(wait_waitable(Some(event)), Waited::TimedOut);
+        assert_eq!(wait_waitable(Some(event), WAITABLE_MS), Waited::TimedOut);
         assert!(start.elapsed() < Duration::from_millis(500), "bounded");
+        // With VSync the place is waited out, and still not for good.
+        let start = Instant::now();
+        assert_eq!(wait_waitable(Some(event), PLACE_MS), Waited::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(u64::from(PLACE_MS) / 2), "more than two refreshes at 60 Hz");
+        assert!(start.elapsed() < Duration::from_secs(5), "bounded");
         // SAFETY: set, then waited on: signalled.
         unsafe { windows::Win32::System::Threading::SetEvent(event) }.expect("set");
-        assert_eq!(wait_waitable(Some(event)), Waited::Ready);
+        assert_eq!(wait_waitable(Some(event), WAITABLE_MS), Waited::Ready);
         // SAFETY: ours.
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
     }
@@ -2478,15 +2511,25 @@ mod tests {
 
     #[test]
     fn a_fractional_rate_keeps_the_slide_of_a_cap_at_half_of_it() {
-        let hz = |num, den| whole_hz(crate::outputrate::Refresh { num, den });
+        // Without VSync whole Hz, with it the true rate.
+        let hz = |num, den| hz_of(crate::outputrate::Refresh { num, den }, false);
         let read = [hz(60_000, 1001), hz(59_951, 1000), hz(120_000, 1001), hz(143_981, 1000), hz(60, 1)];
         assert_eq!(read, [60.0, 60.0, 120.0, 144.0, 60.0]);
-        let slides = |refresh_hz| {
+        let ntsc = hz_of(crate::outputrate::Refresh { num: 60_000, den: 1001 }, true);
+        assert!((ntsc - 59.94).abs() < 0.001, "{ntsc}");
+        let slides = |refresh_hz, vsync| {
             let interval = Duration::from_micros(33_333);
             let times = FrameTimes { shown_n: Instant::now(), sim_step: interval, real_interval_ema: interval, motion_ready_at: None };
-            clock::plan(&times, &Display { refresh_hz, vrr: false, vsync: true, tearing: false }, 3).len()
+            let d = Display { refresh_hz, vrr: false, vsync, tearing: false };
+            let open = f64::from(clock::counted_hz(&d)) * interval.as_secs_f64() >= 2.0;
+            let plan = clock::plan(&times, &d, 3);
+            (open, plan.len(), plan.targets.first().map(|&t| t - times.shown_n))
         };
-        assert_eq!((slides(59.94), slides(hz(60_000, 1001))), (0, 1));
+        assert_eq!(slides(59.94, false).1, 0);
+        // One slide, let through by the gate too, and one true refresh after N.
+        let (open, count, first) = slides(ntsc, true);
+        assert_eq!((open, count), (true, 1));
+        assert!((first.unwrap().as_secs_f64() - 1001.0 / 60_000.0).abs() < 1e-6, "{first:?}");
     }
 
     /// The slide passes are not compiled in the first slide's present. The warm-up plans no slide until

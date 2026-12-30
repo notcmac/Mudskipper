@@ -22238,6 +22238,8 @@ struct Presenter {
     /// Mud-Vision's back buffers as the swap chain holds them ([`mudvision_buffer_count`]); 0 off.
     /// With [`Self::mv_flags`], the shape [`mudvision_chain_to_change`] compares with the run's.
     mv_buffers: u32,
+    /// The frame latency its waitable object was made with ([`mudvision_latency_now`]); 0 without one.
+    mv_latency: u32,
     /// Its frame-latency waitable object, closed with the presenter (Mud-Vision only; held
     /// for its drop, read through [`Host::frame_latency_waitable`]).
     _mv_waitable: Option<MudVisionWaitable>,
@@ -26006,10 +26008,11 @@ impl Host {
         // Made again as for Streamline's change above, once the change has held for
         // [`MUDVISION_CHANGE_AFTER`] presents. Every switch off: the shapes are both plain.
         if let Some(p) = presenter.as_ref()
-            && mudvision_chain_to_change(p.mv_flags, p.mv_buffers)
+            && mudvision_chain_to_change(p.mv_flags, p.mv_buffers, p.mv_latency)
         {
             settle_now(WHY_SYNC);
-            crate::dlssfg::prepare_change(true)?;
+            // (Frame generation's side goes with it: it holds this swap chain, for the same window.)
+            crate::dlssfg::prepare_remake()?;
             if !present_queue_idle(p.present_queue.as_deref(), frame, None) {
                 return None;
             }
@@ -26019,7 +26022,9 @@ impl Host {
                 frame,
                 on,
                 buffers = p.mv_buffers,
-                "swap chain: made again, Mud-Vision turned {} (its waitable object and back buffers)",
+                latency = p.mv_latency,
+                vsync = vsync_requested(),
+                "swap chain: made again for Mud-Vision {} (its waitable object, back buffers and frame latency)",
                 if on { "on" } else { "off" }
             );
             crate::gdfg::mudvision::memory::chain_remade(on);
@@ -26551,6 +26556,11 @@ impl Host {
                 let sync_interval = vblanks::effective_sync(base, held);
                 // The hitch line's present.
                 let present_t0 = std::time::Instant::now();
+                // (A Present on a chain made for Mud-Vision never waits for the screen by itself: with VSync the
+                // title's plain ones, a menu's or the map's, wait for their place as the pacer's do.)
+                if p.mv_latency != 0 && sync_interval != 0 {
+                    let _ = crate::gdfg::mudvision::present::wait_place(self);
+                }
                 // 2026-12-15: direct trial measures composition separately from the native call.
                 let accepted = match (p.present_queue.as_deref(), buffer.as_ref()) {
                     // On a queue of its own (`crate::present_queue`, 2026-12-22): the list
@@ -26835,11 +26845,12 @@ impl Host {
             if crate::rev7::selected() {
                 trial_chain(&swap_chain);
             }
-            let mv_waitable = mudvision_waitable(&swap_chain, mv_flags);
+            let mv_latency = mudvision_latency_now(mv_flags);
+            let mv_waitable = mudvision_waitable(&swap_chain, mv_flags, mv_latency);
             // Mud-Vision's auto-off (AMD only, under its master): it runs on the present queue and
             // waits on the waitable object; a chain made without either turns it off for the run
             // (said, and 1002 says the reason at the next title frame). The chain keeps its shape
-            // ([`mudvision_chain_to_change`] makes it again only to turn Mud-Vision on).
+            // ([`mudvision_chain_to_change`] makes it again to turn Mud-Vision on, or with VSync).
             if mv_on
                 && let Some(reason) = mudvision_chain_missing(mv_flags, mv_waitable.is_some(), present_queue.is_some())
             {
@@ -26849,6 +26860,7 @@ impl Host {
                 tearing: chain_tearing(&swap_chain),
                 mv_flags,
                 mv_buffers,
+                mv_latency,
                 _mv_waitable: mv_waitable,
                 swap_chain,
                 present_queue,
@@ -30759,21 +30771,41 @@ const MUDVISION_CHANGE_AFTER: u32 = 30;
 /// Presents in a row the shapes have differed ([`mudvision_chain_to_change`]).
 static MUDVISION_DIFFERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Whether the swap chain made with Mud-Vision's `flags` and `buffers` is to be made again:
+/// Whether the swap chain made with Mud-Vision's `flags`, `buffers` and `latency` is to be made again:
 /// the run's shape now (Mud-Vision on or off, [`crate::gdfg::mudvision::on`]) differs, and has
 /// for [`MUDVISION_CHANGE_AFTER`] presents. Every switch off: both shapes plain, never.
-fn mudvision_chain_to_change(flags: DXGI_SWAP_CHAIN_FLAG, buffers: u32) -> bool {
-    let on = crate::gdfg::mudvision::on();
-    // Turned off: the chain keeps Mud-Vision's shape (a waitable object nobody waits on and
-    // spare back buffers do no harm). Making it again then once failed every present with
-    // "Access is denied" and nothing was shown, so it is only made again to turn Mud-Vision on.
-    if !on {
-        MUDVISION_DIFFERS.store(0, Ordering::Relaxed);
-        return false;
+fn mudvision_chain_to_change(flags: DXGI_SWAP_CHAIN_FLAG, buffers: u32, latency: u32) -> bool {
+    let plain = (DXGI_SWAP_CHAIN_FLAG(0), 0, 0);
+    let want = if crate::gdfg::mudvision::on() {
+        let want_flags = mudvision_chain_flags(true, crate::gdfg::mudvision::config().waitable);
+        (want_flags, mudvision_buffer_count(true), mudvision_latency_now(want_flags))
+    } else if (flags, buffers, latency) != plain && vsync_requested() {
+        // Turned off, with VSync: a Present on this chain waits for nothing, so its many back buffers would all
+        // be queued ahead of the screen. The plain chain's Present waits once 3 are.
+        plain
+    } else {
+        // Turned off without VSync: the chain keeps Mud-Vision's shape (nothing queues up there, and a waitable
+        // object nobody waits on and spare back buffers do no harm).
+        (flags, buffers, latency)
+    };
+    held_for(&MUDVISION_DIFFERS, want != (flags, buffers, latency), MUDVISION_CHANGE_AFTER)
+}
+
+/// The frame latency of a swap chain made now with Mud-Vision's `flags`; 0 without its waitable object.
+fn mudvision_latency_now(flags: DXGI_SWAP_CHAIN_FLAG) -> u32 {
+    if flags.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 == 0 {
+        return 0;
     }
-    let want_flags = mudvision_chain_flags(on, crate::gdfg::mudvision::config().waitable);
-    let differs = (want_flags, if on { mudvision_buffer_count(true) } else { 0 }) != (flags, buffers);
-    held_for(&MUDVISION_DIFFERS, differs, MUDVISION_CHANGE_AFTER)
+    use crate::gdfg::mudvision::{config, switches::slide_cap};
+    mudvision_latency_for(vsync_requested(), slide_cap(crate::dlssfg::asked()), config().latency)
+}
+
+/// [`mudvision_latency_now`]'s rule (pure; tested): with VSync the screen takes one picture a refresh, so only a
+/// frame's slides and 2 more are queued ahead of it; without, what the switch asks for. (A chain is made again for
+/// another one: lowered on a running chain, the places given out already stay, and the queue is as deep as before.)
+fn mudvision_latency_for(vsync: bool, slides: u8, asked: u32) -> u32 {
+    let asked = mudvision_latency(asked);
+    if vsync { asked.min(u32::from(slides) + 2) } else { asked }
 }
 
 /// Counts `differs` in a row in `count` (set back to 0 by a match); true once it reached `need`,
@@ -30824,14 +30856,13 @@ fn mudvision_latency(asked: u32) -> u32 {
     asked.clamp(1, 16)
 }
 
-/// A swap chain made with [`mudvision_chain_flags`]' waitable flag: its frame latency set
+/// A swap chain made with [`mudvision_chain_flags`]' waitable flag: its frame `latency` set
 /// (`IDXGISwapChain2::SetMaximumFrameLatency`) and its waitable object kept. `None` where the
 /// flag is not set or the calls fail (said once a swap chain).
-fn mudvision_waitable(swap_chain: &IDXGISwapChain3, flags: DXGI_SWAP_CHAIN_FLAG) -> Option<MudVisionWaitable> {
+fn mudvision_waitable(swap_chain: &IDXGISwapChain3, flags: DXGI_SWAP_CHAIN_FLAG, latency: u32) -> Option<MudVisionWaitable> {
     if flags.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 == 0 {
         return None;
     }
-    let latency = mudvision_latency(crate::gdfg::mudvision::config().latency);
     // SAFETY: a live swap chain made with the waitable flag (IDXGISwapChain3 derives from 2).
     let set = unsafe { swap_chain.SetMaximumFrameLatency(latency) };
     if let Err(e) = &set {
@@ -30863,6 +30894,11 @@ mod mudvision_host_tests {
         assert_eq!(mudvision_latency(0), 1);
         assert_eq!(mudvision_latency(8), 8);
         assert_eq!(mudvision_latency(99), 16);
+        // Without VSync what the switch asks for, whatever the slides; with it a frame's slides and 2 more.
+        assert_eq!([1, 2, 4].map(|slides| mudvision_latency_for(false, slides, 16)), [16; 3]);
+        assert_eq!([0, 1, 2, 4].map(|slides| mudvision_latency_for(true, slides, 16)), [2, 3, 4, 6]);
+        assert_eq!(mudvision_latency_for(true, 4, 3), 3, "never above the switch");
+        assert_eq!(mudvision_latency_now(DXGI_SWAP_CHAIN_FLAG(0)), 0, "no waitable object, no latency of ours");
         // Off (the default switches, any non-AMD card): the plain count is untouched.
         if !crate::gdfg::mudvision::on() {
             assert_eq!(swap_buffers_for(None, true), 3);
@@ -30914,7 +30950,13 @@ mod mudvision_host_tests {
         // Every switch off (this process's switches): the plain shape never changes.
         if !crate::gdfg::mudvision::config().master {
             for _ in 0..(MUDVISION_CHANGE_AFTER * 2) {
-                assert!(!mudvision_chain_to_change(DXGI_SWAP_CHAIN_FLAG(0), 0));
+                assert!(!mudvision_chain_to_change(DXGI_SWAP_CHAIN_FLAG(0), 0, 0));
+            }
+            // Turned off without VSync (these tests' switches): Mud-Vision's chain is kept.
+            if !vsync_requested() {
+                for _ in 0..(MUDVISION_CHANGE_AFTER * 2) {
+                    assert!(!mudvision_chain_to_change(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, 12, 16));
+                }
             }
             assert_eq!(mudvision_buffer_count(false), 0);
         }

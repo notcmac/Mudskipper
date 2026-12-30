@@ -216,8 +216,9 @@ impl Redactor {
                 }
                 continue;
             }
-            let before = line[..at].chars().next_back();
             let rest = &line[at..];
+            // (The colon of a `file:` address ends no path: its server and folders begin here.)
+            let before = line[..at].chars().next_back().filter(|_| !after_file(&line[..at], rest));
             if let Some(len) = web_address(before, rest) {
                 let end = rest[..len].find('?').unwrap_or(len);
                 out.push_str(&line[kept..at + end]);
@@ -453,6 +454,14 @@ fn web_address(before: Option<char>, rest: &str) -> Option<usize> {
         return None;
     }
     Some(rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '\'')).unwrap_or(rest.len()))
+}
+
+/// Whether `before` ends in the `file:` of an address and `rest` begins with its server or its first
+/// folder, not with a drive (whose path is found by itself).
+fn after_file(before: &str, rest: &str) -> bool {
+    let scheme = before.len().checked_sub("file:".len()).and_then(|at| before.split_at_checked(at));
+    let drive = rest.trim_start_matches(separator).get(1..).and_then(|r| r.strip_prefix(':')).is_some_and(|r| r.starts_with(separator));
+    !drive && scheme.is_some_and(|(before, scheme)| scheme.eq_ignore_ascii_case("file:") && !before.ends_with(word))
 }
 
 /// A whole path's beginning.
@@ -776,6 +785,13 @@ mod tests {
             r"relative=Users\A Private Name\AppData\Local",
             r"dir=C:\Users\Zoë Li\My Game\Users\A Private Name\Documents",
             r"file:///C:/Users/A%20Private%20Name/settings.ini",
+            "file://other-pc/secret/A Private Name/x.ini",
+            "open FILE://other-pc/secret/A%20Private%20Name/x.ini: gone",
+            "(file:////other-pc/secret/x.ini)",
+            "file:///secret/A Private Name/x.ini",
+            "file://localhost/C:/Users/A Private Name/x.ini",
+            r"file:\\other-pc\secret\x.ini",
+            "file%3A%2F%2Fother-pc%2Fsecret%2Fx.ini",
             r"copied D:\A Private Name\a, E:\A Private Name\b: done",
             r"from C:\A Private Name -> D:\A Private Name\b",
             "user=secret",
@@ -871,6 +887,9 @@ mod tests {
             (r"\\annas-pc\games\x.pak: gone", r"\\<path>\x.pak: gone"),
             ("file:///D:/Anna%20B/x.ini", "file:///D:/<path with spaces>/x.ini"),
             ("open file%3A%2F%2F%2FD%3A%5CAnna%5Cx.ini", r"open file:///D:\<path>\x.ini"),
+            ("file://annas-pc/games/x.ini: gone", r"file:\\<path>/x.ini: gone"),
+            ("file:///D:/x.ini", "file:///D:/x.ini"),
+            ("profile://a/b", "profile://a/b"),
             (r"D:\Anna x=y\secret\a.dll", r"D:\<path with spaces>\a.dll"),
             (r"C:\Users\Zoë Li\AppData\Local\Anna\a.dll", r"<home>\AppData\<path>\a.dll"),
         ] {
@@ -899,7 +918,7 @@ mod tests {
     fn any_line_is_read_to_its_end() {
         let pieces = [
             r"C:\", "D:/", r"\\", "/", ":", "::", "=", " ", " x=", "ë", "İ", "日本", "Zoë Li", "DEV-PC", "@", ".", "%", "%5C", "%3A", "a.dll", "x.İ", "Users", "\u{1b}[0m", "\0", "https://", "?", "\"",
-            "<", "1.2.3.4", "2001:db8::1", "bearer ", "token=", "0x12", " (os error ", "'", ",", "Desktop", r"C:\Users\Zoë Li", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5", "userdata", "UNC", "+",
+            "<", "1.2.3.4", "2001:db8::1", "bearer ", "token=", "0x12", " (os error ", "'", ",", "Desktop", r"C:\Users\Zoë Li", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5", "userdata", "UNC", "+", "file:",
         ];
         let r = redactor();
         let mut seed = 7u64;

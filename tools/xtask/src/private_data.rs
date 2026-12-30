@@ -160,17 +160,30 @@ fn is_public_address(local: &str, domain: &str) -> bool {
         })
 }
 
+/// Whether `before` ends in a drive as Git Bash or WSL writes one, `/c` or
+/// `/mnt/c`, where a path begins (not a web address's folder).
+fn ends_in_a_mounted_drive(before: &str) -> bool {
+    let root = before
+        .strip_suffix(|c: char| c.is_ascii_alphabetic())
+        .and_then(|b| b.strip_suffix('/'));
+    root.is_some_and(|root| {
+        let root = root.strip_suffix("/mnt").unwrap_or(root);
+        !root.ends_with(|c: char| c.is_alphanumeric() || "._-/\\>}%".contains(c))
+    })
+}
+
 /// `C:\Users\<name>` with any drive, slash and number of slashes (a path in
-/// a string literal has two).
+/// a string literal has two), and the same folder below `/c` or `/mnt/c`.
 fn has_user_folder(line: &str) -> bool {
     line.match_indices("users").any(|(at, word)| {
         let drive = line[..at].trim_end_matches(['\\', '/']);
         let after = &line[at + word.len()..];
         let name = after.trim_start_matches(['\\', '/']);
         let on_a_drive = drive.len() < at
-            && drive
-                .strip_suffix(':')
-                .is_some_and(|d| d.ends_with(|c: char| c.is_ascii_alphabetic()));
+            && (ends_in_a_mounted_drive(drive)
+                || drive
+                    .strip_suffix(':')
+                    .is_some_and(|d| d.ends_with(|c: char| c.is_ascii_alphabetic())));
         if !on_a_drive || name.len() == after.len() {
             return false;
         }
@@ -240,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_named_user_folder_is_found() {
-        for path in [r"C:\Users\", r"d:\\users\\", "C:/Users/", r"\nC:\Users\"] {
+        for path in [r"C:\Users\", r"d:\\users\\", "C:/Users/", r"\nC:\Users\", "/c/Users/", "\"/d/users/", "/mnt/c/Users/", "HOME=/c/Users/"] {
             assert_eq!(
                 findings(&format!("see {path}jdoe7/file")),
                 ["1: a Windows user folder with a name"],
@@ -251,6 +264,8 @@ mod tests {
             }
         }
         assert_eq!(findings("/users/jdoe7, C:\\Users, C:\\Userspace\\jdoe7"), [""; 0]);
+        let web = "example.com/c/users/jdoe7, /api/c/users/jdoe7, /c/users, /c/userspace/jdoe7, /mnt/users/jdoe7";
+        assert_eq!(findings(web), [""; 0]);
     }
 
     #[test]

@@ -2289,8 +2289,24 @@ struct MvSplit {
     /// The first graphics list of the split (it waited for everything before it) and the last one.
     first_gfx: u64,
     last_gfx: u64,
+    /// The main fence's last value: the last present's, or where the split began. (The last list's value is not
+    /// it once a graphics list was sent since: the main fence never gets that one.)
+    last_main: u64,
     /// Lists sent since the split began and not yet seen run: value, on the graphics queue.
     inflight: VecDeque<(u64, bool)>,
+}
+
+/// What a graphics list of ours waits for with the split ([`MvSplit`]), on the main fence (pure; tested): the
+/// split's first one for every list before it (`sent`), a later one for the last present, unless the list before
+/// was on the graphics queue too. After the swap chain was made again (`On::Elsewhere`) the list before may have
+/// been a graphics one, whose value the main fence never gets.
+fn split_graphics_wait(first_gfx: u64, last_was_graphics: bool, last_main: u64, sent: u64) -> Option<u64> {
+    let v = match (first_gfx, last_was_graphics) {
+        (0, _) => sent,
+        (_, true) => 0,
+        _ => last_main,
+    };
+    (v != 0).then_some(v)
 }
 
 /// What a present of ours waits for with the split ([`MvSplit`]) (pure; tested): `ring_made` the value behind the
@@ -3137,7 +3153,7 @@ impl Presenting {
                     if self.sent != 0 {
                         inflight.push_back((self.sent, false));
                     }
-                    self.mv_split = Some(MvSplit { gfx, from: self.sent, first_gfx: 0, last_gfx: 0, inflight });
+                    self.mv_split = Some(MvSplit { gfx, from: self.sent, first_gfx: 0, last_gfx: 0, last_main: self.sent, inflight });
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "mud-vision: no fence for the picture ring's graphics lists; the ring goes off");
@@ -3151,14 +3167,15 @@ impl Presenting {
             if turn.is_none() {
                 // (On the graphics queue: the presents sent before it, on the main fence, which only they signal;
                 // the split's first graphics list waits for every list before it.)
-                let wait = if s.first_gfx == 0 { (self.sent != 0).then_some(self.sent) } else { after };
+                let wait = split_graphics_wait(s.first_gfx, self.last_on == Some(On::Graphics), s.last_main, self.sent);
                 (wait.map(|v| (self.fence.clone(), v)), s.gfx.clone())
             } else if s.first_gfx == 0 {
                 // (No graphics list of the split yet: what came before it is on the main fence, in order.)
                 ((s.from != 0).then(|| (self.fence.clone(), s.from)), self.fence.clone())
             } else {
                 let ring = ring_made.filter(|&m| m != 0);
-                let last_was_graphics = self.last_on == Some(On::Graphics);
+                // (Or may have been: `Elsewhere`, the swap chain was made again since.)
+                let last_was_graphics = self.last_on != Some(On::Present);
                 let wait = split_present_wait(ring, last_was_graphics, s.from, s.first_gfx, s.last_gfx);
                 (wait.map(|v| (s.gfx.clone(), v)), self.fence.clone())
             }
@@ -3272,6 +3289,8 @@ impl Presenting {
                             s.first_gfx = self.sent;
                         }
                         s.last_gfx = self.sent;
+                    } else {
+                        s.last_main = self.sent;
                     }
                 }
                 if let Some(back) = back {
@@ -3324,6 +3343,15 @@ impl Presenting {
             // SAFETY: the split's live fence.
             Some(s) => split_done(main, unsafe { s.gfx.GetCompletedValue() }, &s.inflight, self.sent),
             None => main,
+        }
+    }
+
+    /// The fence and the value behind our last list on the graphics queue (with the split, that queue's own fence,
+    /// once a list of it signalled that one).
+    fn behind_graphics(&self) -> (ID3D12Fence, u64) {
+        match &self.mv_split {
+            Some(s) if s.last_gfx != 0 => (s.gfx.clone(), s.last_gfx),
+            _ => (self.fence.clone(), self.sent),
         }
     }
 
@@ -5177,10 +5205,7 @@ pub(crate) fn present(
         p.gdfg.gap_source(crate::gdfg::last_stashed(), hudless_copy.clone(), reset);
         let on_lane = lane_gate.is_some();
         // (Once Mud-Vision's picture ring has run, our lists on the graphics queue signal their own fence: [`MvSplit`].)
-        let gate = lane_gate.unwrap_or_else(|| match &p.mv_split {
-            Some(s) => (s.gfx.clone(), s.last_gfx),
-            None => (p.fence.clone(), p.sent),
-        });
+        let gate = lane_gate.unwrap_or_else(|| p.behind_graphics());
         gdfg_side::queue(p, each, now, gate, on_lane, gap_ahead);
         drop(presenting);
         WAITING.notify_one();
@@ -5348,14 +5373,42 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     Some(())
 }
 
+/// [`prepare_change`] where the swap chain is made again for the same window while this side generates on
+/// (Mud-Vision turned on or off, `Host::present`): this side goes too, once every list of ours has run, the lane's
+/// among them. It holds the old swap chain, and Windows makes no second one for a window while anything
+/// holds the first ("Access is denied": every present after it showed nothing). The next present makes it anew.
+pub(crate) fn prepare_remake() -> Option<()> {
+    MIDFRAME_TARGET.store(0, Release);
+    let mut presenting = held(&PRESENTING);
+    if let Some(p) = presenting.as_mut() {
+        if !quiet(p) || !p.gdfg.reap_lane() {
+            drop(presenting);
+            let _ = for_streamline(false);
+            return None;
+        }
+        p.land();
+        GENERATED_EACH.store(0, Relaxed);
+        RUNNING.store(0, Relaxed);
+        STOPPED.store(false, Relaxed);
+        *presenting = None;
+        forget_inputs();
+    }
+    drop(presenting);
+    crate::slfg::resizing();
+    Some(())
+}
+
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and, if true, no list of ours that names a buffer still
 /// runs. False: they must not be made again yet.
 #[must_use]
 fn before_resize() -> bool {
     MIDFRAME_TARGET.store(0, Release);
-    let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return true };
+    held(&PRESENTING).as_mut().is_none_or(quiet)
+}
+
+/// [`before_resize`] of the side there is.
+fn quiet(p: &mut Presenting) -> bool {
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);
@@ -6808,17 +6861,19 @@ mod mudvision_hooks {
 /// Mud-Vision's picture ring on two queues and our fence(s).
 #[cfg(test)]
 mod mv_split_tests {
-    use super::{split_done, split_present_wait};
+    use super::{split_done, split_graphics_wait, split_present_wait};
     use crate::present_queue::{On, wait_before};
     use std::collections::VecDeque;
 
     /// One of our lists as the model sends it: its queue, when sent, its card time, the frame whose pictures a
-    /// present of the ring shows (`made`: the value behind the list that made them).
+    /// present of the ring shows (`made`: the value behind the list that made them), and whether the swap chain was
+    /// made again before it (`On::Elsewhere`).
     struct Sent {
         on: On,
         at: f64,
         cost: f64,
         ring_made: Option<u64>,
+        chain_anew: bool,
     }
 
     /// What the card did with each list: (its wait's fence (0 main, 1 graphics), value), the fence it signals, when
@@ -6835,10 +6890,13 @@ mod mv_split_tests {
     /// split) or the split. A fence's value is the last signal it got (D3D12: a lower signal takes it down); a
     /// wait goes once the fence reads at least its value.
     fn fly(lists: &[Sent], split: bool) -> Vec<Ran> {
-        let (mut last_on, mut first_gfx, mut last_gfx) = (None, 0u64, 0u64);
+        let (mut last_on, mut first_gfx, mut last_gfx, mut last_main) = (None, 0u64, 0u64, 0u64);
         let mut ran: Vec<Ran> = Vec::new();
         for (i, l) in lists.iter().enumerate() {
             let sent = i as u64;
+            if l.chain_anew {
+                last_on = Some(On::Elsewhere);
+            }
             let (wait, signal) = if !split {
                 let after = match l.ring_made {
                     Some(m) if l.on == On::Present => (m != 0).then_some(m),
@@ -6846,10 +6904,10 @@ mod mv_split_tests {
                 };
                 (after.map(|v| (0, v)), 0)
             } else if l.on == On::Graphics {
-                let w = if first_gfx == 0 { (sent != 0).then_some(sent) } else { wait_before(true, last_on, l.on, sent) };
+                let w = split_graphics_wait(first_gfx, last_on == Some(On::Graphics), last_main, sent);
                 (w.map(|v| (0, v)), 1)
             } else {
-                let w = split_present_wait(l.ring_made.filter(|&m| m != 0), last_on == Some(On::Graphics), 0, first_gfx, last_gfx);
+                let w = split_present_wait(l.ring_made.filter(|&m| m != 0), last_on != Some(On::Present), 0, first_gfx, last_gfx);
                 (w.map(|v| (1, v)), 0)
             };
             if split && l.on == On::Graphics {
@@ -6857,6 +6915,12 @@ mod mv_split_tests {
                     first_gfx = sent + 1;
                 }
                 last_gfx = sent + 1;
+            } else {
+                last_main = sent + 1;
+            }
+            // Only a value sent to that fence already is waited for.
+            if split && let Some((fence, v)) = wait {
+                assert!(ran.get(v as usize - 1).is_some_and(|r: &Ran| r.signal == fence), "list {} waits for {v} of fence {fence}", sent + 1);
             }
             last_on = Some(l.on);
             ran.push(Ran { wait, signal, done: None, early: false });
@@ -6897,9 +6961,39 @@ mod mv_split_tests {
     /// before, M's own picture and a slide (the ring's: each waits only for M's picture list), then M+1's picture list
     /// and M+1's own picture.
     fn the_hang() -> Vec<Sent> {
-        let g = |at: f64, cost: f64| Sent { on: On::Graphics, at, cost, ring_made: None };
-        let p = |at: f64, made: u64| Sent { on: On::Present, at, cost: 0.5, ring_made: Some(made) };
         vec![g(0.0, 20.0), p(1.0, 0), p(2.0, 1), p(3.0, 1), g(5.0, 20.0), p(6.0, 5)]
+    }
+
+    fn g(at: f64, cost: f64) -> Sent {
+        Sent { on: On::Graphics, at, cost, ring_made: None, chain_anew: false }
+    }
+
+    fn p(at: f64, made: u64) -> Sent {
+        Sent { on: On::Present, at, cost: 0.5, ring_made: Some(made), chain_anew: false }
+    }
+
+    /// The title's window is replaced while N's pictures are made and not shown yet: the last list is the graphics
+    /// queue's, whose value the presents' fence never gets, and the swap chain is made again.
+    #[test]
+    fn a_chain_made_again_before_n_is_shown_stops_nothing() {
+        // (Waiting for our last list's value, 3, on the presents' fence: the next graphics list never ran.)
+        let anew = |mut l: Sent| {
+            l.chain_anew = true;
+            l
+        };
+        let lists = [g(0.0, 5.0), p(1.0, 1), g(10.0, 5.0), anew(g(40.0, 5.0)), p(41.0, 4), g(50.0, 5.0), p(51.0, 6)];
+        let ran = fly(&lists, true);
+        assert_eq!(ran[3].wait, Some((0, 2)), "the last present's value, not the last list's");
+        assert!(ran.iter().all(|r| r.done.is_some() && !r.early), "every list runs, no picture read before it is made");
+        // Before any present of the split: nothing to wait for on their fence.
+        let ran = fly(&[g(0.0, 5.0), anew(g(40.0, 5.0)), p(41.0, 2)], true);
+        assert_eq!(ran[1].wait, None);
+        assert!(ran.iter().all(|r| r.done.is_some() && !r.early));
+        // A present first (N shown again): behind the last graphics list.
+        let again = Sent { ring_made: None, ..anew(p(40.0, 0)) };
+        let ran = fly(&[g(0.0, 5.0), p(1.0, 1), again, g(50.0, 5.0)], true);
+        assert_eq!(ran[2].wait, Some((1, 1)));
+        assert!(ran.iter().all(|r| r.done.is_some()));
     }
 
     #[test]
@@ -6940,5 +7034,15 @@ mod mv_split_tests {
         // Another present: the last graphics list when the list before was one, else nothing.
         assert_eq!(split_present_wait(None, true, 10, 11, 14), Some(14));
         assert_eq!(split_present_wait(None, false, 10, 11, 14), None);
+    }
+
+    #[test]
+    fn split_graphics_waits() {
+        // The split's first: every list before it (all on the one fence).
+        assert_eq!(split_graphics_wait(0, false, 10, 10), Some(10));
+        assert_eq!(split_graphics_wait(0, false, 0, 0), None);
+        // A later one: the last present, never a graphics list's value (14 here).
+        assert_eq!(split_graphics_wait(11, false, 13, 14), Some(13));
+        assert_eq!(split_graphics_wait(11, true, 13, 14), None);
     }
 }

@@ -536,6 +536,11 @@ impl Stand {
             self.revealed.insert(id);
         }
     }
+
+    /// Whether the opened one is a secret with the button that shows its words.
+    fn has_reveal(&self, store: &Store) -> bool {
+        self.open.is_some_and(|id| shared::row(store, id).covered())
+    }
 }
 
 /// An opened one comes in: its fade from the start, and the keys' focus nowhere.
@@ -600,13 +605,22 @@ pub(super) fn click(id: u32) {
 }
 
 /// An arrow key (or the pad's): over the tiles, those out of sight too, and from an opened one
-/// to its neighbour. False: the window's own way of the keys goes on.
+/// to its neighbour. Enter or the space (the pad's A) with the focus nowhere, as an opened one leaves
+/// it: a secret's words shown, or covered again. False: the window's own way of the keys goes on.
 pub(super) fn key(key: usize) -> bool {
     const ARROWS: std::ops::RangeInclusive<usize> = 0x25..=0x28;
+    let store = super::achievements::store();
+    if matches!(key, 13 | 32) {
+        let mut s = stand();
+        let shows = super::controls::focused().is_none() && s.has_reveal(&store);
+        if shows {
+            s.reveal();
+        }
+        return shows;
+    }
     if !ARROWS.contains(&key) {
         return false;
     }
-    let store = super::achievements::store();
     let (rows, opened, picked, seen) = {
         let s = stand();
         let rows = shared::list(&store, s.filter, s.order);

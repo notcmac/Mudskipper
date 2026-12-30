@@ -39,7 +39,6 @@ const LATE_LIMIT_STEPS: f64 = 2.0;
 pub(crate) const LATE_GRACE: Duration = Duration::from_micros(500);
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // (`vsync` is carried, not read.)
 pub(crate) struct Display {
     pub refresh_hz: f32,
     pub vrr: bool,
@@ -89,6 +88,12 @@ fn period(d: &Display) -> Option<Duration> {
     (d.refresh_hz.is_finite() && d.refresh_hz > 0.0).then(|| Duration::from_secs_f64(1.0 / d.refresh_hz as f64))
 }
 
+/// The rate the refreshes in a real frame are counted at: with VSync 0.3 % above the true one, as a title held to
+/// 30 on a 59.94 Hz screen shows each frame for two refreshes and not for one. Without, the rate as it is.
+pub(crate) fn counted_hz(d: &Display) -> f32 {
+    if d.vsync { d.refresh_hz * 1.003 } else { d.refresh_hz }
+}
+
 /// The least time between two shown pictures on this display.
 pub(crate) fn min_step(d: &Display) -> Option<Duration> {
     let p = period(d)?;
@@ -130,7 +135,7 @@ fn grid(t: &FrameTimes, d: &Display, cap: u8) -> Option<Grid> {
         }
         Some(Grid { count, step: interval / (count as u32 + 1) })
     } else {
-        let vblanks = (interval.as_secs_f64() * d.refresh_hz as f64 + VBLANK_SLACK).floor() as i64;
+        let vblanks = (interval.as_secs_f64() * counted_hz(d) as f64 + VBLANK_SLACK).floor() as i64;
         let count = (vblanks - 1).clamp(0, cap as i64) as u8;
         if count == 0 {
             return None;
