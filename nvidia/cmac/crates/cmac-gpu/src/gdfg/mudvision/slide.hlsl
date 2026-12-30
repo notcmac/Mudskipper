@@ -206,7 +206,11 @@ void slide(uint3 id : SV_DispatchThreadID) {
     bool found;
     if (mode == 0u) found = mv_find_next(xs, src, n1, land);
     else found = mv_find_own(xs, src);
+    float2 own_src = src;
     src = mv_follow_src(src);
+    // (Where the shadow was carried with its caster its colour is already the moved shadow's: no shadow-map
+    // change on top, which would darken its leading edge twice and lighten its trailing edge past N's light.)
+    bool followed = any(src != own_src);
     float3 c;
     float3 filled;
     if (!found && mv_has(MV_FLAG_FILL) && mv_fill(p, filled)) {
@@ -225,7 +229,7 @@ void slide(uint3 id : SV_DispatchThreadID) {
     }
     // (The shadow fragment gets the slide's own N+1 landing and N+1's raw depth there; found in mode 0 means
     // landed and not covered, so src is that landing's point in N. Otherwise it finds the landing itself.)
-    if (mv_has(MV_FLAG_SHADOW)) {
+    if (mv_has(MV_FLAG_SHADOW) && !followed) {
         if (found && mode == 0u) c = mv_shadow_adjust_at(c, land, src, mv_has(MV_FLAG_INVERTED) ? n1 : 1.0 - n1);
         else c = mv_shadow_adjust(c, p, 0.0);
     }

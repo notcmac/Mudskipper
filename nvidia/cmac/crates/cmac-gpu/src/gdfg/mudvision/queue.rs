@@ -376,6 +376,12 @@ pub(crate) fn run_slide(
     record: impl FnOnce(&ID3D12GraphicsCommandList, SlideQueue) -> bool,
 ) -> SlideRun {
     let kind = slide_queue(super::config());
+    // (Whether `record` ran: a list it recorded that then failed to go takes back the shadows' follow field.)
+    let recorded = std::cell::Cell::new(false);
+    let record = |l: &ID3D12GraphicsCommandList, k: SlideQueue| {
+        recorded.set(true);
+        record(l, k)
+    };
     let (ran, fence, queue) = match kind {
         SlideQueue::Present => return SlideRun::Inline,
         SlideQueue::Compute if !compute_ok => {
@@ -411,6 +417,9 @@ pub(crate) fn run_slide(
             SlideRun::NotMade
         }
         Ran::Failed => {
+            if recorded.get() {
+                crate::gdfg::gapframe::mudvision_follow_unsent();
+            }
             slides(kind, Outcome::Inline);
             SlideRun::Inline
         }

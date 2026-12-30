@@ -39,6 +39,8 @@ pub(crate) mod flag {
     pub const STASH: u32 = 128;
     pub const STASH_LOG: u32 = 256;
     pub const STASH_NEAR: u32 = 512;
+    /// `follow.hlsl`'s.
+    pub const FOLLOW: u32 = 1024;
     /// `steady.hlsl`'s (`steady::flag`).
     pub const STEADY_DIL: u32 = crate::gdfg::mudvision::steady::flag::DIL;
     pub const STEADY_REACT: u32 = crate::gdfg::mudvision::steady::flag::REACT;
@@ -278,6 +280,9 @@ pub(crate) struct Inputs<'a> {
     /// The shadow fragment (`mv_shadow_adjust(c, p, N+1's raw depth at the landing)`), when SHADOW is set; None:
     /// the colour unchanged.
     pub shadow: Option<&'a dyn Fn([f32; 3], [i32; 2], f32) -> [f32; 3]>,
+    /// The follow fragment (`mv_follow_src`: N's point moved with its shadow's caster), when FOLLOW is set; None:
+    /// the point unchanged.
+    pub follow: Option<&'a dyn Fn([f32; 2]) -> [f32; 2]>,
 }
 
 /// Where one point's colour came from (for tests to check the path, not only the colour).
@@ -615,12 +620,17 @@ impl Inputs<'_> {
         // (`mv_input_rotate`: the input camera's uv offset.)
         let r = self.c.input_rot;
         let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
-        let (found, src, n1) = if self.c.mode == 0 {
+        let (found, own_src, n1) = if self.c.mode == 0 {
             self.find_next(xs)
         } else {
             let (f, s) = self.find_own(xs);
             (f, s, 0.0)
         };
+        let src = match self.follow {
+            Some(f) if self.c.has(flag::FOLLOW) => f(own_src),
+            _ => own_src,
+        };
+        let followed = src != own_src;
         let filled = if !found && self.c.has(flag::FILL) { self.fill.and_then(|f| f(p)) } else { None };
         let mut c = filled.unwrap_or_else(|| {
             let c = self.cubic(src);
@@ -637,6 +647,7 @@ impl Inputs<'_> {
             }
         }
         if self.c.has(flag::SHADOW)
+            && !followed
             && let Some(f) = self.shadow
         {
             // (slide.hlsl: `mv_shadow_adjust_at` at the landing when mode 0 found it, else `mv_shadow_adjust`
@@ -695,6 +706,7 @@ impl Default for Inputs<'_> {
             c: Consts::plain([1, 1], 0.5, 0, 0),
             fill: None,
             shadow: None,
+            follow: None,
         }
     }
 }
@@ -1112,6 +1124,16 @@ mod tests {
         let own = rgb(n.at(7, 9));
         assert!(close(i.point([7, 9]).rgb, [own[0] * 0.5, own[1] * 0.5, own[2] * 0.5]));
         assert_eq!(seen.get(), Some(([7, 9], 0.25)));
+        // Shadow with the follow step: where the point was carried with its shadow's caster the shadow fragment
+        // is not asked (the colour is already the moved shadow's); where it was not, it is, as before.
+        let follow = |s: [f32; 2]| if s[1] > 0.25 { [s[0], s[1] - 2.0 / S as f32] } else { s };
+        seen.set(None);
+        let i = Inputs { c: Consts::plain([S, S], 0.5, 0, flag::SHADOW | flag::FOLLOW), follow: Some(&follow), ..i };
+        let moved = i.point([7, 12]);
+        assert!(seen.get().is_none(), "no shadow change where followed");
+        assert!(close(moved.rgb, i.cubic(moved.src)), "the moved point's own colour");
+        assert!(close(i.point([7, 3]).rgb, { let o = rgb(n.at(7, 3)); [o[0] * 0.5, o[1] * 0.5, o[2] * 0.5] }));
+        assert_eq!(seen.get().map(|s| s.0), Some([7, 3]));
     }
 
     // ---- The twin against the card: the real joined shader (`slide::SOURCE`, through `slide::record`) and the

@@ -223,21 +223,61 @@ struct Passes {
     /// Mud-Vision's edge passes only ([`edges_source`]): the stash-mending pass and its texture with its size.
     mend: Option<ID3D12PipelineState>,
     mend_tex: Option<(ID3D12Resource, [u32; 2])>,
-    /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_field`, `follow_zone`) and their
-    /// textures ([`FOLLOW_HLSL`]).
+    /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_field`, `follow_zone`,
+    /// `follow_spread`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
     follow: Option<[ID3D12PipelineState; 4]>,
-    follow_tex: Option<FollowTex>,
 }
 
-/// The follow passes' textures for a stash's used part of `size` (half floats): each frame's light (two, this
-/// frame's and the last's; at rest in a shader's read), the raw field (at rest in unordered access) and the field
-/// (two, by frame; at rest in a shader's read), and the frame whose field was made last.
+/// The follow passes' textures for a stash texture of `size` (as the mended stash's: the render size inside it
+/// changes from frame to frame, the texture does not; the passes work on the used part): each frame's light (two,
+/// by frame; half floats; at rest in a shader's read), the raw field (at rest in unordered access) and the field
+/// (two, by frame; at rest in a shader's read).
 struct FollowTex {
     size: [u32; 2],
     light: [ID3D12Resource; 2],
     raw: ID3D12Resource,
     field: [ID3D12Resource; 2],
-    last: Option<u64>,
+}
+
+/// A follow field's key: its frame and the stash's used part it was made at.
+type FollowKey = (u64, [u32; 2]);
+
+/// Mud-Vision's one follow field per real frame, for both slide paths (the gap path's edge passes with or without
+/// the camera, and the N+1 slide): its own edge passes (heap and follow pipelines; built only by the warm-up,
+/// never on the present path), its textures, textures retired with the frame they were let go at (kept 8 frames,
+/// as the stash's own: slides recorded before may still be queued), and which frame's field and light are known
+/// to have been sent to the card.
+struct Follow {
+    passes: Passes,
+    tex: Option<FollowTex>,
+    retired: Vec<(FollowTex, u64)>,
+    /// Made in the slide being recorded, not yet known to be sent ([`mudvision_follow_settle`]).
+    pending: Option<FollowKey>,
+    /// The last field (and light) in a list that was sent: the cache within its frame, the last frame's light for
+    /// the next.
+    sent: Option<FollowKey>,
+    /// `sent` before the last settle, while the list that settled it may still fail to go
+    /// ([`mudvision_follow_unsent`]).
+    undo: Option<Option<FollowKey>>,
+}
+
+// SAFETY: D3D12 objects are free-threaded; used under `FOLLOW`'s lock.
+unsafe impl Send for Follow {}
+
+/// [`Follow`]: filled by [`mudvision_warm`] when the shadows follow (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW` with the
+/// edges); its lock is taken last (inside an edge slot's and the stash's), never before another.
+static FOLLOW: Mutex<Option<Result<Follow, ()>>> = Mutex::new(None);
+
+/// Frames a retired follow texture is kept past the frame it was let go at.
+const FOLLOW_RETIRE_FRAMES: u64 = 8;
+
+/// The follow field's state after one step (pure; tested): `made` true settles `pending` as sent, keeping the
+/// sent before as the undo; false drops it. Returns (pending, sent, undo).
+fn follow_settled(pending: Option<FollowKey>, sent: Option<FollowKey>, made: bool) -> (Option<FollowKey>, Option<FollowKey>, Option<Option<FollowKey>>) {
+    match (made, pending) {
+        (true, Some(k)) => (None, Some(k), Some(sent)),
+        _ => (None, sent, None),
+    }
 }
 
 /// The follow field's format: full floats (the ground's motion shares its third channel with the code).
@@ -298,7 +338,6 @@ impl Passes {
                 mend: None,
                 mend_tex: None,
                 follow: None,
-                follow_tex: None,
             })
         }
     }
@@ -630,7 +669,7 @@ fn camera_source() -> Option<String> {
 
 /// A passes slot filled once, the build made outside its lock (Mud-Vision's warm-up): a `record` meanwhile is not
 /// held behind the compile; what is already in the slot is kept. True when the slot holds built passes.
-fn fill_outside(slot: &Mutex<Option<Result<Passes, ()>>>, make: impl FnOnce() -> Result<Passes, ()>) -> bool {
+fn fill_outside<T>(slot: &Mutex<Option<Result<T, ()>>>, make: impl FnOnce() -> Result<T, ()>) -> bool {
     if let Some(done) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return done.is_ok();
     }
@@ -642,8 +681,13 @@ fn fill_outside(slot: &Mutex<Option<Result<Passes, ()>>>, make: impl FnOnce() ->
 /// passes with `camera`, on the caller's thread, off the pacer and its presenting lock (the first slide used to
 /// build them inside its present: a 1.7-2.4 s stall, 2026-12-29). True once all asked for are built.
 pub(crate) fn mudvision_warm(device: &ID3D12Device, camera: bool) -> bool {
-    let edges = super::mudvision::switches::config().edges.any();
+    let cfg = super::mudvision::switches::config();
+    let edges = cfg.edges.any();
     if edges && !edges_warm(device, camera) {
+        return false;
+    }
+    // (The shadows' one field per frame: its own passes, whichever path's passes are warmed.)
+    if cfg.shadow_follow && !fill_outside(&FOLLOW, || build_follow(device)) {
         return false;
     }
     let gap = fill_outside(&PASSES, || {
@@ -775,7 +819,8 @@ float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1
 float4 mv_follow_at(float2 uv) {
     uint fw, fh;
     T4.GetDimensions(fw, fh);
-    int2 q = clamp(int2(floor(saturate(uv) * float2(fw, fh))), int2(0, 0), int2(fw, fh) - 1);
+    // (The field is the stash texture's size; its used part is the stash's share, prm.xy.)
+    int2 q = clamp(int2(floor(saturate(uv) * prm.xy * float2(fw, fh))), int2(0, 0), int2(fw, fh) - 1);
     return T4.Load(int3(q, 0));
 }
 // 2 a moving shadow, 1 beside one, 0 neither; and the ground's motion.
@@ -941,9 +986,15 @@ float mv_lum(float3 c) { return dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722))
 bool mv_mover(float2 v, float2 ground, float2 size) {
     return length((v - ground) * size) > max(2.0, 0.5 * length(ground * size));
 }
-// The light at t (texels, centres at + 0.5), bilinear: this frame's and the last frame's.
-float mv_light_now(float2 t) { return T1.SampleLevel(lin, t * sz.zw, 0).r; }
-float mv_light_last(float2 t) { return T2.SampleLevel(lin, t * sz.zw, 0).r; }
+// The light at t (texels, centres at + 0.5), bilinear inside the used part sz.xy of the texture: this frame's
+// and the last frame's.
+float2 mv_light_uv(float2 t) {
+    uint w, h;
+    T1.GetDimensions(w, h);
+    return clamp(t, 0.5, sz.xy - 0.5) / float2(w, h);
+}
+float mv_light_now(float2 t) { return T1.SampleLevel(lin, mv_light_uv(t), 0).r; }
+float mv_light_last(float2 t) { return T2.SampleLevel(lin, mv_light_uv(t), 0).r; }
 
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
@@ -1158,65 +1209,6 @@ impl Passes {
         made
     }
 
-    /// Frame `n`'s follow field ([`FOLLOW_HLSL`]), made on `list` once per frame (the first slide of `n`; its
-    /// later slides read the same), from the stash (`stash`, its used part `used`, its depth form `depth` as the
-    /// edge passes' ext.y and ext.z) and the HUD-less picture (already in a shader's read). Left in a shader's read.
-    /// The last frame's light counts only when the field made before was frame n - 1's. The list's descriptor heap
-    /// must be ours. None: not built or no textures.
-    fn follow_field(
-        &mut self,
-        list: &ID3D12GraphicsCommandList,
-        stash: (&ID3D12Resource, [u32; 2]),
-        depth: [f32; 2],
-        hudless: (&ID3D12Resource, DXGI_FORMAT),
-        n: u64,
-        camera: Option<&[f32; CAMERA_WORDS as usize]>,
-    ) -> Option<ID3D12Resource> {
-        const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        let [lum, field, zone, spread] = self.follow.clone()?;
-        let used = stash.1;
-        if self.follow_tex.as_ref().is_none_or(|t| t.size != used) {
-            let light = [self.half_tex(used, READ)?, self.half_tex(used, READ)?];
-            let raw = self.float_tex(used, FIELD_FORMAT, UAV)?;
-            let field = [self.float_tex(used, FIELD_FORMAT, READ)?, self.float_tex(used, FIELD_FORMAT, READ)?];
-            self.follow_tex = Some(FollowTex { size: used, light, raw, field, last: None });
-        }
-        let t = self.follow_tex.as_ref()?;
-        let slot = (n % 2) as usize;
-        if t.last == Some(n) {
-            return Some(t.field[slot].clone());
-        }
-        let had_last = n.checked_sub(1).is_some_and(|l| t.last == Some(l));
-        let (now, last, raw, out) = (t.light[slot].clone(), t.light[1 - slot].clone(), t.raw.clone(), t.field[slot].clone());
-        let scale = used[1] as f32 / 1440.0;
-        let tr = crate::host::transition;
-        // SAFETY: an open list; textures of ours, moved between their rest states and back.
-        unsafe { list.ResourceBarrier(&[tr(&now, READ, UAV)]) };
-        let table = self.table([None, Some(hudless), None, None, None], (&now, F16X4));
-        self.dispatch_with(list, &lum, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], camera);
-        // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&now, UAV, READ)]) };
-        let table = self.table([Some((stash.0, F16X4)), Some((&now, F16X4)), Some((&last, F16X4)), None, None], (&raw, FIELD_FORMAT));
-        let had = if had_last { 1.0 } else { 0.0 };
-        self.dispatch_with(list, &field, table, used, [0.0, 0.0, had, scale], [0.0, depth[0], depth[1], 0.0], camera);
-        // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&raw, UAV, READ), tr(&out, READ, UAV)]) };
-        let table = self.table([Some((&raw, FIELD_FORMAT)), None, None, None, None], (&out, FIELD_FORMAT));
-        self.dispatch_with(list, &zone, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], camera);
-        // SAFETY: an open list; the copy written before the spread writes over it.
-        unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
-        self.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], camera);
-        // SAFETY: as above.
-        unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ), tr(&raw, READ, UAV)]) };
-        if let Some(t) = self.follow_tex.as_mut() {
-            t.last = Some(n);
-        }
-        FOLLOW_FIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(out)
-    }
-
     /// The mended stash's texture for a stash texture of `size` (half floats, in the unordered-access state
     /// between passes).
     fn mend_for(&mut self, size: [u32; 2]) -> Option<ID3D12Resource> {
@@ -1269,6 +1261,106 @@ fn build_edges(device: &ID3D12Device, camera: bool) -> Result<Passes, ()> {
     };
     let source = edges_source(&base).ok_or_else(|| tracing::warn!("mud-vision: the edge passes' source did not form; slide 1 not made"))?;
     Passes::of_edges(device, &source).map_err(|e| tracing::warn!(error = %e, "mud-vision: the edge passes did not build; slide 1 not made"))
+}
+
+/// Builds [`Follow`] on `device`: its own edge passes (without the camera).
+fn build_follow(device: &ID3D12Device) -> Result<Follow, ()> {
+    let passes = build_edges(device, false)?;
+    Ok(Follow { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None })
+}
+
+impl Follow {
+    /// Frame `n`'s follow field ([`FOLLOW_HLSL`]), made on `list` once per frame (the first slide of `n`
+    /// whose list is sent; its later slides read the same), from the stash (`stash` its texture, `used` its used
+    /// part, `depth` its form as the edge passes' ext.y and ext.z) and the HUD-less picture (already in a shader's
+    /// read). Left in a shader's read; the list's descriptor heap is set to ours. The last frame's light counts
+    /// only when frame n - 1's field at the same used part was sent. None: no textures.
+    fn field(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        stash: &ID3D12Resource,
+        used: [u32; 2],
+        depth: [f32; 2],
+        hudless: (&ID3D12Resource, DXGI_FORMAT),
+        n: u64,
+    ) -> Option<ID3D12Resource> {
+        const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let [lum, field, zone, spread] = self.passes.follow.clone()?;
+        // SAFETY: a live resource's description.
+        let sd = unsafe { stash.GetDesc() };
+        let size = [sd.Width as u32, sd.Height];
+        self.retired.retain(|(_, at)| n < at.saturating_add(FOLLOW_RETIRE_FRAMES));
+        if self.tex.as_ref().is_none_or(|t| t.size != size) {
+            let p = &self.passes;
+            let light = [p.half_tex(size, READ)?, p.half_tex(size, READ)?];
+            let raw = p.float_tex(size, FIELD_FORMAT, UAV)?;
+            let field = [p.float_tex(size, FIELD_FORMAT, READ)?, p.float_tex(size, FIELD_FORMAT, READ)?];
+            if let Some(old) = self.tex.replace(FollowTex { size, light, raw, field }) {
+                self.retired.push((old, n));
+            }
+            (self.pending, self.sent, self.undo) = (None, None, None);
+        }
+        let key = (n, used);
+        let slot = (n % 2) as usize;
+        let t = self.tex.as_ref()?;
+        if self.sent == Some(key) || self.pending == Some(key) {
+            // SAFETY: an open list; our heap (the caller sets its own after).
+            unsafe { list.SetDescriptorHeaps(&[Some(self.passes.heap.clone())]) };
+            return Some(t.field[slot].clone());
+        }
+        let had_last = n.checked_sub(1).is_some_and(|l| self.sent == Some((l, used)));
+        let (now, last, raw, out) = (t.light[slot].clone(), t.light[1 - slot].clone(), t.raw.clone(), t.field[slot].clone());
+        let scale = used[1] as f32 / 1440.0;
+        let p = &mut self.passes;
+        let tr = crate::host::transition;
+        // SAFETY: an open list; our heap; textures of ours, moved between their rest states and back.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+            list.ResourceBarrier(&[tr(&now, READ, UAV)]);
+        }
+        let table = p.table([None, Some(hudless), None, None, None], (&now, F16X4));
+        p.dispatch_with(list, &lum, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[tr(&now, UAV, READ)]) };
+        let table = p.table([Some((stash, F16X4)), Some((&now, F16X4)), Some((&last, F16X4)), None, None], (&raw, FIELD_FORMAT));
+        let had = if had_last { 1.0 } else { 0.0 };
+        p.dispatch_with(list, &field, table, used, [0.0, 0.0, had, scale], [0.0, depth[0], depth[1], 0.0], None);
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[tr(&raw, UAV, READ), tr(&out, READ, UAV)]) };
+        let table = p.table([Some((&raw, FIELD_FORMAT)), None, None, None, None], (&out, FIELD_FORMAT));
+        p.dispatch_with(list, &zone, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
+        // SAFETY: an open list; the copy written before the spread writes over it.
+        unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
+        p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], [0.0, depth[0], depth[1], 0.0], None);
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ), tr(&raw, READ, UAV)]) };
+        self.pending = Some(key);
+        self.undo = None;
+        FOLLOW_FIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(out)
+    }
+}
+
+/// After a slide was recorded (`present::record_slide`, both paths): `made` true, the follow field it made (if
+/// any) is taken as sent; false (its list is not sent), it is forgotten, and made again by the next slide.
+pub(crate) fn mudvision_follow_settle(made: bool) {
+    let mut slot = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Ok(f)) = slot.as_mut() {
+        (f.pending, f.sent, f.undo) = follow_settled(f.pending, f.sent, made);
+    }
+}
+
+/// The list of the slide just settled was not sent after all (`queue::run_slide`'s failure after recording): the
+/// follow field it made is not taken as sent.
+pub(crate) fn mudvision_follow_unsent() {
+    let mut slot = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Ok(f)) = slot.as_mut()
+        && let Some(before) = f.undo.take()
+    {
+        f.sent = before;
+    }
 }
 
 /// Mud-Vision's warm-up of the edge passes (`mudvision_warm` calls it when the edges are on).
@@ -1343,6 +1435,12 @@ pub(crate) fn record_edges(
         if mend_bits > 0.0 && mended.is_none() {
             return false;
         }
+        // (Shadows: N's follow field, one per frame for both paths, in T4 where the UI layer would be: none here.
+        // Made first: it sets its own heap, ours is set after.)
+        let field = match follow {
+            Some(n) if r.ui.is_none() => mudvision_follow_field(list, stash, r.hudless, n),
+            _ => None,
+        };
         let moved: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> =
             [Some(r.frame), Some(r.hudless), r.ui].into_iter().flatten().filter(|(_, state)| state.0 & READ.0 != READ.0).collect();
         // SAFETY: an open list; our heap; the inputs moved to a shader's read and put back; ours.
@@ -1364,15 +1462,7 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        // (Shadows: N's follow field, made once per frame, in T4 where the UI layer would be: none here.)
-        let field = match follow {
-            Some(n) if r.ui.is_none() => p.follow_field(list, (&stash.tex, used), depth, (r.hudless.0, hd.Format), n, words.as_ref()),
-            _ => None,
-        };
         let bits = edge_ahead_bits(edges, field.is_some(), sharp);
-        if field.is_some() {
-            FOLLOW_GAP_SLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.
@@ -1412,16 +1502,18 @@ pub(crate) fn record_edges(
             }
             list.ResourceBarrier(&after);
         }
+        if field.is_some() {
+            FOLLOW_GAP_SLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         true
     })
     .unwrap_or(false)
 }
 
-/// Mud-Vision's follow field of frame `n` for a slide along N+1's motion (`slide.hlsl`'s `follow.hlsl`): the edge
-/// passes' (without the camera) [`Passes::follow_field`], from N's stash (readable: inside `with_stash`) and its
-/// HUD-less picture in `state` (moved to a shader's read and back). Made once per frame, shared with the gap
-/// path's slides of the same frame. Sets our descriptor heap on `list` (the slide pass sets its own after).
-/// None: not built, sizes, or no textures.
+/// Mud-Vision's follow field of frame `n` ([`Follow::field`]), the one both slide paths read: from N's stash
+/// (readable: inside `with_stash`) and its HUD-less picture in `state` (moved to a shader's read and back). Sets
+/// [`FOLLOW`]'s descriptor heap on `list` (the caller's pass sets its own after). None: not warmed (never built
+/// here, on the present path), or no textures: the slide is made without the shadows' step.
 pub(crate) fn mudvision_follow_field(
     list: &ID3D12GraphicsCommandList,
     stash: &super::StashRead,
@@ -1429,12 +1521,8 @@ pub(crate) fn mudvision_follow_field(
     n: u64,
 ) -> Option<ID3D12Resource> {
     const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    let mut slot = EDGE_PASSES.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let made = crate::host::host().ok_or(()).and_then(|h| build_edges(&h.device, false));
-        *slot = Some(made);
-    }
-    let Some(Ok(p)) = slot.as_mut() else { return None };
+    let mut slot = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Ok(f)) = slot.as_mut() else { return None };
     // SAFETY: live resources' descriptions.
     let (sd, hd) = unsafe { (stash.tex.GetDesc(), hudless.0.GetDesc()) };
     let used = [
@@ -1444,14 +1532,11 @@ pub(crate) fn mudvision_follow_field(
     let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
     let moved = hudless.1.0 & READ.0 != READ.0;
     let tr = crate::host::transition;
-    // SAFETY: an open list; our heap; the picture moved to a shader's read and back.
-    unsafe {
-        list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
-        if moved {
-            list.ResourceBarrier(&[tr(hudless.0, hudless.1, READ)]);
-        }
+    if moved {
+        // SAFETY: an open list; the picture moved to a shader's read and back.
+        unsafe { list.ResourceBarrier(&[tr(hudless.0, hudless.1, READ)]) };
     }
-    let field = p.follow_field(list, (&stash.tex, used), depth, (hudless.0, hd.Format), n, None);
+    let field = f.field(list, &stash.tex, used, depth, (hudless.0, hd.Format), n);
     if moved {
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(hudless.0, READ, hudless.1)]) };
@@ -1464,6 +1549,19 @@ mod tests {
     use super::*;
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::Interface;
+
+    /// The follow field is taken as sent only with its slide made: one not made is dropped (the next slide makes
+    /// it again, and the next frame has no last light from it); a made one keeps the sent before as the undo,
+    /// for a list that then fails to go.
+    #[test]
+    fn the_follow_field_counts_only_once_sent() {
+        let (k7, k8) = ((7, [100, 50]), (8, [100, 50]));
+        assert_eq!(follow_settled(Some(k8), Some(k7), true), (None, Some(k8), Some(Some(k7))));
+        assert_eq!(follow_settled(Some(k8), Some(k7), false), (None, Some(k7), None));
+        // (A slide that made no field of its own: nothing changes, nothing to undo.)
+        assert_eq!(follow_settled(None, Some(k7), true), (None, Some(k7), None));
+        assert_eq!(follow_settled(None, None, false), (None, None, None));
+    }
 
     #[test]
     fn the_tiles_cover_the_picture() {
@@ -1654,11 +1752,21 @@ mod tests {
                     ahead,
                 };
                 let all = crate::gdfg::mudvision::switches::Edges::ALL;
+                // (As the warm-up: the shadows' own passes, never built on the slide's path.)
+                assert!(fill_outside(&FOLLOW, || build_follow(device)), "the follow passes build");
                 let _ = record_edges(&earlier, camera.as_ref(), edges.unwrap_or(all), follow.then_some(2 * game));
+                // (As `present::record_slide`: the slide made, its list sent below with the rest.)
+                mudvision_follow_settle(true);
                 last_held = Some(last);
             }
             let made = match edges {
-                Some(e) => record_edges(&request, camera.as_ref(), e, follow.then_some(2 * game + 1)),
+                Some(e) => {
+                    let made = record_edges(&request, camera.as_ref(), e, follow.then_some(2 * game + 1));
+                    if shadow.is_some() {
+                        mudvision_follow_settle(made);
+                    }
+                    made
+                }
                 None => record_with_camera(&request, camera.as_ref()),
             };
             assert!(made, "a gap frame recorded");

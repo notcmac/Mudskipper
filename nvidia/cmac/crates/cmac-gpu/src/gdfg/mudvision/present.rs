@@ -1691,6 +1691,11 @@ fn count_held(s: &mut State) {
 /// counted as generated (`dlssfg`) nor as shown (1006), counted as not made (1021).
 pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) -> bool {
     let made = record_chosen(list, src, k);
+    // (The shadows' follow field made in this slide is taken as sent only when the slide is made: one not made
+    // is not sent, and the next slide makes the field again.)
+    if switches::config().shadow_follow {
+        crate::gdfg::gapframe::mudvision_follow_settle(made);
+    }
     MADE.with(|m| m.set(Some(made)));
     made
 }
@@ -1755,9 +1760,6 @@ fn record_next(
     } else {
         None
     };
-    if follow.is_some() {
-        FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner())[0] += 1;
-    }
     let stash_tex = stash.as_ref().map(|s| s.tex.clone());
     let inputs = super::slide::SlideInputs {
         list,
@@ -1778,6 +1780,9 @@ fn record_next(
         },
     };
     let made = super::slide::record(&inputs);
+    if made && follow.is_some() {
+        FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner())[0] += 1;
+    }
     if made
         && super::capture::wanted()
         && let Some(constants) = super::slide::last_constants()
