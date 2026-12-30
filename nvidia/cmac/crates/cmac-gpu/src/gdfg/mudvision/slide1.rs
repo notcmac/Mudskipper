@@ -42,16 +42,17 @@ static MADE_GAP: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 
-/// Even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): slides made on an uneven step with N+1's camera; uneven, but
-/// N+1's camera not known yet (made as the gap frame); steady (the gap frame); and of every even-mode slide, those
-/// that found N+1's camera known when they were recorded (the rule's coverage).
+/// Even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`), slides made only: on an uneven step with N+1's camera; uneven
+/// but made as the gap frame, because N+1's camera was not known yet, its matrices did not form, or N's or N−1's
+/// camera was missing (so the rule could not be judged); steady (the gap frame); and of every made even-mode
+/// slide, those that found N+1's camera known when they were recorded (the rule's coverage). [`even_case`].
 static EVEN_USED: AtomicU64 = AtomicU64::new(0);
 static EVEN_NO_NEXT: AtomicU64 = AtomicU64::new(0);
 static EVEN_STEADY: AtomicU64 = AtomicU64::new(0);
 static EVEN_NEXT_KNOWN: AtomicU64 = AtomicU64::new(0);
 
 /// 1021's `aux` for the even line (the black box's `detect::mudvision::SLIDE1_EVEN`): [uneven with N+1's camera,
-/// uneven without it, steady, N+1's camera known] over the window. Not the counts' line (aux 0).
+/// uneven (or not judged) but made as the gap frame, steady, N+1's camera known] over the window. Not the counts' line (aux 0).
 pub(crate) const EVEN_LINE: u16 = 1;
 
 /// Even mode's counts since the start ([`EVEN_LINE`]'s four words).
@@ -119,10 +120,13 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
     };
     let mode = super::switches::config().slide1;
     let asked = mode == Slide1::Camera;
-    let camera = match mode {
-        Slide1::Gap => None,
-        Slide1::Camera => camera_override(n),
-        Slide1::Even => even_override(n),
+    let (camera, even) = match mode {
+        Slide1::Gap => (None, None),
+        Slide1::Camera => (camera_override(n), None),
+        Slide1::Even => {
+            let (camera, case) = even_override(n);
+            (camera, Some(case))
+        }
     };
     // (The edge parts, `super::edges`: on by default under the master; off, the gap passes as they are. Shadows
     // follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, only with an edge part on: N's follow field.)
@@ -142,6 +146,18 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
     if made && asked && camera.is_none() {
         FELL_BACK.fetch_add(1, Relaxed);
     }
+    // (Even mode's line counts made slides only, as aux 0's made ones: a slide not made is aux 0's `not made`.)
+    if let (true, Some(case)) = (made, even) {
+        let counter = match case.taken {
+            EvenTaken::Used => &EVEN_USED,
+            EvenTaken::Uneven => &EVEN_NO_NEXT,
+            EvenTaken::Steady => &EVEN_STEADY,
+        };
+        counter.fetch_add(1, Relaxed);
+        if case.next_known {
+            EVEN_NEXT_KNOWN.fetch_add(1, Relaxed);
+        }
+    }
     made
 }
 
@@ -158,26 +174,48 @@ fn ring_cameras(n: FrameId) -> [Option<Camera>; 3] {
     std::array::from_fn(|back| n.0.checked_sub(back as u64).and_then(|id| ring.get(FrameId(id))?.camera))
 }
 
-/// Even mode's override for N ([`pick`]), counted ([`even_counts`]). Without N+1's camera, whether the step was
-/// uneven is told from the two steps before it (N−2 → N−1 → N): that is the "uneven, no N+1 camera" count.
-fn even_override(n: FrameId) -> Option<CameraOverride> {
+/// Even mode's override for N ([`pick`]) and how to count it once the slide is made ([`even_case`]).
+fn even_override(n: FrameId) -> (Option<CameraOverride>, EvenCase) {
     let next = super::camera::next_camera(n);
     let [this, last, before] = ring_cameras(n);
     let picked = pick(Slide1::Even, this.as_ref(), last.as_ref(), next.as_ref());
-    let counter = match (&picked, &next, this, last, before) {
-        (Some(_), _, _, _, _) => &EVEN_USED,
-        (None, None, Some(t), Some(l), Some(b))
-            if uneven(super::camera::jump_between(&b, &l), super::camera::jump_between(&l, &t)) =>
-        {
-            &EVEN_NO_NEXT
-        }
-        _ => &EVEN_STEADY,
+    let case = even_case(picked.is_some(), this.as_ref(), last.as_ref(), next.as_ref(), before.as_ref());
+    (picked, case)
+}
+
+/// What even mode did with one slide ([`even_counts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvenTaken {
+    /// Uneven, N+1's camera taken.
+    Used,
+    /// Uneven, or not judged (N's or N−1's camera missing), but the gap frame made: N+1's camera not known, or its
+    /// matrices did not form.
+    Uneven,
+    /// Judged steady: the gap frame, as gap mode.
+    Steady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EvenCase {
+    taken: EvenTaken,
+    next_known: bool,
+}
+
+/// How an even-mode slide counts (pure): `picked` whether [`pick`] gave an override; the cameras of N, N−1, N+1
+/// (when known) and N−2. Without N+1's camera the step is judged from the two before it (N−2 → N−1 → N).
+fn even_case(picked: bool, this: Option<&Camera>, last: Option<&Camera>, next: Option<&Camera>, before: Option<&Camera>) -> EvenCase {
+    use super::camera::jump_between as jump;
+    let steps = match (this, last, next, before) {
+        (Some(t), Some(l), Some(x), _) => Some((jump(l, t), jump(t, x))),
+        (Some(t), Some(l), None, Some(b)) => Some((jump(b, l), jump(l, t))),
+        _ => None,
     };
-    counter.fetch_add(1, Relaxed);
-    if next.is_some() {
-        EVEN_NEXT_KNOWN.fetch_add(1, Relaxed);
-    }
-    picked
+    let taken = match (picked, steps) {
+        (true, _) => EvenTaken::Used,
+        (false, Some((a, b))) if !uneven(a, b) => EvenTaken::Steady,
+        _ => EvenTaken::Uneven,
+    };
+    EvenCase { taken, next_known: next.is_some() }
 }
 
 /// The passes' matrices for frame `this` between its `last` frame's camera and its `next`'s. Pure.
@@ -385,6 +423,28 @@ mod tests {
         // A steady cycle is the same picture either way.
         assert_eq!(shown(Slide1::Even, -1.0, 0.0, 1.0), shown(Slide1::Gap, -1.0, 0.0, 1.0));
         assert!(even(shown(Slide1::Gap, -1.0, 0.0, 1.0)));
+    }
+
+    /// Even mode's counts: an uneven step whose N+1 matrices did not form, or whose N / N−1 camera is missing, is
+    /// not counted steady; without N+1's camera the step before decides.
+    #[test]
+    fn even_mode_counts_each_case() {
+        const D: f32 = 0.1;
+        let c = |x: f32| camera([x * D, 0.0, 0.0], 0.0, [0.0, 0.1]);
+        let case = |picked, t: Option<f32>, l: Option<f32>, x: Option<f32>, b: Option<f32>| {
+            let [t, l, x, b] = [t, l, x, b].map(|v| v.map(c));
+            even_case(picked, t.as_ref(), l.as_ref(), x.as_ref(), b.as_ref())
+        };
+        let is = |taken, next_known| EvenCase { taken, next_known };
+        assert_eq!(case(true, Some(0.0), Some(0.0), Some(2.0), None), is(EvenTaken::Used, true));
+        assert_eq!(case(false, Some(0.0), Some(-1.0), Some(1.0), None), is(EvenTaken::Steady, true));
+        assert_eq!(case(false, Some(0.0), Some(0.0), Some(2.0), None), is(EvenTaken::Uneven, true), "uneven, no matrix");
+        assert_eq!(case(false, None, Some(0.0), Some(2.0), None), is(EvenTaken::Uneven, true), "N's camera missing");
+        assert_eq!(case(false, Some(0.0), Some(0.0), None, Some(-1.0)), is(EvenTaken::Uneven, false), "no N+1: the step before");
+        assert_eq!(case(false, Some(0.0), Some(-1.0), None, Some(-2.0)), is(EvenTaken::Steady, false));
+        // (What pick gives is what is counted as used.)
+        let (t, l, x) = (c(0.0), c(0.0), c(2.0));
+        assert!(pick(Slide1::Even, Some(&t), Some(&l), Some(&x)).is_some());
     }
 
     /// Two steps are uneven past 1.5x in distance or in turn, the larger past its floor.
