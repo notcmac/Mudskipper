@@ -1383,7 +1383,7 @@ fn present_armed(list: &HostList) {
         tracing::info!(
             present, water_captured = counts.water_captured, glass_captured = counts.glass_captured,
             water_recorded = counts.water_recorded, glass_recorded = counts.glass_recorded, water_dropped = counts.water_dropped,
-            glass_dropped = counts.glass_dropped, owners_dropped = counts.owners_dropped,
+            glass_dropped = counts.glass_dropped, owners_dropped = counts.owners_dropped, put_back = counts.put_back,
             rays_across_present = RAYS_ACROSS_PRESENT.load(Relaxed), rays_of_other_frame = RAYS_OF_OTHER_FRAME.load(Relaxed),
             water_no_owners = counts.water_no_owners, glass_no_owners = counts.glass_no_owners,
             water_unused = counts.water_unused, glass_unused = counts.glass_unused,

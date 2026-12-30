@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
-    DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R32_UINT, DXGI_SAMPLE_DESC,
 };
 use windows::core::{IUnknown, Interface, PCSTR};
 
@@ -552,6 +552,86 @@ fn place_pool(base: usize, parts: usize) {
     let (kind, flags, protect) = crate::regions::POOL;
     let len = parts * POOL_PART.load(Relaxed);
     crate::regions::reserved(base, len, kind, flags, protect, false);
+}
+
+/// 2026-12-30, Beer RR. Two textures are written, read and put back to UNDEFINED by the title, as it does with one
+/// whose pages it takes for another, and a later list of the layer's reads the one its guides met in no layout before.
+fn a_surface_given_up_by_the_title(keeps: bool) {
+    use crate::rrraw::guides::surfaces;
+    let host = host().expect("D3D12 host with enhanced barriers");
+    static ERROR: AtomicI32 = AtomicI32::new(-1);
+    let callback = Callback::listen(host, &ERROR);
+    let [late, other] = std::array::from_fn(|_| {
+        TitleTexture::new(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, 1, D3D12_RESOURCE_STATE_COMMON)
+    });
+    assert!(!late.1.note_read_late(), "said once");
+    assert!(late.1.note_read_late());
+    let none = (SYNC_NONE, ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
+    let written = (SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS);
+    let read = (SYNC_COMPUTE_SHADING, ACCESS_SHADER_RESOURCE, LAYOUT_SHADER_RESOURCE);
+    let entry = |list: &HostList, texture: &TitleTexture, from: (u32, u32, u32), to: (u32, u32, u32)| {
+        title_barrier(list, TextureRecord {
+            sync: [from.0, to.0],
+            access: [from.1, to.1],
+            layout: [from.2, to.2],
+            resource: texture.guest() as usize,
+            sub: WHOLE,
+            flags: 0,
+            _pad: 0,
+        });
+    };
+    for frame in 1..=2 {
+        // (The last entry on a list of its own: one that ends a texture's use in a submission may be followed by none.)
+        for entries in [&[(none, written), (written, read), (read, none)][..], &[(none, none)]] {
+            let mut title = host.new_list().unwrap();
+            title.mark_title();
+            for texture in [&late, &other] {
+                entries.iter().for_each(|&(from, to)| entry(&title, texture, from, to));
+            }
+            title.close();
+            host.execute(&[&title]);
+        }
+        assert_eq!(other.1.layout_of(0), Some(LAYOUT_UNDEFINED), "any other texture is passed as the title says");
+        let left = late.1.layout_of(0).unwrap();
+        assert_eq!(super::holds(left, ACCESS_SHADER_RESOURCE), keeps, "layout {left} in frame {frame}");
+        assert_eq!(left == LAYOUT_UNDEFINED, !keeps);
+        assert_eq!(surfaces::counts().put_back, frame, "counted with the switch and without");
+        if keeps {
+            let layer = host.new_list().unwrap();
+            let [enter, leave] = super::around(&late.1.texture, WHOLE, left, ACCESS_COPY_SOURCE);
+            super::record_textures7(layer.list.list7(), &[enter]);
+            super::record_textures7(layer.list.list7(), &[leave]);
+            layer.mark_work();
+            layer.close();
+            host.execute(&[&layer]);
+        }
+    }
+    if let Some(callback) = &callback {
+        callback.assert_clean();
+    }
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+}
+
+#[test]
+fn a_surface_read_late_stays_in_its_layout_with_the_switch() {
+    let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::host::alone_in_process::alone(
+        module_path!(),
+        "a_surface_read_late_stays_in_its_layout_with_the_switch",
+        &[("CMAC_RR_RAW_KEEP_LAYOUT", "1")],
+        || a_surface_given_up_by_the_title(true),
+    );
+}
+
+#[test]
+fn a_surface_read_late_is_only_counted_without_the_switch() {
+    let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::host::alone_in_process::alone(
+        module_path!(),
+        "a_surface_read_late_is_only_counted_without_the_switch",
+        &[("CMAC_RR_RAW_KEEP_LAYOUT", "0")],
+        || a_surface_given_up_by_the_title(false),
+    );
 }
 
 /// The title's members of a pool that shares memory, through the calls the

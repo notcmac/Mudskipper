@@ -1391,6 +1391,9 @@ pub(crate) struct HostTexture {
     /// it is recorded and not as it is submitted, with Beer RR armed only
     /// ([`HostTexture::note_recorded_layout0`]).
     recorded_layout0: std::sync::atomic::AtomicU32,
+    /// The guides of Beer RR read it after the title's last use of it and once found
+    /// it in no layout ([`HostTexture::note_read_late`]).
+    read_late: std::sync::atomic::AtomicBool,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// The bytes the host gives it.
@@ -2647,6 +2650,7 @@ impl HostTexture {
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts::new(layout)),
             recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
+            read_late: std::sync::atomic::AtomicBool::new(false),
             shape: shape_of(&texture, &desc),
             pooled: crate::poolheap::pooled(&texture),
             texture,
@@ -2712,6 +2716,17 @@ impl HostTexture {
     /// (`HostList::guide_layout_of_now`).
     pub(crate) fn recorded_layout0(&self) -> u32 {
         self.recorded_layout0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // 2026-12-30.
+    /// Beer RR's guides found it in no layout when they were to read it. Whether that was noted before.
+    pub(crate) fn note_read_late(&self) -> bool {
+        self.read_late.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether [`HostTexture::note_read_late`] was ever said of it.
+    pub(crate) fn read_late(&self) -> bool {
+        self.read_late.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
