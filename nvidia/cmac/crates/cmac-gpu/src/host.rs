@@ -13117,66 +13117,10 @@ impl Host {
                 local[2 * c.class as usize + 1] += len;
             });
         };
-        let mut first_list: Option<Small> = None;
-        // Overlapping runs in one list with global enhanced barriers between them only where
-        // `CMAC_COPY_ENHANCED_BARRIER` allows: not on AMD cards unless asked, where each run
-        // goes in a list and `ExecuteCommandLists` of its own (the fallback below). AMD's copy
-        // engine (SDMA) hung the device (0x887A0006) on the global barriers. NVIDIA and Intel:
-        // as before.
-        if opt && count > 1 && copy_enhanced_barrier_enabled(self.is_amd()) {
-            let Some((lease, list)) = self.copy_list() else {
-                fail(format_args!("no list for the copy queue"));
-            };
-            if let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() {
-                let global = D3D12_GLOBAL_BARRIER {
-                    SyncBefore: D3D12_BARRIER_SYNC_COPY,
-                    SyncAfter: D3D12_BARRIER_SYNC_COPY,
-                    AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
-                    AccessAfter: D3D12_BARRIER_ACCESS_COPY_DEST,
-                };
-                let group = D3D12_BARRIER_GROUP {
-                    Type: D3D12_BARRIER_TYPE_GLOBAL,
-                    NumBarriers: 1,
-                    Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global },
-                };
-                let mut local = [0u64; 2 * COPY_CLASSES];
-                // SAFETY: `list` is open on this thread's copy allocator; buffers
-                // stay live until `number` finishes; global COPY_DEST->COPY_DEST
-                // enhanced barrier orders overlapping runs on a COPY queue.
-                let sent = unsafe {
-                    crate::submitzones::host(|| -> windows::core::Result<()> {
-                        for r_idx in 0..count {
-                            if r_idx > 0 {
-                                list7.Barrier(&[group]);
-                            }
-                            emit_run(&list, r_idx, &mut local);
-                        }
-                        crate::amd_speed::submission::syncs::copy_end(&list); // (p14-a1 counter: AMD + CMAC_AMD_W0_COUNTERS only.)
-                        list.Close()?;
-                        crate::blackbox::shape::called(crate::blackbox::shape::COPY);
-                        self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
-                        Ok(())
-                    })
-                };
-                if let Err(e) = sent {
-                    fail(format_args!("copies could not be sent on the copy queue ({e})"));
-                }
-                keep_copy(number, (lease, list));
-                copylane::sent(&local);
-                for (idx, val) in local.into_iter().enumerate() {
-                    if val != 0 {
-                        COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
-                    }
-                }
-                COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
-                COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
-                return;
-            }
-            // Reuse the already-open base list for the first fallback run.
-            first_list = Some((lease, list));
-        }
+        // (Each run in a list and a call of its own. Barriers between runs in one list hung the
+        // copy engine of AMD cards, 0x887A0006.)
         for r_idx in 0..count {
-            let Some((lease, list)) = first_list.take().or_else(|| self.copy_list()) else {
+            let Some((lease, list)) = self.copy_list() else {
                 fail(format_args!("no list for the copy queue"));
             };
             let mut local = [0u64; 2 * COPY_CLASSES];
@@ -21321,40 +21265,6 @@ pub(crate) fn on_wine() -> bool {
             !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
         }
     })
-}
-
-/// Whether overlapping runs on the copy queue go in one list with global enhanced barriers
-/// between them ([`Host::copy_send_refs`]). `CMAC_COPY_ENHANCED_BARRIER=1|0` (also
-/// `on`/`off`, `true`/`false`, `yes`/`no`) decides; unset, off on AMD cards and on elsewhere.
-fn copy_enhanced_barrier_enabled_for(asked: Option<bool>, is_amd: bool) -> bool {
-    asked.unwrap_or(!is_amd)
-}
-
-/// [`copy_enhanced_barrier_enabled_for`] with the switch read once.
-fn copy_enhanced_barrier_enabled(is_amd: bool) -> bool {
-    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
-        let v = std::env::var("CMAC_COPY_ENHANCED_BARRIER").ok()?;
-        match v.trim().to_ascii_lowercase().as_str() {
-            "1" | "on" | "true" | "yes" => Some(true),
-            "0" | "off" | "false" | "no" => Some(false),
-            _ => None,
-        }
-    });
-    copy_enhanced_barrier_enabled_for(asked, is_amd)
-}
-
-#[cfg(test)]
-mod copy_enhanced_barrier_tests {
-    use super::copy_enhanced_barrier_enabled_for;
-
-    #[test]
-    fn copy_enhanced_barrier_defaults_off_on_amd_and_honors_override() {
-        assert!(!copy_enhanced_barrier_enabled_for(None, true));
-        assert!(copy_enhanced_barrier_enabled_for(None, false));
-        assert!(copy_enhanced_barrier_enabled_for(Some(true), true));
-        assert!(!copy_enhanced_barrier_enabled_for(Some(false), false));
-    }
 }
 
 /// Copies host memory into title memory after a submission (what shaders
