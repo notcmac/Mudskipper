@@ -1,7 +1,7 @@
 //! Rule #1, enforced at runtime: game-derived data never lands in the repo.
 //!
 //! Everything Mudskipper produces from the user's files (converted assets,
-//! prepared images, shader caches, crash dumps) is as much (words left out)
+//! prepared images, shader caches, crash dumps) is as much "from the game"
 //! as the files themselves. Every tool that writes such output must call
 //! [`ensure_outside_repo`] on the destination first. The static half of the
 //! rule is `cargo xtask policy`, which checks what git tracks.
@@ -16,12 +16,6 @@ pub const OLD_ROOT_MARKER: &str = ".victory-root";
 /// Whether `dir` holds either marker.
 fn marked(dir: &Path) -> bool {
     dir.join(ROOT_MARKER).is_file() || dir.join(OLD_ROOT_MARKER).is_file()
-}
-
-/// The source tree this binary was compiled from.
-fn compiled_workspace_root() -> PathBuf {
-    // crates/mudskipper-core -> workspace root
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,22 +35,11 @@ pub enum PolicyError {
 
 /// Returns `Ok` only if `path` is outside every Mudskipper source tree.
 ///
-/// `path` does not have to exist yet. Two checks are made:
-/// 1. it is not below the source tree this binary was built from;
-/// 2. none of its ancestors contains the [`ROOT_MARKER`] or
-///    [`OLD_ROOT_MARKER`] file (catches other clones/copies of the repository).
+/// `path` does not have to exist yet. None of its ancestors may hold the
+/// [`ROOT_MARKER`] or [`OLD_ROOT_MARKER`] file, which every source tree has.
+/// (The path this binary was built from is not compiled in for it.)
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
-
-    if let Ok(root) = std::fs::canonicalize(compiled_workspace_root())
-        && marked(&root)
-        && resolved.starts_with(&root)
-    {
-        return Err(PolicyError::InsideRepo {
-            path: path.to_path_buf(),
-            root,
-        });
-    }
 
     for ancestor in resolved.ancestors() {
         if marked(ancestor) {
@@ -133,6 +116,21 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The source tree this test was compiled from.
+    fn compiled_workspace_root() -> PathBuf {
+        // crates/mudskipper-core -> workspace root
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    }
+
+    #[test]
+    fn no_source_path_is_compiled_in_outside_tests() {
+        let needle = concat!("env!(\"CARGO_", "MANIFEST_DIR\")");
+        for (name, text) in [("policy.rs", include_str!("policy.rs")), ("config.rs", include_str!("config.rs"))] {
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            assert!(!code.contains(needle), "{name} compiles the source path in");
+        }
+    }
 
     #[test]
     fn rejects_paths_inside_this_repo() {
