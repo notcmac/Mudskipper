@@ -414,6 +414,7 @@ pub struct Snap {
     pub not_recorded: u64,
 }
 
+#[cfg(test)]
 fn take() -> Snap {
     take_both().0
 }

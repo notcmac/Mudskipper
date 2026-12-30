@@ -16,7 +16,6 @@
 //!   screen, as the title does; unset or `fit`: shown whole, with bars.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
 
 use cmac_ultrawide::{Options, Refused};
 
@@ -64,7 +63,7 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+    fn VirtualAlloc(address: *const u8, size: usize, kind: u32, protect: u32) -> *mut u8;
 }
 
 /// The primary monitor's size in its own pixels. Asked per-monitor DPI aware: a process
@@ -115,7 +114,7 @@ fn alloc_near(base: usize, size: usize, bytes: usize) -> Option<usize> {
     let start = (base + size + 0xffff) & !0xffff;
     (0..0x4000).map(|i| start + i * 0x10000).find_map(|at| {
         // SAFETY: a new allocation at an address of our asking; null where taken.
-        let p = unsafe { VirtualAlloc(at as *mut c_void, bytes, COMMIT_RESERVE, EXECUTE_READWRITE) };
+        let p = unsafe { VirtualAlloc(at as *const u8, bytes, COMMIT_RESERVE, EXECUTE_READWRITE) };
         (!p.is_null()).then_some(p as usize)
     })
 }
