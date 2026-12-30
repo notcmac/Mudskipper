@@ -468,6 +468,8 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
         }
     }
     std::fs::write(part.join(DONE), done_text(files.len(), &tops))?;
+    // The keys set in an engine that goes now are taken along (2026-12-30).
+    let holds_keys = crate::launcher::keys_file::keep_controls(root);
     // An earlier start that did not finish, or a folder another launcher
     // half cleared: its mark first, so it is never trusted half gone.
     clear(&dir);
@@ -483,7 +485,8 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
             // (Not another process's unpacking of the same pack, 2026-12-14:
             // the shader jobs and a play run may both unpack the ray tracing
             // shaders at their first start.)
-            if other != name && !other.starts_with(&format!("{name}.part-")) {
+            // (Nor the only copy of the player's keys.)
+            if other != name && !other.starts_with(&format!("{name}.part-")) && !holds_keys.as_ref().is_some_and(|dir| dir.starts_with(entry.path())) {
                 clear(&entry.path());
             }
         }
@@ -588,8 +591,8 @@ mod tests {
         let root = home.path().join("cmac-engine");
         let old = root.join("0000000000000000");
         std::fs::create_dir_all(&old).unwrap();
-        // (The player's keys, which the Info page writes beside the engines' folders: they stay.)
-        std::fs::write(root.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
+        // (The player's keys, which F1 wrote into the engine's own folder: they are taken along.)
+        std::fs::write(old.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
         let p = pack(&[("cmac.exe", b"MZ"), ("D3D12/D3D12Core.dll", b"core"), ("shader-replace/a.compute.dxil", b"dxil")]);
         let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
         assert_eq!(dir, root.join("1111222233334444"));

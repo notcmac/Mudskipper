@@ -3223,6 +3223,10 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if !env.contains_key("CMAC_CONTROLS_WATCH") {
         cmd.env("MUD_CONTROLS_WATCH", "1");
     }
+    // And the keys changed in F1 are kept where an update leaves them.
+    if let Some(dir) = super::keys_file::lasting(home, &cmac.exe) {
+        cmd.env("MUD_CONTROLS_DIR", dir);
+    }
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);

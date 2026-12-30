@@ -83,6 +83,8 @@ Classic PC uses **Mouse4** for left-stick puzzles. Both drag bindings are editab
 
 F10 saves `controls.ini` as UTF-8. It reads UTF-16 files with a byte order mark and converts them to UTF-8 on the first save. Editing a setting or binding preserves an existing UTF-8 byte order mark. **Reset defaults** in the classic menu writes a fresh UTF-8 file without one.
 
+It is saved where it was read, and a new one next to `cmac.exe`. Mudskipper's launcher names another folder in `MUD_CONTROLS_DIR`, the one over its engines' own, because an engine's folder goes with the next update: a file next to `cmac.exe` is still read then, and the first save writes all of it to that folder. Where nothing can be written there, it is saved next to `cmac.exe` as before.
+
 ### Showing PC Key-Cap Button Prompts In-Game
 With `CMAC_PROMPTS=auto` (the default) and `CMAC_CONTROLS=auto`, prompts follow the last device you used: key caps after a key, a mouse click or a deliberate mouse movement; PlayStation symbols after a DualSense/DS4; Xbox prompts after another pad. Prompts already on screen (doors, vehicle and quick-time prompts) switch as soon as you change device. With `CMAC_CONTROLS=mnk` or `pad`, `auto` is chosen once at start (key caps for `mnk` or when no controller is connected). To force key caps always, set in `Cmac\bin\launch.ps1`:
 ```powershell

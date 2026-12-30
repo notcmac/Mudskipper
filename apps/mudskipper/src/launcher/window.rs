@@ -4557,6 +4557,10 @@ pub(super) fn run() -> Result<()> {
             CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, x, y, w, h, null_mut(), null_mut(), instance, null());
         anyhow::ensure!(!window.is_null(), "the launcher's window could not be made");
         WINDOW.store(window, Ordering::Relaxed);
+        // A key pressed for the Info page comes as itself: a Chinese or Japanese input method
+        // would take a letter first (2026-12-30). The text fields are windows of their own and
+        // keep theirs.
+        windows_sys::Win32::UI::Input::Ime::ImmAssociateContextEx(window, null_mut(), 0);
         // Windows 11: rounded corners, a dark dusk-plum border, and a dark
         // frame for whatever the system still draws of it.
         let corner_round = 2i32; // DWMWCP_ROUND
