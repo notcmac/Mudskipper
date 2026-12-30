@@ -91,6 +91,13 @@ fn panel_fits(tag: &str, wrong: &mut Vec<String>) {
                 wrong.push(format!("{tag}: {label:?} is too long for PLAY's place"));
             }
         }
+        // (PLAY NOW has the wider half of that place, and is drawn at 11 at the least.)
+        let label = t("launcher.play.now");
+        let (needs, room) = (ui.c.width_in(kit::Face::Heading, label, 11, 600), (SIDE_W - 24 - shell::HALVES) * 11 / 20 - 16);
+        println!("{tag}: {label:?} takes {needs} of {room}");
+        if needs > room {
+            wrong.push(format!("{tag}: {label:?} takes {needs} of {room}"));
+        }
     });
 }
 

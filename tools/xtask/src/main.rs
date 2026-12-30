@@ -30,7 +30,7 @@ enum Cmd {
         #[arg(long)]
         staged: bool,
     },
-    /// Point git at .githooks/ so every commit runs the policy check.
+    /// Point git at tools/.githooks/ so every commit runs the policy check.
     InstallHooks,
     /// The CMAC Engine's name in place of its source project's, in the text
     /// and the file and folder names under each path, credits kept
@@ -51,7 +51,7 @@ fn main() -> Result<()> {
         Cmd::Policy { staged } => policy::run(&root, staged),
         Cmd::InstallHooks => {
             let status = Command::new("git")
-                .args(["config", "core.hooksPath", ".githooks"])
+                .args(["config", "core.hooksPath", "tools/.githooks"])
                 .current_dir(&root)
                 .status()
                 .context("running git")?;
@@ -71,7 +71,8 @@ fn main() -> Result<()> {
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask lives in the workspace")
+        .ancestors()
+        .nth(2)
+        .expect("xtask lives in the workspace's tools folder")
         .into()
 }

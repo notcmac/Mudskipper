@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "tools/xtask"]
 
 [workspace.package]
 # 2.2.5-rc.10 since 2026-12-29: hitches near the card's memory limit, the look at the loading picture off the presenting thread.

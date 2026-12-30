@@ -185,7 +185,7 @@ cd Mudskipper
 
 # 1. The CMAC Engine. Build it first: mudskipper.exe packs it inside.
 #    It needs the BCPack tables beside its texture reader (docs/asset-policy.md).
-Copy-Item bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
+Copy-Item apps\mudskipper\bin\bcpack-tables.bin nvidia\cmac\crates\cmac-formats\src\
 cd nvidia\cmac
 cargo build --locked --release -p cmac
 cd ..\..
@@ -194,7 +194,7 @@ cd ..\..
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. Three folders are not in the repository: `dlss` (NVIDIA's DLSS and Streamline files), `VISE` (the mod menu) and `xess` (Intel's XeSS 3.0.2 files: `libxess.dll`, `libxess_fg.dll`, `libxell.dll` and `LICENSE.txt` from Intel's `XeSS_SDK_3.0.2.zip`, checked against Ready Check's pins). Put your own copies at the top of the repository before step 2: a release build stops when one is missing or incomplete. To build without them, set `MUD_DLSS_PACK=0`, `MUD_VISE_PACK=0` or `MUD_XESS_PACK=0`. NVIDIA cards then use FSR, there is no mod menu, and AMD and Intel cards offer XeSS frame generation only with Ready Check's XeSS. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
+The program is `target\release\mudskipper.exe`. Three folders are not in the repository: `dlss` (NVIDIA's DLSS and Streamline files), `VISE` (the mod menu) and `xess` (Intel's XeSS 3.0.2 files: `libxess.dll`, `libxess_fg.dll`, `libxell.dll` and `LICENSE.txt` from Intel's `XeSS_SDK_3.0.2.zip`, checked against Ready Check's pins). Put your own copies at the top of the repository before step 2: a release build stops when one is missing or incomplete. To build without them, set `MUD_DLSS_PACK=0`, `MUD_VISE_PACK=0` or `MUD_XESS_PACK=0`. NVIDIA cards then use FSR, there is no mod menu, and AMD and Intel cards offer XeSS frame generation only with Ready Check's XeSS. AMD's FidelityFX files are in `apps/mudskipper/bin/` and are packed in by themselves.
 
 | Folder | What is in it |
 |---|---|
@@ -202,17 +202,17 @@ The program is `target\release\mudskipper.exe`. Three folders are not in the rep
 | `crates/` | What the launcher and the CMAC Engine share: the menus, the black box, settings and logging |
 | `nvidia/cmac` | The CMAC Engine (every card) |
 | `docs/` | The documentation. Start at [docs/README.md](docs/README.md) |
-| `locales/` | The launcher's and menus' text in nine languages |
-| `xtask/` | The repository's own checks |
+| `crates/mudskipper-core/locales/` | The launcher's and menus' text in nine languages |
+| `tools/xtask/` | The repository's own checks |
 
 ## Contributing: forks, pull requests and issues are welcome
 
 Mudskipper is open source under the GPL, and it is meant to be built on.
 
 - **Fork it**, build it, change it. The licence lets you share your changes as long as you keep them open too.
-- **Pull requests are welcome**: fixes, speed, new hardware, translations. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It covers the local checks to run and the one rule that is never bent: nothing from the game goes into this repository.
+- **Pull requests are welcome**: fixes, speed, new hardware, translations. Read [CONTRIBUTING.md](.github/CONTRIBUTING.md) first. It covers the local checks to run and the one rule that is never bent: nothing from the game goes into this repository.
 - **Issues**: bug reports (with the launcher's bug report zip) and ideas, through the [issue templates](https://github.com/notcmac/Mudskipper/issues/new/choose).
-- **Security problems**: please report them privately, as [SECURITY.md](SECURITY.md) explains.
+- **Security problems**: please report them privately, as [SECURITY.md](.github/SECURITY.md) explains.
 - **Talk to us** on [Discord](https://discord.com/invite/UjhwgXUuue).
 
 ## Credits

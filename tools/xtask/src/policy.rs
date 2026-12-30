@@ -16,7 +16,7 @@ use crate::private_data;
 const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
-// "iss": the setup wizard's Inno Setup script (`installer/mudskipper.iss`,
+// "iss": the setup wizard's Inno Setup script (`tools/installer/mudskipper.iss`,
 // 2026-12-18), plain text like the PowerShell that builds it.
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
@@ -51,19 +51,19 @@ const ALLOWED_NAMES: &[&str] = &[
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "bin/bcpack-tables.bin",
+        "apps/mudskipper/bin/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (2026-11-23; docs/asset-policy.md)",
     ),
     (
-        "bin/fidelityfx-2.4.0/amd_fidelityfx_loader_dx12.dll",
+        "apps/mudskipper/bin/fidelityfx-2.4.0/amd_fidelityfx_loader_dx12.dll",
         "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: the PC upscaler's loader (2026-11-28; docs/asset-policy.md)",
     ),
     (
-        "bin/fidelityfx-2.4.0/amd_fidelityfx_upscaler_dx12.dll",
+        "apps/mudskipper/bin/fidelityfx-2.4.0/amd_fidelityfx_upscaler_dx12.dll",
         "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR 3.1 and 4 (2026-11-28; docs/asset-policy.md)",
     ),
     (
-        "bin/fidelityfx-2.4.0/amd_fidelityfx_framegeneration_dx12.dll",
+        "apps/mudskipper/bin/fidelityfx-2.4.0/amd_fidelityfx_framegeneration_dx12.dll",
         "AMD's signed FidelityFX SDK 2.4.0 redistributable (MIT), not from the game: FSR frame generation (2026-11-28; docs/asset-policy.md)",
     ),
     (
@@ -375,9 +375,9 @@ mod tests {
     fn accepts_source() {
         assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
         assert!(check(".gitignore", b"/target/\n").is_empty());
-        assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
+        assert!(check("tools/.githooks/pre-commit", b"#!/bin/sh\n").is_empty());
         assert!(check(".github/CODEOWNERS", b"* @notcmac\n").is_empty());
-        assert!(check("CONTRIBUTING.md", b"# Contributing\n").is_empty());
+        assert!(check(".github/CONTRIBUTING.md", b"# Contributing\n").is_empty());
         assert!(check(
             ".github/pull_request_template.md",
             b"## Summary\n"

@@ -43,7 +43,7 @@
 //!
 //! Nothing is downloaded here. Since 2026-12-18 (the launcher revamp) its page is folded
 //! into Ready Check, whose Components card (`super::addons`) verifies, installs and
-//! removes the components; this look still colours the bottom bar's chips.
+//! removes the components; this look still colours the checks under PLAY.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -567,7 +567,7 @@ pub(super) fn list() -> List {
 /// The colour of the row `id` as the last look found it; `None` before the
 /// first look, or where the list has no such row (another card's or
 /// engine's, or the look for new choices is not done). Never blocks.
-// (2026-12-10, the launcher rework, the shell's joins: the bottom bar's
+// (2026-12-10, the launcher rework, the shell's joins: under PLAY the
 // "Engine" and "DLSS files" or "FSR files" chips take their colour from
 // this page's rows, so they say what the page says; the DLSS chip looked
 // at the files on its own before and could disagree with it.)

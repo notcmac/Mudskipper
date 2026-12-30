@@ -271,7 +271,7 @@ impl Icon {
 pub(super) enum Hit {
     /// One of the open page's own: the page's `click` gets the number back.
     Page(u32),
-    /// The window's own (the side bar, the bottom bar, the Settings rows):
+    /// The window's own (the top bar, the left panel, the Settings rows):
     /// pages never make these.
     Own(super::Own),
 }

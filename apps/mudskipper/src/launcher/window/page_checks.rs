@@ -129,7 +129,7 @@ fn tone_of(level: Level) -> Tone {
     }
 }
 
-/// Opens the page at its Components card (the bottom bar's chips and the
+/// Opens the page at its Components card (the chips under PLAY and the
 /// old Components page).
 pub(super) fn to_components() {
     TO_COMPONENTS.store(true, Ordering::Relaxed);

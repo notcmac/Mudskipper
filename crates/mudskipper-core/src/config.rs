@@ -3,7 +3,7 @@
 //! Resolution order for each value: environment variable, then the config
 //! file (`MUD_CONFIG`, else `./mudskipper.toml`, else `./victory.toml`, its
 //! name until 2026-12-03), then the default.
-//! See `mudskipper.example.toml` at the repository root.
+//! See `docs/mudskipper.example.toml`.
 
 use std::path::{Path, PathBuf};
 
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../../../mudskipper.example.toml");
+        let text = include_str!("../../../docs/mudskipper.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
     }

@@ -1,6 +1,6 @@
 # Working on the CMAC Engine
 
-This folder is the engine: a Cargo workspace of its own inside the Mudskipper repository. The repository's [CONTRIBUTING.md](../../CONTRIBUTING.md) has the general rules (nothing from the game, how to build, commits and pull requests). This page has what is special to the engine.
+This folder is the engine: a Cargo workspace of its own inside the Mudskipper repository. The repository's [CONTRIBUTING.md](../../.github/CONTRIBUTING.md) has the general rules (nothing from the game, how to build, commits and pull requests). This page has what is special to the engine.
 
 The engine started from LarpCity's `larp`. If you know that project: the crates, the program and the switches carry the CMAC name here (`cmac-*`, `cmac.exe`, `CMAC_*`), and changes go to this repository.
 
@@ -24,7 +24,7 @@ The engine started from LarpCity's `larp`. If you know that project: the crates,
 You need the BCPack tables beside the texture reader before the first build. From this folder:
 
 ```powershell
-Copy-Item ..\..\bin\bcpack-tables.bin crates\cmac-formats\src\
+Copy-Item ..\..\apps\mudskipper\bin\bcpack-tables.bin crates\cmac-formats\src\
 cargo build --locked --release -p cmac
 ```
 

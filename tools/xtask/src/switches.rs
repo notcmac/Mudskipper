@@ -69,7 +69,7 @@ fn documented_switches_are_read() {
     }
     let sources: Vec<String> = files
         .iter()
-        .filter(|p| p.ends_with(".rs") && *p != "xtask/src/switches.rs" && !p.starts_with("nvidia/"))
+        .filter(|p| p.ends_with(".rs") && *p != "tools/xtask/src/switches.rs" && !p.starts_with("nvidia/"))
         .filter_map(read)
         .collect();
     assert!(

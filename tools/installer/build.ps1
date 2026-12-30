@@ -1,7 +1,7 @@
-# Builds the Mudskipper setup wizard (Inno Setup 7, installer\mudskipper.iss) from a
+# Builds the Mudskipper setup wizard (Inno Setup 7, tools\installer\mudskipper.iss) from a
 # built launcher (2026-12-18).
 #
-#   pwsh installer\build.ps1 -Compiler <path to ISCC.exe> [-Launcher <mudskipper.exe>] [-Out <folder>]
+#   pwsh tools\installer\build.ps1 -Compiler <path to ISCC.exe> [-Launcher <mudskipper.exe>] [-Out <folder>]
 #
 # The launcher defaults to target\release\mudskipper.exe (cargo build --locked --release
 # -p mudskipper). The wizard pictures are rendered from the project's own logo into
@@ -14,7 +14,7 @@ param(
     [string]$Out
 )
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $Launcher) { $Launcher = Join-Path $root 'target\release\mudskipper.exe' }
 if (-not $Out) { $Out = Join-Path $root 'target\installer' }
 $Launcher = (Resolve-Path -LiteralPath $Launcher).Path

@@ -1,5 +1,5 @@
 //! The display language of the F1 menu and the launcher: catalogs of text
-//! by key, embedded from `locales/*.json` at the workspace's root (made
+//! by key, embedded from this crate's `locales/*.json` (made
 //! into a table by `build.rs`), the same scheme as the NVIDIA engine's.
 //!
 //! `MUD_LANGUAGE` chooses it: `auto` (the default) follows Windows' display
