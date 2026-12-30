@@ -200,6 +200,36 @@ fn one_is_opened_stepped_through_and_left() {
     assert!(s.revealed.contains(&5) && words_of(&row, true) != covered);
     s.reveal();
     assert!(s.revealed.is_empty());
+    // Enter shows them where the button for it is: at a secret one, opened, not yet complete.
+    assert!(s.has_reveal(&store) && !plain().has_reveal(&store));
+    for row in plain().rows(&store) {
+        assert_eq!(Stand { open: Some(row.id), ..plain() }.has_reveal(&store), row.covered(), "{}", row.id);
+    }
+}
+
+#[test]
+fn enter_with_the_focus_nowhere_shows_a_secrets_words() {
+    let store = super::super::achievements::store();
+    let rows = plain().rows(&store);
+    let secret = rows.iter().find(|r| r.covered()).map(|r| r.id);
+    let open = rows.iter().find(|r| !r.covered()).map(|r| r.id);
+    super::super::controls::clear();
+    let shown = |id: u32| stand().revealed.contains(&id);
+    if let Some(id) = secret {
+        stand().open = Some(id);
+        for enter in [13, 32] {
+            assert!(key(enter) && shown(id));
+            assert!(key(enter) && !shown(id), "covered again");
+        }
+        // With the focus on a button, that one is pressed.
+        super::super::controls::focus(Hit::Page(BACK));
+        assert!(!key(13) && !shown(id));
+        super::super::controls::clear();
+    }
+    stand().open = open;
+    assert!(!key(13), "nothing is covered there");
+    stand().open = None;
+    assert!(!key(13));
 }
 
 #[test]
