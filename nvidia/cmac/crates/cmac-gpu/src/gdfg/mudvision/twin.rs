@@ -52,6 +52,7 @@ pub(crate) mod flag {
     pub const STEADY_HALO: u32 = crate::gdfg::mudvision::steady::flag::HALO;
     pub const STEADY_GAPS: u32 = crate::gdfg::mudvision::steady::flag::GAPS;
     pub const STEADY_BEHIND: u32 = crate::gdfg::mudvision::steady::flag::BEHIND;
+    pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -478,11 +479,35 @@ impl Inputs<'_> {
         (at(-1, 0) < f && at(1, 0) < f) || (at(0, -1) < f && at(0, 1) < f)
     }
 
-    /// `mv_steady_on`: q (N+1's uv) in the surface's texel t (nearness n), or in a one-texel gap of it.
+    /// `mv_steady_across`: q within half a render texel of a texel beside its own (toward q's corner), as near as n
+    /// within 2 %, thin, and whose run N+1's texels missed beside it (under a texel wide, or a diagonal's stair step).
+    fn steady_across(&self, q: [f32; 2], n: f32) -> bool {
+        let rs = self.c.render_size;
+        let qs = sat2(q);
+        let p = [qs[0] * rs[0], qs[1] * rs[1]];
+        let c = self.next_px(q);
+        let sx = if p[0] - c[0] as f32 >= 0.5 { 1 } else { -1 };
+        let sy = if p[1] - c[1] as f32 >= 0.5 { 1 } else { -1 };
+        [[c[0] + sx, c[1]], [c[0], c[1] + sy], [c[0] + sx, c[1] + sy]].into_iter().any(|t| {
+            let tn = self.steady_side(t);
+            let f = tn / STEADY_NEARER;
+            let far = |dx: i32, dy: i32| self.steady_side([t[0] + dx, t[1] + dy]) < f;
+            let (l, r, u, b) = (far(-1, 0), far(1, 0), far(0, -1), far(0, 1));
+            let thin_missed = (l && r && (u || b)) || (u && b && (l || r));
+            let o = |k: usize| (t[k] as f32 - p[k]).max(p[k] - (t[k] + 1) as f32).max(0.0);
+            let (ox, oy) = (o(0), o(1));
+            tn * STEADY_NEARER >= n && thin_missed && (ox * ox + oy * oy).sqrt() <= 0.5
+        })
+    }
+
+    /// `mv_steady_on`: q (N+1's uv) in the surface's texel t (nearness n), or in a one-texel gap of it, or (ACROSS)
+    /// within half a texel across a surface under a texel wide.
     fn steady_on(&self, q: [f32; 2], t: [i32; 2], n: f32) -> bool {
         let c = self.next_px(q);
         let d = [t[0] - c[0], t[1] - c[1]];
-        d == [0, 0] || self.steady_side([c[0] - d[0], c[1] - d[1]]) * STEADY_NEARER >= n
+        d == [0, 0]
+            || (self.c.has(flag::STEADY_ACROSS) && self.steady_across(q, n))
+            || self.steady_side([c[0] - d[0], c[1] - d[1]]) * STEADY_NEARER >= n
     }
 
     /// `mv_steady_land`: the landing moved onto a thin surface of N+1 around it where that one lands x too, and on it.

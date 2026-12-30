@@ -74,6 +74,13 @@
 //   another mover (its stash motion off the landed one's by more than a render texel and a quarter of the landed
 //   motion) and nearer by MV_STEADY_MOVER_NEARER (1 %) is covered too, and the reveal search skips such points (else
 //   it took the tyre 4 pixels on). Same motion (a flat road, its own shadow, a car's own pixels): never.
+// - ACROSS (bit 31): DIL's re-landing also lies on a thin surface from a texel beside it (across it, or past a
+//   diagonal's stair step) within half a render texel of its edge, where N+1's texels missed the surface along its
+//   run (a texel either side of it along the run farther): under a texel wide, held only where the jitter
+//   put a texel centre on it, while N's 4K picture of it is the soft footprint of every jitter, wider than those
+//   texels. Without it that footprint landed on the ground beside the wire: near drop wires and their shadows beaded
+//   and dashed on the slides made with N+1's motion, whole on the real frames. A surface whole along its run (a pole,
+//   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (review 2's halo).
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
@@ -85,6 +92,7 @@
 #define MV_FLAG_STEADY_HALO (1u << 28)
 #define MV_FLAG_STEADY_GAPS (1u << 29)
 #define MV_FLAG_STEADY_BEHIND (1u << 30)
+#define MV_FLAG_STEADY_ACROSS (1u << 31)
 // (slide.hlsl's MV_DEPTH_TOL, defined after this fragment.)
 #define MV_STEADY_GLASS_TOL 0.1
 // (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
@@ -148,13 +156,41 @@ bool mv_steady_thin(int2 t, float n) {
     return across || down;
 }
 
+// ACROSS: q (N+1's uv) within half a render texel of a texel t beside its own (the three toward q's corner: no
+// other is that near) as near as n (q's 3 x 3's nearest) within 2 %, where t is thin (both texels beside it on one
+// axis farther by 2 %) and N+1's texels missed the surface along its run (a texel either side of t on the other
+// axis farther too: under a texel wide, or a diagonal's stair step). A surface whole along its run (a pole, a
+// resolved wire) is not. (Not the 3 x 3's first nearest: on a diagonal that is often a stair step away.)
+bool mv_steady_across(float2 q, float n) {
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    float2 p = saturate(q) * render_size;
+    int2 c = clamp(int2(floor(p)), int2(0, 0), last);
+    int sx = p.x - float(c.x) >= 0.5 ? 1 : -1;
+    int sy = p.y - float(c.y) >= 0.5 ? 1 : -1;
+    int2 ts[3] = { c + int2(sx, 0), c + int2(0, sy), c + int2(sx, sy) };
+    bool on = false;
+    [unroll] for (int k = 0; k < 3; k++) {
+        int2 t = ts[k];
+        float tn = mv_steady_side(t);
+        float f = tn / MV_STEADY_NEARER;
+        bool l = mv_steady_side(t - int2(1, 0)) < f, r = mv_steady_side(t + int2(1, 0)) < f;
+        bool u = mv_steady_side(t - int2(0, 1)) < f, b = mv_steady_side(t + int2(0, 1)) < f;
+        bool thin_missed = (l && r && (u || b)) || (u && b && (l || r));
+        float2 o = max(max(float2(t) - p, p - float2(t + 1)), 0.0);
+        on = on || (tn * MV_STEADY_NEARER >= n && thin_missed && length(o) <= 0.5);
+    }
+    return on;
+}
+
 // The point q (N+1's uv) lies on the surface at texel t (nearness n, of q's 3 x 3): in t, or in a one-texel gap of
-// it (the texel on q's other side, away from t, as near within 2 %: a wire's jitter dash). Beside it: no.
+// it (the texel on q's other side, away from t, as near within 2 %: a wire's jitter dash), or (ACROSS) within half a
+// texel across a surface under a texel wide. Beside it otherwise: no.
 bool mv_steady_on(float2 q, int2 t, float n) {
     int2 last = int2(max(render_size, 1.0)) - 1;
     int2 c = clamp(int2(floor(saturate(q) * render_size)), int2(0, 0), last);
     int2 d = t - c;
     if (all(d == int2(0, 0))) return true;
+    if (mv_has(MV_FLAG_STEADY_ACROSS) && mv_steady_across(q, n)) return true;
     return mv_steady_side(c - d) * MV_STEADY_NEARER >= n;
 }
 
