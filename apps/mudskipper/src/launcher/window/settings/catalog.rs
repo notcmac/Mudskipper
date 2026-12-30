@@ -389,7 +389,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         key: "CMAC_TEXTURE_DETAIL",
-        label: "setting.texture_quality.label",
+        label: "setting.texture_detail.label",
         help: "launcher.texture_detail.help",
         // (From the coarsest to the finest, what is not set in the middle: 2026-12-30.)
         values: &[("2", "\u{2212}2"), ("1", "\u{2212}1"), ("", "menu.value.default"), ("up1", "+1"), ("up2", "+2")],
@@ -1245,6 +1245,8 @@ pub(in super::super) fn haystack(e: &Entry, c: &Choices) -> String {
         words.push_str(&v);
     }
     match e.id {
+        // (Texture quality was its name before Texture detail.)
+        Id::Key(key @ "CMAC_TEXTURE_DETAIL") => words.push_str(&format!(" {key} {}", t("setting.texture_quality.label"))),
         Id::Key(key) => words.push_str(&format!(" {key}")),
         Id::Ini(key) | Id::Start(key) => words.push_str(&format!(" {}", key.replace('_', " "))),
         _ => {}
@@ -1739,6 +1741,10 @@ mod tests {
         assert!(found("vsync").contains(&Id::Key("CMAC_VSYNC")));
         assert!(found("water reflection").contains(&Id::Ini("water_reflection_quality")));
         assert!(found("texture sharpness").contains(&Id::Start("texture_sharpness")));
+        // By its name, which is F1's, and by the one it had before.
+        let textures = Id::Key("CMAC_TEXTURE_DETAIL");
+        assert_eq!(label(textures), "Texture detail");
+        assert!(found("texture detail").contains(&textures) && found("texture quality").contains(&textures));
         assert!(found("zzzz nothing").is_empty());
     }
 
@@ -2049,7 +2055,7 @@ mod tests {
     /// no switch at all; every other value reaches the engine as its switch and shows where it was
     /// set, and one kept by an older launcher shows where it did.
     #[test]
-    fn the_texture_quality_goes_from_two_down_to_two_up_around_the_default() {
+    fn the_texture_detail_goes_from_two_down_to_two_up_around_the_default() {
         const KEY: &str = "CMAC_TEXTURE_DETAIL";
         let id = Id::Key(KEY);
         let home = tempfile::tempdir().unwrap();

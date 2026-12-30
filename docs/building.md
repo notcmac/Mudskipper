@@ -36,7 +36,7 @@ They belong to others, so they are not in the repository. Put your own copies at
 |---|---|---|---|
 | `dlss` | `nvngx_dlss.dll`, `nvngx_dlssd.dll`, `nvngx_dlssg.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_g.dll`, `sl.interposer.dll`, `sl.pcl.dll`, `sl.reflex.dll` and the licence texts `nvngx_dlss.license.txt`, `streamline.license.txt`, `reflex.license.txt`, `nis.license.txt` | NVIDIA's [Streamline SDK](https://github.com/NVIDIA-RTX/Streamline/releases) and [DLSS](https://github.com/NVIDIA/DLSS), under NVIDIA's licence | `MUD_DLSS_PACK=0`: NVIDIA cards use FSR |
 | `VISE` | VISE 1.2.0, the mod menu: `vise_core.dll`, `vise.ini`, `plugins`, `profiles`, `scripts\lib` and `notices` with `VISE.txt` | its makers (MIT). The build scripts name no download | `MUD_VISE_PACK=0`: no mod menu |
-| `xess` | `libxess.dll`, `libxess_fg.dll`, `libxell.dll` and `LICENSE.txt`, unchanged | Intel's [`XeSS_SDK_3.0.2.zip`](https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip), checked against Ready Check's pins | `MUD_XESS_PACK=0`: AMD and Intel cards offer XeSS frame generation only with Ready Check's XeSS |
+| `xess` | `libxess.dll`, `libxess_fg.dll`, `libxell.dll` and `LICENSE.txt`, unchanged | Intel's [`XeSS_SDK_3.0.2.zip`](https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip), checked against Ready Check's pins | `MUD_XESS_PACK=0`: Radeon cards offer XeSS frame generation only with Ready Check's XeSS |
 
 If you just want it to build, leave out all three:
 

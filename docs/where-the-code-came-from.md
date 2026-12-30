@@ -2,7 +2,7 @@
 
 The CMAC Engine (`nvidia/cmac`) started from LarpCity's cmac and has taken work from many community projects since. This page lists that work change by change: the project, the author, the source commit or pull request, the licence, what was taken, and the file or switch it became here. What was read and left is listed too, so that nobody has to look twice.
 
-[CREDITS.md](../CREDITS.md) names every project in one table, and the repository's [LICENSE](../LICENSE) is the licence of the whole. Many places in the code carry the same source in a comment.
+[CREDITS.md](../CREDITS.md) names every project in one table, and the repository's [LICENSE](../LICENSE) is the licence of the whole. Some places in the code carry the same source in a comment.
 
 How to read it:
 
@@ -1252,7 +1252,7 @@ Where these met parts taken from vodka:
 
 ## LarpCity main, 96323425 to 53ce8118 (2026-12-11)
 
-LarpCity (larpcity/larp), branch `main`, 12 commits past 96323425 up to 53ce8118, GPL-3.0-or-later. Each file was merged three ways; `safecopy.rs` was merged by hand. Taken items carry a comment naming LarpCity, the pull request, its commit and its author.
+LarpCity (larpcity/larp), branch `main`, 12 commits past 96323425 up to 53ce8118, GPL-3.0-or-later. Each file was merged three ways; `safecopy.rs` was merged by hand. When they were taken, the items carried a comment naming LarpCity, the pull request, its commit and its author.
 
 ### Taken
 
@@ -1354,7 +1354,7 @@ vodka (skuza-oss/vodka), 8c65543 to `origin/main`, GPL-3.0-or-later. Parts from 
 
 ## LarpCity main, 53ce8118 to aad142541 (2026-12-12)
 
-LarpCity (larpcity/larp), branch `main`, 53ce8118 to aad142541, 305 commits, GPL-3.0-or-later. Merged three ways, with every conflict read by hand. Every code change carries a comment with the pull request, its author, the source commit and the date.
+LarpCity (larpcity/larp), branch `main`, 53ce8118 to aad142541, 305 commits, GPL-3.0-or-later. Merged three ways, with every conflict read by hand. When it was taken, every code change carried a comment with the pull request, its author, the source commit and the date.
 
 ### Taken
 
@@ -1478,7 +1478,7 @@ vodka (skuza-oss/vodka), open pull requests updated on 2026-12-11 or 2026-12-12,
 
 ## MiniXS v2.1.3-rc.1 to v2.2.0-rc.2, and its open pull requests (2026-12-12)
 
-MiniXS (Androtim/MiniXS, by Androtim and its contributors), after c057e8c (`v2.1.3-rc.1`): d690c55b (`v2.2.0-rc.1`, #633) and b42c54b2 (`v2.2.0-rc.2`, #637), GPL-3.0-or-later. Changes carry a comment naming MiniXS and the commit. Bare numbers are MiniXS's unless LarpCity is named.
+MiniXS (Androtim/MiniXS, by Androtim and its contributors), after c057e8c (`v2.1.3-rc.1`): d690c55b (`v2.2.0-rc.1`, #633) and b42c54b2 (`v2.2.0-rc.2`, #637), GPL-3.0-or-later. When they were taken, the changes carried a comment naming MiniXS and the commit. Bare numbers are MiniXS's unless LarpCity is named.
 
 - d690c55b is a squash of MiniXS's #562, #586, #600, #613, #619, #622, #623, #626, #627, #628, #629, of ports of LarpCity pull requests from the gamingwithhomie/larp collection, and of vodka v0.6.3.
 
@@ -1684,7 +1684,7 @@ MiniXS (Androtim/MiniXS), `v2.2.0-rc.2` to `origin/main` (8a58d63b), `origin/v2.
 ## LarpCity main, aad142541 to 234903960 (2026-12-12)
 
 LarpCity (larpcity/larp), branch main, aad142541..234903960, 95 commits, GPL-3.0-or-later.
-Each taken commit was merged three-way into the CMAC Engine. Each code change carries a comment with the pull request, its author, the source commit and the date.
+Each taken commit was merged three-way into the CMAC Engine. When it was taken, each code change carried a comment with the pull request, its author, the source commit and the date.
 
 ### Taken
 
@@ -1764,7 +1764,7 @@ Switches, as they were set when brought in:
 ## vodka 0.7.2, promoted constant views: `CMAC_PROMOTE_BINDINGS` (2026-12-17)
 
 vodka (skuza-oss/vodka), v0.7.2, made in one squashed commit, 60e4ffd (2026-12-14); read at v0.7.7 (6a4f304). GPL-3.0-or-later.
-The feature was read there and written again for this tree's translator and layer. Every code change carries a dated comment that names vodka and the release.
+The feature was read there and written again for this tree's translator and layer. When it was taken, every code change carried a dated comment that named vodka and the release.
 
 Credits: vodka's promoted bindings follow @frizzynero's Whiskey v0.1.1 (nerofrizzy/Whiskey). The isolation of the two sun-tile programs that must stay unpromoted is vodka 0.7.3's, found by @PandaChanMan.
 

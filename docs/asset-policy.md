@@ -26,7 +26,7 @@ In any form (files, string literals, fixtures, snapshots, docs):
 ## The exceptions
 
 `apps/mudskipper/bin/bcpack-tables.bin` (about 78 KB; in
-`crates/mudskipper-formats/src` until that crate went with the AMD engine on 2026-12-22, and copied by hand to the
+`crates/mudskipper-formats/src` until that crate went with the AMD engine on 2026-12-22; copied by hand to the
 git-ignored `nvidia/cmac/crates/cmac-formats/src/bcpack-tables.bin` to build
 the CMAC Engine): the constant
 tables of the BCPack format (entropy models, index rank tables, control
@@ -41,7 +41,7 @@ accepted.
 redistributables (`Kits/FidelityFX/signedbin`: the loader, the FSR
 upscaler and frame generation), under AMD's MIT licence. They are not from
 the game. They ship by this fork's decision (2026-11-28) so that
-`-Fsr3` and `-FrameGen` work without a separate download, and are listed by
+FSR and its frame generation work without a separate download, and are listed by
 exact path in `tools/xtask/src/policy.rs`. The repository's licence does not
 cover them.
 

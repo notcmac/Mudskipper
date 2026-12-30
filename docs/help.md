@@ -29,8 +29,8 @@ To report a bug, press `F4` in the game when it happens. Then press **Report a p
 
 ## Getting rid of it
 
-Windows **Settings**, **Apps**, **Mudskipper**, **Uninstall**. That removes the launcher and asks whether some caches and the logs should go too.
+Windows **Settings**, **Apps**, **Mudskipper**, **Uninstall**. That removes the launcher and asks whether the caches and logs should go too. **Yes** also removes the prepared shaders, so the next first start takes long again.
 
-Your saves, backups, mods and settings stay in `%LOCALAPPDATA%\mudskipper`, and so do the prepared shaders. Want those gone as well? Copy your saves somewhere first, then delete that folder. Your copy of the game isn't touched.
+Your saves, backups, mods and settings always stay in `%LOCALAPPDATA%\mudskipper`. Want those gone as well? Copy your saves somewhere first, then delete that folder. Your copy of the game isn't touched.
 
 What **Ready Check** changed in Windows stays changed. Press **Undo** there before you uninstall if you want it back. The driver's shader heap has no Undo.

@@ -36,7 +36,7 @@ A release holds three files:
 Press **F1** in the game. The menu pulls out from the side, with the frame rate at the top; `/` searches it. Each row tells you what it does and when a change takes effect. The pages are the same on every card (only settings that belong to one card maker, such as DLSS, differ):
 
 - **Display**: window mode, output resolution, frame cap, VSync, gamma, ultrawide, the menu's text size. The achievements open from here too, with filters, sorting and your progress.
-- **Upscaling**: the upscaler, its mode, frame generation, and Reflex or Anti-Lag 2. On a Radeon the frame generator is Mudskipper's own (GDFG), or Mud-Vision if you choose it: made by our AMD developer, and still experimental.
+- **Upscaling**: the upscaler, its mode, frame generation, and Reflex or Anti-Lag 2. On a Radeon the frame generator is Mudskipper's own (the row calls it **Default**), or Mud-Vision if you choose it: made by our AMD developer, and still experimental.
 - **Graphics**: the graphics preset, the game's own detail settings and how far it draws.
 - **Ray tracing**: its level, and on GeForce RTX Ray Reconstruction and Beer RR.
 - **Camera & effects**: first person, field of view for third and first person, on foot and in a vehicle; motion blur, vignette, film grain and lens flares; weather, with a rain fix and a weather fix.

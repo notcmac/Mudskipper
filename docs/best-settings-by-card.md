@@ -24,13 +24,13 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 - An RX x600 counts as an xx60 card. An RX 7900 XT (20 GB) goes with the 16 GB cards.
 - On a 1080p screen, a card of 10 GB or more takes 1080p; the rest stays as in the table.
 - An RTX card has no Medium ray tracing: Medium and High are the same there, and the launcher says High.
-- **Draw distance** is Console on every card. **Texture detail** is 1 level down (−1) on 6 and 8 GB
+- **Detail distance** is Console on every card. **Texture detail** is 1 level down (−1) on 6 and 8 GB
   cards and on every xx50 and xx60, and Default on the others. +1 and +2 load finer textures further
   away and use more video memory. The list never picks them for you: try them with 16 GB or more.
 - **Frame generation** is off in this list: it puts more frames on screen without making the game run
   faster. Turn it on after the rest feels right. DLSS on RTX 40 and 50, Mudskipper's own (GDFG) on
-  RTX 20 and 30. On Radeon: Mudskipper's own too, or Mud-Vision if you choose it under Frame
-  generator. Mud-Vision is experimental.
+  RTX 20 and 30. On Radeon: Mudskipper's own too (**Default** under Frame generator), or Mud-Vision
+  if you choose it there. Mud-Vision is experimental.
 - 8 GB cards play as an Xbox Series S because as a Series X they gave 2 to 12 fps in 10 player reports.
 - Ray tracing stays at Low rather than Off from 10 GB up: with it off, shop windows lose their
   reflections and lit signs their glow.
