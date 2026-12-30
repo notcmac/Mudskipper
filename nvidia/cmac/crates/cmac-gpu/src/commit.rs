@@ -270,6 +270,11 @@ pub(crate) fn sample() {
     DUE.store(due, Relaxed);
 }
 
+/// The commit left at the last sample, in bytes; none with the valve off.
+pub(crate) fn left() -> Option<u64> {
+    Some(HEADROOM.load(Relaxed)).filter(|&left| left != u64::MAX)
+}
+
 /// Under the floor: what can be made again goes.
 pub(crate) fn pressed() -> bool {
     on() && PRESSED.load(Relaxed)
