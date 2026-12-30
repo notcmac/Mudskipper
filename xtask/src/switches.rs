@@ -3,8 +3,8 @@
 //! A switch is read through a string literal of its whole name
 //! (`std::env::var("MUD_X")`, `crate::switch::on("MUD_X")`,
 //! `crate::ab::pick("MUD_X")`), so a name the Markdown files give must
-//! appear quoted in at least one Rust file. xtask's own files are left out
-//! of the search: this module's tests name switches of their own.
+//! appear quoted in at least one Rust file. This file is left out of the
+//! search (its tests name switches of their own), and so is `nvidia/`.
 //!
 //! Left out of the documents (2026-12-22, when Mudskipper's own AMD engine
 //! and the many switches it read were deleted): the release notes and the
@@ -69,7 +69,7 @@ fn documented_switches_are_read() {
     }
     let sources: Vec<String> = files
         .iter()
-        .filter(|p| p.ends_with(".rs") && !p.starts_with("xtask/"))
+        .filter(|p| p.ends_with(".rs") && *p != "xtask/src/switches.rs" && !p.starts_with("nvidia/"))
         .filter_map(read)
         .collect();
     assert!(

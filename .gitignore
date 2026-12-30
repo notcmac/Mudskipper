@@ -94,8 +94,9 @@
 *.swp
 Thumbs.db
 .DS_Store
-/.claude
-# Each developer's own notes for their tools, in any folder.
+
+# Local working files, in any folder
+.claude
 CLAUDE.md
 AGENTS.md
 

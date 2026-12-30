@@ -61,6 +61,12 @@ with its tag removed. The launcher played it when it opened until 2026-12-28;
 the file is kept, no program holds it. It is not from the game and is listed in
 `xtask/src/policy.rs`.
 
+In `nvidia/cmac/`: `apps/cmac/assets/mudskipper.ico`, a copy of the icon above,
+and `apps/cmac/tests/data/fmad-fixture.compute.dxil` (about 2 KB), the shader
+compiler's output for the small test shader beside it. Some text files there
+are listed too, because they are larger than the limit or hold a long table of
+numbers; each has its reason in `xtask/src/policy.rs`.
+
 ## Where data lives
 
 Outside the repository, configured in `mudskipper.toml`: `game_dir` (the
@@ -72,18 +78,51 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
 1. `.gitignore` keeps common data types out of `git status`.
 2. `cargo xtask policy` (run by the pre-commit hook; install with
    `cargo xtask install-hooks`) is an allowlist: files must have an allowed
-   type, be under 640 KiB, contain no binary data or known binary
+   type, be at most 640 KiB, contain no binary data or known binary
    signatures, and hold no long hex/base64 runs. Exceptions need an entry
-   with a reason in `xtask/src/policy.rs`.
+   with the exact path and a reason in `xtask/src/policy.rs`. It checks the
+   whole repository, since 2026-12-30 the engine's folder `nvidia/cmac/` too.
+   The same command looks for private data (below).
 3. At runtime, everything that writes derived data calls
    `mudskipper_core::ensure_outside_repo`.
 4. Tests that need real files take their paths from environment variables
    and skip when unset. They assert on properties, never on snapshots.
 
-The embedded CMAC source tree at `nvidia/cmac/` is a separately maintained
-project marked by `.cmac-root`; this policy deliberately does not audit files
-below that boundary. Keep that tree within its own project rules. This does
-not permit game-derived files in Mudskipper's tree.
+## Private data
+
+The repository is public, so `cargo xtask policy` also stops:
+
+* mail addresses, except noreply ones, the example domains, and those in
+  licence and credit texts and in `nvidia/cmac/third-party/`;
+* Windows user folders (`C:\Users\<name>`), except Windows' own such as
+  `Public` and the made-up names our tests use (the list is in
+  `xtask/src/private_data.rs`);
+* the local working files `.gitignore` names, should one be added by force;
+* links that accept reports (a webhook's address with its number).
+
+It names the file, the line and the kind, not the text it found.
+
+Names and other single words can not be on a public list. Put them in a text
+file outside the repository, one word or phrase a line (`#` starts a comment),
+and set `MUD_POLICY_WORDS` to its path. The check then looks for them in every
+text file and every path, whatever their case, also inside longer words.
+Without the variable it says that this part was not checked.
+
+## What the check does not decide
+
+It judges a file's type, size and shape, not where its content came from. A
+pass means that none of the things above were found; it does not mean that a
+file is free of anything made from the game.
+
+One case is known. Many of the replacement shaders in
+`nvidia/cmac/shaders/replace/` say in their own headers that they were made
+from the translation of the game's own programs. The check passes them because
+they are text of an allowed type; the largest are on the list in
+`xtask/src/policy.rs` for their size alone. That entry is no ruling that they
+meet the rule at the top of this page.
+
+It does not read commit messages, branch names or older commits, and it does
+not look inside the binary files on the exception list.
 
 ## If something slips through
 

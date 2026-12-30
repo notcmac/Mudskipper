@@ -605,7 +605,7 @@ larpcity/larp, GPL-3.0-or-later: GitHub `main` 3575cd33, the forge's `main` (git
 - #4003, merge b9f9d8cd, d05cbb74 (Assaf112): a suspended thread's stack bounds are read safely.
 - #4065, merge ce351af9, 08717e13 (cloph-dsp): the trigger hardware test runs in a process of its own.
 - #4353, merge 33e9831b, 5fe3f14a, dd1abcda, ecb4426c (s3lverd, T3 Code server): the source-tree check follows a dangling link. Our rule in `policy.rs` stays.
-- #4124, merge 9363614b, d368012f (Claude, bangforyourbuck-sudo): documentation, native ultrawide and VI-Ultrawide are not combined.
+- #4124, merge 9363614b, d368012f (bangforyourbuck-sudo): documentation, native ultrawide and VI-Ultrawide are not combined.
 - #4275, merge b2711e1e, 41387cbd (amazedturnip): a prompt movie whose address span wraps is refused.
 - #4303, merge 49f9c9e1, e5fe8367 (Altroo): an empty DRED report is named as such.
 - #4356, merge 6b80e545, 0df30d47, e755cc2f (s3lverd, T3 Code server): the bcpack table reader returns an error where it panicked.
