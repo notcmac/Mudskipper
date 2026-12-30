@@ -5572,6 +5572,8 @@ fn create() -> windows::core::Result<Host> {
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
+        // 2026-12-30. The class Windows schedules our work on the card by (`CMAC_CARD_PRIORITY`).
+        crate::cardprio::device_made();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
         // The runtime's background work (the driver compiling shaders again
@@ -22317,6 +22319,7 @@ impl Meter {
         if self.presented.is_some() {
             crate::cardawake::presented(crate::draw::drawn(), now);
         }
+        crate::cardprio::presented(now);
         self.frame_at(hwnd, now);
     }
 

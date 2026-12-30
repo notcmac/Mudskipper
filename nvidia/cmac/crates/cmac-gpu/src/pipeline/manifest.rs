@@ -287,7 +287,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
 /// extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 14] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 13] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -302,9 +302,8 @@ const RUNTIME_ONLY_BEER_RR: [&str; 14] = [
     "CMAC_RR_RAW_COLOUR",
     // (Ours, 2026-12-26: how far a lone bright ray on water is held down, in Beer RR's own pass.)
     "CMAC_RR_RAW_WATER_HOLD",
-    // (Ours, 2026-12-30: who reads what the title's reflection programs write, and its opaque resolve left out.)
+    // (Ours, 2026-12-30: who reads what the title's reflection programs write.)
     "CMAC_RR_RAW_CENSUS",
-    "CMAC_RR_RAW_SKIP_RESOLVE",
 ];
 /// Neither touches a pipeline; kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
 const RUNTIME_ONLY_ROUND6: [&str; 2] = ["CMAC_SAFECOPY_SMALL", "CMAC_ACHIEVEMENTS"];
@@ -524,9 +523,15 @@ const RUNTIME_ONLY_START22: [&str; 2] = ["CMAC_KEPT_BACK_WAIT_S", "CMAC_DRIVER_C
 /// Listed so that a measuring run with them set keeps the warm manifest. Kept apart so the lists
 /// above merge as they are. With them `CMAC_SHARPEN_DIRECT`: which texture DLSS writes ahead of
 /// the layer's own sharpening pass, a pipeline of the layer's and none of the title's. And the
-/// texture census: which host copies there are, looked at once a minute.
-const RUNTIME_ONLY_CARD_PASS: [&str; 4] =
-    ["CMAC_CARD_PASS_TIMES", "CMAC_CARD_PASS_TIMES_FILE", "CMAC_SHARPEN_DIRECT", "CMAC_TEXTURE_CENSUS"];
+/// texture census: which host copies there are, looked at once a minute. And the session watch's
+/// lines, without which there is no census.
+const RUNTIME_ONLY_CARD_PASS: [&str; 5] = [
+    "CMAC_CARD_PASS_TIMES",
+    "CMAC_CARD_PASS_TIMES_FILE",
+    "CMAC_SHARPEN_DIRECT",
+    "CMAC_TEXTURE_CENSUS",
+    "CMAC_SESSION_WATCH",
+];
 const RUNTIME_ONLY_INPUT090: [&str; 5] = [
     "CMAC_MOUSE_RECLAIM",
     "CMAC_WHEEL_REVERSE_DROP",
@@ -808,8 +813,9 @@ const RUNTIME_ONLY_PRESENT22: [&str; 13] = [
 ];
 /// Our own low latency wait before a game tick (`crate::reflex` `own`; 2026-12-24): when a frame is begun.
 const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
-/// What feeds the card: counts of its time without work, a light submission in two (2026-12-30).
-const RUNTIME_ONLY_FEED_CARD: [&str; 2] = ["CMAC_CARD_DRY_COUNTS", "CMAC_SEND_READY_FRONT"];
+/// What feeds the card: counts of its time without work, and the class Windows schedules our work on it
+/// by (2026-12-30).
+const RUNTIME_ONLY_FEED_CARD: [&str; 2] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).

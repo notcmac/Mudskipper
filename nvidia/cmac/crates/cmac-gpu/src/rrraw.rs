@@ -6,7 +6,6 @@ pub(crate) mod guides;
 pub(crate) mod hit;
 pub(crate) mod indirect;
 pub(crate) mod layers;
-pub(crate) mod skip;
 pub mod state;
 
 pub use state::{ArmReport, TitleMode, arm, armed, frame_token, issue_token, requested, wanted};
@@ -610,7 +609,6 @@ pub(crate) fn dispatched(list: &HostList, program: u64, lookup: Lookup<'_>, boot
     let Some(role) = state::role_of(program) else {
         return false;
     };
-    skip::guard(program);
     if surfaces::captures(program)
         && let Some(key) = surface_capture_frame(boot, lookup)
     {
@@ -637,7 +635,7 @@ pub(crate) fn dispatched(list: &HostList, program: u64, lookup: Lookup<'_>, boot
         return boot_dispatched(list, frame, role, lookup);
     }
     match role {
-        Role::Sibling | Role::Cull | Role::Reader => false,
+        Role::Sibling | Role::Cull => false,
         Role::Prepass => {
             rays_seen(lookup);
             false
@@ -694,9 +692,7 @@ fn boot_dispatched(list: &HostList, frame: BootFrame, role: Role, lookup: Lookup
             }
             return false;
         }
-        // (Recorded already where the title's dispatch was left out, or tried to be: `skip`.)
-        Role::Resolve => skip::recorded(frame)
-            .unwrap_or_else(|| boot_opaque(list, frame, || opaque(list, lookup, token, Some(frame)))),
+        Role::Resolve => boot_opaque(list, frame, || opaque(list, lookup, token, Some(frame))),
         Role::Water | Role::Alpha => {
             let layer = if role == Role::Water { layers::Layer::Water } else { layers::Layer::Alpha };
             boot_layer(list, frame, layer, layer_bindings(list, lookup))
@@ -705,7 +701,7 @@ fn boot_dispatched(list: &HostList, frame: BootFrame, role: Role, lookup: Lookup
             boot_trace(list, frame, lookup, COMPUTE_TRACE, None);
             return false;
         }
-        Role::Sibling | Role::ComputeForm | Role::Reader => return false,
+        Role::Sibling | Role::ComputeForm => return false,
         Role::StockOnly | Role::SsrVariant => {
             // Some stock programs run for secondary views. The primary energy/hit stamps
             // determine whether this evaluate consumed a complete raw view.
@@ -1363,7 +1359,6 @@ fn present_armed(list: &HostList) {
     poll_words();
     let present = crate::queue::presented();
     census::present(present);
-    skip::present(present);
     // (Every 120 presents until 2026-12-23: two lines eight times a second in the menus.)
     if present.is_multiple_of(1_200) {
         let counts = surfaces::counts();

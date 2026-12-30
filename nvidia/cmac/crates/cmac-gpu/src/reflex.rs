@@ -369,7 +369,9 @@ fn give_lift() {
         driver_mode(!streamline && active && !cpubound::paused(), boost)
     };
     let why = if own::keeps_clocks() {
-        "kept up as Boost asks while our own wait stands in (CMAC_TICK_PACE=boost)"
+        "kept up as Boost asks while our own wait stands in (CMAC_TICK_PACE)"
+    } else if !lift {
+        "as the mode has them again"
     } else {
         "kept up while the title draws next to nothing (CMAC_CARD_AWAKE)"
     };
@@ -379,6 +381,10 @@ fn give_lift() {
 /// Gives the driver itself its low latency mode `on`, with `boost`: its
 /// status, or why there is no such call. Also where Streamline has the mode.
 fn driver_mode(on: bool, boost: bool) -> Result<i32, String> {
+    #[cfg(test)]
+    if let Some(status) = testing::driver_told(on, boost) {
+        return Ok(status);
+    }
     let host = crate::host::host().ok_or("no host device")?;
     let query = interface()?;
     // SAFETY: NVAPI's export, which takes a function's number and returns the
@@ -1043,6 +1049,18 @@ pub(crate) mod testing {
     /// `tick_begin` counts the driver's.
     pub(crate) fn slept(us: u64) {
         super::slept(us);
+    }
+
+    /// The low latency mode and boost the driver was told, in order, once a
+    /// test stands in for it: then nothing reaches the real one.
+    pub(super) static TOLD: std::sync::Mutex<Option<Vec<(bool, bool)>>> = std::sync::Mutex::new(None);
+
+    /// Keeps what the driver is told, and says it took it.
+    pub(super) fn driver_told(on: bool, boost: bool) -> Option<i32> {
+        TOLD.lock().unwrap_or_else(super::PoisonError::into_inner).as_mut().map(|told| {
+            told.push((on, boost));
+            0
+        })
     }
 }
 
