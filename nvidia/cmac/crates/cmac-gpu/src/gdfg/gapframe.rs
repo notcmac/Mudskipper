@@ -223,6 +223,9 @@ struct Passes {
     /// Mud-Vision's edge passes only ([`edges_source`]): the stash-mending pass and its texture with its size.
     mend: Option<ID3D12PipelineState>,
     mend_tex: Option<(ID3D12Resource, [u32; 2])>,
+    /// Mended stashes of another size, each with the stash's number it was let go at: a list sent before may still
+    /// use one ([`still_kept`]).
+    mend_retired: Vec<(ID3D12Resource, u64)>,
     /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_tiles`, `follow_grow`, `follow_field`,
     /// `follow_spread`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
     follow: Option<[ID3D12PipelineState; 5]>,
@@ -280,8 +283,13 @@ unsafe impl Send for Follow {}
 /// edges); its lock is taken last (inside an edge slot's and the stash's), never before another.
 static FOLLOW: Mutex<Option<Result<Follow, ()>>> = Mutex::new(None);
 
-/// Frames a retired follow texture is kept past the frame it was let go at.
-const FOLLOW_RETIRE_FRAMES: u64 = 8;
+/// Frames a retired texture (a follow texture, a mended stash) is kept past the frame it was let go at.
+const RETIRE_FRAMES: u64 = 8;
+
+/// Whether a texture let go at frame `at` is still kept at frame `now` (pure; tested).
+fn still_kept(at: u64, now: u64) -> bool {
+    now < at.saturating_add(RETIRE_FRAMES)
+}
 
 /// The follow field's state after one step (pure; tested): `made` true settles `pending` as sent, keeping the
 /// sent before as the undo; false drops it. Returns (pending, sent, undo).
@@ -349,6 +357,7 @@ impl Passes {
                 stores: Vec::new(),
                 mend: None,
                 mend_tex: None,
+                mend_retired: Vec::new(),
                 follow: None,
             })
         }
@@ -1475,8 +1484,10 @@ impl Passes {
     }
 
     /// The mended stash's texture for a stash texture of `size` (half floats, in the unordered-access state
-    /// between passes).
-    fn mend_for(&mut self, size: [u32; 2]) -> Option<ID3D12Resource> {
+    /// between passes), for the stash numbered `game` (one a frame, rising). One of another size is retired, not let
+    /// go at once: a list sent before may still use it.
+    fn mend_for(&mut self, size: [u32; 2], game: u64) -> Option<ID3D12Resource> {
+        self.mend_retired.retain(|&(_, at)| still_kept(at, game));
         if let Some((t, s)) = &self.mend_tex
             && *s == size
         {
@@ -1508,7 +1519,9 @@ impl Passes {
                 .ok()?;
         }
         let made = made?;
-        self.mend_tex = Some((made.clone(), size));
+        if let Some((old, _)) = self.mend_tex.replace((made.clone(), size)) {
+            self.mend_retired.push((old, game));
+        }
         Some(made)
     }
 }
@@ -1566,7 +1579,7 @@ impl Follow {
         // SAFETY: a live resource's description.
         let sd = unsafe { stash.GetDesc() };
         let size = [sd.Width as u32, sd.Height];
-        self.retired.retain(|(_, at)| n < at.saturating_add(FOLLOW_RETIRE_FRAMES));
+        self.retired.retain(|&(_, at)| still_kept(at, n));
         if self.tex.as_ref().is_none_or(|t| t.size != size) {
             let p = &self.passes;
             let light = [p.float_tex(size, LIGHT_FORMAT, READ)?, p.float_tex(size, LIGHT_FORMAT, READ)?];
@@ -1741,7 +1754,7 @@ pub(crate) fn record_edges(
             ((stash.share[0] * stash_size[0] as f32).round() as u32).clamp(1, stash_size[0]),
             ((stash.share[1] * stash_size[1] as f32).round() as u32).clamp(1, stash_size[1]),
         ];
-        let mended = if mend_bits > 0.0 { p.mend_for(stash_size).zip(p.mend.clone()) } else { None };
+        let mended = if mend_bits > 0.0 { p.mend_for(stash_size, r.game).zip(p.mend.clone()) } else { None };
         if mend_bits > 0.0 && mended.is_none() {
             return false;
         }
@@ -1871,6 +1884,15 @@ mod tests {
         // (A slide that made no field of its own: nothing changes, nothing to undo.)
         assert_eq!(follow_settled(None, Some(k7), true), (None, Some(k7), None));
         assert_eq!(follow_settled(None, None, false), (None, None, None));
+    }
+
+    /// A texture let go while lists that use it may still be queued is kept 8 frames on; a slide of an earlier
+    /// frame does not free it sooner.
+    #[test]
+    fn a_retired_texture_outlives_the_lists_sent_before() {
+        assert!(still_kept(100, 100) && still_kept(100, 107) && still_kept(100, 98));
+        assert!(!still_kept(100, 108));
+        assert!(still_kept(u64::MAX, u64::MAX - 1));
     }
 
     #[test]

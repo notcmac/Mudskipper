@@ -439,6 +439,10 @@ pub fn status() -> String {
             Generator::Fsr => cmac_core::i18n::format("status.fg_fsr_active", &[&count, &(count + 1), &fsr_version()]),
             Generator::Mvfg => cmac_core::i18n::format("status.fg_mvfg_active", &[&count, &(count + 1)]),
             Generator::Ditto => cmac_core::i18n::format("status.fg_ditto_active", &[&count, &(count + 1)]),
+            // (Mud-Vision's slides in place of GDFG's frames: up to as many as its slide cap.)
+            Generator::Gdfg if mudvision::on() => {
+                cmac_core::i18n::format("menu.fg.mud_vision", &[&mudvision::switches::slide_cap(asked)])
+            }
             Generator::Gdfg => cmac_core::i18n::format("status.fg_gdfg_active", &[&count, &(count + 1)]),
         }
     };
@@ -5187,7 +5191,11 @@ pub(crate) fn present(
     if gdfg && gdfg_side::pace_on() {
         p.gdfg.gap_source(crate::gdfg::last_stashed(), hudless_copy.clone(), reset);
         let on_lane = lane_gate.is_some();
-        let gate = lane_gate.unwrap_or_else(|| (p.fence.clone(), p.sent));
+        // (Once Mud-Vision's picture ring has run, our lists on the graphics queue signal their own fence: [`MvSplit`].)
+        let gate = lane_gate.unwrap_or_else(|| match &p.mv_split {
+            Some(s) => (s.gfx.clone(), s.last_gfx),
+            None => (p.fence.clone(), p.sent),
+        });
         gdfg_side::queue(p, each, now, gate, on_lane, gap_ahead);
         drop(presenting);
         WAITING.notify_one();

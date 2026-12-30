@@ -1,9 +1,8 @@
 //! The small performance panel, Mudskipper's own since 2026-12-12: on Mudskipper's card, the
 //! frame rate large, then each figure in a segment of its own between fine dividers, in
-//! Mudskipper's words: "60 fps | 120 fg | 16.7 ms | low 56". With frame generation the rate
-//! shown comes second, as "fesr" when Mud-Vision's slides make the frames (frame extrapolation
-//! slide reconstruction) and "fg" for FSR / DLSS / XeSS frame generation (the user, 2026-12-30);
-//! then the frame time and the 1 % low unless the menu hides them. Mudskipper's
+//! Mudskipper's words: "60 fps | 120 shown | 16.7 ms | low 56". With frame generation the rate
+//! shown comes second ("120 with Mud-Vision" where Mud-Vision makes the extra frames);
+//! the frame time and the 1 % low unless the menu hides them. Mudskipper's
 //! engine draws the same (`mudskipper-gpu`'s `overlay/look.rs`, `paint_small`).
 
 use super::super::panels::{self, Part};
@@ -42,7 +41,7 @@ fn segments(s: &Snapshot, detail: bool) -> Vec<Vec<Piece>> {
     if s.generation.0 > 1 {
         all.push(vec![
             (format!("{:.0}", s.screen_fps), FIGURE, 600, O_CYAN),
-            word(if s.slides { "fesr" } else { "fg" }),
+            word(if s.slides { "with Mud-Vision" } else { "shown" }),
         ]);
     }
     if detail {
@@ -180,7 +179,7 @@ mod tests {
             words(&all),
             [
                 vec!["60", "fps"],
-                vec!["120", "fg"],
+                vec!["120", "shown"],
                 vec!["16.7", "ms"],
                 vec!["low", "56"]
             ]
@@ -188,17 +187,17 @@ mod tests {
         assert!(all
             .iter()
             .flatten()
-            .all(|p| !matches!(p.0.as_str(), "FPS" | "1%")));
+            .all(|p| !matches!(p.0.as_str(), "FPS" | "FG" | "1%")));
         // The frame rate is the one large figure.
         assert!(all.iter().flatten().filter(|p| p.1 == BIG).count() == 1 && all[0][0].1 == BIG);
     }
 
-    /// Mud-Vision's slides are "fesr", other frame generation "fg" (the user, 2026-12-30).
+    /// The rate shown names Mud-Vision where it makes the extra frames; every other generator's is "shown".
     #[test]
-    fn mud_vision_slides_say_fesr_and_frame_generation_fg() {
-        let fesr = Snapshot { slides: true, ..snapshot(4, true) };
-        assert_eq!(words(&segments(&fesr, false)), [vec!["60", "fps"], vec!["120", "fesr"]]);
-        assert_eq!(words(&segments(&snapshot(2, true), false)), [vec!["60", "fps"], vec!["120", "fg"]]);
+    fn mud_visions_rate_is_named_and_every_other_is_shown() {
+        let slides = Snapshot { slides: true, ..snapshot(4, true) };
+        assert_eq!(words(&segments(&slides, false)), [vec!["60", "fps"], vec!["120", "with Mud-Vision"]]);
+        assert_eq!(words(&segments(&snapshot(2, true), false)), [vec!["60", "fps"], vec!["120", "shown"]]);
         // No generated frames: neither word.
         let none = Snapshot { slides: true, ..snapshot(0, true) };
         assert_eq!(words(&segments(&none, false)), [vec!["60", "fps"]]);
