@@ -102,13 +102,31 @@ struct Seen {
     readbacks: Vec<energy::WordReadback>,
 }
 
+/// Ray words taken for a frame numbered one above their pre-pass's: the frame before was presented between the two.
+static RAYS_ACROSS_PRESENT: AtomicU64 = AtomicU64::new(0);
+/// Ray words left alone, as their pre-pass's number was none of this frame's: that frame reads the words of the last.
+static RAYS_OF_OTHER_FRAME: AtomicU64 = AtomicU64::new(0);
+
 impl Seen {
+    /// The ray words the pre-pass of `frame` wrote, for the first program that asks for them.
+    ///
+    /// 2026-12-30. A frame's number is the count of presents as its commands are translated, and the frame before is
+    /// presented while this one is being recorded. Where that fell between the pre-pass and the cull, the two had
+    /// different numbers, nothing was copied, and the resolve read the words of the frame before for one frame
+    /// ("opaque ray words did not submit before the energy resolve"). Every pre-pass replaces what is held here, so
+    /// words numbered one below are this frame's.
     fn take_boot_prepass_rays(&mut self, frame: BootFrame) -> Option<(BootFrame, Arc<HostTexture>, [u32; 2])> {
-        if self.boot_prepass_rays.as_ref().is_some_and(|(pending, _, _)| *pending == frame) {
-            self.boot_prepass_rays.take()
-        } else {
-            None
+        let (pending, _, _) = self.boot_prepass_rays.as_ref()?;
+        let newer = (pending.generation == frame.generation).then(|| frame.sequence.checked_sub(pending.sequence)).flatten();
+        match newer {
+            Some(0) => {}
+            Some(1) => _ = RAYS_ACROSS_PRESENT.fetch_add(1, Relaxed),
+            _ => {
+                RAYS_OF_OTHER_FRAME.fetch_add(1, Relaxed);
+                return None;
+            }
         }
+        self.boot_prepass_rays.take()
     }
 }
 
@@ -1366,6 +1384,7 @@ fn present_armed(list: &HostList) {
             present, water_captured = counts.water_captured, glass_captured = counts.glass_captured,
             water_recorded = counts.water_recorded, glass_recorded = counts.glass_recorded, water_dropped = counts.water_dropped,
             glass_dropped = counts.glass_dropped, owners_dropped = counts.owners_dropped,
+            rays_across_present = RAYS_ACROSS_PRESENT.load(Relaxed), rays_of_other_frame = RAYS_OF_OTHER_FRAME.load(Relaxed),
             water_no_owners = counts.water_no_owners, glass_no_owners = counts.glass_no_owners,
             water_unused = counts.water_unused, glass_unused = counts.glass_unused,
             water_superseded = counts.water_superseded, glass_superseded = counts.glass_superseded,
@@ -1716,8 +1735,27 @@ mod tests {
         remember_boot_prepass(frame, render, &lookup).unwrap();
         assert!(seen().boot_rays.is_none(), "Prepass keeps only the pending title source");
         let other = host.new_list().unwrap();
-        assert!(!boot_dispatched(&other, next, Role::Cull, &forbidden));
-        assert!(other.untouched(), "Cull on another frame leaves the pending source alone");
+        for apart in [
+            BootFrame { sequence: 3, id: 3, ..frame },
+            BootFrame { generation: frame.generation + 1, ..next },
+        ] {
+            assert!(!boot_dispatched(&other, apart, Role::Cull, &forbidden));
+            assert!(other.untouched(), "Cull on another frame leaves the pending source alone");
+        }
+        remember_boot_prepass(next, render, &lookup).unwrap();
+        assert!(!boot_dispatched(&other, frame, Role::Cull, &forbidden));
+        assert!(other.untouched(), "Cull leaves the source of a later frame alone");
+        assert_eq!(RAYS_OF_OTHER_FRAME.load(Relaxed), 3);
+
+        // The frame before is presented between the pre-pass and its cull.
+        remember_boot_prepass(frame, render, &lookup).unwrap();
+        let across = host.new_list().unwrap();
+        assert!(!boot_dispatched(&across, next, Role::Cull, &forbidden));
+        assert!(!across.untouched(), "the words of a pre-pass recorded before the present are copied");
+        assert!(seen().boot_prepass_rays.is_none());
+        assert_eq!(RAYS_ACROSS_PRESENT.load(Relaxed), 1);
+        across.close();
+        remember_boot_prepass(frame, render, &lookup).unwrap();
 
         let cull = host.new_list().unwrap();
         assert!(!boot_dispatched(&cull, frame, Role::Cull, &forbidden));
