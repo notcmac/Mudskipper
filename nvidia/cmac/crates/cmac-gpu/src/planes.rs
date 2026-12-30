@@ -668,6 +668,11 @@ fn clear_bars(list: &ID3D12GraphicsCommandList, target: D3D12_CPU_DESCRIPTOR_HAN
     bars::cleared(rects.as_ref().map(bars::pixels));
 }
 
+/// The planes' tests on Windows' software device (WARP) one at a time: two of them drawing through `draw_at` at
+/// once crashed the test process (an access violation, 23 of 60 parallel runs; 2026-12-30). Tests only.
+#[cfg(all(test, windows))]
+static WARP_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(all(test, windows))]
 #[path = "planes/pixel_tests.rs"]
 mod pixel_tests;

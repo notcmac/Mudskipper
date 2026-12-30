@@ -10,6 +10,8 @@ use windows::core::Interface;
 
 #[test]
 fn bars_only_clear_leaves_the_same_back_buffer() -> windows::core::Result<()> {
+    // (One WARP test at a time: `super::WARP_TESTS`.)
+    let _one = super::WARP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: all command resources live through the blocking fence wait.
     unsafe {
         let adapter = CreateDXGIFactory1::<IDXGIFactory4>()?.EnumWarpAdapter::<IDXGIAdapter>()?;
