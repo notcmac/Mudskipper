@@ -199,7 +199,21 @@ fn nothing_is_on_by_default_on_another_card() {
 
 #[test]
 fn a_trial_name_is_on_on_another_card_only_when_typed() {
-    assert_eq!(NVIDIA_TRIAL, ["CMAC_AMD_TILES_FIRST", "CMAC_AMD_SLOT_BATCH", "CMAC_AMD_TWIN_OUT_SKIP", "CMAC_AMD_LOADING_CARD_COUNT"]);
+    assert_eq!(
+        NVIDIA_TRIAL,
+        [
+            "CMAC_AMD_TILES_FIRST",
+            "CMAC_AMD_SLOT_BATCH",
+            "CMAC_AMD_TWIN_OUT_SKIP",
+            "CMAC_AMD_LOADING_CARD_COUNT",
+            "CMAC_AMD_RT_SKIP_DEAD_POST",
+            "CMAC_AMD_CLEAR_HINT",
+            "CMAC_AMD_WINDOW_MASK_ONCE",
+            "CMAC_AMD_SKIP_SAME_TARGETS",
+            "CMAC_AMD_FOLD_BARRIER_LISTS",
+            "CMAC_AMD_QUERY_IDLE_KEEP",
+        ]
+    );
     for name in NVIDIA_TRIAL {
         assert!(!answer(name, None, false, false), "{name}: unset, off");
         assert!(answer(name, Some(true), false, false), "{name}: an on word, on");

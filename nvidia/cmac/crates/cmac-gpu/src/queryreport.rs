@@ -1,7 +1,8 @@
 //! Cut plan X13 follow-up (2026-12-25): the title's occlusion queries on the host, by render
 //! phase, and one exact cut of their host segments. AMD cards alone (vendor 0x1002): the report
 //! off unless asked, the cut on unless turned off (its AMD default since 2026-12-26); on any other
-//! card both are off whatever their value, and nothing here runs.
+//! card the report is off whatever its value, and the cut on only as a trial typed there
+//! (`crate::amd_speed::NVIDIA_TRIAL`, 2026-12-30; what makes it exact names no card).
 //!
 //! **What the host records per title query** (`crate::query`, read in code). At every title
 //! `BeginQuery`/`EndQuery` of the occlusion kind the host query open on the host list (a
@@ -59,14 +60,15 @@ pub(crate) const REPORT: &str = "CMAC_AMD_QUERY_REPORT";
 /// The cut's switch.
 pub(crate) const IDLE_KEEP: &str = "CMAC_AMD_QUERY_IDLE_KEEP";
 
-/// The switch's value (`asked`) on a card (`amd`): off on any other card's.
-fn parse(asked: bool, amd: bool) -> bool {
-    asked && amd
+/// Switch `name`'s value (`asked`, by its default or set) on a card (`amd`): off on any other card's,
+/// but for a trial set there (`crate::amd_speed::on_for_name`).
+fn parse(name: &str, asked: bool, default: bool, amd: bool) -> bool {
+    asked && crate::amd_speed::on_for_name(name, !default, asked, amd)
 }
 
 /// The cut's switch as asked (2026-12-26, its AMD default): `value` its reading where it is set
-/// (cmac's switch words, `0`/`off` off), on where it is unset (`None`). [`parse`] keeps it off on
-/// any other card.
+/// (cmac's switch words, `0`/`off` off), on where it is unset (`None`). [`parse`] keeps the default
+/// off on any other card.
 fn keep_asked(value: Option<bool>) -> bool {
     value.unwrap_or(true)
 }
@@ -86,10 +88,13 @@ fn switch_words(on: bool, default: bool) -> String {
 /// A switch read once: `asked` its value as asked (set or by its default, `default`).
 #[cold]
 fn switch_on(name: &str, what: &str, asked: bool, default: bool) -> bool {
-    let on = parse(asked, asked && crate::hwinfo::amd_card());
-    if on {
+    let amd = asked && crate::hwinfo::amd_card();
+    let on = parse(name, asked, default, amd);
+    if on && amd {
         let by = if default { ", the AMD default" } else { "" };
         tracing::info!("amd queries: {what} ({name}, cut plan X13{by}; AMD cards only)");
+    } else if on {
+        tracing::info!("amd queries: {what} ({name}, cut plan X13; a trial on a card that is not AMD's: on)");
     } else if asked && !default {
         tracing::info!("amd queries: {name} is for AMD cards alone; off on this card");
     }
@@ -142,6 +147,54 @@ fn keep_state() -> (bool, bool) {
 #[inline]
 pub(crate) fn keep_on() -> bool {
     keep_state().0
+}
+
+/// Whether the cut is on by its switch set, not by the AMD default: its own line is then said
+/// ([`say_kept`], 2026-12-30).
+#[inline]
+fn keep_typed() -> bool {
+    keep_state() == (true, false)
+}
+
+/// Boundaries the segment was kept open across, and title presents, since the last line
+/// ([`say_kept`]), while [`keep_typed`].
+static TYPED_KEPT: AtomicU64 = AtomicU64::new(0);
+static TYPED_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// The cut kept a segment open across a boundary.
+#[inline]
+pub(crate) fn kept_open() {
+    if keep_typed() {
+        TYPED_KEPT.fetch_add(1, Relaxed);
+    }
+}
+
+fn kept_line(kept: u64, frames: u64) -> String {
+    format!(
+        "amd queries: {:.1} query segments a frame kept open across a title Begin or End over {frames} frames, each one \
+         host EndQuery and BeginQuery fewer ({IDLE_KEEP})",
+        kept as f64 / frames.max(1) as f64
+    )
+}
+
+/// Every 5 s with the cut's switch set: how often it acted, with the report off too.
+fn say_kept() {
+    if !keep_typed() {
+        return;
+    }
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let now = std::time::Instant::now();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            Some(l) if now.duration_since(l) < std::time::Duration::from_secs(5) => return,
+            _ => *last = Some(now),
+        }
+    }
+    let (kept, frames) = (TYPED_KEPT.swap(0, Relaxed), TYPED_FRAMES.swap(0, Relaxed));
+    if frames > 0 {
+        crate::cutdiag::logged(kept_line(kept, frames));
+    }
 }
 
 /// Whether host lists count their commands for this module (the report's idle count, the cut).
@@ -285,6 +338,9 @@ pub(crate) fn frame() {
     if on() {
         FRAMES.fetch_add(1, Relaxed);
     }
+    if keep_typed() {
+        TYPED_FRAMES.fetch_add(1, Relaxed);
+    }
 }
 
 fn phase_line(phase: usize, c: &[u64; N], deepest: u64, frames: u64) -> String {
@@ -365,6 +421,7 @@ fn run_event(landed: [u64; 4], closes: u64, resolves: u64, slots: u64, kept: u64
 
 /// Every second from the host's report; every 5 s: the lines and events.
 pub(crate) fn report() {
+    say_kept();
     if !on() {
         return;
     }
@@ -420,22 +477,22 @@ mod tests {
 
     #[test]
     fn the_switches_are_off_unless_asked_and_on_amd() {
-        assert!(!parse(false, true));
-        assert!(!parse(true, false));
-        assert!(!parse(false, false));
-        assert!(parse(true, true));
+        assert!(!parse(REPORT, false, false, true));
+        assert!(!parse(REPORT, true, false, false));
+        assert!(!parse(REPORT, false, false, false));
+        assert!(parse(REPORT, true, false, true));
     }
 
     #[test]
-    fn the_cut_is_on_unset_on_amd_a_value_wins_and_no_other_card_takes_it() {
+    fn the_cut_is_on_unset_on_amd_a_value_wins_and_another_card_takes_it_only_typed() {
         // Unset: the AMD default, on, on an AMD card alone.
-        assert!(parse(keep_asked(None), true));
-        assert!(!parse(keep_asked(None), false), "the default never reaches another card");
-        // A value set wins: `0`/`off` off, `1` on, on AMD; nothing on another card.
-        assert!(!parse(keep_asked(Some(false)), true));
-        assert!(parse(keep_asked(Some(true)), true));
-        assert!(!parse(keep_asked(Some(true)), false));
-        assert!(!parse(keep_asked(Some(false)), false));
+        assert!(parse(IDLE_KEEP, keep_asked(None), true, true));
+        assert!(!parse(IDLE_KEEP, keep_asked(None), true, false), "the default never reaches another card");
+        // A value set wins: `0`/`off` off, `1` on, on AMD, and on another card as a trial.
+        assert!(!parse(IDLE_KEEP, keep_asked(Some(false)), false, true));
+        assert!(parse(IDLE_KEEP, keep_asked(Some(true)), false, true));
+        assert!(parse(IDLE_KEEP, keep_asked(Some(true)), false, false));
+        assert!(!parse(IDLE_KEEP, keep_asked(Some(false)), false, false));
         assert!(!keep_from_default(), "tests never take the default: keep_on is off in them");
         // The black box's words say where it came from the default, and only where it is on.
         assert_eq!(
@@ -445,6 +502,15 @@ mod tests {
         assert_eq!(switch_words(true, false), "on");
         assert_eq!(switch_words(false, true), "off", "another card: off, no default named");
         assert_eq!(switch_words(false, false), "off");
+    }
+
+    #[test]
+    fn the_typed_cut_says_how_often_it_acted() {
+        assert!(!keep_typed(), "nothing is typed in tests");
+        let l = kept_line(25, 10);
+        assert!(l.starts_with("amd queries: 2.5 query segments a frame kept open"), "{l}");
+        assert!(l.ends_with("(CMAC_AMD_QUERY_IDLE_KEEP)"), "{l}");
+        assert!(kept_line(0, 0).starts_with("amd queries: 0.0 "));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! X9 of the cut plan (2026-12-25): three small barrier cuts on AMD cards, each off unless asked,
-//! each its own switch, each with the same results on the card.
+//! each its own switch, each with the same results on the card. (The second may be tried on another
+//! card too, `crate::amd_speed::NVIDIA_TRIAL`; what makes it exact names no card.)
 //!
 //! - `CMAC_AMD_GLOBAL_UAV_AFTER=1` (X9a, PO-K11): a title global barrier whose access before is
 //!   exactly UNORDERED_ACCESS and whose access after is SHADER_RESOURCE alone, with a SyncAfter of
@@ -71,9 +72,12 @@ const HAZE: [&str; 2] = ["1a90e86251be0059", "731a39171b568298"];
 #[cold]
 fn switch_on(name: &str, what: &str, amd: bool) -> bool {
     let asked = cmac_core::switch::on(name);
-    let on = asked && amd;
-    if on {
+    // (On another card only a name of `crate::amd_speed::NVIDIA_TRIAL` typed on: X9c's, 2026-12-30.)
+    let on = crate::amd_speed::on_for_name(name, std::env::var_os(name).is_some(), asked, amd);
+    if on && amd {
         tracing::info!("barrier cuts: {what} ({name}, cut plan X9; AMD cards only)");
+    } else if on {
+        tracing::info!("barrier cuts: {what} ({name}, cut plan X9; a trial on a card that is not AMD's: on)");
     } else if asked {
         tracing::info!("barrier cuts: {name} is for AMD cards alone; off on this card");
     } else {
@@ -95,7 +99,7 @@ pub(crate) fn uav_after_on() -> bool {
     })
 }
 
-/// X9c on: `CMAC_AMD_WINDOW_MASK_ONCE=1` on an AMD card, read once.
+/// X9c on: `CMAC_AMD_WINDOW_MASK_ONCE=1` on an AMD card, or on another as a trial, read once.
 #[inline]
 pub(crate) fn window_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -329,7 +333,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_switch_is_off_on_a_card_that_is_not_amd() {
+    fn every_switch_is_off_unless_asked_and_another_card_takes_the_trial_alone() {
         // SAFETY (test): this test alone sets these names, before and after it reads them.
         unsafe {
             std::env::set_var(UAV_AFTER, "1");
@@ -337,7 +341,7 @@ mod tests {
             std::env::set_var(HAZE_UNSPLIT, "1");
         }
         for name in [UAV_AFTER, WINDOW_ONCE, HAZE_UNSPLIT] {
-            assert!(!switch_on(name, "", false), "{name}");
+            assert_eq!(switch_on(name, "", false), name == WINDOW_ONCE, "{name}");
             assert!(switch_on(name, "", true), "{name}");
         }
         unsafe {
@@ -347,6 +351,7 @@ mod tests {
         }
         for name in [UAV_AFTER, WINDOW_ONCE, HAZE_UNSPLIT] {
             assert!(!switch_on(name, "", true), "{name}: off unless asked");
+            assert!(!switch_on(name, "", false), "{name}: off unless asked");
         }
     }
 
