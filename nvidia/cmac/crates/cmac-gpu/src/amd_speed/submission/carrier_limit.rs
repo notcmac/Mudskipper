@@ -12,6 +12,8 @@
 //! every other card, the placing passes no [`Stops`], no counter is written and nothing is said:
 //! the placing, the recorded commands and the log are as they were.
 //!
+//! 2026-12-30: and on any card with `CMAC_CARD_DRY_COUNTS=1` ([`on`]).
+//!
 //! Each window (`host::carrying::line`): black-box event 801 `amd.carrier_limit` ([`payload`])
 //! and the log line "carriers: folded N a frame, stopped by limit L ..." ([`text`]).
 
@@ -55,8 +57,14 @@ static COUNTS: [Counter; N] = [const { Counter::new() }; N];
 /// run_words << 48 (16 bits), each held at its field's most.
 static LIMITS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the stops are counted: with the plan's counters, or on any card with
+/// `CMAC_CARD_DRY_COUNTS`.
+fn on() -> bool {
+    w0::on() || crate::host::sendprep::dry::on()
+}
+
 /// The placing's stops of one submission, kept on its stack and added at the end
-/// ([`Stops::commit`]). The placing makes one only while [`w0::on`] ([`Stops::if_on`]).
+/// ([`Stops::commit`]). The placing makes one only while [`on`] ([`Stops::if_on`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Stops([u64; N]);
 
@@ -64,9 +72,9 @@ impl Stops {
     /// One to count into, while the counters count and the submission is not refused.
     pub fn if_on(refused: bool) -> Option<Stops> {
         if refused {
-            COUNTS[Stop::Refused as usize].add(1);
+            COUNTS[Stop::Refused as usize].add_if(on(), 1);
         }
-        (w0::on() && !refused).then(Stops::default)
+        (on() && !refused).then(Stops::default)
     }
 
     pub fn note(&mut self, stop: Stop) {
@@ -79,7 +87,7 @@ impl Stops {
 
     /// Adds them to the window, with the limits they ran with.
     pub fn commit(self, max_words: u64, max_segments: u32, run_words: u64) {
-        let on = w0::on();
+        let on = on();
         if !on {
             return;
         }
@@ -142,7 +150,7 @@ pub fn why_not_tail(same_kind: bool, tail_words: u64, words: u64, max_words: u64
 /// A recording closed whole at its translation because of a limit (`list::carrier`'s `close_as`).
 #[inline]
 pub fn closed_whole_at_limit() {
-    COUNTS[Stop::Whole as usize].add(1);
+    COUNTS[Stop::Whole as usize].add_if(on(), 1);
 }
 
 fn limits_word(max_words: u64, max_segments: u32, run_words: u64) -> u64 {
@@ -212,9 +220,9 @@ pub fn text(counts: &[u64; N], frames: f64, limits: u64) -> String {
 }
 
 /// `host::carrying::line`, each window: the event and the line, then the counts start again.
-/// `report`: carriers are on and lists went out. Nothing at all unless [`w0::on`].
+/// `report`: carriers are on and lists went out. Nothing at all unless [`on`].
 pub fn window(frames: f64, report: bool) {
-    if !w0::on() {
+    if !on() {
         return;
     }
     let counts: [u64; N] = std::array::from_fn(|i| COUNTS[i].take());
