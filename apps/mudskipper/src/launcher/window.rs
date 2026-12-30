@@ -160,28 +160,6 @@ const DISCORD_URL: &str = "https://discord.gg/UjhwgXUuue";
 // (The public repository since 2026-12-12 late evening.)
 const GITHUB_URL: &str = "https://github.com/notcmac/Mudskipper";
 
-/// The keys in the game on the Info page: the keys, what they do (a catalog
-/// key), and whether cmac's engine (CMAC) alone has them. From cmac's
-/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
-/// Mudskipper's own hotkeys, VISE's menu key (Insert, its default since our
-/// own F11 mod menu went on 2026-12-18), and the README's "Keys in the game".
-// (For the Info page, `page_info.rs`.)
-#[allow(dead_code)]
-const INFO_KEYS: [(&str, &str, bool); 9] = [
-    ("F1 / F10", "launcher.info.key.menu", false),
-    ("F2", "launcher.info.key.record", false),
-    ("F3 / F9", "launcher.info.key.perf", false),
-    ("F4", "launcher.info.key.mark", false),
-    ("F5", "launcher.info.key.specs", false),
-    // F6 and F8 on Mudskipper's AMD engine too since 2026-12-11 (the user's
-    // request to bring cmac's keys to the Mudskipper AMD build): no longer
-    // CMAC alone.
-    ("F6", "launcher.info.key.mouse", false),
-    ("F7", "launcher.info.key.first_person", false),
-    ("F8", "launcher.info.key.car_camera", false),
-    ("Insert", "launcher.info.key.mod_menu", false),
-];
-
 /// The link behind a button, once there is one.
 fn link_of(what: What) -> Option<&'static str> {
     let url = match what {
@@ -1568,7 +1546,7 @@ fn passes(c: &Choices) -> String {
 // `open_link`, `open_folder`, `open_logs`, `pick_file`, `switch_page` and
 // `again` (all take the window; a folder is picked with
 // `runtimes::pick_folder` since 2026-12-10), and `engine_tag`,
-// `version`, `DISCORD_URL` and `INFO_KEYS` (safe anywhere).
+// `version` and `DISCORD_URL` (safe anywhere).
 
 /// Whether the game is chosen: its executable is there. Safe in `draw`.
 // (For the Home page.)
@@ -3829,6 +3807,20 @@ fn read_motion() {
     kit_tables().instant = asked != 0 && on == 0;
 }
 
+/// Whether the Info page waits for a new key or new buttons (2026-12-30). Not once another page
+/// is shown.
+fn new_key(window: HWND) -> bool {
+    if !page_info::waits() {
+        return false;
+    }
+    let shown = with(|s| s.page == Page::Info).unwrap_or(false);
+    if !shown {
+        page_info::stop_waiting();
+        again(window);
+    }
+    shown
+}
+
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let place = || {
         let dpi = DPI.load(Ordering::Relaxed) as i32;
@@ -3850,6 +3842,29 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_TIMER if w == hub::WELCOME => { hub::welcome(window); 0 }
         // (Bit 30: the key was down already, so it repeats.)
         WM_KEYDOWN | WM_CHAR | WM_CLOSE if ask::modal() => { ask::key(window, message, w, l & (1 << 30) != 0); 0 }
+        // (A key the Info page waits for, 2026-12-30: whatever is pressed is meant for it, F10 and
+        // Escape too, which come here or as `WM_SYSKEYDOWN`. Bit 29: held with Alt, as Alt+F4 is,
+        // which stays Windows' own. And the key just given, still held down, is over with.)
+        WM_KEYDOWN | WM_SYSKEYDOWN if l & (1 << 30) != 0 && page_info::was_given(w) => 0,
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SYSCHAR if (w == 0x12 || l & (1 << 29) == 0) && new_key(window) => {
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                page_info::key(w, l);
+                again(window);
+            }
+            0
+        }
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN if new_key(window) => {
+            page_info::mouse();
+            again(window);
+            0
+        }
+        // (The mouse's back button was meant for it as well.)
+        WM_XBUTTONUP | WM_APPCOMMAND if new_key(window) => 1,
+        WM_KILLFOCUS if new_key(window) => {
+            page_info::stop_waiting();
+            again(window);
+            0
+        }
         // (An open list's: no key reaches the page or the setup under it.)
         WM_KEYDOWN if drop_down::keys(window, w, l) => 0,
         // (The first setup's, 2026-12-22: no key reaches the page behind it.)
@@ -3931,6 +3946,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // SAFETY: our window.
             unsafe { SetFocus(window) };
             let hit = kit_tables().at(x, y);
+            // (A click beside the page's own places: no key is waited for any more, 2026-12-30.)
+            if !matches!(hit, Some(Hit::Page(_))) && new_key(window) {
+                page_info::stop_waiting();
+                again(window);
+            }
             // A click outside the Play settings menu closes it, and does
             // nothing else (2026-12-18).
             if play_menu::is_open() && !matches!(hit, Some(Hit::Own(Own::PlayChoice(_)))) {

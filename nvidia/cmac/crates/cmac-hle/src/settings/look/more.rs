@@ -55,7 +55,13 @@ pub(in super::super) fn hint(s: &State, now: Instant) {
         WAITS if !alerts::start_is_over() => *since = None,
         WAITS if since.is_none() => *since = Some(now),
         WAITS if long(&since, HINT_AFTER) => {
-            let shown = alerts::hint(Some(cmac_core::i18n::text("look.hint.boot")));
+            use crate::modules::gameinput::mouse::hotkeys::{Hotkey, named};
+            let menu = named(Hotkey::Menu).unwrap_or_default();
+            let text = match named(Hotkey::Panel) {
+                Some(panel) => cmac_core::i18n::format("look.hint.boot", &[&menu, &panel]),
+                None => cmac_core::i18n::format("look.hint.boot_menu", &[&menu]),
+            };
+            let shown = alerts::hint(Some(&text));
             HINT.store(if shown { SHOWS } else { DONE }, Relaxed);
             *since = Some(now);
         }

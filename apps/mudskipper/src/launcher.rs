@@ -24,8 +24,8 @@ mod crash;
 /// "Copy diagnostics" and the last failure kept.
 mod diagnostics;
 mod doctor;
-/// What a page tells the side bar and the bottom bar (2026-12-10, the
-/// launcher rework).
+/// What a page tells the window's frame (2026-12-10, the launcher
+/// rework).
 mod health;
 mod cmac;
 /// The Marketplace: mods from the sources the player adds (2026-12-28).
@@ -65,6 +65,8 @@ mod outputs;
 /// The saves the next Play starts with: a fresh game or an imported save
 /// (2026-12-12).
 mod saves;
+/// The files the keys in the game are kept in, for the Info page.
+mod keys_file;
 /// The settings files, read and written so that a damaged or a held one is not lost.
 mod settings_file;
 /// "Add to Steam": this launcher in the player's Steam library as a non-Steam game.
@@ -358,7 +360,7 @@ fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
 
 /// The folder of AMD's DLLs: one named in the environment, a `fidelityfx`
 /// folder next to us, or our own copies (MIT licence, as in
-/// `bin/fidelityfx-2.4.0`), so that the executable alone is enough.
+/// `apps/mudskipper/bin/fidelityfx-2.4.0`), so that the executable alone is enough.
 ///
 /// Our copies ride in a compressed pack since 2026-12-08 (`build.rs`'s
 /// `fsr_pack`; for a much smaller exe), unpacked once into

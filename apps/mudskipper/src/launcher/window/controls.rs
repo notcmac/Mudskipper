@@ -2,6 +2,7 @@
 //! layout in every language and scale. Read only the foreground window.
 use super::super::comfort;
 use super::*;
+use mudskipper_menu::keys::bind::pad;
 use std::cell::{Cell, RefCell};
 
 pub(super) const POLL: usize = 7;
@@ -366,13 +367,93 @@ fn buttons() -> Option<u32> {
     None
 }
 
+/// An XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`) as the engine numbers them.
+fn xinput_held(buttons: u32) -> u32 {
+    const HAS: [(u32, u32); 14] = [
+        (0x1, pad::UP),
+        (0x2, pad::DOWN),
+        (0x4, pad::LEFT),
+        (0x8, pad::RIGHT),
+        (0x10, pad::MENU),
+        (0x20, pad::VIEW),
+        (0x40, pad::L3),
+        (0x80, pad::R3),
+        (0x100, pad::LB),
+        (0x200, pad::RB),
+        (0x1000, pad::A),
+        (0x2000, pad::B),
+        (0x4000, pad::X),
+        (0x8000, pad::Y),
+    ];
+    HAS.iter().filter(|(bit, _)| buttons & bit != 0).fold(0, |all, (_, button)| all | button)
+}
+
+/// A PlayStation pad's, from Windows' own game controllers: `buttons` in the pad's order (square,
+/// cross, circle, triangle, L1, R1, L2, R2, Create, Options, L3, R3) and its d-pad's angle in
+/// hundredths of a degree, 65535 where it is let go.
+fn playstation_held(buttons: u32, angle: u32) -> u32 {
+    const HAS: [(u32, u32); 10] = [
+        (0x1, pad::X),
+        (0x2, pad::A),
+        (0x4, pad::B),
+        (0x8, pad::Y),
+        (0x10, pad::LB),
+        (0x20, pad::RB),
+        (0x100, pad::VIEW),
+        (0x200, pad::MENU),
+        (0x400, pad::L3),
+        (0x800, pad::R3),
+    ];
+    let way = match angle {
+        0 => pad::UP,
+        4500 => pad::UP | pad::RIGHT,
+        9000 => pad::RIGHT,
+        13500 => pad::RIGHT | pad::DOWN,
+        18000 => pad::DOWN,
+        22500 => pad::DOWN | pad::LEFT,
+        27000 => pad::LEFT,
+        31500 => pad::LEFT | pad::UP,
+        _ => 0,
+    };
+    HAS.iter().filter(|(bit, _)| buttons & bit != 0).fold(way, |all, (_, button)| all | button)
+}
+
+/// The buttons held on the first controller there is, for the Info page (2026-12-30): each of
+/// them, where [`buttons`] has what the launcher is steered with.
+fn held_buttons() -> Option<u32> {
+    let mut state = [0u32; 4];
+    let mut joy = [0u32; 13];
+    (joy[0], joy[1]) = (52, 0xc3);
+    // SAFETY: as in `buttons`.
+    unsafe {
+        (0..4)
+            .find_map(|slot| (XInputGetState(slot, &mut state) == 0).then(|| xinput_held(state[1] & 0xffff)))
+            .or_else(|| (0..4).find_map(|slot| (joyGetPosEx(slot, &mut joy) == 0).then(|| playstation_held(joy[8], joy[10]))))
+    }
+}
+
 pub(super) fn poll(window: HWND) {
     let now = now_ms();
     // SAFETY: the foreground window is borrowed only for this comparison.
-    if PLAYING.load(Ordering::Relaxed)
-        || now < SCAN.get()
-        || unsafe { GetForegroundWindow() } != window
-    {
+    let front = unsafe { GetForegroundWindow() } == window;
+    // (While the Info page waits for a key or for buttons, the controller moves nothing; also not
+    // with what is still held when the wait is over.)
+    if front && new_key(window) {
+        // (Asked every time only where buttons are waited for: with no controller there, asking
+        // takes long.)
+        let held = if page_info::waits_for_buttons() || now >= SCAN.get() { held_buttons() } else { None };
+        if page_info::held(held) {
+            again(window);
+        }
+        if held.is_some() {
+            LAST.set((buttons().unwrap_or(0), now + 420));
+        } else if now >= SCAN.get() {
+            SCAN.set(now + 1200);
+            LAST.set((0, 0));
+        }
+        return;
+    }
+    if PLAYING.load(Ordering::Relaxed) || now < SCAN.get() || !front {
         return;
     }
     let Some(keys) = buttons() else {
@@ -428,6 +509,21 @@ mod tests {
         for key in 0x21..=0x28 {
             assert!(!held(key, 1 << 30 | 1), "{key:#x}");
         }
+    }
+
+    /// Both kinds of controller give the same buttons for the same place under the thumb.
+    #[test]
+    fn a_controllers_buttons_are_the_engines() {
+        assert_eq!(xinput_held(0x10 | 0x20), pad::VIEW | pad::MENU);
+        assert_eq!(xinput_held(0x100 | 0x200 | 0x4 | 0x80), pad::LB | pad::RB | pad::LEFT | pad::R3);
+        assert_eq!(xinput_held(0xf000), pad::A | pad::B | pad::X | pad::Y);
+        assert_eq!(xinput_held(0xffff).count_ones(), 14);
+        assert_eq!(playstation_held(0x300, 65535), pad::VIEW | pad::MENU);
+        assert_eq!(playstation_held(0x20, 27000), pad::RB | pad::LEFT);
+        assert_eq!(playstation_held(0x100 | 0x800, 65535), pad::VIEW | pad::R3);
+        assert_eq!(playstation_held(0xf, 4500), pad::A | pad::B | pad::X | pad::Y | pad::UP | pad::RIGHT);
+        // The triggers and the PlayStation button are none.
+        assert_eq!(playstation_held(0x40 | 0x80 | 0x1000 | 0x2000, 65535), 0);
     }
 
     #[test]

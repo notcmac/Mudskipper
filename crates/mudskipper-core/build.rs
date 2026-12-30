@@ -1,4 +1,4 @@
-//! Embeds the display languages (`locales/*.json` at the workspace's root)
+//! Embeds the display languages (`locales/*.json` beside this file)
 //! into `mudskipper_core::i18n`: each catalog's keys sorted, every key
 //! one the English catalog has.
 
@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
 }
 
 fn main() {
-    let dir = Path::new("../../locales");
+    let dir = Path::new("locales");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))

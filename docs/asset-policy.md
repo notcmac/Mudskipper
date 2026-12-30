@@ -25,24 +25,24 @@ In any form (files, string literals, fixtures, snapshots, docs):
 
 ## The exceptions
 
-`bin/bcpack-tables.bin` (about 78 KB; in `crates/mudskipper-formats/src` until
-that crate went with the AMD engine on 2026-12-22, and copied by hand to the
+`apps/mudskipper/bin/bcpack-tables.bin` (about 78 KB; in
+`crates/mudskipper-formats/src` until that crate went with the AMD engine on 2026-12-22, and copied by hand to the
 git-ignored `nvidia/cmac/crates/cmac-formats/src/bcpack-tables.bin` to build
 the CMAC Engine): the constant
 tables of the BCPack format (entropy models, index rank tables, control
 codes, per-format dictionaries). A BCPack stream cannot be decoded without
 exactly these tables and they cannot be derived, so they ship with Mudskipper
 by the project's decision (2026-11-23), entered as an exception in
-`xtask/src/policy.rs`. They are part of the format, not our work, and the
+`tools/xtask/src/policy.rs`. They are part of the format, not our work, and the
 repository's licence does not cover them. Nothing else of this kind is
 accepted.
 
-`bin/fidelityfx-2.4.0/` (three DLLs): AMD's signed FidelityFX SDK 2.4.0
+`apps/mudskipper/bin/fidelityfx-2.4.0/` (three DLLs): AMD's signed FidelityFX SDK 2.4.0
 redistributables (`Kits/FidelityFX/signedbin`: the loader, the FSR
 upscaler and frame generation), under AMD's MIT licence. They are not from
 the game. They ship by this fork's decision (2026-11-28) so that
 `-Fsr3` and `-FrameGen` work without a separate download, and are listed by
-exact path in `xtask/src/policy.rs`. The repository's licence does not
+exact path in `tools/xtask/src/policy.rs`. The repository's licence does not
 cover them.
 
 `apps/mudskipper/assets/mudskipper.png` and `mudskipper.ico`: Mudskipper's own
@@ -50,7 +50,7 @@ logo, the project owner's picture (2026-12-05), with rounded corners at 1024 ×
 1024 and as an icon of 256 to 16 pixels. The launcher draws the PNG (its Home
 screen and top-left corner), and `apps/mudskipper/build.rs` compiles the icon
 into `mudskipper.exe` for Explorer, the taskbar and the windows. They are not
-from the game and are listed in `xtask/src/policy.rs`. NVIDIA's Streamline
+from the game and are listed in `tools/xtask/src/policy.rs`. NVIDIA's Streamline
 files for DLSS are not here either: the launcher copies them from a folder the
 user picks (Game & Tools, "Add DLSS files"); nothing is downloaded.
 
@@ -59,13 +59,13 @@ opening tune, nine seconds made for Mudskipper by m3dw1g (credited in
 `CREDITS.md`) and given by the project owner (2026-12-12), as a 320 kbps MP3
 with its tag removed. The launcher played it when it opened until 2026-12-28;
 the file is kept, no program holds it. It is not from the game and is listed in
-`xtask/src/policy.rs`.
+`tools/xtask/src/policy.rs`.
 
 In `nvidia/cmac/`: `apps/cmac/assets/mudskipper.ico`, a copy of the icon above,
 and `apps/cmac/tests/data/fmad-fixture.compute.dxil` (about 2 KB), the shader
 compiler's output for the small test shader beside it. Some text files there
 are listed too, because they are larger than the limit or hold a long table of
-numbers; each has its reason in `xtask/src/policy.rs`.
+numbers; each has its reason in `tools/xtask/src/policy.rs`.
 
 ## Where data lives
 
@@ -80,7 +80,7 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
    `cargo xtask install-hooks`) is an allowlist: files must have an allowed
    type, be at most 640 KiB, contain no binary data or known binary
    signatures, and hold no long hex/base64 runs. Exceptions need an entry
-   with the exact path and a reason in `xtask/src/policy.rs`. It checks the
+   with the exact path and a reason in `tools/xtask/src/policy.rs`. It checks the
    whole repository, since 2026-12-30 the engine's folder `nvidia/cmac/` too.
    The same command looks for private data (below).
 3. At runtime, everything that writes derived data calls
@@ -96,7 +96,7 @@ The repository is public, so `cargo xtask policy` also stops:
   licence and credit texts and in `nvidia/cmac/third-party/`;
 * Windows user folders (`C:\Users\<name>`), except Windows' own such as
   `Public` and the made-up names our tests use (the list is in
-  `xtask/src/private_data.rs`);
+  `tools/xtask/src/private_data.rs`);
 * the local working files `.gitignore` names, should one be added by force;
 * links that accept reports (a webhook's address with its number).
 
@@ -118,7 +118,7 @@ One case is known. Many of the replacement shaders in
 `nvidia/cmac/shaders/replace/` say in their own headers that they were made
 from the translation of the game's own programs. The check passes them because
 they are text of an allowed type; the largest are on the list in
-`xtask/src/policy.rs` for their size alone. That entry is no ruling that they
+`tools/xtask/src/policy.rs` for their size alone. That entry is no ruling that they
 meet the rule at the top of this page.
 
 It does not read commit messages, branch names or older commits, and it does

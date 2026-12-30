@@ -95,6 +95,21 @@ fn panel_fits(tag: &str, wrong: &mut Vec<String>) {
     });
 }
 
+/// PLAY NOW and CANCEL beside it, whole at 14 in the places they were drawn in.
+fn pair_fits(tag: &str, [first, second]: [Rect; 2], wrong: &mut Vec<String>) {
+    assert_eq!(first[0] + first[2] + shell::HALVES, second[0], "{tag}: beside each other");
+    println!("{tag}: the pair is {} x {}", second[0] + second[2] - first[0], first[3]);
+    picture("frame-measure", &mut Tables::default(), |ui| {
+        for (label, at) in [(t("launcher.play.now"), first), (t("launcher.bar.cancel"), second)] {
+            let (needs, room) = (ui.c.width_in(kit::Face::Heading, label, 14, 600), at[2] - 16);
+            println!("{tag}: {label:?} takes {needs} of {room}");
+            if needs > room {
+                wrong.push(format!("{tag}: {label:?} takes {needs} of {room}"));
+            }
+        }
+    });
+}
+
 #[test]
 #[ignore = "changes the size of the layout and the display language of the whole test process: run by play_stands_right_in_every_window"]
 fn frame_in_every_language() {
@@ -119,8 +134,7 @@ fn frame_in_every_language() {
                     assert_eq!(*buttons.get_or_insert(left), left, "{name}: the left buttons");
                     if page == Page::Home && now == Now::Shaders && (w, h) == SIZES[0] {
                         let of = |own: Own| tables.regions().iter().find(|r| r.hit == Hit::Own(own)).unwrap().at;
-                        let (first, second) = (of(Own::PlayNow), of(Own::Play));
-                        println!("{tag}: the pair is {} x {}", second[0] + second[2] - first[0], first[3]);
+                        pair_fits(tag, [of(Own::PlayNow), of(Own::Play)], &mut wrong);
                     }
                 }
                 shell::playing_for_test(None);

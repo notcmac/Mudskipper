@@ -512,7 +512,7 @@ const XESS_FILES: [(&str, &str); 4] = [
 fn fsr_pack() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("fsr-pack.bin");
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let dir = here.join("..").join("..").join("bin").join("fidelityfx-2.4.0");
+    let dir = here.join("bin").join("fidelityfx-2.4.0");
     let files: Vec<(String, PathBuf)> = [
         "LICENSE.txt",
         "amd_fidelityfx_loader_dx12.dll",

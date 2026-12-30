@@ -23,7 +23,7 @@ The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine w
 
 | Page | What it covers |
 |---|---|
-| [Contributing](../CONTRIBUTING.md) | Building, the checks, commit style |
+| [Contributing](../.github/CONTRIBUTING.md) | Building, the checks, commit style |
 | [Working on the CMAC Engine](../nvidia/cmac/CONTRIBUTING.md) | The engine's parts, its rules for shaders and caches, tests, measuring |
 | [Asset policy](asset-policy.md) | Rule number one: nothing from the game is ever stored here |
 | [Where the code came from](where-the-code-came-from.md) | The changes brought into the CMAC Engine from other projects: project, author, commit, licence, and what was taken |

@@ -45,7 +45,7 @@ const PLAY_MOST: i32 = 340;
 /// The height of PLAY NOW and CANCEL, in the middle of PLAY's place.
 const PAIR_H: i32 = 44;
 /// The room between two halves of PLAY's place, and its corners.
-const HALVES: i32 = 6;
+pub(super) const HALVES: i32 = 6;
 const PLAY_R: i32 = 10;
 /// A tab that is its picture alone, with the gap after it.
 pub(super) const SMALL_TAB_W: i32 = 42;
@@ -824,20 +824,20 @@ fn play_button(ui: &mut Ui, s: &State, at: Rect) {
     if has_progress && s.compile.first {
         // (Each as wide as its words need, the rest shared; the two wider than
         // PLAY only where a language's words are.)
-        let (first, second) = (wants(ui, &t("launcher.play_menu.now").to_uppercase(), 14), wants(ui, t("launcher.bar.cancel"), 14));
+        let (first, second) = (wants(ui, t("launcher.play.now"), 14), wants(ui, t("launcher.bar.cancel"), 14));
         let at = widened([at[0], at[1] + (at[3] - PAIR_H) / 2, at[2], PAIR_H], first + second + HALVES);
         let now_w = first + (at[2] - HALVES - first - second) / 2;
         let now = [at[0], at[1], now_w, at[3]];
         if PLAY_NOW_FITS.load(Ordering::Acquire) {
             let hover = ui.hit(now, Own::PlayNow);
             accent(ui, now, hover);
-            words(ui, now, "PLAY NOW", INK_DARK);
+            words(ui, now, t("launcher.play.now"), INK_DARK);
         } else {
             // (Still clickable: the click says why it waits.)
             ui.hit(now, Own::PlayNow);
             ui.c.round_argb(now, PLAY_R, 0xff2b1f3f);
             ui.c.stroke_round_argb(now, PLAY_R, 1.0, 0x24ffffff);
-            words(ui, now, "PLAY NOW", FAINT);
+            words(ui, now, t("launcher.play.now"), FAINT);
         }
         cancel(ui, [at[0] + now_w + HALVES, at[1], at[2] - now_w - HALVES, at[3]]);
     } else if has_progress {

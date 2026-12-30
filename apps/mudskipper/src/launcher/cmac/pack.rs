@@ -508,6 +508,8 @@ mod tests {
         let root = home.path().join("cmac-engine");
         let old = root.join("0000000000000000");
         std::fs::create_dir_all(&old).unwrap();
+        // (The player's keys, which the Info page writes beside the engines' folders: they stay.)
+        std::fs::write(root.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
         let p = pack(&[("cmac.exe", b"MZ"), ("D3D12/D3D12Core.dll", b"core"), ("shader-replace/a.compute.dxil", b"dxil")]);
         let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
         assert_eq!(dir, root.join("1111222233334444"));
@@ -516,6 +518,7 @@ mod tests {
         assert_eq!(std::fs::read(root.join("1111222233334444").join("D3D12").join("D3D12Core.dll")).unwrap(), b"core");
         assert!(root.join("1111222233334444").join("shader-replace").join("a.compute.dxil").is_file());
         assert!(!old.exists(), "an older launcher's files are cleared");
+        assert_eq!(std::fs::read_to_string(root.join("controls.ini")).unwrap(), "hotkey_specs = F7\n");
         // A second time: kept as it is.
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);

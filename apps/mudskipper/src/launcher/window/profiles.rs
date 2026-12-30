@@ -4633,15 +4633,15 @@ mod tests {
     #[test]
     fn the_new_settings_question_has_a_space_after_each_sentence() {
         for (language, text) in [
-            ("en", include_str!("../../../../../locales/en.json")),
-            ("de", include_str!("../../../../../locales/de.json")),
-            ("es", include_str!("../../../../../locales/es.json")),
-            ("fr", include_str!("../../../../../locales/fr.json")),
-            ("pl", include_str!("../../../../../locales/pl.json")),
-            ("pt-BR", include_str!("../../../../../locales/pt-BR.json")),
-            ("tr", include_str!("../../../../../locales/tr.json")),
-            ("zh-CN", include_str!("../../../../../locales/zh-CN.json")),
-            ("zh-TW", include_str!("../../../../../locales/zh-TW.json")),
+            ("en", include_str!("../../../../../crates/mudskipper-core/locales/en.json")),
+            ("de", include_str!("../../../../../crates/mudskipper-core/locales/de.json")),
+            ("es", include_str!("../../../../../crates/mudskipper-core/locales/es.json")),
+            ("fr", include_str!("../../../../../crates/mudskipper-core/locales/fr.json")),
+            ("pl", include_str!("../../../../../crates/mudskipper-core/locales/pl.json")),
+            ("pt-BR", include_str!("../../../../../crates/mudskipper-core/locales/pt-BR.json")),
+            ("tr", include_str!("../../../../../crates/mudskipper-core/locales/tr.json")),
+            ("zh-CN", include_str!("../../../../../crates/mudskipper-core/locales/zh-CN.json")),
+            ("zh-TW", include_str!("../../../../../crates/mudskipper-core/locales/zh-TW.json")),
         ] {
             for key in ["\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
                 let line = text.lines().find_map(|l| l.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{language}: no {key}"));
