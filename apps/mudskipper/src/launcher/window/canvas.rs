@@ -89,7 +89,7 @@ const WORN_MOST: usize = 8;
 /// Pictures scaled once to the sizes they are drawn at (2026-12-10, the
 /// launcher rework's polish), by the picture and the size in pixels; made
 /// anew when the DPI changes, as the sizes in pixels do.
-/// The logo in a theme's colours is made from the scaled copy (`fish::wear`), by the theme's
+/// The logo in a theme's colours is made from the scaled copy (`mudskipper_menu::fish::wear`), by the theme's
 /// colours too, so another theme never shows the last one's and costs no scaling.
 pub(super) struct Scaled {
     dpi: u32,
@@ -120,7 +120,7 @@ impl Scaled {
             return plain;
         }
         let copy = copy as usize;
-        if !with_pixels(copy, w, h, |pixels| super::fish::wear(pixels, w as usize, h as usize, ramp)) {
+        if !with_pixels(copy, w, h, |pixels| mudskipper_menu::fish::wear(pixels, w as usize, h as usize, ramp)) {
             dispose(copy);
             return plain;
         }

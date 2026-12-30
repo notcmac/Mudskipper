@@ -12,11 +12,42 @@ pub(super) struct Picture {
     pub pixels: Vec<[u8; 4]>,
 }
 
-/// The logo's drawn part, `width` pixels wide.
+/// The logo's drawn part, `width` pixels wide, in the colours of the launcher's theme
+/// (2026-12-30); on the default one it is the picture itself.
 pub(super) fn wide(width: u32) -> Option<Picture> {
+    painted(width, mudskipper_menu::skins::worn_fish())
+}
+
+fn painted(width: u32, ramp: Option<[u32; 3]>) -> Option<Picture> {
     let whole = read(PNG)?;
     let (from, to) = bounds(&whole)?;
-    Some(sized(&whole, from, to, width.max(1) as usize))
+    let mut drawn = sized(&whole, from, to, width.max(1) as usize);
+    if let Some(ramp) = ramp {
+        wear(&mut drawn, from, to[0] - from[0], whole.w, ramp);
+    }
+    Some(drawn)
+}
+
+/// `drawn` painted in a theme's `ramp` by the launcher's own painting (`mudskipper_menu::fish`),
+/// which takes the whole square with the clear part around: `drawn` was `across` wide in one of
+/// `side`, its corner at `from`.
+fn wear(drawn: &mut Picture, from: [usize; 2], across: usize, side: usize, ramp: [u32; 3]) {
+    let scale = drawn.w as f32 / across as f32;
+    let [left, top] = from.map(|v| (v as f32 * scale).round() as usize);
+    let side = ((side as f32 * scale).round() as usize).max(left + drawn.w + 1).max(top + drawn.h + 1);
+    let mut square = vec![0u8; side * side * 4];
+    let place = |i: usize| ((top + i / drawn.w) * side + left + i % drawn.w) * 4;
+    for (i, &[r, g, b, a]) in drawn.pixels.iter().enumerate() {
+        let part = |v: u8| ((u32::from(v) * u32::from(a) + 127) / 255) as u8;
+        square[place(i)..][..4].copy_from_slice(&[part(b), part(g), part(r), a]);
+    }
+    mudskipper_menu::fish::wear(&mut square, side, side, ramp);
+    for (i, own) in drawn.pixels.iter_mut().enumerate().filter(|(_, own)| own[3] > 0) {
+        let a = u32::from(own[3]);
+        let whole = |v: u8| ((u32::from(v) * 255 + a / 2) / a).min(255) as u8;
+        let p = &square[place(i)..][..3];
+        *own = [whole(p[2]), whole(p[1]), whole(p[0]), own[3]];
+    }
 }
 
 /// A PNG as above; none for any other kind, or one that is cut short.
@@ -141,6 +172,34 @@ mod tests {
             // Its own colours: orange and violet, no grey picture.
             let much = |f: fn(&[u8; 4]) -> bool| p.pixels.iter().filter(|c| c[3] > 200 && f(c)).count() * 40 > solid;
             assert!(much(|c| c[0] > c[2].saturating_add(40)) && much(|c| c[2] > c[1].saturating_add(30)));
+        }
+    }
+
+    /// On the default theme it is the picture itself, byte for byte; on every other its shape, its
+    /// outline and its pupils stay and most of the rest is painted anew.
+    #[test]
+    fn the_logo_wears_the_launchers_theme() {
+        use mudskipper_menu::skins;
+        let whole = read(PNG).expect("the launcher's own picture");
+        let (from, to) = bounds(&whole).expect("something is drawn");
+        let own = sized(&whole, from, to, 573);
+        assert!(painted(573, skins::fish(0, None)).expect("a logo").pixels == own.pixels, "the default stays");
+        for (n, skin) in skins::ALL.iter().enumerate().skip(1) {
+            let mut new = Picture { w: own.w, h: own.h, pixels: own.pixels.clone() };
+            let began = std::time::Instant::now();
+            wear(&mut new, from, to[0] - from[0], whole.w, skins::fish(n, None).expect("colours"));
+            eprintln!("{}: painted in {:.1} ms", skin.id, began.elapsed().as_secs_f32() * 1000.0);
+            let (mut solid, mut changed) = (0, 0);
+            for (was, is) in own.pixels.iter().zip(&new.pixels) {
+                assert_eq!(was[3], is[3], "{}: the shape", skin.id);
+                if was[3] == 255 && was[..3].iter().all(|&v| v <= 60) {
+                    assert_eq!(was, is, "{}: the outline and the pupils", skin.id);
+                } else if was[3] == 255 {
+                    solid += 1;
+                    changed += usize::from(was[..3].iter().zip(&is[..3]).any(|(a, b)| a.abs_diff(*b) > 24));
+                }
+            }
+            assert!(changed * 10 >= solid * 8, "{}: {changed} of {solid} painted", skin.id);
         }
     }
 
