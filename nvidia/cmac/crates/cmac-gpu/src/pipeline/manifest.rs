@@ -820,6 +820,9 @@ const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
 /// What feeds the card: counts of its time without work, the class Windows schedules our work on it
 /// by, and which of its queues the title's compute lists run on (2026-12-30).
 const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY", "CMAC_ASYNC_COMPUTE"];
+/// The title's stages on the processor, timed (`crate::stagetimes`), and how many of its job workers
+/// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`; 2026-12-30).
+const RUNTIME_ONLY_PROCESSOR: [&str; 2] = ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
@@ -2088,6 +2091,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_PRESENT22.contains(&key.as_str())
         && !RUNTIME_ONLY_TICK_PACE.contains(&key.as_str())
         && !RUNTIME_ONLY_FEED_CARD.contains(&key.as_str())
+        && !RUNTIME_ONLY_PROCESSOR.contains(&key.as_str())
         && !RUNTIME_ONLY_SL_CHAIN.contains(&key.as_str())
         && !RUNTIME_ONLY_STAGING.contains(&key.as_str())
         && !RUNTIME_ONLY_TEQUILA06.contains(&key.as_str())
@@ -2814,6 +2818,7 @@ mod tests {
             .chain(RUNTIME_ONLY_PRESENT22)
             .chain(RUNTIME_ONLY_TICK_PACE)
             .chain(RUNTIME_ONLY_FEED_CARD)
+            .chain(RUNTIME_ONLY_PROCESSOR)
             .chain(RUNTIME_ONLY_SL_CHAIN)
             .chain(RUNTIME_ONLY_STAGING)
             .chain(RUNTIME_ONLY_TEQUILA06)

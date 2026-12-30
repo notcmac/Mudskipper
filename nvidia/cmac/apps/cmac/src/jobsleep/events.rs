@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
 use std::time::{Duration, Instant};
 
+use cmac_gpu::stagetimes;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, WakeByAddressSingle};
 
@@ -75,6 +76,8 @@ struct Record {
     handle: AtomicUsize,
     ticket: AtomicU64,
     generation: AtomicU64,
+    /// When the event was set for the ticket taken last; only with `CMAC_STAGE_TIMES`.
+    set_at: AtomicU64,
 }
 
 impl Record {
@@ -84,6 +87,7 @@ impl Record {
             handle: AtomicUsize::new(0),
             ticket: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            set_at: AtomicU64::new(0),
         }
     }
 
@@ -288,8 +292,15 @@ pub(super) fn notify_claim(slot: usize, a: &AtomicU32) -> bool {
     if active()
         && let Some(r) = lookup(&RECORDS, slot, false)
     {
-        // SAFETY: the record's own event, never closed.
-        return signal(r, a, |handle| unsafe { SetEvent(handle) });
+        let signalled = signal(r, a, |handle| {
+            if stagetimes::on() {
+                r.set_at.store(stagetimes::now(), Relaxed);
+            }
+            // SAFETY: the record's own event, never closed.
+            unsafe { SetEvent(handle) }
+        });
+        stagetimes::woken(signalled);
+        return signalled;
     }
     // SAFETY: the address of the slot's awake word, which a worker without a record waits on.
     unsafe { WakeByAddressSingle(a.as_ptr().cast()) };
@@ -348,6 +359,9 @@ unsafe fn event_park_with_pause(
 
     let mut end: Option<Instant> = None;
     loop {
+        if stagetimes::on() {
+            r.set_at.store(0, Relaxed);
+        }
         // The ticket store and predicate load must be ordered against
         // the producer's claim and ticket load on separate words.
         r.ticket.store(r.next_nonzero(), SeqCst);
@@ -372,6 +386,11 @@ unsafe fn event_park_with_pause(
         let rc = if left == 0 { WAIT_TIMEOUT } else { wait(r.handle(), left) };
         r.ticket.store(0, SeqCst);
         if a.load(SeqCst) != 0 {
+            if stagetimes::on()
+                && let set_at @ 1.. = r.set_at.swap(0, Relaxed)
+            {
+                stagetimes::ran(stagetimes::now().saturating_sub(set_at));
+            }
             return Park::Claimed;
         }
         if rc == WAIT_OBJECT_0 {

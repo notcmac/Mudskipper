@@ -583,10 +583,10 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     let _inside = crate::jobsleep::phases::inside(); // (one load with CMAC_JOB_FUTEX=0; 2026-12-22)
     // 2026-12-20. The scheduler and its splits run by default; `schedule::run` does no
     // extra work for a group not installed.
-    if schedule::wanted() {
-        return schedule::run(original, list, b, c, d);
-    }
-    original(list, b, c, d)
+    cmac_gpu::stagetimes::render_began();
+    let result = if schedule::wanted() { schedule::run(original, list, b, c, d) } else { original(list, b, c, d) };
+    cmac_gpu::stagetimes::render_ended();
+    result
 }
 
 /// The function of `reset` as it was.
