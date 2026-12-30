@@ -800,6 +800,8 @@ const RUNTIME_ONLY_PRESENT22: [&str; 13] = [
 ];
 /// Our own low latency wait before a game tick (`crate::reflex` `own`; 2026-12-24): when a frame is begun.
 const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
+/// What feeds the card: counts of its time without work, a light submission in two (2026-12-30).
+const RUNTIME_ONLY_FEED_CARD: [&str; 2] = ["CMAC_CARD_DRY_COUNTS", "CMAC_SEND_READY_FRONT"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
@@ -2016,6 +2018,7 @@ fn affects_blobs(key: &OsStr) -> bool {
         // (2026-12-22: the present's.)
         && !RUNTIME_ONLY_PRESENT22.contains(&key.as_str())
         && !RUNTIME_ONLY_TICK_PACE.contains(&key.as_str())
+        && !RUNTIME_ONLY_FEED_CARD.contains(&key.as_str())
         && !RUNTIME_ONLY_SL_CHAIN.contains(&key.as_str())
         && !RUNTIME_ONLY_STAGING.contains(&key.as_str())
         && !RUNTIME_ONLY_TEQUILA06.contains(&key.as_str())
@@ -2738,6 +2741,7 @@ mod tests {
             .chain(RUNTIME_ONLY_CARD_MEMORY)
             .chain(RUNTIME_ONLY_PRESENT22)
             .chain(RUNTIME_ONLY_TICK_PACE)
+            .chain(RUNTIME_ONLY_FEED_CARD)
             .chain(RUNTIME_ONLY_SL_CHAIN)
             .chain(RUNTIME_ONLY_STAGING)
             .chain(RUNTIME_ONLY_TEQUILA06)

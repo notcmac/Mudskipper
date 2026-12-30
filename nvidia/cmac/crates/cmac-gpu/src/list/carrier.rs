@@ -338,7 +338,7 @@ impl Recording {
 
     /// Whether every recording placed in its list of ours is translated: the list
     /// is whole, and no thread translates into it.
-    fn group_done(&self) -> bool {
+    pub(super) fn group_done(&self) -> bool {
         let last = held(&self.inner).links.group_last.upgrade();
         last.is_none_or(|last| last.done())
     }

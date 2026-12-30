@@ -374,7 +374,9 @@ pub(super) fn line(frames: f64) {
     // Every one where the other lines of a measured run are (`crate::rec::line`), and in any run
     // the first with a shared list: a play log then says that lists are shared.
     static SAID: AtomicBool = AtomicBool::new(false);
-    if crate::frametrace::landings_on() || recordings > lists && !SAID.swap(true, Relaxed) {
+    // (And with `CMAC_CARD_DRY_COUNTS`, beside the line of what stopped the folds, 2026-12-30.)
+    let every = crate::frametrace::landings_on() || super::sendprep::dry::on();
+    if every || recordings > lists && !SAID.swap(true, Relaxed) {
         tracing::info!("{text}");
     } else {
         tracing::debug!("{text}");
