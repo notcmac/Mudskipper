@@ -99,7 +99,7 @@ const REPLACED_SHADER: &str = "a replacement shader larger than the limit; its o
 const TEXT_EXCEPTIONS: &[(&str, &str)] = &[
     (
         "nvidia/cmac/crates/lmb-shader/src/emit/join/hdr_join.ll",
-        "compiler text of our own shaders/hdr/join.hlsl, made by nvidia/cmac/tools/build-hdr-join.ps1",
+        "compiler text of nvidia/cmac/shaders/hdr/join.hlsl, made by nvidia/cmac/tools/build-hdr-join.ps1",
     ),
     ("nvidia/cmac/crates/cmac-gpu/src/draw.rs", OUR_SOURCE),
     ("nvidia/cmac/crates/cmac-gpu/src/host.rs", OUR_SOURCE),
