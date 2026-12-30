@@ -1489,9 +1489,116 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
+/// The launcher's name for the same setting, where it has one of its own: one name in both, in
+/// every language (2026-12-30). A start row's key has its `+`.
+fn launchers_name(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "resolution" => "launcher.output.label",
+        "frame_rate" => "launcher.cap.label",
+        "upscaler" => "launcher.fsr_version.label",
+        "upscaler_mode" => "launcher.fsr.label",
+        "upscaler_sharpening" => "launcher.sharpen.label",
+        "frame_generation" => "launcher.framegen_level.label",
+        "graphics_preset" => "launcher.graphics.label",
+        "+perf_overlay" => "launcher.perf_overlay.label",
+        "+prompts" => "launcher.hub.prompts",
+        "+fg_backend" => "launcher.fg_backend.label",
+        "+dlss_int8" => "launcher.dlss_int8.label",
+        _ => return None,
+    })
+}
+
+/// The launcher's one or two sentences on the same setting, where they say enough here.
+fn launchers_words(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "resolution" => "launcher.output.short",
+        "frame_rate" => "launcher.cap.short",
+        "upscaler" => "launcher.fsr_version.short",
+        "upscaler_mode" => "launcher.fsr.short",
+        "upscaler_sharpening" => "launcher.sharpen.short",
+        "frame_generation" => "launcher.framegen_level.short",
+        "reflex" => "launcher.reflex.short",
+        "antilag2" => "launcher.antilag.short",
+        "neural_rendering" => "launcher.neural.short",
+        "+ray_tracing" => "launcher.ray_tracing.short",
+        "+perf_overlay" => "launcher.perf_overlay.short",
+        "+fg_backend" => "launcher.fg_backend.short",
+        "+dlss_int8" => "launcher.dlss_int8.short",
+        "+xess_fg" => "launcher.xess_fg.short",
+        _ => return None,
+    })
+}
+
+/// What the card says of a row: a short text of its own (`look.short.`), the launcher's, else the
+/// first two sentences of its explanation, `about` (2026-12-30, the owner: (words left out)
+///). With "Show variable names" on, the explanation whole.
+pub(super) fn short(key: &str, about: &str) -> String {
+    if super::extra::show_vars() {
+        return about.to_owned();
+    }
+    let own = format!("look.short.{}", key.trim_start_matches('+'));
+    let said = cmac_core::i18n::lookup(&own).or_else(|| launchers_words(key).and_then(cmac_core::i18n::lookup));
+    said.map_or_else(|| brief(about), str::to_owned)
+}
+
+/// The first two sentences of `text`, and any later one that names whose work it is.
+fn brief(text: &str) -> String {
+    const NAMES: [&str; 4] = ["Beer", "More Better", "vodka", "Unlocker"];
+    let mut out = String::new();
+    for (n, sentence) in sentences(text).into_iter().enumerate() {
+        if n < 2 || NAMES.iter().any(|name| sentence.contains(name)) {
+            out.push_str(sentence);
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+/// `text` cut after each sentence, the space behind it with it. A full stop after a letter alone
+/// ("z. B.") or one of a few short forms ends none, nor one before a small letter.
+fn sentences(text: &str) -> Vec<&str> {
+    const SHORT: [&str; 9] = ["ca", "np", "tj", "bzw", "etc", "ej", "ex", "min", "max"];
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        let ends = match c {
+            '。' | '！' | '？' => true,
+            '.' | '!' | '?' => {
+                let next = text[end..].strip_prefix(' ').and_then(|rest| rest.chars().next());
+                let word = text[..at].rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+                let lone = word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
+                next.is_some_and(|c| !c.is_lowercase()) && !lone && !SHORT.contains(&word)
+            }
+            _ => false,
+        };
+        if ends {
+            let end = end + usize::from(text[end..].starts_with(' '));
+            out.push(&text[from..end]);
+            from = end;
+        }
+    }
+    if from < text.len() {
+        out.push(&text[from..]);
+    }
+    out
+}
+
 pub(super) fn setting_label(def: &cmac_game::settings::Setting) -> &str {
     let key = format!("setting.{}.label", def.key);
-    cmac_core::i18n::lookup(&key).unwrap_or(def.label)
+    cmac_core::i18n::lookup(launchers_name(def.key).unwrap_or(&key)).unwrap_or(def.label)
+}
+
+/// A name as its row says it: what stands in brackets behind it is said by the card alone
+/// (2026-12-30). Beer RR's belongs to the name.
+pub(super) fn row_name(name: &str) -> String {
+    let at = name.find(" (").or_else(|| name.find('（')).filter(|_| name.ends_with([')', '）']) && !name.starts_with("Beer"));
+    name[..at.unwrap_or(name.len())].to_owned()
+}
+
+/// A start row's name, by its key without the `+`.
+pub(super) fn start_label(key: &str) -> &'static str {
+    let own = format!("look.start.{key}.label");
+    cmac_core::i18n::lookup(launchers_name(&format!("+{key}")).unwrap_or(&own)).unwrap_or_default()
 }
 
 pub(super) fn setting_about(def: &cmac_game::settings::Setting) -> &str {

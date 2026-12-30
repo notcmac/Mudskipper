@@ -3894,8 +3894,7 @@ mod tests {
         let settings = table(include_str!("../../../../../nvidia/cmac/crates/cmac-game/src/settings.rs"), "pub const SETTINGS: &[Setting] = &[", &["key: ", "untested(", "fov("]);
         let mut menu = table(include_str!("../../../../../nvidia/cmac/crates/cmac-hle/src/settings/extra.rs"), "const STARTS: &[Start] = &[", &["key: "]);
         assert!(settings.len() > 100 && menu.len() > 70, "{} {}", settings.len(), menu.len());
-        let placed = mudskipper_menu::rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter().flat_map(|(_, keys)| keys.iter()));
-        menu.extend(placed.map(|k| k.trim_start_matches(['+', '*']).to_owned()));
+        menu.extend(mudskipper_menu::rows::placed().map(|(_, _, k)| k.trim_start_matches(['+', '*']).to_owned()));
         menu.extend(cmac::experimental::STARTS.map(|(k, _)| k.to_owned()));
         menu.retain(|k| !NO_ROW.contains(&k.as_str()) && !settings.contains(k));
         (settings, menu)

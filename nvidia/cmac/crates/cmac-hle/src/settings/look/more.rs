@@ -113,12 +113,49 @@ struct Found {
     item: Item,
 }
 
-/// The menu opened: nothing is searched for and nothing was changed yet.
+/// The menu opened: nothing is searched for, nothing was changed yet, and the groups stand as
+/// they were left.
 pub(super) fn opened(s: &mut State) {
     known(s);
     s.menu.look.more = More::default();
+    open_again(s);
     s.menu.look.more.seen = Some(stand(s));
     sheet::can_undo(false);
+}
+
+// ---------------------------------------------------------------- the groups left open
+
+/// The menu's file's word for the groups left open (2026-12-30): each as `page/group`, by their
+/// message keys, a comma between.
+const OPEN: &str = "menu_open";
+
+fn open_name(page: &Shown, group: &str) -> String {
+    format!("{}/{group}", PAGES[page.def].name)
+}
+
+/// Keeps which groups are open, for the next opening and the next start.
+pub(super) fn keep_open(s: &mut State) {
+    let mut open = Vec::new();
+    for page in &pages(s) {
+        open.extend(groups(page).into_iter().filter(|g| is_open(s, page.def, g)).map(|g| open_name(page, g)));
+    }
+    let open = open.join(",");
+    if menu::value(s, OPEN).unwrap_or_default() != open {
+        menu::set_value(s, OPEN, (!open.is_empty()).then_some(open.as_str()));
+    }
+}
+
+fn open_again(s: &mut State) {
+    let Some(kept) = menu::value(s, OPEN) else { return };
+    for page in &pages(s) {
+        let (open, shut): (Vec<_>, Vec<_>) = groups(page).into_iter().partition(|g| kept.split(',').any(|k| k == open_name(page, g)));
+        match open[..] {
+            [] => {}
+            [one] => s.menu.look.open[page.def] = Some(one),
+            // (Several are open only where all were opened at once.)
+            _ => s.menu.look.more.wide[page.def] = Some(shut),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- every group at once
@@ -167,10 +204,14 @@ fn open_all(s: &mut State) {
     let close = all.iter().all(|g| is_open(s, page.def, g));
     s.menu.look.more.wide[page.def] = (!close).then(Vec::new);
     s.menu.look.open[page.def] = None;
+    // (Listed anew: the Performance group has its figures only while it is open.)
+    let pages = self::pages(s);
+    let Some(page) = pages.get(page_at(s, &pages)) else { return };
     let now = entries(s, page);
     let place = |e: Option<Entry>| e.and_then(|e| now.iter().position(|x| *x == e));
     s.menu.look.row.resize(PAGES.len(), 0);
     s.menu.look.row[page.def] = place(on).or(place(group.map(Entry::Group))).unwrap_or(0);
+    keep_open(s);
 }
 
 // ---------------------------------------------------------------- the way back
@@ -183,7 +224,7 @@ fn stand(s: &State) -> Stand {
 fn label_of(s: &State, item: Item) -> String {
     match item {
         Item::Opt(o) => menu::setting_label(s.opts[o].def).to_owned(),
-        Item::Start(i) => t(&format!("look.start.{}.label", super::super::extra::STARTS[i].key)).to_owned(),
+        Item::Start(i) => menu::start_label(super::super::extra::STARTS[i].key).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
         Item::See => t("look.see.label").to_owned(),
         Item::Console => t("look.console.label").to_owned(),
@@ -340,7 +381,8 @@ fn found(s: &State, pages: &[Shown], text: &str) -> Vec<Found> {
                         continue;
                     }
                     let SideLine::Row { label, .. } = line_of(s, part, item, &mut false) else { continue };
-                    let label = label.to_lowercase();
+                    // (Its whole name where the row leaves the brackets out.)
+                    let label = Some(label_of(s, item)).filter(|name| !name.is_empty()).unwrap_or(label).to_lowercase();
                     if words.iter().all(|w| label.contains(w)) {
                         named.push(hit);
                     } else {
@@ -824,10 +866,13 @@ mod tests {
         s.menu.look.row[page.def] = entries(&s, page).iter().position(|e| *e == last).unwrap();
         press(&mut s, sheet::OPEN_ALL);
         assert!(all.iter().all(|g| is_open(&s, page.def, g)));
-        assert!(entries(&s, page).len() > closed);
-        assert!(entries(&s, page)[s.menu.look.row[page.def]] == last);
+        // (Listed anew: an open Performance group has its figures.)
+        let now = pages(&s).into_iter().find(|p| p.def == page.def).unwrap();
+        assert!(entries(&s, &now).len() > closed);
+        assert!(entries(&s, &now)[s.menu.look.row[page.def]] == last);
         act_on(&mut s, CONFIRM);
-        assert!(!is_open(&s, page.def, all[all.len() - 1]) && all[..all.len() - 1].iter().all(|g| is_open(&s, page.def, g)));
+        assert!(!is_open(&s, page.def, all[all.len() - 1]), "{all:?} on page {}, shut {:?}", page.def, s.menu.look.more.wide[page.def]);
+        assert!(all[..all.len() - 1].iter().all(|g| is_open(&s, page.def, g)), "{all:?} on page {}, shut {:?}", page.def, s.menu.look.more.wide[page.def]);
         press(&mut s, sheet::OPEN_ALL);
         press(&mut s, sheet::OPEN_ALL);
         assert!(all.iter().all(|g| !is_open(&s, page.def, g)));
@@ -836,6 +881,55 @@ mod tests {
         set_open(&mut s, page.def, all[0], true);
         set_open(&mut s, page.def, all[1], true);
         assert!(!is_open(&s, page.def, all[0]) && is_open(&s, page.def, all[1]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 2026-12-30: the groups are as they were left at the next opening, and every row of every
+    /// page, the folded ones too, is reached with the down key alone.
+    #[test]
+    fn groups_stay_open_and_every_row_is_reached() {
+        let (mut s, dir) = state("folds");
+        let shown = pages(&s);
+        let folded = shown.iter().filter(|p| groups(p).contains(&mudskipper_menu::rows::MORE_NAME)).count();
+        assert!(folded > 5, "{folded} pages have More");
+        s.menu.look.row.resize(PAGES.len(), 0);
+        for page in &shown {
+            assert!(groups(page).iter().all(|g| !is_open(&s, page.def, g)), "closed at first");
+            s.menu.look.page = page.def;
+            s.menu.look.in_pages = false;
+            press(&mut s, sheet::OPEN_ALL);
+            // (Listed anew: an open Performance group has its figures.)
+            let now = pages(&s).into_iter().find(|p| p.def == page.def).unwrap();
+            let mut reached = Vec::new();
+            for _ in 0..entries(&s, &now).len() {
+                if let Entry::Item(item) = entries(&s, &now)[s.menu.look.row[page.def]] {
+                    reached.push(item);
+                }
+                act_on(&mut s, DOWN);
+            }
+            assert!(all_items(page).iter().all(|i| reached.contains(i)), "{}", PAGES[page.def].name);
+        }
+        super::super::opened(&mut s);
+        for page in &shown {
+            assert!(groups(page).iter().all(|g| is_open(&s, page.def, g)), "{} as it was left", PAGES[page.def].name);
+        }
+        // One group alone, and none.
+        for page in &shown {
+            s.menu.look.page = page.def;
+            press(&mut s, sheet::OPEN_ALL);
+        }
+        super::super::opened(&mut s);
+        assert_eq!(menu::value(&s, OPEN), None);
+        let page = shown.iter().find(|p| groups(p).len() > 1).expect("a page of groups");
+        let all = groups(page);
+        s.menu.look.page = page.def;
+        s.menu.look.in_pages = false;
+        s.menu.look.row.resize(PAGES.len(), 0);
+        s.menu.look.row[page.def] = entries(&s, page).iter().position(|e| *e == Entry::Group(all[1])).unwrap();
+        act_on(&mut s, RIGHT);
+        super::super::opened(&mut s);
+        assert!(is_open(&s, page.def, all[1]) && !is_open(&s, page.def, all[0]));
+        assert!(stand(&s) == *s.menu.look.more.seen.as_ref().unwrap(), "no change of a setting");
         let _ = std::fs::remove_dir_all(dir);
     }
 

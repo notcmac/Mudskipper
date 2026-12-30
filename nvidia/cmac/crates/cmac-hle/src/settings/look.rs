@@ -353,13 +353,21 @@ fn pages(s: &State) -> Vec<Shown> {
     }
     all.retain(|p| !p.sections.is_empty());
     PAGES.iter().enumerate().filter_map(|(def, page)| {
-        let mut parts = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
+        // The page's rows of [`rows::MORE`], in one group at its end (2026-12-30).
+        let mut more: Option<Part> = None;
         let source = if page.name == EXPERIMENTAL { &mut experimental } else { &mut all };
         for tab in page.tabs {
-            if let Some(i) = source.iter().position(|part| part.tab == *tab) {
-                parts.push(source.remove(i));
+            while let Some(i) = source.iter().position(|part| part.tab == *tab) {
+                let part = source.remove(i);
+                match &mut more {
+                    _ if part.name != rows::MORE_NAME => parts.push(part),
+                    Some(more) => more.sections.extend(part.sections),
+                    None => more = Some(part),
+                }
             }
         }
+        parts.extend(more);
         (!parts.is_empty()).then_some(Shown { def, parts })
     }).collect()
 }
@@ -370,7 +378,8 @@ fn collapsible(page: &Shown, part: &Part) -> bool {
     use rows::Tab;
     match PAGES[page.def].name {
         EXPERIMENTAL => true,
-        _ => matches!(part.tab, Tab::Neural | Tab::Memory | Tab::Tools | Tab::Engine | Tab::Performance | Tab::Cheats),
+        // (The Advanced page's first rows, Restart game among them, are in no group: 2026-12-30.)
+        _ => part.name == rows::MORE_NAME || matches!(part.tab, Tab::Neural | Tab::Memory | Tab::Engine | Tab::Performance | Tab::Cheats),
     }
 }
 
@@ -512,11 +521,14 @@ fn other_parts(s: &State) -> Vec<Part> {
             placed[o] = true;
         }
     }
+    let folded = rows::MORE.iter().map(|part| (part, rows::MORE_NAME));
     let mut parts: Vec<Part> = rows::LAYOUT
         .iter()
-        .map(|(tab, sections)| Part {
+        .map(|part| (part, part.0.key()))
+        .chain(folded)
+        .map(|((tab, sections), name)| Part {
             tab: *tab,
-            name: tab.key(),
+            name,
             stats: Vec::new(),
             sections: sections
                 .iter()
@@ -553,35 +565,8 @@ fn other_parts(s: &State) -> Vec<Part> {
                 .collect(),
         })
         .collect();
-    // 2026-12-18: whitelist feedback settings in display order. Future
-    // additions to the shared layout must not bring input editing back.
-    if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Controls) {
-        let section = |title, keys: &[&str]| Section {
-            title,
-            items: keys.iter().filter_map(|k| super::extra::start(k).map(Item::Start)).collect(),
-        };
-        part.sections = vec![
-            section("look.section.pad", &["prompts"]),
-            // (2026-12-22: the pull curve's and trigger rumble's rows, after the triggers' own.)
-            section(
-                "look.section.feedback",
-                &[
-                    "ds_triggers",
-                    "ds_trigger_strength",
-                    "ds_trigger_pull",
-                    "ds_trigger_rumble",
-                    "ds_haptics",
-                    "haptics_gain",
-                    "ds_ps5_feel",
-                    "ds_speaker",
-                    "ds_speaker_gain",
-                    "ds_police_radio",
-                    "ds_rumble_hum",
-                    "ds_bt_haptics",
-                ],
-            ),
-        ];
-    }
+    // (The Controls page's rows were a list of their own here since 2026-12-18, so that the shared
+    // layout could not bring input editing back: [`shown_key`] keeps those rows out now.)
     // Tested options this layout does not name: under "Other" in the first part.
     let other: Vec<Item> = (0..s.opts.len()).filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture).map(Item::Opt).collect();
     parts[0].sections.push(Section { title: rows::OTHER, items: other });
@@ -615,18 +600,18 @@ fn other_parts(s: &State) -> Vec<Part> {
                 .collect(),
         });
     }
-    // Mudskipper's Tools buttons first in the Tools part, before its own rows
-    // (2026-12-07, the user's word: Mudskipper's menu items in cmac's menu).
-    let tools: Vec<Section> = TOOL_SECTIONS
-        .iter()
-        .map(|(title, rows)| Section { title, items: rows.iter().map(|&i| Item::Tool(i)).collect() })
-        .collect();
-    match parts.iter_mut().find(|p| p.tab == rows::Tab::Tools) {
-        Some(part) => {
-            let own = std::mem::take(&mut part.sections);
-            part.sections = tools.into_iter().chain(own).collect();
+    // Mudskipper's Tools buttons with the page's other rows few need (2026-12-07, the user's word:
+    // Mudskipper's menu items in cmac's menu), a row of the same section after them.
+    if let Some(part) = parts.iter_mut().find(|p| p.tab == rows::Tab::Tools && p.name == rows::MORE_NAME) {
+        let mut own = std::mem::take(&mut part.sections);
+        for (title, tools) in TOOL_SECTIONS {
+            let mut items: Vec<Item> = tools.iter().map(|&i| Item::Tool(i)).collect();
+            if let Some(i) = own.iter().position(|section| section.title == title) {
+                items.extend(own.remove(i).items);
+            }
+            part.sections.push(Section { title, items });
         }
-        None => parts.push(Part { tab: rows::Tab::Tools, name: rows::Tab::Tools.key(), stats: Vec::new(), sections: tools }),
+        part.sections.extend(own);
     }
     // The achievements first of all, where the menu opens (2026-12-22): above the first heading,
     // in a section of the page's own name, which gets none ([`slots`]).
@@ -868,7 +853,7 @@ fn restart_values(s: &State) -> Vec<(String, String, String, bool)> {
     }
     for (i, start) in super::extra::STARTS.iter().enumerate() {
         if waits_for_restart(start.key) && !super::extra::fixed(i) && shown_key(&format!("+{}", start.key)) {
-            let label = t(&format!("look.start.{}.label", start.key)).to_owned();
+            let label = menu::start_label(start.key).to_owned();
             // (Set back to what this run started with, a row of the menu's
             // file waits no more: 2026-12-22, `extra::waiting`.)
             let waits = start.store != super::extra::Store::Menu || super::extra::waiting(s, i);
@@ -897,8 +882,8 @@ fn restart_changes(s: &State) -> Vec<String> {
         .collect()
 }
 
-/// The menu opened: the page list has the keys, every group is closed, and
-/// what waits for a restart now is noted (2026-12-09).
+/// The menu opened: the page list has the keys, the groups are as they were left (closed until
+/// 2026-12-30), and what waits for a restart now is noted (2026-12-09).
 pub(super) fn opened(s: &mut State) {
     let values = restart_values(s);
     let p = &mut s.menu.look;
@@ -1105,6 +1090,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         };
         if let Some(to) = to {
             more::set_open(s, page.def, tab, to);
+            more::keep_open(s);
             let now = entries(s, page);
             if let Some(i) = now.iter().position(|e| *e == Entry::Group(tab)) {
                 s.menu.look.row[page.def] = i;
@@ -1603,7 +1589,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             let pending = super::extra::waiting(s, i);
             *pending_any |= pending;
             SideLine::Row {
-                label: t("look.start.prompts.label").to_owned(),
+                label: menu::start_label("prompts").to_owned(),
                 value: name.to_owned(),
                 values: ICONS.iter().map(|&(_, label)| label.to_owned()).collect(),
                 control: Control::Choice,
@@ -1627,7 +1613,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             let pending = super::extra::waiting(s, i);
             *pending_any |= pending;
             SideLine::Row {
-                label: t(&format!("look.start.{}.label", o.key)).to_owned(),
+                label: menu::row_name(menu::start_label(o.key)),
                 value: at.custom.map_or_else(|| super::extra::name(o.values[at.index].1).to_owned(), |sens| sens.to_string()),
                 control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                 values,
@@ -1682,7 +1668,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         }
         Item::Opt(o) => {
             let opt = &s.opts[o];
-            let label = menu::setting_label(opt.def).to_owned();
+            let label = menu::row_name(menu::setting_label(opt.def));
             match &opt.env {
                 Some((text, _)) => SideLine::Row {
                     label,
@@ -1780,8 +1766,8 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                 notes.push(format!("\t{}: {var}", t("menu.meta.variable")));
             }
             (
-                t(&format!("look.start.{}.label", o.key)).to_owned(),
-                t(&format!("look.start.{}.about", o.key)).to_owned(),
+                menu::start_label(o.key).to_owned(),
+                menu::short(&format!("+{}", o.key), t(&format!("look.start.{}.about", o.key))),
                 if icons(i) {
                     ICONS.iter().map(|&(j, name)| (name.to_owned(), at.selected(j))).collect()
                 } else {
@@ -1818,7 +1804,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
         }
         Item::Tool(i) => (
             t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
-            t(&format!("menu.tool.{}.about", TOOL_ROWS[i])).to_owned(),
+            menu::short(&format!("tool_{}", TOOL_ROWS[i]), t(&format!("menu.tool.{}.about", TOOL_ROWS[i]))),
             Vec::new(),
             if TOOL_ROWS[i] == "addons" { addon_lines() } else { Vec::new() },
         ),
@@ -1895,7 +1881,7 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             if opt.def.page == Page::Untested {
                 notes.push(format!("\t{}", t("menu.page_about.untested")));
             }
-            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
+            (menu::setting_label(opt.def).to_owned(), menu::short(opt.def.key, menu::setting_about(opt.def)), options, notes)
         }
     }
 }
@@ -2498,6 +2484,58 @@ pub(super) mod tests {
         assert!(rows > 40, "{rows} rows were checked");
     }
 
+    /// No name in the list and no explanation in the card is cut off, in any language, at the
+    /// normal text size; at the larger ones what is cut is printed. Run alone, as the awards'
+    /// own language test: `cargo test -p cmac-hle --lib no_word_is_cut -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "changes the display language of the whole test process: run it alone"]
+    fn no_word_is_cut_in_any_language() {
+        let mut bad = Vec::new();
+        for (tag, _) in cmac_core::i18n::languages() {
+            cmac_core::i18n::set_language(Some(tag));
+            let file = super::super::file::File::parse("");
+            // (A folder of its own for each: the groups left open are kept beside it.)
+            let dir = std::env::temp_dir().join(format!("f1-words-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("settings.ini");
+            let mut s = State {
+                opts: super::super::startup_options(&path, &file),
+                path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+            };
+            opened(&mut s);
+            for page in &pages(&s) {
+                s.menu.look.page = page.def;
+                s.menu.look.in_pages = false;
+                if page.parts.iter().any(|part| collapsible(page, part)) {
+                    more::press(&mut s, super::super::sheet::OPEN_ALL);
+                }
+                s.menu.look.row.resize(PAGES.len(), 0);
+                for at in 0..entries(&s, page).len() {
+                    s.menu.look.row[page.def] = at;
+                    let (mut view, _) = marked_view(&mut s);
+                    for scale in [1.0, 1.12, 1.25, 1.4] {
+                        view.text = scale;
+                        for (w, h) in [(1280, 720), (1920, 1080), (3440, 1440)] {
+                            for word in super::super::sheet::cut(&view, w, h) {
+                                let line = format!("{tag} x{scale}: {word}");
+                                if !bad.contains(&line) {
+                                    bad.push(line);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        cmac_core::i18n::set_language(None);
+        for line in &bad {
+            println!("cut  {line}");
+        }
+        let normal: Vec<_> = bad.iter().filter(|l| l.contains(" x1: ")).collect();
+        assert!(normal.is_empty(), "{normal:#?}");
+    }
+
     // One menu since 2026-12-23: neither an old "Menu animations" off nor the classic style kept
     // in the menu's file brings another one back, and neither is a row.
     #[test]
@@ -2532,9 +2570,7 @@ pub(super) mod tests {
     /// merge of 2026-12-09.)
     #[test]
     fn the_release_candidates_rows_are_placed_and_are_options() {
-        let placed = |key: &str| {
-            rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key))
-        };
+        let placed = |key: &str| rows::place(key).is_some();
         for key in [
             "vignette",
             "film_grain",
@@ -2923,8 +2959,9 @@ pub(super) mod tests {
                 _ => panic!("unexpected controls item {item:?}"),
             }).collect::<Vec<_>>();
             // (2026-12-22: with the pull curve's and trigger rumble's rows, and the third test build's six for the controller.)
-            assert_eq!(keys, ["prompts", "ds_triggers", "ds_trigger_strength", "ds_trigger_pull", "ds_trigger_rumble", "ds_haptics", "haptics_gain",
-                "ds_ps5_feel", "ds_speaker", "ds_speaker_gain", "ds_police_radio", "ds_rumble_hum", "ds_bt_haptics"]);
+            // (2026-12-30: the last six stand under "More".)
+            assert_eq!(keys, ["prompts", "ds_triggers", "ds_trigger_strength", "ds_haptics", "haptics_gain", "ds_speaker", "ds_speaker_gain",
+                "ds_trigger_pull", "ds_trigger_rumble", "ds_rumble_hum", "ds_bt_haptics", "ds_ps5_feel", "ds_police_radio"]);
             assert!(!can_reset_page(s, page));
             s.menu.look.page = page.def;
             s.menu.look.in_pages = false;

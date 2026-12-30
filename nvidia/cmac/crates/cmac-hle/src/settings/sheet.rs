@@ -1036,6 +1036,13 @@ pub(super) fn checked(scene: &Scene, w: u32, h: u32, name: &str) {
     tests::checked(scene, w, h, name);
 }
 
+/// For the same tests: the names and explanations of `v` that are cut (none where nothing can
+/// be drawn).
+#[cfg(test)]
+pub(super) fn cut(v: &mudskipper_menu::side::SideView, w: u32, h: u32) -> Vec<String> {
+    if canvas::ready() { draw::cut(w, h, v) } else { Vec::new() }
+}
+
 /// The menu's keys as held at this poll, and the ones that acted (`act`): the caps light, and
 /// the scene shown next knows what was pressed.
 pub(super) fn keys(held: u32, act: u32, now: Instant) {

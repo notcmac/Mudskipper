@@ -126,27 +126,21 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "+stretch",
                 ],
             ),
-            // The menu itself: its letters, its side of the screen (2026-12-22), its language.
-            ("look.section.menu", &["*text", "+menu_side", "language"]),
+            // The menu itself: its letters, how much is seen through it, its side of the screen
+            // (2026-12-22), its language.
+            ("look.section.menu", &["*text", "*see", "+menu_side", "language"]),
         ],
     ),
     (
         Tab::Upscaling,
         &[
-            // The FSR version's row on an AMD card alone (cmac's menu decides, 2026-12-09), DLSS
-            // INT8 (RTX 20/30, 2026-12-19) only where its runtime is installed. The title's own
-            // two ways of drawing smaller last: they do nothing under an upscaler.
-            (
-                "look.section.upscaler",
-                &["upscaler", "upscaler_mode", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8", "+fsr_version", "scaling_mode", "taa"],
-            ),
+            // The FSR version's row on an AMD card alone (cmac's menu decides, 2026-12-09).
+            ("look.section.upscaler", &["upscaler", "upscaler_mode", "upscaler_sharpening", "+dlss_preset", "+fsr_version"]),
             // The frames rows with the upscaler (2026-12-09, the user: (words left out)
-            //), multi-frame generation under the frame generator with no
-            // heading of its own. XeSS FG owns its swap chain from the start and has a multiplier
-            // of its own (2026-12-18). The camera frame generation is given: another port.
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker", "+fg_camera", "+sl_hudless"]),
+            //).
+            ("look.section.generation", &["frame_generation", "frame_generator"]),
             // AMD Anti-Lag 2 beside Reflex.
-            ("look.section.latency", &["reflex", "frame_warp", "frame_warp_reach", "antilag2"]),
+            ("look.section.latency", &["reflex", "antilag2", "frame_warp"]),
         ],
     ),
     (
@@ -175,12 +169,11 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // `CUSTOM_MENU`); the rest of the title's fields stay on the Experimental page.
             (
                 "launcher.custom.quality",
-                &["graphics_preset", "lighting_quality", "volumetrics_quality", "particle_quality", "water_quality", "tessellation", "hair_quality"],
+                &["graphics_preset", "lighting_quality", "volumetrics_quality", "particle_quality", "water_quality", "hair_quality"],
             ),
-            // 16x filtering is `CMAC_ANISO`'s one switch and row, as are the hair's shadows in
-            // the sun below.
-            ("look.tab.textures", &["texture_detail", "+texture_sharpness", "+aniso16", "texture_streaming_quality"]),
-            ("look.tab.shadows", &["directional_shadow_quality", "local_shadow_quality", "shadow_soft_shadows", "shadow_grass_shadows", "+hair_tile_shadows"]),
+            // 16x filtering is `CMAC_ANISO`'s one switch and row.
+            ("look.tab.textures", &["texture_detail", "+aniso16"]),
+            ("look.tab.shadows", &["directional_shadow_quality", "local_shadow_quality", "shadow_soft_shadows", "shadow_grass_shadows"]),
             // World rows: draw distance, crowds and traffic, live.
             ("look.section.world_detail", &["draw_scale", "object_detail_distance", "grass_lod", "tree_quality", "crowd_density", "traffic_density"]),
         ],
@@ -194,10 +187,6 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                 "look.section.ray_tracing",
                 &["+ray_tracing", "ray_reconstruction", "+rr_raw", "+rt_quality", "+full_reflections", "global_illumination_quality", "reflection_quality"],
             ),
-            (
-                "look.section.experimental_work",
-                &["reflection_test", "+rt_gi_ultra", "+rt_experimental", "+rt_q3_probes", "+rt_probe_atlas_32", "+rr_denoiser", "+rt_gi_ultra_hold"],
-            ),
         ],
     ),
     (
@@ -205,9 +194,8 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         &[
             // Every camera angle, then blur and the screen's effects (2026-12-18).
             ("look.section.camera", &["first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
-            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
-            ("look.section.effects", &["depth_of_field", "vignette", "aim_vignette", "dark_edges", "film_grain", "lens_flares", "heat_haze", "+yellow_cast"]),
-            ("look.section.weather", &["rain_fix", "weather_fix", "varied_weather"]),
+            ("look.section.effects", &["motion_blur", "depth_of_field", "vignette", "aim_vignette", "film_grain", "lens_flares", "heat_haze"]),
+            ("look.section.weather", &["varied_weather"]),
         ],
     ),
     (
@@ -215,74 +203,105 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         &[
             // The HUD's place and size, then the counters, then the performance panel's
             // rows.
-            ("look.tab.hud", &["hud_placement", "hud_scale", "+ultrawide_hud", "*see"]),
-            ("look.section.indicators", &["+fps_counter", "+perf_overlay", "perf_alerts", "+advisor"]),
-            ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_beside", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail"]),
+            ("look.tab.hud", &["hud_placement", "hud_scale", "+ultrawide_hud"]),
+            ("look.section.indicators", &["+fps_counter", "+perf_overlay"]),
+            ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_scale"]),
         ],
     ),
     (
         Tab::Controls,
         &[
             // 2026-12-18: physical stick controls follow another port F10. The backend skips the
-            // keys it does not shape; what the page shows is `look::other_parts`'s own list.
-            ("look.section.pad", &["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
+            // keys it does not shape, and the page shows none of the input's own rows
+            // (cmac's `look::shown_key`).
+            ("look.section.pad", &["+prompts", "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
             // "Mouse & Keyboard", with keyboard driving (2026-12-09, the user: (words left out)
             //).
             ("look.section.mouse_keyboard", &["+sensitivity", "+invert_y", "+wheel_invert", "*keyboard_driving"]),
             ("look.section.camera", &["+vehicle_auto_center"]),
             (
                 "look.section.feedback",
-                &[
-                    "+controls",
-                    "+prompts",
-                    "+ds_triggers",
-                    "+ds_trigger_strength",
-                    "+ds_trigger_pull",
-                    "+ds_trigger_rumble",
-                    "+ds_lightbar",
-                    "+ds_haptics",
-                    "+haptics_gain",
-                    "+ds_ps5_feel",
-                    "+ds_speaker",
-                    "+ds_speaker_gain",
-                    "+ds_police_radio",
-                    "+ds_rumble_hum",
-                    "+ds_bt_haptics",
-                ],
+                &["+controls", "+ds_triggers", "+ds_trigger_strength", "+ds_haptics", "+haptics_gain", "+ds_speaker", "+ds_speaker_gain", "+ds_lightbar"],
             ),
             // (The mod menu's key and pad chord left with the menu itself on
             // 2026-12-18: VISE's menu opens with Insert or RB + d-pad left.)
         ],
     ),
-    // The Advanced page's groups: the tools, the memory, the engine.
-    (Tab::Tools, &[
-        // 2026-12-18: group configuration actions with the existing tools.
-        ("look.section.menu", &["*recommend", "*export", "*import", "*console", "+show_vars", "*restart", "*exit"]),
-        ("look.section.indicators", &["+rec_pictures"]),
-    ]),
+    // The Advanced page: what is done with the settings and the game, then the groups of the
+    // memory and the engine.
+    (Tab::Tools, &[("look.tab.tools", &["*recommend", "*export", "*import", "*console", "*restart", "*exit"])]),
     (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
-    // The pipeline wait (2026-12-07, plan UI-7), and cmac's rows of single new pieces under
-    // "Experimental".
+    // The pipeline wait (2026-12-07, plan UI-7).
     (Tab::Engine, &[
-        ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator"]),
+        ("look.section.perf_pipelines", &["+pipeline_wait", "+shader_translator", "+driver_background", "+cache_cleanup"]),
         ("look.section.perf_frames", &["sync_interval"]),
-        ("look.section.experimental_work", &[
-            "+thin_scheduler",
-            "+thin_threads",
-            "+thread_roles",
-            "+job_futex",
-            "+sysdep_queue_wake",
-            "+lock_shard",
-            "+occlusion_avx512",
-            "+tls_direct",
-            "+next_heap_ahead",
-            "+inline_compute_v2",
-            "+rt_nvapi_native",
-            "+driver_background",
-            "+cache_cleanup",
-        ]),
     ]),
 ];
+
+/// The rows few players need, and those on trial: each page's at its end, folded behind one row,
+/// [`MORE_NAME`] (2026-12-30, the owner: (words left out)). Tabs, sections and keys as in [`LAYOUT`];
+/// a key stands in one of the two.
+pub const MORE: &[(Tab, &[(&str, &[&str])])] = &[
+    (
+        Tab::Upscaling,
+        &[
+            // DLSS INT8 (RTX 20/30, 2026-12-19) only where its runtime is installed. The title's
+            // own two ways of drawing smaller last: they do nothing under an upscaler.
+            ("look.section.upscaler", &["+upscaler_sharpener", "+dlss_int8", "scaling_mode", "taa"]),
+            // XeSS FG owns its swap chain from the start and has a multiplier of its own
+            // (2026-12-18). The camera frame generation is given: another port.
+            ("look.section.generation", &["+fg_backend", "+xess_fg", "+mfg_unlocker", "+fg_camera", "+sl_hudless"]),
+            ("look.section.latency", &["frame_warp_reach"]),
+        ],
+    ),
+    // The hair's shadows in the sun are one switch and row of cmac's own.
+    (
+        Tab::Quality,
+        &[
+            ("look.tab.textures", &["+texture_sharpness", "texture_streaming_quality"]),
+            ("look.section.detail", &["tessellation", "+hair_tile_shadows"]),
+        ],
+    ),
+    (
+        Tab::RayTracing,
+        &[(
+            "look.section.experimental_work",
+            &["reflection_test", "+rt_gi_ultra", "+rt_gi_ultra_hold", "+rt_q3_probes", "+rt_probe_atlas_32", "+rr_denoiser", "+rt_experimental"],
+        )],
+    ),
+    (
+        Tab::Effects,
+        &[
+            ("look.section.blur", &["motion_blur_limit", "motion_blur_scale"]),
+            ("look.section.effects", &["dark_edges", "+yellow_cast"]),
+            ("look.section.weather", &["rain_fix", "weather_fix"]),
+        ],
+    ),
+    (
+        Tab::Hud,
+        &[
+            ("look.section.panels", &["+panel_opacity", "+panel_color", "+panel_small_detail", "+panel_beside"]),
+            ("look.section.indicators", &["perf_alerts", "+advisor"]),
+        ],
+    ),
+    (
+        Tab::Controls,
+        &[("look.section.feedback", &["+ds_trigger_pull", "+ds_trigger_rumble", "+ds_rumble_hum", "+ds_bt_haptics", "+ds_ps5_feel", "+ds_police_radio"])],
+    ),
+    // cmac's logs and records stand with these (its `look::TOOL_SECTIONS`).
+    (Tab::Tools, &[("menu.section.recording", &["+rec_pictures"]), ("look.section.menu", &["+show_vars"])]),
+    // The engine's single new pieces.
+    (
+        Tab::Engine,
+        &[
+            ("look.section.threads", &["+thin_scheduler", "+thin_threads", "+thread_roles", "+job_futex", "+sysdep_queue_wake", "+tls_direct"]),
+            ("look.section.drawing", &["+occlusion_avx512", "+lock_shard", "+next_heap_ahead", "+inline_compute_v2", "+rt_nvapi_native"]),
+        ],
+    ),
+];
+/// The name of the row [`MORE`]'s are folded behind.
+pub const MORE_NAME: &str = "look.group.more";
+
 /// 2026-12-18: keep obsolete menu controls hidden. The experimental page includes all
 /// writable fields, including the four whose effect cannot be verified. Their
 /// descriptions flag the missing readers.
@@ -390,11 +409,17 @@ pub fn untested_tab(key: &str) -> Tab {
     }
 }
 
+/// Every key of the layout, those of [`MORE`] too, with its tab and section.
+pub fn placed() -> impl Iterator<Item = (Tab, &'static str, &'static str)> {
+    let rows = |(tab, sections): &'static (Tab, &'static [(&'static str, &'static [&'static str])])| {
+        sections.iter().flat_map(|(section, keys)| keys.iter().map(|key| (*tab, *section, *key)))
+    };
+    LAYOUT.iter().chain(MORE).flat_map(rows)
+}
+
 /// Where the layout puts `key`: its tab and section.
 pub fn place(key: &str) -> Option<(Tab, &'static str)> {
-    LAYOUT.iter().find_map(|(tab, sections)| {
-        sections.iter().find_map(|(section, keys)| keys.contains(&key).then_some((*tab, *section)))
-    })
+    placed().find(|&(_, _, k)| k == key).map(|(tab, section, _)| (tab, section))
 }
 
 /// When a row's change takes effect.
@@ -485,12 +510,8 @@ mod tests {
     #[test]
     fn the_layout_places_each_key_once() {
         let mut seen = std::collections::HashSet::new();
-        for (_, sections) in LAYOUT {
-            for (_, keys) in *sections {
-                for k in *keys {
-                    assert!(seen.insert(*k), "{k} placed twice");
-                }
-            }
+        for (_, _, k) in placed() {
+            assert!(seen.insert(k), "{k} placed twice");
         }
         assert_eq!(place("upscaler"), Some((Tab::Upscaling, "look.section.upscaler")));
         // (Output is Display since the F1 rework, 2026-12-09.)
@@ -502,6 +523,61 @@ mod tests {
             assert_eq!(place(k), None, "{k}");
         }
         assert_eq!(place("nothing"), None);
+    }
+
+    /// The rows of the menu before it was tidied (2026-12-30), page by page: every one still has
+    /// its place, on the same page, and none came with it. Few in a section, and what is folded
+    /// away is folded once a page.
+    #[test]
+    fn tidying_took_no_row_out() {
+        #[rustfmt::skip]
+        const BEFORE: &[(Tab, &[&str])] = &[
+            (Tab::Display, &["+display_mode", "resolution", "frame_rate", "*frame_cap_typed", "+vsync", "+background_fps", "gamma", "exposure",
+                "+ultrawide", "+no_letterbox", "+stretch", "*text", "+menu_side", "language",
+                // (From the HUD page: it is the menu's own.)
+                "*see"]),
+            (Tab::Upscaling, &["upscaler", "upscaler_mode", "upscaler_sharpening", "+upscaler_sharpener", "+dlss_preset", "+dlss_int8",
+                "+fsr_version", "scaling_mode", "taa", "frame_generation", "frame_generator", "+fg_backend", "+xess_fg", "+mfg_unlocker",
+                "+fg_camera", "+sl_hudless", "reflex", "frame_warp", "frame_warp_reach", "antilag2"]),
+            (Tab::Neural, &["neural_rendering", "neural_rendering_scale", "neural_rendering_passes", "neural_rendering_style",
+                "neural_rendering_strength", "neural_rendering_detail", "neural_rendering_local_tone", "neural_rendering_skin_detail",
+                "neural_rendering_auto_mask", "neural_rendering_preset"]),
+            (Tab::Quality, &["graphics_preset", "lighting_quality", "volumetrics_quality", "particle_quality", "water_quality",
+                "tessellation", "hair_quality", "texture_detail", "+texture_sharpness", "+aniso16", "texture_streaming_quality",
+                "directional_shadow_quality", "local_shadow_quality", "shadow_soft_shadows", "shadow_grass_shadows", "+hair_tile_shadows",
+                "draw_scale", "object_detail_distance", "grass_lod", "tree_quality", "crowd_density", "traffic_density"]),
+            (Tab::RayTracing, &["+ray_tracing", "ray_reconstruction", "+rr_raw", "+rt_quality", "+full_reflections",
+                "global_illumination_quality", "reflection_quality", "reflection_test", "+rt_gi_ultra", "+rt_experimental", "+rt_q3_probes",
+                "+rt_probe_atlas_32", "+rr_denoiser", "+rt_gi_ultra_hold"]),
+            (Tab::Effects, &["first_person", "fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle",
+                "motion_blur", "motion_blur_limit", "motion_blur_scale", "depth_of_field", "vignette", "aim_vignette", "dark_edges",
+                "film_grain", "lens_flares", "heat_haze", "+yellow_cast", "rain_fix", "weather_fix", "varied_weather"]),
+            (Tab::Hud, &["hud_placement", "hud_scale", "+ultrawide_hud", "+fps_counter", "+perf_overlay", "perf_alerts", "+advisor",
+                "+panel_shown", "+panel_corner", "+panel_beside", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail"]),
+            (Tab::Controls, &["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve", "+sensitivity",
+                "+invert_y", "+wheel_invert", "*keyboard_driving", "+vehicle_auto_center", "+controls", "+prompts", "+ds_triggers",
+                "+ds_trigger_strength", "+ds_trigger_pull", "+ds_trigger_rumble", "+ds_lightbar", "+ds_haptics", "+haptics_gain",
+                "+ds_ps5_feel", "+ds_speaker", "+ds_speaker_gain", "+ds_police_radio", "+ds_rumble_hum", "+ds_bt_haptics"]),
+            (Tab::Tools, &["*recommend", "*export", "*import", "*console", "+show_vars", "*restart", "*exit", "+rec_pictures"]),
+            (Tab::Memory, &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"]),
+            (Tab::Engine, &["+pipeline_wait", "+shader_translator", "sync_interval", "+thin_scheduler", "+thin_threads", "+thread_roles",
+                "+job_futex", "+sysdep_queue_wake", "+lock_shard", "+occlusion_avx512", "+tls_direct", "+next_heap_ahead",
+                "+inline_compute_v2", "+rt_nvapi_native", "+driver_background", "+cache_cleanup"]),
+        ];
+        let mut before: Vec<(Tab, &str)> = BEFORE.iter().flat_map(|(tab, keys)| keys.iter().map(|k| (*tab, *k))).collect();
+        let mut now: Vec<(Tab, &str)> = placed().map(|(tab, _, key)| (tab, key)).collect();
+        before.sort_unstable();
+        now.sort_unstable();
+        assert_eq!(now, before);
+        // (A section of eight is the haptic feedback's, two of them shown nowhere.)
+        for (tab, sections) in LAYOUT.iter().chain(MORE) {
+            for (section, keys) in *sections {
+                assert!((1..=8).contains(&keys.len()) || *tab == Tab::Neural, "{section} of {tab:?}: {} rows", keys.len());
+            }
+        }
+        for (n, (tab, _)) in MORE.iter().enumerate() {
+            assert!(LAYOUT.iter().any(|(t, _)| t == tab) && !MORE[..n].iter().any(|(t, _)| t == tab), "{tab:?}");
+        }
     }
 
     /// The Graphics page's simple view (2026-12-13): with Advanced off only
