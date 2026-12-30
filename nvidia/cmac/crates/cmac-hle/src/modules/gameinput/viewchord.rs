@@ -1,7 +1,6 @@
-//! First person from a controller (2026-12-25, the owner: (words left out)
-//!): View and a click of the right stick together, in either order, as F7 on the
-//! keyboard. Every button of the pad is the title's already: View alone is its map, the right
-//! stick's click looks behind.
+//! First person from a controller (2026-12-25): View and a click of the right stick
+//! together, in either order, as F7 on the keyboard. Every button of the
+//! pad is the title's already: View alone is its map, the right stick's click looks behind.
 //!
 //! View on its own is held back for [`WAIT`], so that the map does not open on the way to the two
 //! together. A tap shorter than that is given to the title as a tap of [`TAP`] once it is let go.

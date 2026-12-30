@@ -408,8 +408,8 @@ pub(crate) fn start() {
                 }
                 // A frame that has taken half a second so far (2026-12-11): what our
                 // threads wait for while it lasts, said once for the frame and for the
-                // first [`HITCH_REPORTS`] of the run. The user's run of 2026-12-11 had
-                // in-world frames of about 1 s ((words left out))
+                // first [`HITCH_REPORTS`] of the run. A run of 2026-12-11 had
+                // in-world frames of about 1 s
                 // with no pipeline work and the card part idle, and nothing said what
                 // the frame waited for; the frame's end only says how long it took.
                 // "0 threads of ours noted a wait" then points at the title itself

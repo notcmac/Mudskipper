@@ -10,7 +10,7 @@
 //! views the dispatch has bound (`crate::draw` `State::split_groups`), bounds the groups
 //! the record can ask: `groups / PART`, rounded up, parts are enough. Why: every part is
 //! an `ExecuteIndirect` and a root constant, and the clamp before them is a compute pass
-//! with its own pipeline and a wait after it; at the owner's 1707x960 the gather's list
+//! with its own pipeline and a wait after it; at 1707x960 the gather's list
 //! holds 51,360 groups, which one part runs. Case: only for the six programs by hash and
 //! thread shape, only where every view read is the exact one expected. Anything else: all
 //! [`SPLIT`] parts, as before. Here as in another port the program's kind is kept in its
@@ -129,7 +129,7 @@ mod tests {
     fn adaptive_lists_use_the_current_render_grid() {
         // Revisit a smaller grid after an ultrawide one. Neither the display nor a
         // previous dispatch sets the bound. (Another port's table, for six parts; ours
-        // are four at most. The owner's render size, 1707x960, is the second row: one
+        // are four at most. The render size 1707x960 is the second row: one
         // part for both.)
         for (w, h, x, y, gather, decal) in [
             (1280, 720, 80, 45, 1, 1),

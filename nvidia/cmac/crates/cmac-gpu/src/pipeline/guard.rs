@@ -65,7 +65,7 @@ pub(super) const SLOTS: usize = 64;
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+        // On by default again, as in the previous build (Mudskipper(1)): both engines keep the previous build's switch settings (2026-12-07).
         let on = std::env::var_os("CMAC_COMPILER_GUARD").is_none_or(|v| v != "0");
         if on {
             tracing::info!(

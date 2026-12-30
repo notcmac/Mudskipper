@@ -32,7 +32,7 @@
 //!
 //! Cache: NONE. This file is no translator source; the translator gets the bits from here.
 //!
-//! The switches and their plans (`AGENTS.md`: "promote it to default or remove it"):
+//! The switches and their plans (each becomes the default or is removed):
 //! - `CMAC_LIBRARY` (`1` / `0` / `nodetiled`): AMD default after Gate A; `nodetiled` removed at
 //!   2.4 if unused. `CMAC_LIBRARY_PREFETCH` (`1` / `0`): held with the library; removed at 2.4
 //!   if unused.

@@ -1,4 +1,4 @@
-//! Mudskipper's logo in the game (2026-12-26, the owner: (words left out)): the
+//! Mudskipper's logo in the game (2026-12-26): the
 //! launcher's own picture, read once where the loading picture ([`super::loading`]) is painted.
 
 /// The launcher's logo: a square PNG of 8 bits a channel with opacity, not interlaced (as every

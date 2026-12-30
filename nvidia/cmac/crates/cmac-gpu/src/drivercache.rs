@@ -55,7 +55,7 @@
 //! ones are over and nothing is queued), so the walks of the address space never come
 //! every few seconds in the world.
 //!
-//! 2026-12-21, the owner's preparation made 84,705 pipelines with 1 of its 16
+//! 2026-12-21, one preparation made 84,705 pipelines with 1 of its 16
 //! workers: the driver read its cache (files of 32 and 16 GB by then) into 22 GB
 //! of working set within 14 s, and this thread, asked at once, never finished
 //! taking them out: at the idle priority beside busy workers it got no processor
@@ -93,8 +93,8 @@ const CHUNK: usize = 16 * PIECE;
 ///
 /// 2026-12-22, the stutter at the start of play: `Bulk` was the start pass and
 /// the render phases' fence only, with a look at most every [`GAP`], a rest
-/// between pieces, and the idle priority again from the menu on. In the owner's
-/// 13 newest runs the 32 GB view was found 3 to 4 s into the start and its
+/// between pieces, and the idle priority again from the menu on. In
+/// 13 runs the 32 GB view was found 3 to 4 s into the start and its
 /// take-out ended 53 to 68 s later, the 16 GB view 20 to 60 s after that (in play
 /// in 6 of them), while the memory guard stood paused for want of that memory.
 /// So `Bulk` is now everything before the world shows (the start pass, the menu,
@@ -503,7 +503,7 @@ fn take_all(
 
 // The warm-map at the start (2026-12-22).
 //
-// The driver walks a cache file whole when it maps it. In 5 of the owner's 33
+// The driver walks a cache file whole when it maps it. In 5 of 33
 // runs it mapped its second file (16 GB) in play, about 20 s in: one frame of
 // 13.6 to 15.8 s, in a pipeline made on the title's thread. Here that work is
 // asked for at the render phases' fence, before the world shows: one throwaway
@@ -513,8 +513,8 @@ fn take_all(
 // (`crate::pipeline`'s `wait_until_all_made`).
 //
 // Differences, on purpose:
-// - v0.8.1 compiles its probe only when no view of 1 GiB is mapped. On the
-//   owner's PC a view of 32 GB is mapped seconds into the start and it is the
+// - v0.8.1 compiles its probe only when no view of 1 GiB is mapped. In
+//   those runs a view of 32 GB is mapped seconds into the start and it is the
 //   SECOND file that froze play, so the probe is compiled at every start
 //   (`forced` in the line says whether no large view was mapped).
 // - It waits 15 s. The four freezes measured were 13.6, 14.5, 15.7 and 15.8 s

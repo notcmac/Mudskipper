@@ -65,32 +65,29 @@ pub enum Cheat {
     /// Never wanted on or off: while on, any wanted level is cleared with
     /// the game's own function (2026-12-09, for the mod menu).
     NeverWanted(bool),
-    /// Keeps where the player is in this slot (0-4) (2026-12-09, the user's
-    /// to-do list: (words left out)).
+    /// Keeps where the player is in this slot (0-4) (2026-12-09).
     SavePosition(u8),
     /// Moves the player (and the vehicle they are in) to the slot's place.
     Teleport(u8),
-    /// Noclip on or off (2026-12-09, the user: (words left out)): while on, the
+    /// Noclip on or off (2026-12-09): while on, the
     /// player (or the vehicle they are in) flies where the camera looks,
     /// through anything, and stays put in the air.
     Noclip(bool),
     /// Moves the player (and the vehicle) to the waypoint set on the map
-    /// (2026-12-09, the user: (words left out)).
+    /// (2026-12-09).
     TeleportWaypoint,
-    /// Seat belt on or off (2026-12-12 evening, the user's to-do list: (words left out)
-    ///; then "its in vehichle, seatbelt
-    /// and motorbike grip no fall off ... take it"): while on, the player is
+    /// Seat belt on or off (2026-12-12 evening, Menyoo's seat belt and
+    /// motorbike grip): while on, the player is
     /// not thrown out of a vehicle in a crash nor knocked off a motorbike or
     /// bicycle; getting out as usual still works ([`leave_asked`]).
     SeatBelt(bool),
     /// Auto repair on or off: while on, the vehicle the player is in is
-    /// repaired every second (2026-12-12 evening, Menyoo's auto-fix, from the
-    /// to-do list's "take mods from him that we don't have too").
+    /// repaired every second (2026-12-12 evening, Menyoo's auto-fix).
     AutoRepair(bool),
 }
 
-/// The cash a press of "Add cash" asks for (2026-12-09, the user's to-do
-/// list: (words left out)).
+/// The cash a press of "Add cash" asks for (2026-12-09: 100,000 was not
+/// added).
 pub const CASH_AMOUNTS: [i64; 4] = [10_000, 100_000, 1_000_000, 10_000_000];
 
 /// The position slots of [`Cheat::SavePosition`] and [`Cheat::Teleport`].
@@ -184,9 +181,9 @@ impl Cheat {
             Cheat::TeleportWaypoint => {
                 "Moves you, and the vehicle you are in, to the last place you set a destination or a marker on the map, onto the map's ground there, and holds you there a moment while it loads."
             }
-            // (2026-12-12 evening, the user: (words left out).)
+            // (2026-12-12 evening, Menyoo's seat belt and motorbike grip.)
             Cheat::SeatBelt(_) => {
-                // (Said as it is since 2026-12-12 late evening, the user's run: a hard crash
+                // (Said as it is since 2026-12-12 late evening, after a run: a hard crash
                 // throws the rider by the game's physics, which the belt cannot stop yet.)
                 "While on, the game is refused when it asks you to leave your seat; get out as usual (Y on a pad, F or Enter on the keyboard). A hard crash can still throw you off (being worked on). Turn it off if a story scene waits for you to get out."
             }
@@ -203,15 +200,13 @@ struct Vehicle {
     hash: u64,
     kind: u8,
     index: u32,
-    /// Where its model's data is (2026-12-12, the to-do list: "their names
-    /// should be there instead of car 1 helicopter 1 etc": read for its name,
+    /// Where its model's data is (2026-12-12: read for its name,
     /// [`crate::vehicle_names`]).
     entry: usize,
 }
 
 /// Every vehicle model the game has, by kind, then as the registry has them
-/// (2026-12-09, the user: (words left out)
-///). Read once the registry is filled.
+/// (2026-12-09). Read once the registry is filled.
 static VEHICLE_LIST: Mutex<Vec<Vehicle>> = Mutex::new(Vec::new());
 
 /// What a kind of vehicle is called. The game keeps no names in its code or
@@ -249,8 +244,7 @@ fn vehicle_list() -> std::sync::MutexGuard<'static, Vec<Vehicle>> {
         let kinds: Vec<String> = vehicle_kinds_of(&list).iter().map(|k| format!("{} x{}", kind_name(k.0), k.2)).collect();
         tracing::info!(vehicles = list.len(), kinds = %kinds.join(", "), "title cheats: the game's vehicles read from its model registry");
         // Their own names looked for in the game's text, on a thread of its
-        // own (2026-12-12, the to-do list: "in mod menu for all vehicles their
-        // names should be there instead of car 1 helicopter 1 etc").
+        // own (2026-12-12).
         crate::vehicle_names::begin(base, list.iter().map(|v| (v.hash, v.entry)).collect(), read);
     }
     list
@@ -416,9 +410,8 @@ const PLAYER_INVENTORY: usize = 0x2ed_e700;
 const CASH_IN: usize = 0x2ee_6510;
 const CASH_ITEM: u32 = 0x7c40_7083;
 const CASH_AREAS: [u32; 2] = [0x96f2_de61, 0x545a_a73a];
-// Cash is added to the count the game itself reads (2026-12-09, the user:
-// (words left out); its reward grants were taken and never paid, and "i dont think
-// cash ever worked"). The cash count (`CASH_IN`, then `+0xb1ef00`) finds the
+// Cash is added to the count the game itself reads (2026-12-09: its
+// reward grants were taken and never paid). The cash count (`CASH_IN`, then `+0xb1ef00`) finds the
 // player's store by its id (`STORE_OF` on `[STORE_REGISTRY]`), checks it
 // (`STORE_READY`), finds the area (`AREA_OF`) and walks the item's records
 // there (`ITEM_WALK`) with a callback (`+0x2ecb9f0`) that finds the cash
@@ -691,8 +684,8 @@ fn verify(base: usize) -> Vec<(Cheat, Result<(), String>)> {
     let mut differ: Vec<&str> = Vec::new();
     for c in &CHECKS {
         let expected = bytes(c.hex);
-        // Our own hook's bytes are passed over (2026-12-12 late evening, the
-        // user: (words left out); the menu said "Not offered ... leave
+        // Our own hook's bytes are passed over (2026-12-12 late evening: the
+        // seat belt did not work and the menu said "Not offered ... leave
         // seat"): the seat belt's detour went in before the title ran, after
         // these same bytes were compared (`install_seat_belt`), and its jump
         // stands in the head it displaced, so this later look found "first
@@ -828,8 +821,8 @@ pub fn update_point() {
         crate::time_lock::update_point(base);
     }
     // The vehicle the player sits in looked at once for its name's key, where
-    // the names' search found none (2026-12-12 late evening, the user: (words left out)
-    //; `vehicle_names::probe`): two atomic
+    // the names' search found none (2026-12-12 late evening, when no vehicle
+    // had a name; `vehicle_names::probe`): two atomic
     // loads a frame, and once a second a read of the player's vehicle until
     // there is one.
     static PROBE_LAST: AtomicU64 = AtomicU64::new(0);
@@ -910,8 +903,8 @@ static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 static NEVER_LAST: AtomicU64 = AtomicU64::new(0);
 static NEVER_CLEARED: AtomicU64 = AtomicU64::new(0);
 
-/// Auto repair (2026-12-12 evening, the to-do list: "take mods from him [Menyoo]
-/// that we don't have too": its vehicle auto-fix): while on, the vehicle the
+/// Auto repair (2026-12-12 evening, taken from Menyoo:
+/// its vehicle auto-fix): while on, the vehicle the
 /// player is in is repaired by the game, every part, every [`AUTO_EVERY`].
 static AUTO_REPAIR: AtomicBool = AtomicBool::new(false);
 static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
@@ -1052,7 +1045,7 @@ fn run_jobs(base: usize) -> bool {
         }
     }
     {
-        // A spawned vehicle's tracker taken off (2026-12-12, the to-do list).
+        // A spawned vehicle's tracker taken off (2026-12-12).
         let mut watch = lock(&TRACKER);
         if let Some(w) = watch.as_mut() {
             let (going, taken) = tracker_step(base, w);
@@ -1235,8 +1228,7 @@ fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
         }
         Cheat::SavePosition(slot) => {
             // Kept as the map's (whole-world) place, so the game's origin moving
-            // later does not move it (2026-12-09, the user: (words left out)
-            //); before the map has been opened, in ours, moved
+            // later does not move it (2026-12-09); before the map has been opened, in ours, moved
             // to the map's when it opens ([`map_opened`]).
             let at = map_place(player_place(base).ok_or("The player's place cannot be read.")?);
             restore_position(slot, at);
@@ -1377,7 +1369,7 @@ fn make_vehicle(base: usize, i: u16) -> Result<String, String> {
     // its own cheat passes one, on the game's update, with a player (checked above).
     unsafe { game::<Spawn>(base, SPAWN_VEHICLE)(hash) };
     // Its tracker, if it has one, taken off once the game has made it
-    // (2026-12-12, the to-do list; [`watch_tracker`]).
+    // (2026-12-12; [`watch_tracker`]).
     watch_tracker(base, i);
     // (Not judged by the pool's count: it did not change on 2026-12-09 for a
     // dirt bike that was there in front of the player.)
@@ -1386,8 +1378,8 @@ fn make_vehicle(base: usize, i: u16) -> Result<String, String> {
 
 // ------------------------------------------------ a spawned vehicle's tracker
 //
-// 2026-12-12, the to-do list (mod.txt): "for all vehichles with a tracker when
-// you spawn them in with the mod menu, remove tracker". Read from the game's
+// 2026-12-12: a vehicle with a tracker that the mod menu spawns loses the
+// tracker. Read from the game's
 // code (nothing was run): the spawner's callback keeps the handle of the
 // vehicle it made in a global ([`CHEAT_VEHICLE`]: `mov [..], edi` with edi
 // the vehicle's +0x9c), and the HUD's tracker bindings (trackerStatus,
@@ -1520,8 +1512,8 @@ fn take_tracker(base: usize, handle: u32) -> Option<u32> {
 }
 
 /// Moves the player, and the vehicle they are in, to the place kept in
-/// `slot` (a map place, turned into ours now) ([`start_flight`], 2026-12-09,
-/// the user: (words left out)).
+/// `slot` (a map place, turned into ours now) ([`start_flight`],
+/// 2026-12-09).
 fn teleport(base: usize, slot: u8) -> Result<String, String> {
     let to = our_place(saved_position(slot).ok_or_else(|| format!("Nothing kept in slot {} yet: save a position there first.", slot + 1))?);
     // A little above the place kept, so the feet or wheels are not under the ground.
@@ -1529,11 +1521,7 @@ fn teleport(base: usize, slot: u8) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------- the seat belt
-// (2026-12-12 evening, the user's to-do list: (words left out)
-//; then "menyoo has the
-// seatbelt so take from there, its in vehichle, seatbelt and motorbike grip no
-// fall off ... take it" and "do whatever needs to be done to take the
-// motorbike stuff over".)
+// (2026-12-12 evening, taken from Menyoo: its seat belt and motorbike grip.)
 //
 // Menyoo's seat belt is two of the older game's script commands (a ped's "flies
 // through the windscreen" flag and its "can be knocked off a vehicle" setting).
@@ -1652,8 +1640,8 @@ fn keeps_seat(part: usize) -> Option<bool> {
 }
 
 /// The game insisting on a leave the belt refused (2026-12-12 late evening,
-/// the user: (words left out)
-///): in that run a crash threw the rider by the game's
+/// a run in which the rider fell off and was put back):
+/// in that run a crash threw the rider by the game's
 /// physics before any leave was asked, the belt refused the three leaves
 /// that followed, and the game asked again every 55 ms for half a minute,
 /// the rider pulled back to the seat at each refusal. Asked [`INSISTS`]
@@ -1702,13 +1690,13 @@ fn seat_belt_set(on: bool) -> Result<String, String> {
     }
     SEAT_HELD.store(0, Relaxed);
     SEAT_LET_GO.store(0, Relaxed);
-    // (Said as it is since 2026-12-12 late evening, the user's run: a hard crash
+    // (Said as it is since 2026-12-12 late evening, after a run: a hard crash
     // throws the rider by the game's physics, which the belt cannot stop yet.)
     Ok("On: the game is refused when it asks you to leave your seat; a hard crash can still throw you off.".to_owned())
 }
 
 // ------------------------------------------------ noclip and the waypoint
-// (2026-12-09, the user: (words left out)).
+// (2026-12-09.)
 
 static NOCLIP: AtomicBool = AtomicBool::new(false);
 /// Noclip's controls held, from the input's poll ([`set_fly_controls`]).
@@ -1859,8 +1847,8 @@ fn velocity_at(_entity: usize) -> Option<usize> {
 /// The waypoint's place (x, y, the map's ground there), if one was set on the map.
 fn waypoint(_base: usize) -> Option<[f32; 3]> {
     // Where Set destination (or a marker) was last pressed on the map, read
-    // under the map's own cursor (`crate::mapmouse`, 2026-12-09, the user:
-    // (words left out)).
+    // under the map's own cursor (`crate::mapmouse`, 2026-12-09: it said
+    // that no waypoint was set).
     crate::mapmouse::waypoint()
 }
 
@@ -1874,7 +1862,7 @@ fn facing(entity: usize) -> ([f32; 3], [f32; 3]) {
 }
 
 // ------------------------------------------------ the game's moving origin
-// (2026-12-09, the user: (words left out)). The game keeps
+// (2026-12-09: teleporting still failed). The game keeps
 // places relative to an origin it moves in whole 32 m steps on x and y, so
 // the numbers near the player stay small. Every teleport the log called
 // "put back" read the place written less whole 32 m steps on x and y, with
@@ -2095,8 +2083,8 @@ fn flight_step(base: usize, f: &mut Flight) -> Option<Result<String, String>> {
     None
 }
 
-/// After a teleport lets go (2026-12-09, the user: (words left out)
-///; the log had the player at -57 m 18 s after one: the
+/// After a teleport lets go (2026-12-09: a few teleports in a row went
+/// wrong; the log had the player at -57 m 18 s after one: the
 /// ground's collision had not loaded and they fell through): for
 /// [`WATCH_FOR`], a fall well below the place, near it, puts the player back
 /// there and holds them [`RESCUE_HOLD`] more, at most [`RESCUES_MOST`] times.
@@ -2302,8 +2290,7 @@ fn cash_in(base: usize, inventory_id: u32, area: u32) -> i64 {
 
 /// Adds [`CASH_AMOUNTS`]`[i]` to the cash you carry: the amount goes into the
 /// count the game reads; the figure on screen follows at your next payment
-/// (2026-12-09, the user: (words left out)
-///; the
+/// (2026-12-09; the
 /// game's "inventory changed", its money post and a $1 payment after the
 /// write only made the figure catch up after a minute or two, so they went).
 fn add_cash(base: usize, i: u8) -> Result<String, String> {

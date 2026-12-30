@@ -65,8 +65,8 @@ impl Feedback {
     }
 
     /// 2026-12-19. What goes to the pad: [`Feedback::resolve`] while `active`, else the
-    /// title's own effects (`native`) and none of ours. The owner's adaptive triggers
-    /// (words left out): his play of 14:23 took the title's L2 and R2
+    /// title's own effects (`native`) and none of ours. The adaptive triggers
+    /// worked only at times: one play session took the title's L2 and R2
     /// effects (kinds 7, 2 and 4) and wrote none in six minutes, the focus and menu test
     /// having held every one back. Our pull curve stays behind the test, and an Off
     /// strength is no effect at all (`super::triggers`).

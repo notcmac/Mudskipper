@@ -879,7 +879,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     }
     // Where the map's cursor is in the world, every map frame: the place a
     // Set destination (or marker) press marks for the mod menu's Teleport to
-    // waypoint (2026-12-09, the user: (words left out)).
+    // waypoint (2026-12-09: it said that no waypoint was set).
     // SAFETY: `handler` and `rax` were validated this frame.
     unsafe { note_cursor_world(base, handler, rax) };
     let (drag_step, wheel_delta) = take_map_inputs();

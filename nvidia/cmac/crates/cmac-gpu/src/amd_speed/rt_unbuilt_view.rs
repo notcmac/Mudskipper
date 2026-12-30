@@ -1,7 +1,7 @@
 //! The RT drop bug (2026-12-29, `research/rt/drop-bug-2026-12-29.md`): two switches, on only on an
 //! AMD card (vendor 0x1002, [`super::Switch`]); NVIDIA never takes them. The fix is in the AMD
-//! defaults table since 2026-12-29 (DROP1: drops stop after world entry, no hang in ~9 min, the
-//! user approved its pictures; `=0` off); the measure is off by default.
+//! defaults table since 2026-12-29 (DROP1: drops stop after world entry, no hang in ~9 min, its
+//! pictures looked at and right; `=0` off); the measure is off by default.
 //!
 //! - `CMAC_AMD_RT_UNBUILT_VIEW_EMPTY` ([`takes`]): on native Windows AMD a structure view whose
 //!   title address maps to no host top level drops the whole dispatch (`crate::rt::structure`,

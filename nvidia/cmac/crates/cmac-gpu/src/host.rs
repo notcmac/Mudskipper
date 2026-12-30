@@ -1858,8 +1858,7 @@ pub(crate) fn host_ram_ok() -> bool {
 // leaves every draw reading that copy across the bus for as long as the title keeps the buffer (such a
 // copy is not one the placement mover takes later), which a 16 GB PC under a 2 GB floor meets all through
 // a load. Windows' card copies (`card_window_for`) already ask the card alone. Off by default at first
-// (adapted, and unproven without a game run); on since 2026-12-12 evening, the user: (words left out)
-//.
+// (adapted, and unproven without a game run); on since 2026-12-12 evening, for fps.
 
 /// Whether a new card-side copy of a title buffer asks the card's room alone, not the host RAM
 /// floor too.
@@ -1877,7 +1876,7 @@ pub(crate) fn card_room_split() -> bool {
 }
 
 /// What an on/off switch's value asks: on unless `0`, `off`, `false` or
-/// `no` (any case, spaces trimmed), so on when unset (since 2026-12-12 evening, the user: (words left out); it was off
+/// `no` (any case, spaces trimmed), so on when unset (since 2026-12-12 evening; it was off
 /// unless `1`, `on` or `true`; 2026-12-12, round 8).
 fn switch_asked(value: Option<&str>) -> bool {
     value.is_none_or(|v| {
@@ -1922,7 +1921,7 @@ mod card_room_split_tests {
     use super::*;
 
     #[test]
-    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    // (On unless turned off since 2026-12-12 evening.)
     fn the_split_is_on_unless_turned_off() {
         for (value, on) in [
             (None, true),
@@ -11582,8 +11581,8 @@ enum RelayBoost {
 /// for an A/B); unset or another value, by `logical` processors: MMCSS above 12, above
 /// normal at 12 or fewer.
 ///
-/// That default is NOT taken here: the user's rule keeps an existing default until they
-/// say otherwise, and a tester's 9800X3D (16 logical, not hybrid) had our best lows of
+/// That default is NOT taken here: the default there was stays, and a tester's
+/// 9800X3D (16 logical, not hybrid) had our best lows of
 /// the three engines with MMCSS on.
 fn relay_boost_for(value: Option<&str>, logical: usize) -> RelayBoost {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -22787,14 +22786,10 @@ impl Meter {
             }
         }
         // "Mudskipper × CMAC": this build is cmac's engine as the Mudskipper
-        // launcher plays it on an NVIDIA card (the user's name for it), in
-        // place of the title's own window text (2026-12-11, the user: (words left out)
-        // 
-        //); the figures after it as before. "CMAC"
-        // since 2026-12-12 (the user: (words left out)
-        //).
-        // (The engine's own name since 2026-12-28, the owner: (words left out)
-        //.)
+        // launcher plays it on an NVIDIA card, in
+        // place of the title's own window text (2026-12-11); the figures
+        // after it as before. "CMAC" since 2026-12-12.
+        // (The engine's own name since 2026-12-28.)
         let text = format!("Mudskipper \u{00d7} {} | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", crate::engine_name());
         let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
@@ -28956,8 +28951,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            // ("CMAC" since 2026-12-11, the user's name for it; "CMAC" since
-            // 2026-12-12, the user: (words left out); the
+            // ("CMAC" since 2026-12-12; the name of the
             // engine that plays since 2026-12-28.)
             &windows::core::HSTRING::from(format!("Mudskipper \u{00d7} {}", crate::engine_name())),
             // 2026-12-17. The one-time discovery stage has no player

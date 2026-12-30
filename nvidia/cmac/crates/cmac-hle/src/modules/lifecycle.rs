@@ -339,11 +339,9 @@ fn icon(hwnd: HWND) {
             return;
         }
         // The name too, from the moment the window is made, in place of the
-        // title's own text (2026-12-11, the user: (words left out)
-        // 
-        //); the caption's figures follow once frames are shown.
-        // "CMAC" since 2026-12-12 (the user: (words left out)
-        //; the engine is the CMAC Engine).
+        // title's own text (2026-12-11); the caption's figures follow once
+        // frames are shown.
+        // "CMAC" since 2026-12-12 (the engine is the CMAC Engine).
         // (The engine's own name since 2026-12-28.)
         let name: Vec<u16> = format!("Mudskipper \u{00d7} {}\0", cmac_gpu::engine_name()).encode_utf16().collect();
         wm::SetWindowTextW(hwnd, name.as_ptr());

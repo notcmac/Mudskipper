@@ -14,8 +14,8 @@
 //! `CMAC_SYSDEP_RENDER_PARK` (on; it says something only with `CMAC_PHASE_AWARE_SPIN=0`). None is
 //! read with `CMAC_JOB_FUTEX=0`.
 //!
-//! Credits. The last two of the switches are off there and on here (the owner's word of
-//! 2026-12-22: everything on); the other defaults are its own. Not taken: its call of the
+//! Credits. The last two of the switches are off there and on here (since
+//! 2026-12-22); the other defaults are its own. Not taken: its call of the
 //! processor policy (`larp_core::thread_policy::init`, another part). Ported 2026-12-22.
 
 use std::sync::OnceLock;

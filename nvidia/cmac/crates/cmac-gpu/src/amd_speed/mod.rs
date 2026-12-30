@@ -106,18 +106,18 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     "CMAC_AMD_TLS_PLAN_PARALLEL",
     // Tiled pieces sent first: FLUSH_TILES splits down on every track (C2-W, C4, clean s2 pair).
     "CMAC_AMD_TILES_FIRST",
-    // The kept mip textures' 4096 MiB ceiling, only on a card of 19 GiB or more (the user's call,
-    // 2026-12-27; `mips::kept_default`): smaller cards keep the ceiling they had.
+    // The kept mip textures' 4096 MiB ceiling, only on a card of 19 GiB or more (2026-12-27;
+    // `mips::kept_default`): smaller cards keep the ceiling they had.
     "CMAC_AMD_KEPT_MIPS_DEFAULT",
     // Forced siblings on indirect dispatches, so a53a's and 71883e's words in `tune::forced`'s AMD
-    // default run: -0.077 and -0.018 ms (C2-T, C3, C4; pictures looked at by the user).
+    // default run: -0.077 and -0.018 ms (C2-T, C3, C4; pictures looked at).
     "CMAC_AMD_INDIRECT_SIBLINGS",
     // 2809's parallel ray-bin scan, exact (the same values at the same indices): 0.044 -> 0.009 ms a
     // frame on 4 flights, pictures the same between two bases (the next plan's C6, 2026-12-27).
     "CMAC_AMD_RAYBIN_SCAN",
     // 9d1d's light one-wave form after the scan (onewave-4): 0.0015-0.0047 ms a frame lower on three
     // tracks, 100 of 107 full-track windows lower, pictures the same against an off/off control
-    // (the next plan's C10, 2026-12-27; looked at by the user before it joined).
+    // (the next plan's C10, 2026-12-27; looked at before it joined).
     "CMAC_AMD_RAYBIN_9D1D",
     // Duplicate descriptor mirrors skipped in batches: finish_send 70.7 us per 1000 frees against an
     // off range of 86.5-105 (C2-W, C4, C6).
@@ -138,7 +138,7 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     "CMAC_AMD_LOADING_FLIGHT_END",
     // The twin copy out left out where nothing reads the depth texture (p04-s3; exact, no shader or
     // key touched): part of the translator plan's phase 3 bundle, flown as P3TOS3 on s3 and as the
-    // PICP3 picture flight, made the AMD default after the user's picture look (2026-12-28).
+    // PICP3 picture flight, made the AMD default after a look at its pictures (2026-12-28).
     "CMAC_AMD_TWIN_OUT_SKIP",
     // The loading watch's look counted on the card, 8 bytes read back instead of the 4K copy (waste
     // hunt item 2): its hardware check flight showed 96 checked, 0 differed, and its own check at a
@@ -146,12 +146,12 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
     "CMAC_AMD_LOADING_CARD_COUNT",
     // The leak-plug programs' not-built view bound to the empty top level after world entry (the RT
     // drop bug): DROP1 showed the drops stop after world entry, 2.00 bound empty a frame and no hang
-    // in ~9 min; the user approved its pictures (2026-12-29).
+    // in ~9 min; its pictures were looked at and are right (2026-12-29).
     "CMAC_AMD_RT_UNBUILT_VIEW_EMPTY",
     // The fed graphics heap's unchanged 1 KiB blocks left out of the copy queue (waste hunt item 1,
-    // the user's OK for this memory-system item): HS1 showed the card's read backs Clean twice, 0
+    // part of the memory system): HS1 showed the card's read backs Clean twice, 0
     // differed, 32 -> 12 MB a frame and 51.3 -> 53.0 fps; its own check at a run's start (card read
-    // backs) is kept with the default; the user made it the default (2026-12-29).
+    // backs) is kept with the default (since 2026-12-29).
     "CMAC_AMD_HEAP_SAME",
 ];
 
@@ -161,7 +161,7 @@ pub const AMD_DEFAULT_ON: &[&str] = &[
 /// any other word, on on any AMD card.
 pub const AMD_DEFAULT_ON_RDNA3: &[&str] = &[
     // Round 1 lane "scalar" P1's forced place entries (RGA gfx1100's gate): part of the phase 3
-    // bundle, made the AMD default after the user's picture look (2026-12-28).
+    // bundle, made the AMD default after a look at its pictures (2026-12-28).
     "CMAC_AMD_XR1_PLACE",
 ];
 

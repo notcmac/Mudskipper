@@ -245,8 +245,7 @@ impl Marks {
     }
 }
 
-/// `CMAC_CLWB_SKIP` (off unless 1, and in the speed pack `CMAC_SPEED_PACK=1`; CMAC Engine, 2026-12-12,
-/// the user: (words left out)): the title's
+/// `CMAC_CLWB_SKIP` (off unless 1, and in the speed pack `CMAC_SPEED_PACK=1`; CMAC Engine, 2026-12-12): the title's
 /// `xmem_cache_writeback_range` is a bare loop of `clwb` over every 64-byte line of the range and
 /// returns nothing (the decompile; the study's CPU P5). On the console it puts what the processor wrote
 /// for the graphics chip out to shared memory. On a PC it serves nothing: the card reads the PC's memory

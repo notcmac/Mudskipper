@@ -53,7 +53,7 @@ pub enum DriverBar {
 pub const PROFILE: &str = "CMAC (shader heap)";
 
 /// The profile this engine made under its old name before 2026-12-12, spelt backwards here so the
-/// program's text does not hold that name (the user asked for it to be gone everywhere). [install]
+/// program's text does not hold that name. [install]
 /// takes it away once ours holds the settings, so the driver's list keeps one profile of ours.
 fn old_profile() -> String {
     format!("{} (shader heap)", "praL".chars().rev().collect::<String>())

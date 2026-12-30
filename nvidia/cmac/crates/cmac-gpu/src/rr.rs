@@ -733,8 +733,8 @@ pub fn test_reflections(test: ReflectionTest) {
 /// all: also while it is off, so that turning it on in play makes no pipeline of ours. Whether
 /// that is done (made, failed, or not needed).
 ///
-/// The owner's rule, 2026-12-22: (words left out)
-/// Before, the first frame of the world asked for the pass
+/// The rule since 2026-12-22: no pipeline work of any kind while playing; everything is
+/// prepared before the world appears. Before, the first frame of the world asked for the pass
 /// and went to DLSS SR meanwhile.
 fn prepare() -> bool {
     if !crate::dlss::rr_available() {

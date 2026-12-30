@@ -859,7 +859,7 @@ impl BeerWork {
 /// Whether a frame's stamp answer (`matched`, `raw`) is another than the last
 /// frame's said in the log. (Each frame is a new `BeerWork`, so the check
 /// against its own last answer let one line through a frame: 62,691 lines, 27
-/// of the log's 32 MB, in the owner's play of 2026-12-23.)
+/// of the log's 32 MB, in a play session of 2026-12-23.)
 fn verdict_is_news(matched: bool, raw: bool) -> bool {
     use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
     static LAST: AtomicU8 = AtomicU8::new(u8::MAX);

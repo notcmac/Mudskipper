@@ -687,7 +687,7 @@ const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 /// The progress thread's pace before the world shows (2026-12-22): a pause of
 /// the guard ends within a second of the memory's return, not up to 30 s after
-/// (in the owner's last run the guard resumed 8.7 s before the render phases
+/// (in one run the guard resumed 8.7 s before the render phases
 /// were built, with some 3,266 pipelines still to make).
 const COMMIT_SAMPLE_INTERVAL_START: Duration = Duration::from_secs(1);
 
@@ -2038,8 +2038,8 @@ fn goes_without(async_geometry: bool, wait_all: bool) -> bool {
 
 /// `CMAC_WAIT_PIPELINES`: draws of depth-tested geometry wait for their pipeline as every
 /// other one does ([`goes_without`]). Off unless `1`, spaces around it ignored; read
-/// once. (On by default for one build on 2026-12-21: the owner, (words left out)
-///, had it put back.)
+/// once. (On by default for one build on 2026-12-21, put back because it
+/// stuttered badly.)
 fn wait_all_graphics() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -2063,7 +2063,7 @@ const GEOMETRY_WAIT_MOST: Duration = Duration::from_millis(100);
 /// being made before it goes without them ([`goes_without`]): `CMAC_PIPELINE_WAIT_MS`, 8
 /// ms unset, `0` none. A pipeline made again from its blob takes a few milliseconds and
 /// is drawn in its first frame; only a slow new compile is skipped for a frame or two.
-/// The owner saw distant trees pop in at night with no wait at all (2026-12-19). Runtime
+/// With no wait at all distant trees popped in at night (2026-12-19). Runtime
 /// only: no pipeline or shader changes.
 fn geometry_wait_budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
@@ -2369,7 +2369,7 @@ fn wait_most() -> Option<Duration> {
 }
 
 /// The bound of [`wait_most`] when the switch is not set (ours, 2026-12-10,
-/// the user's (words left out); upstream has no bound unless set): a compile
+/// for fewer hitches; upstream has no bound unless set): a compile
 /// the driver hangs in costs one draw after 15 s instead of a freeze, below
 /// the 20 s of the hang dump.
 const WAIT_MOST_DEFAULT_S: u64 = 15;
@@ -2424,9 +2424,8 @@ fn keep_all() -> bool {
 
 /// Whether every pipeline is kept by default: on a discrete NVIDIA card in
 /// a PC with 64 GB of memory or more (Windows counts 64 GB as a little
-/// under 64 GiB, so 60 is the line). Added 2026-12-08 for the user's (words left out)
-/// 
-///: kept on a
+/// under 64 GiB, so 60 is the line). Added 2026-12-08, when memory ran
+/// short and textures glitched: kept on a
 /// 32 GB PC, the ~95,000 pipelines held up to ~12 GB beside the game. An
 /// RTX 5070 Ti run that day (31 GB of memory) had 37 GB committed and the
 /// game's memory paged out (15.4 GB resident at the start, 7.5 GB in play),
@@ -2436,8 +2435,8 @@ fn keep_all() -> bool {
 /// own note asks 64 GB for keeping them all (`CMAC_KEEP_GRAPHICS_PIPELINES`).
 /// `CMAC_KEEP_PIPELINES=1` still keeps them all on any PC.
 /// 2026-12-22 (one engine for both makers): a discrete AMD card too (`discrete`), by the same
-/// memory line: its driver's remakes from blobs are the same first-draw hitch, and the user's
-/// AMD PC has 64 GB. `CMAC_KEEP_PIPELINES=0` undoes it.
+/// memory line: its driver's remakes from blobs are the same first-draw hitch.
+/// `CMAC_KEEP_PIPELINES=0` undoes it.
 fn keeps_all_by_default(discrete: bool, ram_gib: Option<u64>) -> bool {
     discrete && ram_gib.is_some_and(|gib| gib >= 60)
 }
@@ -3372,8 +3371,7 @@ fn world_load_may_mark(marked: u64, commit_low: bool) -> bool {
 
 /// Whether `CMAC_KEEP_WORLD_LOAD` keeps the pipelines made for the world's
 /// load: opt-in upstream (#967, only when `1`); ours keeps them unless `0`
-/// since 2026-12-10, at the user's word ((words left out)
-///): upstream's run made 139 of them again in the world's
+/// since 2026-12-10, for fewer hitches: upstream's run made 139 of them again in the world's
 /// first second, a 1.6 s frame. Still under the commit guard
 /// ([`kept_under_commit_guard`]).
 fn parse_keep_world_load(value: Option<&str>) -> bool {
@@ -3700,8 +3698,7 @@ static PRELOAD_TRANSLATED_FROM: AtomicU64 = AtomicU64::new(0);
 /// How far [`preload_before_title`]'s translations are: the programs translated since it began (from the
 /// cache on disk or anew) and those the listed pipelines need (0 until the list is read).
 ///
-/// 2026-12-12, for the launcher's time left (the user: (words left out), (words left out)
-///): after a new translator, the first pipelines bring most of the
+/// 2026-12-12, for the launcher's time left: after a new translator, the first pipelines bring most of the
 /// programs to translate and are slow, the rest reuse them and are fast. With the programs still to
 /// translate beside the pipelines still to make, the launcher times each part on its own (`apps/mudskipper`
 /// `launcher/compile.rs`, `Eta::update_programs`), so the slow start no longer stands for the whole list.
@@ -3784,10 +3781,7 @@ pub fn input_given_at() -> Option<Instant> {
     INPUT_GIVEN.get().copied()
 }
 
-// The "compile all" notice (2026-12-13, the user: (words left out)
-// 
-// 
-//). With Always compile pipelines on, the launcher keeps the menu's input held
+// The "compile all" notice (2026-12-13). With Always compile pipelines on, the launcher keeps the menu's input held
 // for the whole startup compile (`CMAC_STARTUP_INPUT=0`, so [`holding_input`] holds while `HOLD` does).
 // A press of start then (A or Menu on a pad, Cross or Options on a PlayStation one, Enter or Space) is
 // told by `cmac-hle`'s input ([`start_pressed_while_held`]), and the top panel becomes the notice
@@ -3946,12 +3940,12 @@ pub fn wait_until_all_made() {
 
 /// The most the render phases' fence waits for the pass that makes Ray
 /// Reconstruction's guides (`crate::rr::prepare_before_world`). It took a
-/// tenth of a second in the owner's run; past this the title goes on.
+/// tenth of a second in the run measured; past this the title goes on.
 const GUIDES_WAIT: Duration = Duration::from_secs(20);
 
 /// The most the render phases' fence waits for the pipelines the memory guard
 /// kept back, in seconds (2026-12-22). The basis: some 3,300 of them in the
-/// owner's runs, each loaded from its blob. Loaded so by the eight workers the
+/// runs measured, each loaded from its blob. Loaded so by the eight workers the
 /// launcher's pass took 4,118 in 4.6 s (1.1 ms each) and the world's first frame
 /// 336 in about a second (3 ms each, one thread), so the making is 4 to 10 s
 /// with the memory there. The rest of the minute is for the memory itself: the
@@ -4336,9 +4330,7 @@ fn progress_panel(made: u64, of: u64, counts: CacheCounts) -> crate::overlay::Pa
         .max(10 + 2 + count_w);
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f as u16);
-    // Mudskipper's look (2026-12-08, the user: (words left out)
-    // 
-    //): the name in rose on a title band, the count
+    // Mudskipper's look (2026-12-08): the name in rose on a title band, the count
     // beside it, then what is done, the cache counts and a rose bar ([`MUD_BAR`]).
     Panel {
         columns,
@@ -4631,7 +4623,7 @@ impl Queue {
     /// preloads have a lane of their own, so it stops every worker for its 2.5 s the
     /// moment the memory is short. Here they stand in one queue with some 80,000 others,
     /// and the driver's view takes longer to take out than that (53 to 68 s in the
-    /// owner's runs, at the pace it had): so while the guard is paused they are set aside
+    /// runs measured, at the pace it had): so while the guard is paused they are set aside
     /// and the others made ([`Hold::Aside`]), and only once nothing else is left do the
     /// workers wait, its 2.5 s, once a run ("an expired deadline stays expired"). The
     /// guard resumed, or the wait over, they are taken like the rest: kept, or passed
@@ -5202,7 +5194,7 @@ fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headro
 /// and `ram` GiB, and the count the launcher shows them against: what the PC
 /// is, never what is free at the moment ([`preparation_limit`] is that).
 fn preparation_most(logical: usize, ram: Option<u64>) -> (usize, usize) {
-    // Every processor before play since 2026-12-20 (the owner: 16 workers on a
+    // Every processor before play since 2026-12-20 (16 workers on a
     // 16-thread PC, where three quarters gave 12), and 16 on a 32 GB PC, where
     // the memory cap gave 12; nothing else runs then, and the waits
     // still hold workers back while memory is short.
@@ -5221,7 +5213,7 @@ pub fn preparation_workers() -> (usize, usize) {
 
 /// How many threads a preparation stage starts ([`preparation_most`]).
 ///
-/// 2026-12-22, the owner's first start of a new build: both stages started
+/// 2026-12-22, a first start of a new build: both stages started
 /// as many threads as [`preparation_workers`] allowed at that instant. The
 /// device had just been made, so the driver's cache files (32 and 16 GB,
 /// `crate::drivercache`) stood in the working set and the PC had 0.2 GB
@@ -5296,7 +5288,7 @@ fn preparation_scales_then_yields_under_pressure() {
     for (logical, expected) in [(1, 1), (6, 6), (8, 8), (16, 16), (64, 24)] {
         assert_eq!(preparation_limit(logical, Some(96), None, None), (expected, expected));
     }
-    // The owner's PC: 16 threads, 31 GiB.
+    // A PC of 16 threads and 31 GiB.
     assert_eq!(preparation_limit(16, Some(31), None, None), (16, 16));
     assert_eq!(preparation_limit(16, Some(16), None, None), (4, 16));
     assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 16));
@@ -5306,7 +5298,7 @@ fn preparation_scales_then_yields_under_pressure() {
 #[cfg(test)]
 #[test]
 fn a_preparation_stage_starts_the_threads_the_pc_allows_whatever_is_free() {
-    // 2026-12-22, the owner's PC (16 threads, 31 GiB) with 0.2 GB available as the stage began:
+    // 2026-12-22, a PC of 16 threads and 31 GiB with 0.2 GB available as the stage began:
     // one may work then, and sixteen threads are there for when the memory is back.
     const MIB: u64 = 1 << 20;
     assert_eq!(preparation_limit(16, Some(31), Some(200 * MIB), Some(37 << 30)), (1, 16));
@@ -5367,7 +5359,7 @@ fn worker_count() -> (usize, usize) {
     // names a count; it is read by the same memory-capped rule.
     // (Read here since 2026-12-12, for `max` in a preload pass just below; the static RAM cap reads it too.)
     let preload_pass = preload_asked(std::env::var("CMAC_PRELOAD").ok().as_deref());
-    // 2026-12-12, the user: (words left out): `max` in the
+    // 2026-12-12: `max` in the
     // launcher's preload pass makes up to 16 at once on a PC of more than 24 and up to 32 GiB
     // ([`preload_max_workers`]); everything else is read as before.
     let max_asked = env_val.as_deref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "max" | "full"));
@@ -5482,8 +5474,8 @@ fn requested_workers(
 /// (2026-12-12), where [`memory_cap`] gives 12.
 const PRELOAD_32_GIB_WORKERS: usize = 16;
 
-/// What `max` makes at once in the launcher's preload pass (2026-12-12, the user: (words left out)
-///): one a thread, as `max` asks, at most [`memory_cap`], but up to
+/// What `max` makes at once in the launcher's preload pass (2026-12-12): one a thread,
+/// as `max` asks, at most [`memory_cap`], but up to
 /// [`PRELOAD_32_GIB_WORKERS`] on a PC of more than 24 and up to 32 GiB unless `CMAC_PRELOAD_RAM_CAP=1`
 /// (`asked_back`) asks for the counts as before. A pass starts no title (`apps/cmac` `preload_before_title`),
 /// so the memory 12 workers left free (13 GB of 32 at most, measured for [`default_workers_for`]) is the
@@ -5501,7 +5493,7 @@ fn preload_max_workers(logical: usize, ram_gib: Option<u64>, asked_back: bool) -
 #[cfg(test)]
 #[test]
 fn a_preload_pass_asking_max_makes_up_to_sixteen_on_a_32_gib_pc() {
-    // 2026-12-12: the user's PC (16 threads, 31 GiB) made 12 at once; now one a thread.
+    // 2026-12-12: a PC of 16 threads and 31 GiB made 12 at once; now one a thread.
     assert_eq!(preload_max_workers(16, Some(31), false), 16);
     assert_eq!(preload_max_workers(32, Some(32), false), 16, "never more than 16 on 32 GiB");
     assert_eq!(preload_max_workers(12, Some(31), false), 12, "one a thread at most");
@@ -5577,8 +5569,8 @@ fn ram_guarded(workers: usize, while_held: usize, ram_gib: Option<u64>, guard: b
 /// in a launcher preload pass (`preload_pass`, `CMAC_PRELOAD`) unless `CMAC_PRELOAD_RAM_CAP=1` asks for it
 /// (`asked_back`).
 ///
-/// 2026-12-12, the user: (words left out)
-///. The user's preload pass (Ryzen 7 9800X3D, 16 threads, 31 GiB) asked for
+/// 2026-12-12, to shorten the first preparation, which took over 20 minutes. A preload pass on a
+/// Ryzen 7 9800X3D (16 threads, 31 GiB) asked for
 /// `max` (16), the memory cap gave 12 and this cap 8, so half the processor made pipelines. Measured for
 /// [`default_workers_for`] (12 threads, 32 GiB, the whole set anew): 8 workers 2,104 s, 12 workers 1,723 s, about
 /// 18% less. The start with the title (its hold and its startup compile) keeps the cap as before.

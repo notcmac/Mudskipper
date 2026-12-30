@@ -2,7 +2,7 @@
 //! recorded into it since it was opened; and lists in which nothing but
 //! state was recorded, left out of their submission
 //! (`CMAC_SKIP_EMPTY_LISTS`: on unless `0`, the default again since
-//! 2026-12-07 at the user's word, as Mudskipper(1) had it; off only from the
+//! 2026-12-07, as Mudskipper(1) had it; off only from the
 //! 2026-12-06 evening merge until then).
 //!
 //! Ported from Mudskipper (`mudskipper-gpu` `host/rec.rs` and `host/lean.rs`,
@@ -98,7 +98,7 @@ pub(crate) fn skip_on() -> bool {
 /// The switch's value: on unless `0` (Mudskipper(1)'s, again since
 /// 2026-12-07; for `1` alone only from the 2026-12-06 evening merge to then).
 fn switch_on(value: Option<&str>) -> bool {
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    // On by default again, as in the previous build (Mudskipper(1)): both engines keep the previous build's switch settings (2026-12-07).
     value.is_none_or(|v| v.trim() != "0")
 }
 

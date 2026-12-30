@@ -24,7 +24,7 @@
 //! and the layout pairs that were seen. If all stay at zero, the queue can be
 //! made a compute queue with the sync and access bits narrowed and no layout
 //! touched. If not, such a barrier has to run on the graphics queue, with the
-//! list cut there (see `nvidia/cmac-port-notes.md`).
+//! list cut there.
 //!
 //! Not counted: what the layer records of its own on such a list at
 //! submission (copies back, fills, the compare), and draws or clears, which

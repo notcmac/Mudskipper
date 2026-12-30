@@ -433,9 +433,8 @@ pub fn run(
     crate::hooks::wcheap_final(&hash, image.base());
     // The mod menu's seat belt hook (`title_cheats::install_seat_belt`, since
     // 2026-12-12 evening) is no longer put in on the game's way out of a seat:
-    // the seat belt is off the menu while it is bugged (2026-12-13, the user:
-    // (words left out)), so that function runs
-    // as it is. The same on the Mudskipper engine.
+    // the seat belt is off the menu while it is faulty (2026-12-13), so that
+    // function runs as it is. The same on the Mudskipper engine.
     dlss(&hash, &image)?;
     if cmac_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = cmac_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
@@ -604,7 +603,7 @@ pub fn run(
     // The launcher's preload pass (`CMAC_PRELOAD=1`) with a list of earlier
     // runs: the pipelines are made here, with the run's own settings, and
     // the title never starts: no game window, no boot of the title for each
-    // pass (2026-12-06, the friends' complaints of the time pipelines take;
+    // pass (2026-12-06, because of the time pipelines take;
     // from the darner_cmac_merge tree's preload before the title). A first
     // start has no list: the title runs to create its set, as before.
     if std::env::var_os("CMAC_PRELOAD").is_some_and(|v| v != "0") && cmac_hle::modules::d3d12x::preload_before_title() {
@@ -663,7 +662,7 @@ fn preload_before_title() -> ! {
         let (queued, made, of) = preload_counts();
         // Since 2026-12-12 also the programs translated and those the list needs
         // (`PROGRESS preload <made> <of> <translated> <programs>`), for the launcher's
-        // time left (the user: (words left out)); a launcher
+        // time left; a launcher
         // that reads two numbers reads the first two as before.
         let programs = preload_shaders();
         if (made, of) != said || programs != said_programs {

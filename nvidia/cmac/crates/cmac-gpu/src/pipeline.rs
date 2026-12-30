@@ -1180,9 +1180,9 @@ fn timed<T>(cell: &OnceLock<Option<T>>, init: impl FnOnce() -> Option<T>) -> Opt
 /// The translations made in this run, each the first of its kind for its shader (its own, its quad mask
 /// variant's, its translation without a replacement), from the cache on disk or translated anew.
 ///
-/// 2026-12-12, for the launcher's time left (`make::preload_shaders`; the user: (words left out)
-/// 
-///): after a new translator every shader is translated again, the first time a pipeline uses it, so the
+/// 2026-12-12, for the launcher's time left (`make::preload_shaders`), which was wrong while the first
+/// 3,000 pipelines or so went slowly and the rest fast: after a new translator every
+/// shader is translated again, the first time a pipeline uses it, so the
 /// first pipelines of a list, which bring most of its shaders, are slow and the rest fast. Counted, the
 /// shaders still to translate tell the launcher how much of the slow part is left.
 pub(crate) static FIRST_TRANSLATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2289,9 +2289,8 @@ pub fn holding_input() -> bool {
 }
 
 /// Start pressed while [`holding_input`] holds (A or Menu, Enter or Space; `cmac-hle`'s input tells it):
-/// the "compile all" notice shows at the top (`make::start_pressed_while_held`; 2026-12-13, the user: a
-/// press there gives (words left out)
-///).
+/// the "compile all" notice shows at the top (`make::start_pressed_while_held`; 2026-12-13): it says
+/// why the start waits.
 pub fn start_pressed_while_held() {
     make::start_pressed_while_held();
 }
@@ -2384,7 +2383,7 @@ pub fn save_pipeline_cache() {
 }
 
 /// The F1 menu's "Save pipeline library" (Tools tab, as on Mudskipper;
-/// 2026-12-07, the user's word: Mudskipper's menu items in cmac's menu): the
+/// 2026-12-07: Mudskipper's menu items in cmac's menu): the
 /// title's creations the list on disk lacks are listed for the next start
 /// now, not at the next 20 s save or the end, and the counts said in the log
 /// (unlike [`save_pipeline_cache`], it does not wait for the blob writer, so

@@ -6,8 +6,7 @@
 //! - Optional hit distance (`R16F`, metres, from the title's signed reflection hit distance)
 //! - Optional bias mask (`R8`) and cleaned colour (the colour's own format)
 //!
-//! 2026-12-22, for the shimmer on wet and reflecting surfaces ("All surfaces with water, and
-//! that has a reflection"):
+//! 2026-12-22, for the shimmer on wet and reflecting surfaces:
 //! - The water's surface in the guides (`water`, `keep_water`, [`Table`], [`Water`], [`TURNS`]):
 //! - The hit distance decoded and filtered (`hit_distance`, `linear_depth`), the sky told by the
 //!   depth: Before it the title's value went to DLSS as it is: a distance with a sign that means
@@ -1355,7 +1354,7 @@ mod tests {
         }
     }
 
-    /// The owner's rule (2026-12-22): no pipeline is made while the world is played. A frame that
+    /// The rule (2026-12-22): no pipeline is made while the world is played. A frame that
     /// asks for the pass starts nothing: only [`prepare`] does, before the world.
     #[test]
     fn a_frame_never_starts_the_pass() {

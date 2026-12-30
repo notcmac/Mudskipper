@@ -8,8 +8,8 @@
 //! - a pipeline the driver refused for want of memory (`E_OUTOFMEMORY`) is
 //!   made again up to three times, 200 ms apart ([`retried`]);
 //! - (no longer: at most 5 GB of the card's own memory counted on, on an
-//!   8 GB card. Taken out 2026-12-08 for a friend's RTX 3060 Ti of 8 GB,
-//!   whose game looked (words left out): every texture flat and coarse, the card
+//!   8 GB card. Taken out 2026-12-08 for an RTX 3060 Ti of 8 GB,
+//!   whose picture was poor: every texture flat and coarse, the card
 //!   5% busy, 1% lows of 5 fps. Every pool of `crate::cardmem` went by the
 //!   5 GB, so its target was 4.7 GB and the memory guard's 85% mark 4.25 GB,
 //!   while the game needs about 3.9 GB at 1080p before any texture: the
@@ -17,9 +17,8 @@
 //!   mip textures were trimmed at every look and windows' copies let go
 //!   after 2 s. The cap came from Mudskipper's engine (an RTX 3070 that hung
 //!   with no guard). The guard went the same day, and Mudskipper's launcher
-//!   no longer passes CMAC_SMALL_CARD at all: the user, (words left out)
-//!   
-//!. The switch stays, off, for whoever sets it.)
+//!   no longer passes CMAC_SMALL_CARD at all: it can starve the game and
+//!   ruin textures. The switch stays, off, for whoever sets it.)
 //! - the game's texture level pool at 2 GB ([`texture_pool_mb`]; a
 //!   `CMAC_TITLE_TEX_POOL_MB` of its own still wins);
 //! - at most 512 MB of windows' copies in the card's memory, not a third of

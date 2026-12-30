@@ -2375,9 +2375,8 @@ impl Store {
 /// bytes: `cap` (`CMAC_KEPT_MIPS_MB`) where set; else, with `ceiling`
 /// (`CMAC_KEPT_MIPS_CEILING=1`), a twenty-fourth of the target, 128 to 512 MiB; else
 /// none, and only the card's budget trims it, as before. On by default since 2026-12-09,
-/// as in cmac: a friend's 8 GB card held 1.1 to 1.5 GB of kept levels with its memory
-/// full (cmac's ceiling there: 300 MB), and the user asked for cmac's own where nothing
-/// speaks against it. Mudskipper keeps no mip levels, so it has no twin.
+/// as in cmac: an 8 GB card held 1.1 to 1.5 GB of kept levels with its memory
+/// full (cmac's ceiling there: 300 MB). Mudskipper keeps no mip levels, so it has no twin.
 ///
 /// Under a target of 6 GiB it is a forty-eighth, 64 to 128 MiB, so that levels nobody uses do not crowd a
 /// 6 GB card.

@@ -72,7 +72,7 @@ mod tests {
             let (need, room) = (pair(size) + pair(ui), u64::from(pool(ui, size)));
             assert!(room >= need && room - need < 2 << 20 && room.is_multiple_of(2 << 20), "{}: {need:#x} in {room:#x}", c.text);
         }
-        // The sizes of the test, and the owner's as it was.
+        // The sizes of the test.
         assert_eq!(pool((3840, 2160), (2560, 1440)), 0x05E0_0000);
         assert_eq!(pool((3840, 2400), (2560, 1600)), 0x0680_0000);
         assert_eq!(pool((3840, 2400), (1920, 1200)), 0x05A0_0000);

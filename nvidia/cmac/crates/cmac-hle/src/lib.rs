@@ -70,8 +70,7 @@ pub mod title_cheats;
 // The clock held at `CMAC_TIME_OF_DAY` (2026-12-22, from Mudskipper's AMD engine).
 mod time_lock;
 /// The vehicles' own names for the mod menu, from the game's text
-/// (2026-12-12, the to-do list: "their names should be there instead of car 1
-/// helicopter 1 etc").
+/// (2026-12-12; "Car 1", "Helicopter 1" before).
 mod vehicle_names;
 pub mod weather;
 // Three guards of the title's ray tracing (`CMAC_RT_GUARDS`) and, only when asked, what

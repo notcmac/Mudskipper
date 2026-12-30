@@ -12,7 +12,7 @@
 //! The decision ([`decide`], [`DUEL_RULE`]): at least 43 quads (602 frames an arm used, frame 0 of
 //! each block left out: the plan's "at least 600 frames for each"); the variant
 //! wins if the median `r` is at most `ln(0.97)` **and** at least 4 standard errors of the median
-//! from 0 (the owner's Q5: the standard error, not 4 × the MAD, which never passes a 3% gain;
+//! from 0 (Q5 of the plan: the standard error, not 4 × the MAD, which never passes a 3% gain;
 //! both go to event 879/880). Faster by the ratio but not yet past 4 standard errors at 43:
 //! one extension to 86. A tie keeps the original. Clearly slower stops at 12.
 //!
