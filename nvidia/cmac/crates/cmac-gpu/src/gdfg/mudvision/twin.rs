@@ -484,6 +484,13 @@ impl Inputs<'_> {
     /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
     /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
     /// have been revealed there.
+    /// `mv_steady_same_mover`: N's nearer surface at `was` classed and moved with the landed one (within a texel).
+    fn steady_same_mover(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
+        let (r, st) = (self.c.render_size, self.stash_at(was));
+        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        class_of(st[3]) & self.c.stencil_mask != 0 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+    }
+
     fn steady_still(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
         let r = self.c.render_size;
         let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
@@ -584,6 +591,10 @@ impl Inputs<'_> {
                 covered = false;
             }
             if covered && self.c.has(flag::STEADY_MASKS) && level_of(self.stash_at(src)[3]) >= STEADY_MASK_LEVEL - 1e-4 {
+                covered = false;
+            }
+            // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
+            if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm) {
                 covered = false;
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;
@@ -943,6 +954,8 @@ mod tests {
         s.stash = Img::new(S, S, |x, y| {
             let mut v = s.stash.at(x, y);
             if v[2] == 0.9 {
+                // (Its true motion, N-1 to N: 4 px right.)
+                v[0] = 4.0 / S as f32;
                 v[3] = 8.0;
             }
             v
