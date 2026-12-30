@@ -45,7 +45,9 @@ pub(crate) const MEMORY: u16 = 1018;
 /// p frac_timeouts (with the card grid's gates let go by their hold, `cardgrid::hold_most`), waitable_timeouts,
 /// idle_drains_over_1s, lists_unsent.
 pub(crate) const GUARD: u16 = 1019;
-/// p frames_written, bytes, 0, 0.
+/// p frames_written, bytes, 0, 0. aux 1 (the slide recorder, `slidecap`, at F2's stop): p copies out, read, held
+/// until their own fence, recorded not yet presented; aux 2 (later): p the copies held at the stop, let go after
+/// their fences.
 pub(crate) const CAPTURE: u16 = 1020;
 /// Slide 1 (`present`): p made_camera, made_gap, fell_back, not_made (also slides with N+1's motion not made).
 pub(crate) const SLIDE1: u16 = 1021;

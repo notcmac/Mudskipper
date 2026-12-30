@@ -4957,7 +4957,9 @@ event_kinds! {
     /// timeouts, idle drains over 1 s, lists left unsent after a drain.
     MudvisionGuard = 1019, "mudvision_guard", ["frac_timeouts", "waitable_timeouts", "idle_drains_over_1s", "lists_unsent"];
     /// Speed plan mud-vision (`mudvision_capture`, `CMAC_AMD_MUDVISION_CAPTURE`): frames of slide
-    /// inputs written for the offline shader test, their bytes.
+    /// inputs written for the offline shader test, their bytes. `aux` 1 (the slide recorder at F2's stop,
+    /// 2026-12-30): copies out, read, held until their own fence, recorded and not yet presented, in the four
+    /// fields; `aux` 2: the copies held at the stop, let go after their fences (first field).
     MudvisionCapture = 1020, "mudvision_capture", ["frames_written", "bytes", "", ""];
     /// Speed plan mud-vision (`mudvision_slide1`): slide 1 over the window: made in camera mode, made
     /// in gap mode, fell back (from N+1's motion to slide 1), not made (also the slides with N+1's
