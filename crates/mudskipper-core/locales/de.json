@@ -801,6 +801,8 @@
     "launcher.crash.cpp_error.cause": "Das Spiel oder einer seiner Teile ist an einem Fehler stehen geblieben, den nichts abgefangen hat (0xE06D7363).",
     "launcher.crash.instruction.cause": "Der Prozessor hat einen Befehl bekommen, den er nicht kennt (0xC000001D).",
     "launcher.crash.instruction.fix": "Stelle einen übertakteten Prozessor oder Arbeitsspeicher auf seine eigene Geschwindigkeit zurück und starte neu. Passiert es wieder, sende einen Fehlerbericht (Problem melden, links) und nenne darin deinen Prozessor.",
+    "launcher.crash.missing_dll.cause": "Das Spiel ist nicht gestartet: Windows hat eine Datei (DLL) nicht gefunden, die es braucht (0xC0000135).",
+    "launcher.crash.missing_dll.fix": "Installiere Microsoft Visual C++ Redistributable (x64) und starte dann neu. Passiert es wieder, aktualisiere Windows und nimm %LOCALAPPDATA%\\mudskipper von deinem Virenschutz aus.",
     "launcher.defaults.button": "Zurücksetzen",
     "launcher.defaults.help": "Alles wie empfohlen. Der Ort des Spiels bleibt.",
     "launcher.defaults.label": "Zurücksetzen",

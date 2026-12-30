@@ -801,6 +801,8 @@
     "launcher.crash.cpp_error.cause": "Le jeu ou l'une de ses parties s'est arrêté sur une erreur que rien n'a traitée (0xE06D7363).",
     "launcher.crash.instruction.cause": "Le processeur a reçu une instruction qu'il ne connaît pas (0xC000001D).",
     "launcher.crash.instruction.fix": "Remettez un processeur ou une mémoire overclockés à leur vitesse d'origine et relancez. Si cela recommence, envoyez un rapport de bug (Signaler un problème, à gauche) en y indiquant votre processeur.",
+    "launcher.crash.missing_dll.cause": "Le jeu n'a pas démarré : Windows n'a pas trouvé un fichier (DLL) dont il a besoin (0xC0000135).",
+    "launcher.crash.missing_dll.fix": "Installez Microsoft Visual C++ Redistributable (x64), puis relancez. Si cela recommence, mettez Windows à jour et faites en sorte que votre antivirus ne touche pas à %LOCALAPPDATA%\\mudskipper.",
     "launcher.defaults.button": "Rétablir",
     "launcher.defaults.help": "Tout comme recommandé. L’emplacement du jeu est conservé.",
     "launcher.defaults.label": "Rétablir les réglages par défaut",

@@ -801,6 +801,8 @@
     "launcher.crash.cpp_error.cause": "遊戲或它的某個部分因一個無人處理的錯誤而停止（0xE06D7363）。",
     "launcher.crash.instruction.cause": "處理器收到了它不認識的指令（0xC000001D）。",
     "launcher.crash.instruction.fix": "把超頻的處理器或記憶體恢復到原本的速度後重新開始。如果再次發生，請傳送錯誤報告（左側的「回報問題」），並在其中寫明你的處理器。",
+    "launcher.crash.missing_dll.cause": "遊戲沒有啟動：Windows 找不到它需要的檔案（DLL）（0xC0000135）。",
+    "launcher.crash.missing_dll.fix": "安裝 Microsoft Visual C++ Redistributable (x64)，然後重新開始。如果再次發生，請更新 Windows，並讓防毒軟體不要處理 %LOCALAPPDATA%\\mudskipper。",
     "launcher.defaults.button": "恢復",
     "launcher.defaults.help": "全部恢復為建議值。遊戲位置保持不變。",
     "launcher.defaults.label": "恢復預設值",

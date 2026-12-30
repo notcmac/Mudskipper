@@ -801,6 +801,8 @@
     "launcher.crash.cpp_error.cause": "Oyun ya da bir bölümü, hiçbir şeyin ele almadığı bir hatada durdu (0xE06D7363).",
     "launcher.crash.instruction.cause": "İşlemciye tanımadığı bir komut verildi (0xC000001D).",
     "launcher.crash.instruction.fix": "Hız aşırtılmış işlemciyi ya da belleği kendi hızına döndür ve yeniden başlat. Yine olursa hata raporu gönder (solda Sorun bildir) ve içinde işlemcini belirt.",
+    "launcher.crash.missing_dll.cause": "Oyun başlamadı: Windows, oyunun ihtiyaç duyduğu bir dosyayı (DLL) bulamadı (0xC0000135).",
+    "launcher.crash.missing_dll.fix": "Microsoft Visual C++ Redistributable (x64) kur, sonra yeniden başlat. Yine olursa Windows'u güncelle ve virüsten koruma programının %LOCALAPPDATA%\\mudskipper klasörüne dokunmamasını sağla.",
     "launcher.defaults.button": "Geri yükle",
     "launcher.defaults.help": "Her şey önerildiği gibi. Oyunun konumu korunur.",
     "launcher.defaults.label": "Varsayılana dön",
