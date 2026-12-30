@@ -198,6 +198,7 @@ void slide(uint3 id : SV_DispatchThreadID) {
     bool found;
     if (mode == 0u) found = mv_find_next(xs, src, n1, land);
     else found = mv_find_own(xs, src);
+    src = mv_follow_src(src);
     float3 c;
     float3 filled;
     if (!found && mv_has(MV_FLAG_FILL) && mv_fill(p, filled)) {

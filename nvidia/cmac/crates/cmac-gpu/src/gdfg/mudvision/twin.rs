@@ -1232,7 +1232,7 @@ mod tests {
                     a: case.a,
                     mode: case.mode,
                     cam_override: (case.mode == 2).then(cam),
-                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None },
+                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None },
                 });
                 if case.stash {
                     let desc = st.tex.GetDesc();

@@ -166,7 +166,8 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("framewarp/native.rs", 3, Kind::OwnList),
     ("gdfg.rs", 4, Kind::OwnList),
     ("gdfg/mudvision/slide.rs", 3, Kind::OwnList),
-    ("gdfg/gapframe.rs", 5, Kind::OwnList),
+    // (5 + the follow field on the N+1 slide's list, 2026-12-30.)
+    ("gdfg/gapframe.rs", 6, Kind::OwnList),
     ("mvfg.rs", 6, Kind::OwnList),
     ("overlay.rs", 2, Kind::OwnList),
     ("overlay/stage.rs", 4, Kind::OwnList),

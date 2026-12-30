@@ -27,6 +27,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("reflect.hlsl"),
     include_str!("fill.hlsl"),
     include_str!("inputcam.hlsl"),
+    include_str!("follow.hlsl"),
     include_str!("slide.hlsl")
 );
 
@@ -55,6 +56,9 @@ pub(crate) struct Extra<'a> {
     /// leave it None: the slide pass asks for N+1's layer itself ([`reflect_layer`], M3 `CMAC_AMD_MUDVISION_REFLECT`).
     pub reflect: Option<&'a ID3D12Resource>,
     pub rot: Option<[f32; 2]>,
+    /// N's follow field (shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`; `follow.hlsl`), in a
+    /// shader's read; used only with N's stash.
+    pub follow: Option<&'a ID3D12Resource>,
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -69,6 +73,7 @@ mod flag {
     pub const STASH: u32 = 128;
     pub const STASH_LOG: u32 = 256;
     pub const STASH_NEAR: u32 = 512;
+    pub const FOLLOW: u32 = 1024;
 }
 
 /// Modes (`MvConst.mode`).
@@ -556,6 +561,10 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     if i.extra.rot.is_some() {
         flags |= flag::INPUT_CAM;
     }
+    if let Some(f) = i.extra.follow.filter(|_| i.n_stash.is_some()) {
+        srvs[6] = Some((f, crate::gdfg::gapframe::FIELD_FORMAT));
+        flags |= flag::FOLLOW;
+    }
     let consts = Consts {
         cam_override: i.cam_override.unwrap_or(UNIT),
         shadow_n1,
@@ -1032,7 +1041,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());

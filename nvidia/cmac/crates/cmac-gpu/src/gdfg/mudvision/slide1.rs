@@ -64,12 +64,12 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
     };
     let asked = super::switches::config().slide1 == Slide1::Camera;
     let camera = if asked { camera_override(n) } else { None };
-    // (The edge parts, `super::edges`: on by default under the master; off, the gap passes as they are.)
-    // (Shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`: through the edge passes too.)
+    // (The edge parts, `super::edges`: on by default under the master; off, the gap passes as they are. Shadows
+    // follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, only with an edge part on: N's follow field.)
     let edges = super::switches::config().edges;
-    let shadows = super::switches::config().shadow_follow;
-    let made = if edges.any() || shadows {
-        gapframe::record_edges(&request, camera.as_ref(), edges, shadows)
+    let follow = super::switches::config().shadow_follow.then_some(n.0);
+    let made = if edges.any() {
+        gapframe::record_edges(&request, camera.as_ref(), edges, follow)
     } else {
         gapframe::record_with_camera(&request, camera.as_ref())
     };

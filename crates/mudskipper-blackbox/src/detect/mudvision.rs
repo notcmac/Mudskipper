@@ -75,8 +75,9 @@ pub const TITLE_HELD_WARN_PCT: u64 = 10;
 /// one's slides, slides lost because their pictures were made again, presents that waited for a gate first, and title
 /// presents that went another way with slides still queued.
 pub const PACE_RING: u16 = 3;
-/// 1012's `aux` for the shadows-follow line (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 2026-12-30): slides moved off
-/// N+1's motion onto N's own (where the shadows follow their caster), slides made with the shadows' part, 0, frames.
+/// 1012's `aux` for the shadows-follow line (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 2026-12-30): follow fields made
+/// (one per real frame at most), gap-path slides made with the field, N+1 (mode 0) slides made with it, frames.
+/// Every slide keeps its own path: the field is a step both paths read.
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.

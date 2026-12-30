@@ -464,26 +464,30 @@ fn slide1_line(now: [u64; 4], said: [u64; 4], next_not_made: u64) -> Option<[u64
     d.iter().any(|&v| v != 0).then_some(d)
 }
 
-/// Shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`): slides that had N+1's motion and were made
-/// along N's own instead, and slides made with the shadows' part, since the start; then the same as last said.
+/// Shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`): slides along N+1's motion that read N's
+/// follow field, since the start; and the counts as last said ([fields, gap slides, N+1 slides]).
 static FOLLOW_COUNTS: Mutex<[u64; 4]> = Mutex::new([0; 4]);
-/// 1012 `mudvision_shadow`'s aux for the follow line: [slides moved off N+1's motion, slides made with the
-/// shadows' part, 0, frames] (the black box's `detect::mudvision::SHADOW_FOLLOW`).
+/// 1012 `mudvision_shadow`'s aux for the follow line: [follow fields made (one per frame), slides along N's own
+/// motion that read one, slides along N+1's motion that read one, frames] (the black box's
+/// `detect::mudvision::SHADOW_FOLLOW`).
 const SHADOW_FOLLOW: u16 = 1;
 
-fn follow_count(had_next: bool, made: bool) {
-    let mut f = FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
-    f[0] += u64::from(had_next);
-    f[1] += u64::from(made);
+/// The follow line since the last one (pure; tested): `now` and `said` as [fields, gap slides, N+1 slides].
+fn follow_delta(now: [u64; 3], said: [u64; 3]) -> Option<[u64; 3]> {
+    let d: [u64; 3] = std::array::from_fn(|i| now[i].saturating_sub(said[i]));
+    d.iter().any(|&v| v != 0).then_some(d)
 }
 
-/// The follow line since the last one: (moved off N+1's motion, made); None when nothing happened.
-fn follow_line() -> Option<[u64; 2]> {
+fn follow_line() -> Option<[u64; 3]> {
+    let [fields, gap] = crate::gdfg::gapframe::mudvision_follow_counts();
     let mut f = FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
-    let d = [f[0] - f[2], f[1] - f[3]];
-    f[2] = f[0];
-    f[3] = f[1];
-    d.iter().any(|&v| v != 0).then_some(d)
+    // (f: [N+1 slides, said fields, said gap slides, said N+1 slides].)
+    let now = [fields, gap, f[0]];
+    let d = follow_delta(now, [f[1], f[2], f[3]]);
+    f[1] = now[0];
+    f[2] = now[1];
+    f[3] = now[2];
+    d
 }
 
 fn micros(d: Duration) -> u32 {
@@ -1696,14 +1700,6 @@ fn record_chosen(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) ->
         return false;
     }
     let Some(c) = current().filter(|c| c.index == k) else { return false };
-    // (Shadows follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`: only the edge passes along N's own motion
-    // move them, so every slide is made there; a slide with N+1's motion would put the shadow back where N had
-    // it, a jump back between slides.)
-    if switches::config().shadow_follow {
-        let made = super::slide1::record(list, c.n, src, c.a);
-        follow_count(c.uses_next, made);
-        return made;
-    }
     if !c.uses_next {
         return super::slide1::record(list, c.n, src, c.a);
     }
@@ -1753,6 +1749,15 @@ fn record_next(
     let surfaces = if cfg.fill { super::fill::surfaces_of_next(fill_frame(c.n)) } else { None };
     // (No reflection layer here: the slide pass picks N+1's own layer itself, `slide::reflect_layer`.)
     let rot = if cfg.input_cam { input_turn(c.n, c.a, src.size) } else { None };
+    // (Shadows follow their caster: N's follow field, made once per frame, shared with the gap path's slides.)
+    let follow = if cfg.shadow_follow {
+        stash.as_ref().and_then(|s| crate::gdfg::gapframe::mudvision_follow_field(list, s, hudless, c.n.0))
+    } else {
+        None
+    };
+    if follow.is_some() {
+        FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner())[0] += 1;
+    }
     let stash_tex = stash.as_ref().map(|s| s.tex.clone());
     let inputs = super::slide::SlideInputs {
         list,
@@ -1769,6 +1774,7 @@ fn record_next(
             surfaces: surfaces.as_ref().map(|[a, b]| [a, b]),
             reflect: None,
             rot,
+            follow: follow.as_ref(),
         },
     };
     let made = super::slide::record(&inputs);
@@ -1855,8 +1861,8 @@ pub(crate) fn say() {
     if let Some(p) = slide1 {
         events::emit(events::SLIDE1, 0, p);
     }
-    if let Some([moved, made]) = follow_line() {
-        events::emit(events::SHADOW, SHADOW_FOLLOW, [moved, made, 0, l.spacing[3]]);
+    if let Some([fields, gap, next]) = follow_line() {
+        events::emit(events::SHADOW, SHADOW_FOLLOW, [fields, gap, next, l.spacing[3]]);
     }
     if l.pace.iter().any(|&v| v != 0) {
         // (aux 1: fence mode; 2: the card grid.)
@@ -1901,6 +1907,16 @@ pub(crate) fn title_waited(waited: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shadows' line says only what is new since it last spoke, and nothing when nothing is.
+    #[test]
+    fn the_follow_line_says_what_is_new() {
+        assert_eq!(follow_delta([0, 0, 0], [0, 0, 0]), None);
+        assert_eq!(follow_delta([5, 3, 2], [5, 3, 2]), None);
+        assert_eq!(follow_delta([9, 3, 4], [5, 3, 2]), Some([4, 0, 2]));
+        // (A count below what was said, never: nothing negative.)
+        assert_eq!(follow_delta([1, 7, 0], [2, 3, 0]), Some([0, 4, 0]));
+    }
 
     fn ms(v: u64) -> Duration {
         Duration::from_millis(v)

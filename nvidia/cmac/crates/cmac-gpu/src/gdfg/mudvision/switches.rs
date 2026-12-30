@@ -150,9 +150,10 @@ pub(crate) struct Config {
     /// slides sent one at a time, each once the gates before it have gone, from a ring of 3 frames' pictures.
     pub ring: bool,
     pub edges: Edges,
-    /// Shadows follow their caster in the slides (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 1 under the master;
-    /// `super::edges`): every slide is made along N's own motion through the edge passes, whose mending pass
-    /// gives a mover's dark shadow on the ground the mover's motion. 0: as before.
+    /// Shadows follow their caster in the slides (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, 1 under the master, and
+    /// only with an edge part on: `EDGES=off` is the plain gap frame and N+1's slides as before; `super::edges`):
+    /// N's follow field (`gapframe`'s follow passes, once per real frame) moves a moving shadow over its ground
+    /// in both slide paths. 0: as before.
     pub shadow_follow: bool,
 }
 
@@ -289,6 +290,26 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         Grid::Cpu
     };
     let card = grid == Grid::Card;
+    let edges = if master {
+        pick(
+            EDGES,
+            get(EDGES).as_deref(),
+            &["all", "on", "1", "off", "0", "holes", "dilate", "reveal"],
+            &[
+                Edges::ALL,
+                Edges::ALL,
+                Edges::ALL,
+                Edges::NONE,
+                Edges::NONE,
+                Edges { holes: true, ..Edges::NONE },
+                Edges { dilate: true, ..Edges::NONE },
+                Edges { reveal: true, ..Edges::NONE },
+            ],
+            Edges::ALL,
+        )
+    } else {
+        Edges::NONE
+    };
     Config {
         master,
         stamps: flag(STAMPS, get(STAMPS).as_deref(), false),
@@ -356,27 +377,9 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         capture: if master { number(CAPTURE, get(CAPTURE).as_deref(), 0, 0..=u32::MAX) } else { 0 },
         // (The card grid's only: without it there is nothing for the ring to pace.)
         ring: card && under(RING, true),
-        edges: if master {
-            pick(
-                EDGES,
-                get(EDGES).as_deref(),
-                &["all", "on", "1", "off", "0", "holes", "dilate", "reveal"],
-                &[
-                    Edges::ALL,
-                    Edges::ALL,
-                    Edges::ALL,
-                    Edges::NONE,
-                    Edges::NONE,
-                    Edges { holes: true, ..Edges::NONE },
-                    Edges { dilate: true, ..Edges::NONE },
-                    Edges { reveal: true, ..Edges::NONE },
-                ],
-                Edges::ALL,
-            )
-        } else {
-            Edges::NONE
-        },
-        shadow_follow: under(SHADOW_FOLLOW, true),
+        edges,
+        // (Only with an edge part on: EDGES=off is the plain gap frame and N+1's slides as they were.)
+        shadow_follow: master && edges.any() && under(SHADOW_FOLLOW, true),
     }
 }
 
@@ -690,6 +693,8 @@ mod tests {
         assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true).shadow_follow);
         assert!(!cfg(&[(SHADOW_FOLLOW, "1")], true).shadow_follow, "nothing without the master");
         assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "1")], false).shadow_follow, "nothing on another card");
+        assert!(!cfg(&[(MASTER, "1"), (EDGES, "off")], true).shadow_follow, "EDGES=off: the plain gap frame");
+        assert!(cfg(&[(MASTER, "1"), (EDGES, "reveal")], true).shadow_follow, "with an edge part");
     }
 
     #[test]

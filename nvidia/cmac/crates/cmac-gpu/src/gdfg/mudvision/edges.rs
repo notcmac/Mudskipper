@@ -65,18 +65,19 @@ pub(crate) mod twin {
         pub holes: bool,
         pub dilate: bool,
         pub reveal: bool,
-        /// Shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`): mending bit 4, ahead bit 2.
+        /// Shadows follow their caster (`CMAC_AMD_MUDVISION_SHADOW_FOLLOW`): the ahead pass's bit 2 with N's
+        /// follow field ([`follow_field`]).
         pub shadow: bool,
     }
 
     pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false };
     pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false };
 
-    const SHADOW_MARK: f32 = -1.0;
     const SHADOW_DARK: f32 = 0.5;
-    const SHADOW_RING: i32 = 40;
+    const SHADOW_RING: f32 = 40.0;
     const SHADOW_PLANE: f32 = 0.03;
-    const SHADOW_WIN: f32 = 0.05;
+    const SHADOW_MOVED: f32 = 0.6;
+    const SHADOW_STILL: f32 = 0.85;
 
     /// `mv_same`: the same motion within a texel or a fifth of the larger.
     fn same(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> bool {
@@ -86,6 +87,196 @@ pub(crate) mod twin {
     /// `mv_mover`: off the ground's motion by more than 2 texels and half the ground's.
     fn mover(v: [f32; 2], ground: [f32; 2], size: [f32; 2]) -> bool {
         len(mul(sub(v, ground), size)) > 2.0f32.max(0.5 * len(mul(ground, size)))
+    }
+
+    /// `mv_follow_code`: 2 a moving shadow, 1 beside one, 0 neither.
+    pub(crate) fn code(z: f32) -> f32 {
+        ((z + 8.0) / 16.0).floor()
+    }
+
+    /// `follow_lum`: a picture's light at each stash texel.
+    fn light(stash: &Img, pic: &Img) -> Img {
+        let size = [stash.w as f32, stash.h as f32];
+        Img::new(stash.w, stash.h, |x, y| {
+            let l = pic.linear([(x as f32 + 0.5) / size[0], (y as f32 + 0.5) / size[1]])[0];
+            [l, 0.0, 0.0, 1.0]
+        })
+    }
+
+    /// N's follow field (`gapframe.rs`'s `FOLLOW_HLSL`: `follow_lum`, `follow_field`, `follow_zone`), from N's
+    /// stash and picture and the last frame's picture (None: no evidence, nothing moves); `k` the scale (render
+    /// height / 1440 on the card).
+    pub(crate) fn follow_field(stash: &Img, pic: &Img, last: Option<&Img>, k: f32) -> Img {
+        let now = light(stash, pic);
+        let prev = last.map(|l| light(stash, l));
+        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), k, [x as i32, y as i32]));
+        zone(&raw, k)
+    }
+
+    const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, k: f32, p: [i32; 2]) -> [f32; 4] {
+        let size = [stash.w as f32, stash.h as f32];
+        let m = [stash.w as i32 - 1, stash.h as i32 - 1];
+        let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
+        let v2 = |t: [f32; 4]| [t[0], t[1]];
+        let at = |img: &Img, t: [f32; 2]| img.linear([t[0] / size[0], t[1] / size[1]])[0];
+        let none = [0.0f32; 4];
+        let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
+        let lp = now.load(p[0], p[1])[0];
+        let mut rq = [[0i32; 2]; 16];
+        let mut rl = [0.0f32; 16];
+        let mut lmax = 0.0f32;
+        for j in 0..16 {
+            let r = if j < 8 { r1 } else { 3 * r1 };
+            rq[j] = clamp([p[0] + RING[j & 7][0] * r, p[1] + RING[j & 7][1] * r]);
+            rl[j] = now.load(rq[j][0], rq[j][1])[0];
+            lmax = lmax.max(rl[j]);
+        }
+        if !(lp < SHADOW_DARK * lmax) {
+            return none;
+        }
+        let c = stash.load(p[0], p[1]);
+        let rt: Vec<[f32; 4]> = rq.iter().map(|q| stash.load(q[0], q[1])).collect();
+        let (mut bk, mut bn) = (0usize, -1i32);
+        for k1 in 0..8 {
+            let n = (0..8).filter(|&j| same(v2(rt[k1]), v2(rt[j]), size)).count() as i32;
+            if n > bn {
+                bn = n;
+                bk = k1;
+            }
+        }
+        let vg = v2(rt[bk]);
+        let (mut l1, mut l2, mut l3) = (0.0f32, 0.0f32, 0.0f32);
+        let mut grounds = 0;
+        for k2 in 0..16 {
+            if same(v2(rt[k2]), vg, size) {
+                grounds += 1;
+                let l = rl[k2];
+                if l > l1 {
+                    l3 = l2;
+                    l2 = l1;
+                    l1 = l;
+                } else if l > l2 {
+                    l3 = l2;
+                    l2 = l;
+                } else if l > l3 {
+                    l3 = l;
+                }
+            }
+        }
+        let mut plane = false;
+        for k3 in 0..4 {
+            let (ta, tb) = (rt[k3], rt[7 - k3]);
+            if same(v2(ta), vg, size) && same(v2(tb), vg, size) {
+                let pred = 0.5 * (ta[2] + tb[2]);
+                if (c[2] - pred).abs() <= SHADOW_PLANE * pred.max(1e-30) {
+                    plane = true;
+                }
+            }
+        }
+        let lit = SHADOW_DARK * l3;
+        let Some(prev) = prev else { return none };
+        if !(grounds >= 3 && plane && same(v2(c), vg, size) && lp < lit) {
+            return none;
+        }
+        let (mut bd, mut vo, mut bq) = (1e9f32, [0.0f32; 2], p);
+        for dir in RING {
+            let mut hit = false;
+            for r in [2, 4, 8, 16, 32, 64, 128, 192] {
+                let rr = 1.max((r as f32 * k + 0.5) as i32);
+                let q = clamp([p[0] + dir[0] * rr, p[1] + dir[1] * rr]);
+                let t = stash.load(q[0], q[1]);
+                let dq = (((q[0] - p[0]).pow(2) + (q[1] - p[1]).pow(2)) as f32).sqrt();
+                if !hit && mover(v2(t), vg, size) {
+                    hit = true;
+                    if dq < bd {
+                        bd = dq;
+                        vo = v2(t);
+                        bq = q;
+                    }
+                }
+            }
+        }
+        if bd > 1e8 {
+            return none;
+        }
+        // (HLSL's int division truncates toward zero, as Rust's.)
+        let h = [p[0] + (bq[0] - p[0]) / 2, p[1] + (bq[1] - p[1]) / 2];
+        if !(mover(v2(stash.load(h[0], h[1])), vg, size) || now.load(h[0], h[1])[0] < lit) {
+            return none;
+        }
+        let d = sub(vo, vg);
+        let dt = mul(d, size);
+        let u = xs(dt, 1.0 / len(dt));
+        let stp = 6.0 * r1 as f32 / 24.0;
+        let pc = [p[0] as f32 + 0.5, p[1] as f32 + 0.5];
+        let (mut moved, mut still) = (0, 0);
+        for side in 0..2 {
+            let sg = if side == 0 { -1.0 } else { 1.0 };
+            let along = |t: f32| [pc[0] + sg * u[0] * t, pc[1] + sg * u[1] * t];
+            let (mut lo, mut hi) = (0.0f32, -1.0f32);
+            for i in 1..=24 {
+                if hi < 0.0 {
+                    let t = i as f32 * stp;
+                    if at(now, along(t)) >= lit {
+                        hi = t;
+                    } else {
+                        lo = t;
+                    }
+                }
+            }
+            if hi > 0.0 {
+                for _ in 0..4 {
+                    let mid = 0.5 * (lo + hi);
+                    if at(now, along(mid)) >= lit {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let off = (0.5 * len(dt)).clamp(0.75, 2.0);
+                let e = along(if side == 0 { hi + off } else { (lo - off).max(0.0) });
+                let te = stash.load(e[0].floor() as i32, e[1].floor() as i32);
+                if same(v2(te), vg, size) {
+                    let (n, l) = (at(now, e), at(prev, sub(e, mul(vg, size))));
+                    let (lighter, darker) = if side == 0 { (n, l) } else { (l, n) };
+                    if darker < SHADOW_MOVED * lighter {
+                        moved += 1;
+                    } else if darker > SHADOW_STILL * lighter {
+                        still += 1;
+                    }
+                }
+            }
+        }
+        if moved > 0 && still == 0 { [d[0], d[1], vg[0] + 32.0, vg[1]] } else { none }
+    }
+
+    /// `follow_zone` then `follow_spread`: each shadow texel marks the ground ahead of it (texels in order).
+    fn zone(raw: &Img, _k: f32) -> Img {
+        let size = [raw.w as f32, raw.h as f32];
+        let m = [raw.w as i32 - 1, raw.h as i32 - 1];
+        let mut out = raw.clone();
+        for y in 0..raw.h as i32 {
+            for x in 0..raw.w as i32 {
+                let c = raw.load(x, y);
+                if code(c[2]) < 1.5 {
+                    continue;
+                }
+                let dt = mul([c[0], c[1]], size);
+                let n = (2.0 * len(dt) + 2.0).ceil().min(64.0);
+                let u = xs(dt, 1.0 / len(dt));
+                let mut t = 1.0f32;
+                while t <= n {
+                    let q = [((x as f32 + 0.5 + u[0] * t).floor() as i32).clamp(0, m[0]), ((y as f32 + 0.5 + u[1] * t).floor() as i32).clamp(0, m[1])];
+                    if code(raw.load(q[0], q[1])[2]) < 1.5 {
+                        out.px[q[1] as usize * raw.w + q[0] as usize] = [c[0], c[1], c[2] - 16.0, c[3]];
+                    }
+                    t += 1.0;
+                }
+            }
+        }
+        out
     }
 
     const REVEAL_FARTHER: f32 = 0.95;
@@ -114,11 +305,6 @@ pub(crate) mod twin {
 
     /// The `mend` pass over the whole stash (`holes`: bit 1, `dilate`: bit 2).
     pub(crate) fn mend(stash: &Img, holes: bool, dilate: bool) -> Img {
-        mend_with(stash, None, holes, dilate)
-    }
-
-    /// The `mend` pass with the shadows' part (bit 4) when `pic` (the frame's picture, T1) is given.
-    pub(crate) fn mend_with(stash: &Img, pic: Option<&Img>, holes: bool, dilate: bool) -> Img {
         let size = [stash.w as f32, stash.h as f32];
         Img::new(stash.w, stash.h, |x, y| {
             let mut c = stash.load(x as i32, y as i32);
@@ -166,7 +352,6 @@ pub(crate) mod twin {
                 c[0] = v[0];
                 c[1] = v[1];
             }
-            let mut dilated = false;
             if dilate {
                 let mut best = c;
                 let mut nb = nc * (1.0 + DILATE_NEARER);
@@ -176,105 +361,13 @@ pub(crate) mod twin {
                         if t[2] > nb {
                             nb = t[2];
                             best = t;
-                            dilated = true;
                         }
                     }
                 }
                 c = best;
             }
-            if let Some(pic) = pic
-                && !dilated
-            {
-                c = shadow_texel(stash, pic, [x as i32, y as i32], c);
-            }
             c
         })
-    }
-
-    /// The mending pass's shadows part for texel p (as `MEND_SOURCE`'s bit 4).
-    fn shadow_texel(stash: &Img, pic: &Img, p: [i32; 2], mut c: [f32; 4]) -> [f32; 4] {
-        let size = [stash.w as f32, stash.h as f32];
-        let m = [stash.w as i32 - 1, stash.h as i32 - 1];
-        let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
-        let lum = |q: [i32; 2]| pic.linear([(q[0] as f32 + 0.5) / size[0], (q[1] as f32 + 0.5) / size[1]])[0];
-        let ring = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
-        let mut rt = [[0.0f32; 4]; 8];
-        let mut rl = [0.0f32; 8];
-        for k in 0..8 {
-            let q = clamp([p[0] + ring[k][0] * SHADOW_RING, p[1] + ring[k][1] * SHADOW_RING]);
-            rt[k] = stash.load(q[0], q[1]);
-            rl[k] = lum(q);
-        }
-        let v2 = |t: [f32; 4]| [t[0], t[1]];
-        let (mut bk, mut bn) = (0usize, -1i32);
-        for k in 0..8 {
-            let n = (0..8).filter(|&j| same(v2(rt[k]), v2(rt[j]), size)).count() as i32;
-            if n > bn {
-                bn = n;
-                bk = k;
-            }
-        }
-        let vg = v2(rt[bk]);
-        let (mut l1, mut l2, mut l3) = (0.0f32, 0.0f32, 0.0f32);
-        let mut grounds = 0;
-        for k in 0..8 {
-            if same(v2(rt[k]), vg, size) {
-                grounds += 1;
-                let l = rl[k];
-                if l > l1 {
-                    l3 = l2;
-                    l2 = l1;
-                    l1 = l;
-                } else if l > l2 {
-                    l3 = l2;
-                    l2 = l;
-                } else if l > l3 {
-                    l3 = l;
-                }
-            }
-        }
-        let mut plane = false;
-        for k in 0..4 {
-            let (ta, tb) = (rt[k], rt[7 - k]);
-            if same(v2(ta), vg, size) && same(v2(tb), vg, size) {
-                let pred = 0.5 * (ta[2] + tb[2]);
-                if (c[2] - pred).abs() <= SHADOW_PLANE * pred.max(1e-30) {
-                    plane = true;
-                }
-            }
-        }
-        let lp = lum(p);
-        if !(grounds >= 3 && plane && same(v2(c), vg, size) && lp < SHADOW_DARK * l3) {
-            return c;
-        }
-        let (mut bd, mut vo, mut bq) = (1e9f32, [0.0f32; 2], p);
-        for dir in ring {
-            let mut hit = false;
-            for r in [2, 4, 8, 16, 24, 32] {
-                let q = clamp([p[0] + dir[0] * r, p[1] + dir[1] * r]);
-                let t = stash.load(q[0], q[1]);
-                let dq = (((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1])) as f32).sqrt();
-                if !hit && mover(v2(t), vg, size) {
-                    hit = true;
-                    if dq < bd {
-                        bd = dq;
-                        vo = v2(t);
-                        bq = q;
-                    }
-                }
-            }
-        }
-        if bd < 1e8 {
-            // (HLSL's int division truncates toward zero, as Rust's.)
-            let h = [p[0] + (bq[0] - p[0]) / 2, p[1] + (bq[1] - p[1]) / 2];
-            let th = stash.load(h[0], h[1]);
-            if mover(v2(th), vg, size) || lum(h) < SHADOW_DARK * l3 {
-                c[0] = vo[0];
-                c[1] = vo[1];
-                c[3] = SHADOW_MARK;
-            }
-        }
-        c
     }
 
     /// The `tiles` pass: per 32 output pixels, the largest motion (xy) and the farthest surface's (zw).
@@ -333,8 +426,8 @@ pub(crate) mod twin {
     }
 
     /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
-    /// the caller with `parts.holes`).
-    pub(crate) fn ahead(stash: &Img, pic: &Img, s: f32, parts: Parts) -> Img {
+    /// the caller with `parts.holes`), with N's follow field when given (the shadows' step, with `parts.shadow`).
+    pub(crate) fn ahead_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
         let t = tiles(stash, [pic.w, pic.h]);
         let rs = [stash.w as f32, stash.h as f32];
         let at_b = |pu: [f32; 2]| stash.point(sat(pu));
@@ -359,7 +452,6 @@ pub(crate) mod twin {
                 }
             }
             let (mut found, mut bd, mut bp) = (false, f32::MIN, x);
-            let (mut bsh, mut bn) = (false, 0.0f32);
             for (c, &v0) in cand.iter().enumerate() {
                 if c == 1 && len(xs(mul(own_v, rs), s)) < 0.5 {
                     continue;
@@ -375,16 +467,9 @@ pub(crate) mod twin {
                 }
                 let e = len(mul(sub([p[0] + s * st[0], p[1] + s * st[1]], x), rs));
                 let d = st[2];
-                let sh = parts.shadow && st[3] < -0.5;
-                let mut better = !found || d > bd;
-                if found && sh != bsh {
-                    better = if sh { d * (1.0 + SHADOW_WIN) > bn } else { d > bn * (1.0 + SHADOW_WIN) };
-                }
-                if inside(p) && e < 1.0 + 0.05 * len(xs(mul([st[0], st[1]], rs), s)) && better {
+                if inside(p) && e < 1.0 + 0.05 * len(xs(mul([st[0], st[1]], rs), s)) && (!found || d > bd) {
                     found = true;
                     bd = d;
-                    bsh = sh;
-                    bn = d;
                     bp = p;
                 }
             }
@@ -417,6 +502,17 @@ pub(crate) mod twin {
                 }
                 bp = pick;
             }
+            if let Some(f) = field.filter(|_| parts.shadow) {
+                let fa = |uv: [f32; 2]| f.point(sat(uv));
+                let fp = fa(bp);
+                let cp = code(fp[2]);
+                let q = sub(bp, xs([fp[0], fp[1]], s));
+                let ground = [fp[2] - 16.0 * cp, fp[3]];
+                let ok = !(cp < 0.5 || !inside(q)) && (cp > 1.5 || code(fa(q)[2]) > 1.5);
+                if ok && same([at_b(q)[0], at_b(q)[1]], ground, rs) && same([at_b(bp)[0], at_b(bp)[1]], ground, rs) {
+                    bp = q;
+                }
+            }
             let c = cubic(pic, bp);
             [c, c, c, 1.0]
         })
@@ -424,10 +520,15 @@ pub(crate) mod twin {
 
     /// The slide: mended first with `parts.holes` or `parts.dilate`.
     pub(crate) fn slide(stash: &Img, pic: &Img, s: f32, parts: Parts) -> Img {
-        if parts.holes || parts.dilate || parts.shadow {
-            ahead(&mend_with(stash, parts.shadow.then_some(pic), parts.holes, parts.dilate), pic, s, parts)
+        slide_with(stash, pic, s, parts, None)
+    }
+
+    /// [`slide`] with N's follow field (the shadows' step, with `parts.shadow`).
+    pub(crate) fn slide_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
+        if parts.holes || parts.dilate {
+            ahead_with(&mend(stash, parts.holes, parts.dilate), pic, s, parts, field)
         } else {
-            ahead(stash, pic, s, parts)
+            ahead_with(stash, pic, s, parts, field)
         }
     }
 }
@@ -649,51 +750,103 @@ mod tests {
         assert_eq!(m.load(31, 2)[0], road[0]);
     }
 
-    /// A made scene like the 2026-12-30 flight's pickup: a box (bright, nearness 0.5) moving up 8 pixels a frame
-    /// over a road (textured, nearness 0.2, a plane) that the camera moves down 2, and its shadow on the road
-    /// right below it (36 pixels long, 0.3 of the road's light), moving with it. The stash has the road's motion
-    /// at the shadow (as the title's: a shadow is lighting, not a surface). With `line`, a bright lane line
-    /// (0.95) on the road 12 pixels right of the box; with `patch`, a dark patch of road (0.12) far left.
+    /// A made scene like the 2026-12-30 flight's pickup: a box (bright, nearness 0.5) moving up `car` a frame over
+    /// a road (textured, nearness 0.2, a plane) that the camera moves down `bg`, its shadow on the road right below
+    /// it (`shadow_len` pixels, 0.3 of the road's light) moving with it. The stash has the road's motion at the
+    /// shadow (as the title's: a shadow is lighting, not a surface). Extras, all still on the road: `tree`, a long
+    /// shadow strip 4 pixels right of the box's path (the box drives along its edge); `parked`, a parked car (its
+    /// own box, still, nearness 0.5) with its shadow, left of the box; `patch`, a dark patch of road far left;
+    /// `line`, a bright lane line 12 pixels right of the box.
+    #[derive(Clone)]
     struct ShadowScene {
         out: [usize; 2],
         render: [usize; 2],
         bg: [f32; 2],
         car: [f32; 2],
-        line: bool,
+        /// The box at time 0 (pixels): x, y, width, height.
+        bx: [f32; 4],
+        shadow_len: f32,
+        tree: bool,
+        parked: bool,
         patch: bool,
+        line: bool,
     }
 
     impl ShadowScene {
         fn new() -> ShadowScene {
             let out = [240, 136];
-            ShadowScene { out, render: [160, 91], bg: [0.0, 2.0 / out[1] as f32], car: [0.0, -8.0 / out[1] as f32], line: false, patch: false }
+            ShadowScene {
+                out,
+                render: [160, 91],
+                bg: [0.0, 2.0 / out[1] as f32],
+                car: [0.0, -8.0 / out[1] as f32],
+                bx: [96.0, 40.0, 60.0, 30.0],
+                shadow_len: 36.0,
+                tree: false,
+                parked: false,
+                patch: false,
+                line: false,
+            }
+        }
+
+        /// A large near caster (a chase camera's own car): 200 x 100 pixels, its shadow 140 long, on a bigger
+        /// picture.
+        fn large() -> ShadowScene {
+            let out = [480, 272];
+            ShadowScene {
+                out,
+                render: [320, 181],
+                bg: [0.0, 2.0 / out[1] as f32],
+                car: [0.0, -8.0 / out[1] as f32],
+                bx: [140.0, 20.0, 200.0, 100.0],
+                shadow_len: 140.0,
+                ..ShadowScene::new()
+            }
+        }
+
+        fn px(&self) -> [f32; 2] {
+            [self.out[0] as f32, self.out[1] as f32]
         }
 
         /// The box's and its shadow's rectangles at time t, in pixels: (x0, x1, y0, y1).
         fn rects(&self, t: f32) -> ([f32; 4], [f32; 4]) {
-            let [w, h] = [self.out[0] as f32, self.out[1] as f32];
-            let y0 = 0.35 * h + t * self.car[1] * h;
-            let x0 = 0.4 * w + t * self.car[0] * w;
-            let b = [x0, x0 + 60.0, y0, y0 + 30.0];
-            (b, [b[0], b[1], b[3], b[3] + 36.0])
+            let p = self.px();
+            let x0 = self.bx[0] + t * self.car[0] * p[0];
+            let y0 = self.bx[1] + t * self.car[1] * p[1];
+            let b = [x0, x0 + self.bx[2], y0, y0 + self.bx[3]];
+            (b, [b[0], b[1], b[3], b[3] + self.shadow_len])
+        }
+
+        /// The still things' rectangles on the road (road pixels at time 0): the tree's shadow, the parked car and
+        /// its shadow.
+        fn still(&self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+            let (b, _) = self.rects(0.0);
+            let tree = [b[1] + 4.0, b[1] + 40.0, 12.0, 124.0];
+            let parked = [40.0, 76.0, 30.0, 50.0];
+            (tree, parked, [parked[0], parked[1], parked[3], parked[3] + 24.0])
         }
 
         fn colour(&self, px: [f32; 2], t: f32) -> f32 {
             let (b, sh) = self.rects(t);
-            let inr = |r: [f32; 4]| px[0] >= r[0] && px[0] < r[1] && px[1] >= r[2] && px[1] < r[3];
-            if inr(b) {
+            let inr = |r: [f32; 4], q: [f32; 2]| q[0] >= r[0] && q[0] < r[1] && q[1] >= r[2] && q[1] < r[3];
+            if inr(b, px) {
                 return 0.85;
             }
             // (The road's own point: where it was at time 0.)
-            let g = [px[0] - t * self.bg[0] * self.out[0] as f32, px[1] - t * self.bg[1] * self.out[1] as f32];
+            let g = [px[0] - t * self.bg[0] * self.px()[0], px[1] - t * self.bg[1] * self.px()[1]];
+            let (tree, parked, parked_shadow) = self.still();
+            if self.parked && inr(parked, g) {
+                return 0.7;
+            }
             let mut c = 0.55 + 0.08 * (g[0] * 0.7).sin() * (g[1] * 0.45).cos();
-            if self.line && (b[1] + 12.0..b[1] + 15.0).contains(&g[0]) {
+            if self.line && (self.bx[0] + self.bx[2] + 12.0..self.bx[0] + self.bx[2] + 15.0).contains(&g[0]) {
                 c = 0.95;
             }
-            if self.patch && (10.0..30.0).contains(&g[0]) && (50.0..80.0).contains(&g[1]) {
+            if self.patch && (10.0..30.0).contains(&g[0]) && (70.0..100.0).contains(&g[1]) {
                 c = 0.12;
             }
-            if inr(sh) { c * 0.3 } else { c }
+            let shade = inr(sh, px) || (self.tree && inr(tree, g)) || (self.parked && inr(parked_shadow, g));
+            if shade { c * 0.3 } else { c }
         }
 
         fn picture(&self, t: f32) -> Img {
@@ -712,10 +865,14 @@ mod tests {
         fn stash(&self) -> Img {
             let [w, h] = self.render;
             let (b, _) = self.rects(0.0);
+            let (_, parked, _) = self.still();
             let raw = Img::new(w, h, |x, y| {
-                let px = [(x as f32 + 0.75) / w as f32 * self.out[0] as f32, (y as f32 + 0.25) / h as f32 * self.out[1] as f32];
-                if px[0] >= b[0] && px[0] < b[1] && px[1] >= b[2] && px[1] < b[3] {
+                let px = [(x as f32 + 0.75) / w as f32 * self.px()[0], (y as f32 + 0.25) / h as f32 * self.px()[1]];
+                let inr = |r: [f32; 4]| px[0] >= r[0] && px[0] < r[1] && px[1] >= r[2] && px[1] < r[3];
+                if inr(b) {
                     [self.car[0], self.car[1], 0.5, 1.0]
+                } else if self.parked && inr(parked) {
+                    [self.bg[0], self.bg[1], 0.5, 1.0]
                 } else {
                     [self.bg[0], self.bg[1], 0.2, 1.0]
                 }
@@ -734,85 +891,121 @@ mod tests {
             })
         }
 
+        /// The slide at a: every edge part, with or without the shadows' step (N's follow field from N and N-1,
+        /// scale 1 as at a 1440p render).
+        fn slide(&self, a: f32, follow: bool) -> (Img, Img) {
+            let (stash, pic) = (self.stash(), self.picture(0.0));
+            let field = twin::follow_field(&stash, &pic, Some(&self.picture(-1.0)), 1.0);
+            let parts = Parts { shadow: follow, ..twin::ALL };
+            (twin::slide_with(&stash, &pic, a, parts, Some(&field)), field)
+        }
+
         /// Wrong pixels (off by more than 0.12) inside `r` (pixels) of `got` against the truth at time a.
         fn wrong_in(&self, got: &Img, a: f32, r: [f32; 4]) -> usize {
             let truth = self.picture(a);
+            let [w, h] = self.out;
             let mut n = 0;
-            for y in (r[2].max(0.0) as usize)..(r[3].min(self.out[1] as f32) as usize) {
-                for x in (r[0].max(0.0) as usize)..(r[1].min(self.out[0] as f32) as usize) {
-                    if (got.px[y * self.out[0] + x][0] - truth.px[y * self.out[0] + x][0]).abs() > 0.12 {
+            for y in (r[2].max(0.0) as usize)..(r[3].min(h as f32) as usize) {
+                for x in (r[0].max(0.0) as usize)..(r[1].min(w as f32) as usize) {
+                    if (got.px[y * w + x][0] - truth.px[y * w + x][0]).abs() > 0.12 {
                         n += 1;
                     }
                 }
             }
             n
         }
-    }
 
-    /// The shadows follow their caster (the flight's "shadows at a lower fps"): without the part, the slide
-    /// keeps the shadow on the road where N had it (wrong pixels at its ends, growing with a); with it, the
-    /// shadow moves with the box. Counted around the shadow (its rectangle at time 0 and at a, 4 pixels more).
-    #[test]
-    fn the_shadow_moves_with_its_caster() {
-        let scene = ShadowScene::new();
-        let follow = Parts { shadow: true, ..twin::ALL };
-        for a in [0.25f32, 0.5, 0.75] {
-            let (_, s0) = scene.rects(0.0);
-            let (_, sa) = scene.rects(a);
-            let around = [s0[0].min(sa[0]) - 4.0, s0[1].max(sa[1]) + 4.0, s0[2].min(sa[2]) - 4.0, s0[3].max(sa[3]) + 4.0];
-            let pic = scene.picture(0.0);
-            let before = scene.wrong_in(&twin::slide(&scene.stash(), &pic, a, twin::ALL), a, around);
-            let after = scene.wrong_in(&twin::slide(&scene.stash(), &pic, a, follow), a, around);
-            eprintln!("a {a}: wrong pixels around the shadow before {before}, after {after}");
-            assert!(before >= 60, "a {a}: the shadow is wrong without the part ({before})");
-            assert!(after * 4 <= before, "a {a}: after {after} against before {before}");
-        }
-    }
-
-    /// The part moves only shadows: a bright lane line beside the box and a dark patch of road far from it stay
-    /// with the road (no more wrong pixels there than without the part); the whole picture is no worse.
-    #[test]
-    fn lines_and_dark_road_stay_with_the_road() {
-        let scene = ShadowScene { line: true, patch: true, ..ShadowScene::new() };
-        let follow = Parts { shadow: true, ..twin::ALL };
-        let a = 0.75;
-        let pic = scene.picture(0.0);
-        let stash = scene.stash();
-        let before = twin::slide(&stash, &pic, a, twin::ALL);
-        let after = twin::slide(&stash, &pic, a, follow);
-        let (b, _) = scene.rects(0.0);
-        let line = [b[1] + 8.0, b[1] + 20.0, 0.0, 136.0];
-        let patch = [6.0, 34.0, 46.0, 84.0];
-        for (name, r) in [("line", line), ("patch", patch)] {
-            let (wb, wa) = (scene.wrong_in(&before, a, r), scene.wrong_in(&after, a, r));
-            eprintln!("{name}: before {wb}, after {wa}");
-            assert!(wa <= wb, "{name}: after {wa} against before {wb}");
-        }
-        let all = [0.0, 240.0, 0.0, 136.0];
-        assert!(scene.wrong_in(&after, a, all) < scene.wrong_in(&before, a, all));
-        // (The mending pass marked shadow texels and nothing on the line or the patch.)
-        let m = twin::mend_with(&stash, Some(&pic), true, true);
-        let marked = |x0: f32, x1: f32, y0: f32, y1: f32| {
-            let (sx, sy) = (160.0 / 240.0, 91.0 / 136.0);
+        /// Field texels marked a moving shadow inside `r` (pixels).
+        fn marked(&self, field: &Img, r: [f32; 4]) -> usize {
+            let s = [self.render[0] as f32 / self.px()[0], self.render[1] as f32 / self.px()[1]];
             let mut n = 0;
-            for y in (y0 * sy) as i32..(y1 * sy) as i32 {
-                for x in (x0 * sx) as i32..(x1 * sx) as i32 {
-                    n += usize::from(m.load(x, y)[3] < -0.5);
+            for y in (r[2] * s[1]).ceil() as i32..(r[3] * s[1]) as i32 {
+                for x in (r[0] * s[0]).ceil() as i32..(r[1] * s[0]) as i32 {
+                    n += usize::from(twin::code(field.load(x, y)[2]) > 1.5);
                 }
             }
             n
-        };
+        }
+
+        /// Around the shadow at 0 and at a, 4 pixels more.
+        fn around(&self, a: f32) -> [f32; 4] {
+            let (_, s0) = self.rects(0.0);
+            let (_, sa) = self.rects(a);
+            [s0[0].min(sa[0]) - 4.0, s0[1].max(sa[1]) + 4.0, s0[2].min(sa[2]) - 4.0, s0[3].max(sa[3]) + 4.0]
+        }
+    }
+
+    /// The shadows follow their caster (the flight's "shadows at a lower fps"): without the step the slide keeps
+    /// the shadow on the road where N had it (wrong pixels at its ends, growing with a, past 1 too: a late
+    /// slide); with it the shadow moves with the box.
+    #[test]
+    fn the_shadow_moves_with_its_caster() {
+        let scene = ShadowScene::new();
+        for a in [0.25f32, 0.5, 0.75, 1.5] {
+            let (before, _) = scene.slide(a, false);
+            let (after, field) = scene.slide(a, true);
+            let (b, a_) = (scene.wrong_in(&before, a, scene.around(a)), scene.wrong_in(&after, a, scene.around(a)));
+            eprintln!("a {a}: wrong pixels around the shadow before {b}, after {a_}");
+            assert!(b >= 60, "a {a}: the shadow is wrong without the step ({b})");
+            assert!(a_ * 4 <= b, "a {a}: after {a_} against before {b}");
+            let (_, sh) = scene.rects(0.0);
+            assert!(scene.marked(&field, [sh[0] + 4.0, sh[1] - 4.0, sh[2] + 4.0, sh[3] - 4.0]) > 100, "the shadow is marked");
+        }
+        // (Without the last frame there is no evidence: nothing is marked, the slide is as without the step.)
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        let field = twin::follow_field(&stash, &pic, None, 1.0);
+        assert!(field.px.iter().all(|t| twin::code(t[2]) == 0.0));
+    }
+
+    /// A large near caster (a chase camera's own car) with a long shadow: it moves as a whole, not only its rim.
+    #[test]
+    fn a_large_near_shadow_moves_whole() {
+        let scene = ShadowScene::large();
+        let a = 0.75;
+        let (before, _) = scene.slide(a, false);
+        let (after, field) = scene.slide(a, true);
+        let (b, a_) = (scene.wrong_in(&before, a, scene.around(a)), scene.wrong_in(&after, a, scene.around(a)));
+        eprintln!("large: wrong pixels around the shadow before {b}, after {a_}");
+        assert!(a_ * 3 <= b, "after {a_} against before {b}");
+        // (Its middle, far from every edge, is marked too: the whole shadow moves.)
         let (_, sh) = scene.rects(0.0);
-        assert!(marked(sh[0] + 4.0, sh[1] - 4.0, sh[2] + 4.0, sh[3] - 4.0) > 100, "the shadow is marked");
-        assert_eq!(marked(line[0], line[1], 0.0, 136.0), 0, "the line is not");
-        assert_eq!(marked(patch[0], patch[1], patch[2], patch[3]), 0, "the patch is not");
+        let mid = [sh[0] + 60.0, sh[1] - 60.0, sh[2] + 50.0, sh[3] - 50.0];
+        let r = scene.render[0] as f32 / scene.px()[0];
+        let area = ((mid[1] - mid[0]) * r * (mid[3] - mid[2]) * r) as usize;
+        let m = scene.marked(&field, mid);
+        assert!(m * 10 >= area * 9, "the middle is marked: {m} of about {area}");
+    }
+
+    /// Still shadows stay: a tree's shadow the box drives along, a parked car's shadow beside its path, a dark
+    /// patch of road and a lane line; none is marked and none has more wrong pixels with the step. The moving
+    /// box's own shadow still moves.
+    #[test]
+    fn still_shadows_and_road_marks_stay_with_the_road() {
+        let scene = ShadowScene { tree: true, parked: true, patch: true, line: true, ..ShadowScene::new() };
+        let a = 0.75;
+        let (before, _) = scene.slide(a, false);
+        let (after, field) = scene.slide(a, true);
+        let (tree, parked, parked_shadow) = scene.still();
+        let lane = [scene.bx[0] + scene.bx[2] + 8.0, scene.bx[0] + scene.bx[2] + 20.0, 0.0, 136.0];
+        let patch = [6.0, 34.0, 66.0, 104.0];
+        for (name, r) in [("tree", tree), ("parked", parked), ("parked shadow", parked_shadow), ("patch", patch), ("line", lane)] {
+            let (wb, wa) = (scene.wrong_in(&before, a, r), scene.wrong_in(&after, a, r));
+            eprintln!("{name}: before {wb}, after {wa}, marked {}", scene.marked(&field, r));
+            assert!(wa <= wb, "{name}: after {wa} against before {wb}");
+        }
+        assert_eq!(scene.marked(&field, tree), 0, "the tree's shadow is not marked");
+        assert_eq!(scene.marked(&field, parked_shadow), 0, "the parked car's shadow is not marked");
+        assert_eq!(scene.marked(&field, patch), 0, "the patch is not marked");
+        let (b, a_) = (scene.wrong_in(&before, a, scene.around(a)), scene.wrong_in(&after, a, scene.around(a)));
+        eprintln!("own shadow beside them: before {b}, after {a_}");
+        assert!(a_ * 2 <= b, "the box's own shadow still moves: after {a_} against before {b}");
     }
 
     /// With every part off the twin is the plain gap frame: a still scene stays as it is.
     #[test]
     fn nothing_moving_nothing_changes() {
         let scene = Scene { bg: [0.0, 0.0], car: [0.0, 0.0], ..Scene::flight_like() };
-        for parts in [twin::NONE, twin::ALL, Parts { shadow: true, ..twin::ALL }] {
+        for parts in [twin::NONE, twin::ALL] {
             let (n, ..) = run(&scene, 0.5, parts);
             assert_eq!(n.0, 0, "{parts:?}");
         }
