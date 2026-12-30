@@ -329,6 +329,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) -> [Rect; 2] {
     #[cfg(test)]
     let c = &sampled_choices(c);
     let view = View::of(c);
+    super::cyber::lines(ui);
     paint(ui, area, &view)
 }
 

@@ -88,6 +88,8 @@ pub(super) mod profiles;
 mod controls;
 /// The launcher's five skins (2026-12-18, the launcher revamp).
 mod skin;
+/// The Cyberpunk theme's lines on the ground (2026-12-30).
+mod cyber;
 /// Play settings, the list under PLAY: how the next start goes (2026-12-18).
 mod play_menu;
 /// A setting's values as a list over the page.
