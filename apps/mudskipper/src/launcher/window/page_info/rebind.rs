@@ -111,7 +111,8 @@ pub(super) fn keys(c: &Choices, now: u64) -> Keys {
         s.watched = !matches!(super::super::profiles::extra(c, "CMAC_CONTROLS_WATCH"), Some("0" | "off" | "false" | "no"));
         if s.wait.is_none() && s.looked.is_none_or(|at| now.saturating_sub(at) >= LOOK_MS) {
             s.place = place(c);
-            s.look();
+            // (One that can not be read now is looked at again in a second.)
+            let _ = s.look(false);
         }
         s.keys.clone()
     })
@@ -221,16 +222,14 @@ pub(super) fn pad(held: Option<u32>) -> bool {
 pub(super) fn reset(who: Who, hotkeys: &[Hotkey]) {
     STATE.with_borrow_mut(|s| {
         (s.wait, s.pads) = (None, who.pads());
-        let done = s.reset(who, hotkeys);
-        s.settle(done);
+        s.make(|s| s.reset(who, hotkeys));
     });
 }
 
 pub(super) fn reset_all() {
     STATE.with_borrow_mut(|s| {
         (s.wait, s.pads) = (None, false);
-        let done = s.reset_all();
-        s.settle(done);
+        s.make(State::reset_all);
     });
 }
 
@@ -302,16 +301,25 @@ fn keys_last(refusal: Refusal) -> String {
 type Done = Result<String, String>;
 
 impl State {
-    /// Looks at the files.
-    fn look(&mut self) {
+    /// Looks at the files, and leaves the keys as they were where one can not be read. `wait`: a
+    /// moment, where another program holds it (never in a paint).
+    fn look(&mut self, wait: bool) -> Result<(), String> {
         self.looked = Some(self.now);
         self.keys = match &self.place {
             Some(place) => {
-                let entries = place.entries();
-                Keys { found: bind::resolve(&entries), pads: bind::resolve_pads(&entries), vise: place.vise() }
+                let entries = place.entries(wait).map_err(not_saved)?;
+                Keys { found: bind::resolve(&entries), pads: bind::resolve_pads(&entries), vise: place.vise(wait).map_err(not_saved)? }
             }
             None => Keys { vise: Some(Vise::default()), ..Keys::default() },
         };
+        Ok(())
+    }
+
+    /// Makes `change`, worked out from what the files hold at this moment: the menu in the game
+    /// may have written them while the cap waited.
+    fn make(&mut self, change: impl FnOnce(&mut State) -> Done) {
+        let done = self.look(true).and_then(|()| change(self));
+        self.settle(done);
     }
 
     fn say(&mut self, said: String, bad: bool) {
@@ -328,7 +336,7 @@ impl State {
             // (Still waiting where it was: another key may do.)
             Err(why) => self.say(why, true),
         }
-        self.look();
+        let _ = self.look(false);
     }
 
     fn key(&mut self, key: u8) {
@@ -336,11 +344,10 @@ impl State {
         if key == 0x1B {
             (self.wait, self.said) = (None, None);
         } else if !wait.who.pads() {
-            let done = match wait.who {
-                Who::Key(hotkey, at) => self.give_key(hotkey, at, key),
-                _ => self.give_vise(key),
-            };
-            self.settle(done);
+            self.make(|s| match wait.who {
+                Who::Key(hotkey, at) => s.give_key(hotkey, at, key),
+                _ => s.give_vise(key),
+            });
         }
     }
 
@@ -375,11 +382,10 @@ impl State {
         if before == pad::B {
             (self.wait, self.said) = (None, None);
         } else if who.pads() {
-            let done = match who {
-                Who::Pad(action, at) => self.give_pad(action, at, before),
-                _ => self.give_vise_pad(before),
-            };
-            self.settle(done);
+            self.make(|s| match who {
+                Who::Pad(action, at) => s.give_pad(action, at, before),
+                _ => s.give_vise_pad(before),
+            });
         }
         true
     }
@@ -418,8 +424,7 @@ impl State {
         }
         let Some(vise) = self.keys.vise.filter(|vise| vise.key != key) else { return Ok(String::new()) };
         let change = self.keys.found.without(key, None, true).map_err(keys_last)?;
-        self.write(&change.edits)?;
-        self.write_vise(Vise { key, ..vise })?;
+        self.write_both(Vise { key, ..vise }, &change.edits)?;
         Ok(joined(change.from.iter().map(|&(who, none)| moved(&cap(key), name(who), none))))
     }
 
@@ -428,6 +433,15 @@ impl State {
             return Err(t("launcher.info.keys.no.running").to_owned());
         }
         self.place.as_ref().ok_or_else(|| not_saved("-"))?.change_vise(vise).map_err(not_saved)
+    }
+
+    /// Writes VISE's file, then `edits` into the engine's: both or neither.
+    fn write_both(&mut self, vise: Vise, edits: &Edits) -> Done {
+        let was = self.keys.vise;
+        self.write_vise(vise)?;
+        self.write(edits).inspect_err(|_| {
+            let _ = was.map(|was| self.write_vise(was));
+        })
     }
 
     fn give_pad(&mut self, action: PadAction, at: usize, chord: u32) -> Done {
@@ -475,7 +489,7 @@ impl State {
                 let mut said = String::new();
                 for &hotkey in hotkeys.iter().filter(|&&h| self.keys.found.changed(h)).collect::<Vec<_>>() {
                     said = self.write(&self.keys.found.reset(hotkey))?;
-                    self.look();
+                    self.look(true)?;
                 }
                 Ok(said)
             }
@@ -486,10 +500,22 @@ impl State {
     }
 
     fn reset_all(&mut self) -> Done {
-        if self.keys.vise_changed() {
-            self.write_vise(Vise::default())?;
+        let all: Edits = LINES.iter().map(|l| l.0).chain(PAD_LINES.iter().map(|l| l.0)).map(|name| (name, None)).collect();
+        let Some(vise) = self.keys.vise.filter(|&vise| vise != Vise::default()) else { return self.write(&all) };
+        if !self.playing {
+            return self.write_both(Vise::default(), &all);
         }
-        self.write(&LINES.iter().map(|l| l.0).chain(PAD_LINES.iter().map(|l| l.0)).map(|name| (name, None)).collect())
+        // VISE's wait until the game is closed, and with them what always had the key VISE's menu
+        // opens with now: the rest goes back.
+        let ours: Vec<Hotkey> = bind::HOTKEYS.into_iter().filter(|&h| !LINES[h as usize].1.contains(&vise.key)).collect();
+        let mut said = self.reset(Who::Key(Hotkey::Menu, 0), &ours)?;
+        for action in [PadAction::Menu, PadAction::FirstPerson] {
+            if self.keys.pads.changed(action) {
+                said = self.reset(Who::Pad(action, 0), &[])?;
+                self.look(true)?;
+            }
+        }
+        Err(joined([said, t("launcher.info.keys.no.running").to_owned()].into_iter()))
     }
 }
 
@@ -718,6 +744,72 @@ mod tests {
         // Not installed: nothing to change.
         std::fs::remove_file(dir.path().join("VISE/vise_core.dll")).unwrap();
         assert_eq!(now(5_000).vise, None);
+        at(None);
+    }
+
+    /// A change is worked out from what the files hold when it is made, and where one of them can
+    /// not be read or written nothing changes in either.
+    #[test]
+    fn a_change_is_made_whole_or_not_at_all() {
+        let (dir, file) = folder("");
+        let [controls, vises] = ["cmac/controls.ini", "VISE/plugins/vise-menu-settings.json"].map(|name| dir.path().join(name));
+        now(0);
+        // The menu in the game set K meanwhile: it moves over, and both lines say so.
+        begin(Who::Key(Hotkey::Specs, 0));
+        std::fs::write(&controls, "hotkey_mark = K\n").unwrap();
+        key(b'K');
+        assert!(line().0.contains(t("launcher.info.key.mark")), "{}", line().0);
+        assert_eq!((now(1).found.shown(Hotkey::Specs), now(1).found.shown(Hotkey::Mark)), (vec![b'K'], vec![]));
+        let before = file();
+        // Held by another program: the page keeps what it shows.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = std::fs::File::options().read(true).share_mode(0).open(&controls).unwrap();
+            assert_eq!(now(5_000).found.shown(Hotkey::Specs), [b'K']);
+            begin(Who::Key(Hotkey::Specs, 0));
+            key(b'L');
+            assert!(line().1 && waits().is_some(), "{}", line().0);
+            cancel();
+        }
+        assert_eq!(file(), before);
+        // VISE takes K: its file can not be written, then the engine's.
+        let lock = |path: &std::path::Path, on| {
+            let mut may = std::fs::metadata(path).unwrap().permissions();
+            may.set_readonly(on);
+            std::fs::set_permissions(path, may).unwrap();
+        };
+        std::fs::write(&vises, "{\"ui\":{\"toggle_vk\":45}}").unwrap();
+        for path in [&vises, &controls] {
+            lock(path, true);
+            begin(Who::ViseKey);
+            key(b'K');
+            lock(path, false);
+            assert!(line().1, "{}", path.display());
+            cancel();
+            assert_eq!((file(), now(6_000).vise), (before.clone(), Some(Vise::default())), "{}", path.display());
+        }
+        at(None);
+    }
+
+    /// All as it always was while the game runs: ours are, but for a key VISE's menu has now, and
+    /// the line says that VISE's wait.
+    #[test]
+    fn a_reset_of_all_leaves_vises_while_the_game_runs() {
+        let (_dir, _) = folder("hotkey_specs = K\nhotkey_first_person = L\npad_first_person = LB+X\n");
+        now(0);
+        begin(Who::ViseKey);
+        key(0x76);
+        STATE.with_borrow_mut(|s| (s.playing, s.watched) = (true, true));
+        reset_all();
+        assert_eq!(line(), (t("launcher.info.keys.no.running").to_owned(), true));
+        let keys = now(1);
+        assert_eq!(keys.vise, Some(Vise { key: 0x76, combo: 0 }));
+        assert_eq!((keys.found.shown(Hotkey::Specs), keys.found.shown(Hotkey::FirstPerson)), (vec![0x74], vec![b'L']));
+        assert!(!keys.pads.changed(PadAction::FirstPerson));
+        // (Closed.)
+        STATE.with_borrow_mut(|s| s.playing = false);
+        reset_all();
+        assert!(!now(2).changed() && !line().1);
         at(None);
     }
 

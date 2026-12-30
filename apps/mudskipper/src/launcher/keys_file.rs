@@ -58,24 +58,28 @@ impl Place {
         all
     }
 
-    /// The file the engine reads and what it holds.
-    fn found(&self) -> Option<(PathBuf, Vec<u8>)> {
-        self.looked_in().into_iter().find_map(|path| {
-            let bytes = if path.is_file() { patiently(|| std::fs::read(&path)).ok()? } else { return None };
-            Some((path, bytes))
-        })
+    /// The file the engine reads and what it holds. One that is there and can not be read is an
+    /// error: it holds the player's keys, which another file would hide.
+    fn found(&self, wait: bool) -> std::io::Result<Option<(PathBuf, Vec<u8>)>> {
+        for path in self.looked_in() {
+            if let Some(bytes) = read(&path, wait)? {
+                return Ok(Some((path, bytes)));
+            }
+        }
+        Ok(None)
     }
 
-    /// The entries of the file the engine reads; none where there is no file.
-    pub(super) fn entries(&self) -> HashMap<String, String> {
-        self.found().map(|(_, bytes)| bind::entries(&text_of(&bytes))).unwrap_or_default()
+    /// The entries of the file the engine reads; none where there is no file. `wait`: a moment,
+    /// where another program holds it (never in a paint).
+    pub(super) fn entries(&self, wait: bool) -> std::io::Result<HashMap<String, String>> {
+        Ok(self.found(wait)?.map(|(_, bytes)| bind::entries(&text_of(&bytes))).unwrap_or_default())
     }
 
     /// Makes `edits` in the file the engine reads, or in a new one in the first place it looks
     /// in. Returns whether a game that runs looks at that file.
     pub(super) fn change(&self, edits: &Edits) -> std::io::Result<bool> {
         let first = || self.named.as_ref().map_or_else(|| self.root().join(CONTROLS), |named| self.own().join(named));
-        let (from, bytes) = self.found().map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
+        let (from, bytes) = self.found(true)?.map_or((None, Vec::new()), |(path, bytes)| (Some(path), bytes));
         // (Beside an engine this launcher unpacked, where the menu in the game wrote it until
         // 2026-12-30: that folder goes with the next update, so the file moves out of it. The
         // engine is told the same place, [`lasting`], and looks there while it runs.)
@@ -113,6 +117,18 @@ pub(super) fn keep_controls(root: &Path) -> Option<PathBuf> {
     let dir = titles.or_else(|| folders.filter_map(|dir| Some((written(&dir)?, dir))).max().map(|(_, dir)| dir))?;
     let kept = patiently(|| std::fs::read(dir.join(CONTROLS))).and_then(|bytes| put(&to, &bytes));
     kept.is_err().then_some(dir)
+}
+
+/// What the file `path` holds; none where there is none. `wait`: [`patiently`].
+fn read(path: &Path, wait: bool) -> std::io::Result<Option<Vec<u8>>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let read = || std::fs::read(path);
+    match if wait { patiently(read) } else { read() } {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
 }
 
 /// The text of a `controls.ini` as the engine reads it.
@@ -176,16 +192,11 @@ fn vise_settings(dir: &Path) -> PathBuf {
 }
 
 impl Place {
-    /// What VISE's menu opens with; none where VISE or its menu is not installed.
-    pub(super) fn vise(&self) -> Option<Vise> {
-        let dir = self.vise.as_deref().filter(|dir| dir.join("vise_core.dll").is_file() && dir.join("plugins").join("vise-menu.asi").is_file())?;
-        let text = std::fs::read_to_string(vise_settings(dir)).unwrap_or_default();
-        let number = |name| value(&text, name).and_then(|at| text[at].parse::<usize>().ok());
-        let own = Vise::default();
-        Some(Vise {
-            key: number("toggle_vk").and_then(|n| u8::try_from(n).ok()).filter(|&k| k != 0).unwrap_or(own.key),
-            combo: number("gamepad_combo").filter(|&n| n < VISE_COMBOS.len()).unwrap_or(own.combo),
-        })
+    /// What VISE's menu opens with; none where VISE or its menu is not installed. `wait` as for
+    /// [`Place::entries`].
+    pub(super) fn vise(&self, wait: bool) -> std::io::Result<Option<Vise>> {
+        let Some(dir) = self.vise.as_deref().filter(|dir| dir.join("vise_core.dll").is_file() && dir.join("plugins").join("vise-menu.asi").is_file()) else { return Ok(None) };
+        Ok(Some(vise_of(&String::from_utf8_lossy(&read(&vise_settings(dir), wait)?.unwrap_or_default()))))
     }
 
     /// Writes what VISE's menu opens with. (VISE writes this file too while it runs: not then.)
@@ -196,7 +207,7 @@ impl Place {
             Err(e) if e.kind() == ErrorKind::NotFound => "{}".to_owned(),
             read => read?,
         };
-        let was = self.vise().unwrap_or_default();
+        let was = vise_of(&text);
         let key = (to.key != was.key).then(|| ("toggle_vk", to.key.to_string()));
         let combo = (to.combo != was.combo).then(|| ("gamepad_combo", to.combo.to_string()));
         // (The buttons picked are to work.)
@@ -205,6 +216,16 @@ impl Place {
             text = with_value(&text, name, &new).ok_or(ErrorKind::InvalidData)?;
         }
         put(&path, text.as_bytes())
+    }
+}
+
+/// What VISE's menu opens with by its settings `text`; its own where that says nothing.
+fn vise_of(text: &str) -> Vise {
+    let number = |name| value(text, name).and_then(|at| text[at].parse::<usize>().ok());
+    let own = Vise::default();
+    Vise {
+        key: number("toggle_vk").and_then(|n| u8::try_from(n).ok()).filter(|&k| k != 0).unwrap_or(own.key),
+        combo: number("gamepad_combo").filter(|&n| n < VISE_COMBOS.len()).unwrap_or(own.combo),
     }
 }
 
@@ -257,14 +278,14 @@ mod tests {
         let own = dir.path().join("cmac").join(CONTROLS);
         let text = "; my keys\r\n[mine]\r\nsensitivity = 1.25 ; fast\r\nHotkey_Specs = F5 ; the PC\r\nnobody_knows=this\r\njump = B";
         write(&own, text.as_bytes());
-        let found = resolve(&place.entries());
+        let found = resolve(&place.entries(false).unwrap());
         assert_eq!(found.keys, Found::default().keys);
         let change = found.rebind(Hotkey::Specs, 0, b'K').unwrap();
         assert!(place.change(&change.edits).unwrap(), "the file the engine has");
         assert_eq!(std::fs::read_to_string(&own).unwrap(), text.replace("Hotkey_Specs = F5 ;", "hotkey_specs = K ;"));
-        assert_eq!(resolve(&place.entries()).shown(Hotkey::Specs), [b'K']);
+        assert_eq!(resolve(&place.entries(false).unwrap()).shown(Hotkey::Specs), [b'K']);
         // A new line stands at the end, with the file's own line ends.
-        let change = resolve_pads(&place.entries()).rebind(PadAction::Menu, 0, pad::LB | pad::X).unwrap();
+        let change = resolve_pads(&place.entries(false).unwrap()).rebind(PadAction::Menu, 0, pad::LB | pad::X).unwrap();
         place.change(&change.edits).unwrap();
         let now = std::fs::read_to_string(&own).unwrap();
         assert!(now.ends_with("jump = B\r\npad_menu = LB+X, LB+RB+View\r\n"), "{now:?}");
@@ -291,7 +312,7 @@ mod tests {
         );
         for (n, path) in all.iter().enumerate().rev() {
             write(path, format!("hotkey_specs = {n}").as_bytes());
-            assert_eq!(place.entries()["hotkey_specs"], n.to_string());
+            assert_eq!(place.entries(false).unwrap()["hotkey_specs"], n.to_string());
         }
     }
 
@@ -383,16 +404,36 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"jump = B\n");
     }
 
+    /// One another program keeps for itself is no reason for a second one, which would hide it.
+    #[test]
+    fn a_file_that_can_not_be_read_is_not_none() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let place = place(dir.path());
+        let edits: Edits = vec![("hotkey_specs", Some("K".to_owned()))];
+        let stays = dir.path().join("cmac-engine").join(CONTROLS);
+        for path in [stays.clone(), dir.path().join("cmac").join(CONTROLS)] {
+            write(&path, b"jump = B\n");
+            let held = std::fs::File::options().read(true).share_mode(0).open(&path).unwrap();
+            assert!(place.entries(false).is_err() && place.change(&edits).is_err(), "{}", path.display());
+            drop(held);
+            assert_eq!(std::fs::read(&path).unwrap(), b"jump = B\n");
+            assert!(path == stays || !stays.exists());
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert!(place.entries(false).unwrap().is_empty());
+    }
+
     /// VISE's file: its two numbers change, the rest of it stays.
     #[test]
     fn vises_keys_are_written_into_its_own_file() {
         let dir = tempfile::tempdir().unwrap();
         let vise = dir.path().join("VISE");
         let place = Place { vise: Some(vise.clone()), ..place(dir.path()) };
-        assert_eq!(place.vise(), None, "not installed");
+        assert_eq!(place.vise(false).unwrap(), None, "not installed");
         write(&vise.join("vise_core.dll"), b"MZ");
         write(&vise.join("plugins/vise-menu.asi"), b"MZ");
-        assert_eq!(place.vise(), Some(Vise::default()), "no settings yet");
+        assert_eq!(place.vise(false).unwrap(), Some(Vise::default()), "no settings yet");
         let file = vise_settings(&vise);
         for (text, after) in [
             ("{\n  \"ui\": {\n    \"toggle_vk\": 45,\n    \"gamepad_enabled\": false,\n    \"gamepad_combo\" : 0,\n    \"scale\": 1.5\n  },\n  \"x\": [1]\n}\n", None),
@@ -405,13 +446,13 @@ mod tests {
             let now = std::fs::read_to_string(&file).unwrap();
             let same = text.replace("45", "118").replace("combo\" : 0", "combo\" : 1").replace("combo\":0", "combo\":1").replace("false", "true");
             assert_eq!(now, after.map_or(same, str::to_owned));
-            assert_eq!(place.vise(), Some(Vise { key: 0x76, combo: 1 }));
+            assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 1 }));
         }
         write(&file, b"no settings");
         assert!(place.change_vise(Vise { key: 0x76, combo: 0 }).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"no settings");
         std::fs::remove_file(&file).unwrap();
         place.change_vise(Vise { key: 0x76, combo: 0 }).unwrap();
-        assert_eq!(place.vise(), Some(Vise { key: 0x76, combo: 0 }));
+        assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 0 }));
     }
 }
