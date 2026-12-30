@@ -5373,14 +5373,42 @@ pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
     Some(())
 }
 
+/// [`prepare_change`] where the swap chain is made again for the same window while this side generates on
+/// (Mud-Vision turned on or off, `Host::present`): this side goes too, once every list of ours has run, the lane's
+/// among them. It holds the old swap chain, and Windows makes no second one for a window while anything
+/// holds the first ("Access is denied": every present after it showed nothing). The next present makes it anew.
+pub(crate) fn prepare_remake() -> Option<()> {
+    MIDFRAME_TARGET.store(0, Release);
+    let mut presenting = held(&PRESENTING);
+    if let Some(p) = presenting.as_mut() {
+        if !quiet(p) || !p.gdfg.reap_lane() {
+            drop(presenting);
+            let _ = for_streamline(false);
+            return None;
+        }
+        p.land();
+        GENERATED_EACH.store(0, Relaxed);
+        RUNNING.store(0, Relaxed);
+        STOPPED.store(false, Relaxed);
+        *presenting = None;
+        forget_inputs();
+    }
+    drop(presenting);
+    crate::slfg::resizing();
+    Some(())
+}
+
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and, if true, no list of ours that names a buffer still
 /// runs. False: they must not be made again yet.
 #[must_use]
 fn before_resize() -> bool {
     MIDFRAME_TARGET.store(0, Release);
-    let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return true };
+    held(&PRESENTING).as_mut().is_none_or(quiet)
+}
+
+/// [`before_resize`] of the side there is.
+fn quiet(p: &mut Presenting) -> bool {
     p.mid.observe.clear();
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     CANCELED.fetch_add(p.waiting.len() as u64, Relaxed);

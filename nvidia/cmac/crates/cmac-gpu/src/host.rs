@@ -26009,7 +26009,8 @@ impl Host {
             && mudvision_chain_to_change(p.mv_flags, p.mv_buffers)
         {
             settle_now(WHY_SYNC);
-            crate::dlssfg::prepare_change(true)?;
+            // (Frame generation's side goes with it: it holds this swap chain, for the same window.)
+            crate::dlssfg::prepare_remake()?;
             if !present_queue_idle(p.present_queue.as_deref(), frame, None) {
                 return None;
             }
