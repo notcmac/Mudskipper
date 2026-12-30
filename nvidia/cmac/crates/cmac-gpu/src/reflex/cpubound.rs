@@ -602,6 +602,11 @@ pub fn held_us() -> u64 {
     HELD_US.load(Relaxed)
 }
 
+/// Notes it.
+pub fn note_held_us(us: u64) {
+    HELD_US.store(us, Relaxed);
+}
+
 /// (What a `Present` takes in any case counts for nothing.)
 fn held_us_of(load: Load) -> u64 {
     load.gpu_wait_us + load.paced_us + load.present_us.saturating_sub(PRESENT_US[0])
@@ -609,7 +614,7 @@ fn held_us_of(load: Load) -> u64 {
 
 /// A frame of the title's was presented.
 pub(crate) fn frame_load(load: Load) {
-    HELD_US.store(held_us_of(load), Relaxed);
+    note_held_us(held_us_of(load));
     if policy() != CpuSleep::Auto {
         return;
     }

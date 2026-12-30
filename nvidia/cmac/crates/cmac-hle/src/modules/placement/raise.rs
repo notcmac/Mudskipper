@@ -8,13 +8,21 @@
 //! limit nothing; on 4 of the cores 43 / 33 instead of 47.5 / 32, the recording then starved. So it
 //! pays only while all of this holds ([`Rule`]):
 //! - nothing holds the frames back: no wait of ours before the tick, for the card or for a cap;
-//! - the render thread is done with its recording and stands for the tick;
+//! - the render thread is done with its recording and stands before the flip;
 //! - the title's threads have more than [`FEW`] processors, looked at again and again: the
-//!   process's mask can change from outside.
+//!   process's mask can change from outside;
+//! - the frames did get shorter. The render thread also stands before the flip where the title's wait
+//!   for the present before last holds it, behind the translation or the submit thread, which a raise
+//!   only slows down; that wait is timed nowhere. So each raise is a trial ([`Trial`]), and one that
+//!   passed is looked at again now and then, with the workers down for a second.
 //!
 //! The raise takes away its own evidence, as the tick gets shorter and the recording longer. So it
 //! takes a render thread that stands long, and is given up only for one that does not stand at all;
 //! and a raise that did not last makes the next one wait longer.
+//!
+//! It stays below the recording and render threads: where the cap for small processors
+//! (`CMAC_TITLE_PRIORITY_MAX`, 12 logical processors or fewer) leaves these no higher level there is
+//! none. Level 2 beside theirs has to be asked for.
 //!
 //! How many: a wake calls the sleepers from the first slot on, so the first few workers do most of
 //! the tick's chain of small jobs. All of them awake at once, in the heaviest frames, hold nearly
@@ -53,6 +61,18 @@ const BACK: [u32; 2] = [12, 24];
 const REST: [u32; 2] = [128, 4096];
 /// A raise of so many frames lasted.
 const LASTED: u32 = 1024;
+/// Frame times are compared by the mean of the last so many frames, the longest eighth of them left
+/// out (hitches), and so many after a change count for nothing.
+const PROOF: usize = 64;
+const SETTLE: u32 = 16;
+/// Shorter: by more than one in so many (2 %). In two flights through the city without a raise half of
+/// such means, 16 frames apart, were within 1.5 % of each other and nine in ten within 4 %; 13 to 20 of
+/// 100 were 2 % shorter by themselves, and 98 against a flight with the workers raised. With the frames
+/// before and behind a look set against those in it, 7 and 99.
+const SHORTER: u64 = 50;
+/// Frames until a raise that proved itself is looked at again, twice as many each time, from the first
+/// to the second.
+const AGAIN: [u32; 2] = [1024, 8192];
 /// With so many processors or fewer the recording needs them.
 const FEW: u32 = 8;
 /// They are counted every so many frames.
@@ -72,6 +92,10 @@ enum Why {
     Held,
     /// The tick waits for the render thread.
     Render,
+    /// The frames got no shorter by it.
+    NoShorter,
+    /// Down and up again to compare.
+    Look,
     /// Too few processors.
     Processors,
     /// No tick for [`APART`]: a pause, loading.
@@ -84,6 +108,8 @@ impl Why {
             Why::Tick => "the frame waits for the title's tick",
             Why::Held => "our wait, the card or a cap holds the frames back",
             Why::Render => "the tick waits for the render thread",
+            Why::NoShorter => "it made the frames no shorter",
+            Why::Look => "a look at the frames without it",
             Why::Processors => "too few processors",
             Why::Pause => "the ticks stopped",
         }
@@ -99,14 +125,34 @@ struct Change {
     said: bool,
 }
 
-/// Since the last line: the frames, those raised, those against it by reason, the changes.
+/// Since the last line: the frames and those raised; those that spoke for it, for neither and against
+/// it by reason; those that had to go by before the next raise; the changes, and how many of them for
+/// raises that made the frames no shorter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counts {
     frames: u32,
     raised: u32,
+    fors: u32,
+    between: u32,
     held: u32,
     render: u32,
+    rested: u32,
     changes: u32,
+    no_shorter: u32,
+}
+
+/// How far a raise has proved itself, by mean frame times in microseconds ([`Rule::typical`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trial {
+    /// No raise.
+    None,
+    /// Raised, to be set against the frames before it.
+    First { before: u64 },
+    Proved,
+    /// A look: the workers are down, and up again. Taken from both sides, a scene that gets steadily
+    /// heavier or lighter does not count.
+    Down { before: u64 },
+    Up { before: u64, without: u64 },
 }
 
 /// When the workers are raised. Times in nanoseconds, 0: not yet.
@@ -121,7 +167,17 @@ struct Rule {
     /// A bit a frame, the last one lowest: for the raise, against it.
     fors: u64,
     against: u64,
+    /// The last frames' times in microseconds, and how many there have been since the last pause.
+    times: [u32; PROOF],
+    seen: usize,
+    /// The workers are up now; not so in a look, which is part of the raise.
     raised: bool,
+    trial: Trial,
+    /// Frames since the trial's last step, and until the next look.
+    step: u32,
+    again: u32,
+    /// What the last trial compared: the frames without the raise, and with it.
+    compared: Option<[u64; 2]>,
     /// Frames since the raise, to go until the next, and to go after one that does not last.
     lasted: u32,
     rest: u32,
@@ -140,20 +196,37 @@ impl Rule {
         stood: None,
         fors: 0,
         against: 0,
+        times: [0; PROOF],
+        seen: 0,
         raised: false,
+        trial: Trial::None,
+        step: 0,
+        again: 0,
+        compared: None,
         lasted: 0,
         rest: 0,
         longer: REST[0],
         processors: 0,
         looked: 0,
-        counts: Counts { frames: 0, raised: 0, held: 0, render: 0, changes: 0 },
+        counts: Counts {
+            frames: 0,
+            raised: 0,
+            fors: 0,
+            between: 0,
+            held: 0,
+            render: 0,
+            rested: 0,
+            changes: 0,
+            no_shorter: 0,
+        },
         said: 0,
     };
 
     /// The main thread is about to tick, ahead of our waits: the frame before is judged. `held`: what
     /// the last present says was waited for the card or a cap.
     fn asked(&mut self, now: u64, held: u64, processors: impl FnOnce() -> u32) -> Option<Change> {
-        let follows = self.asked != 0 && now.saturating_sub(self.asked) < APART;
+        let since = now.saturating_sub(self.asked);
+        let follows = self.asked != 0 && since < APART;
         self.asked = now;
         let waited = std::mem::take(&mut self.waited) + held;
         let stood = self.stood.take();
@@ -161,6 +234,8 @@ impl Rule {
         if !follows {
             return self.stopped();
         }
+        self.times[self.seen % PROOF] = (since / US) as u32;
+        self.seen += 1;
         self.counts.frames += 1;
         self.counts.raised += u32::from(self.raised);
         // (A flip with no recording done before it: the render thread was not seen to stand.)
@@ -174,26 +249,81 @@ impl Rule {
             None
         };
         let speaks_for = waited < WAITED[0] && stood.unwrap_or(0) >= STOOD_WELL;
+        self.counts.fors += u32::from(speaks_for);
+        self.counts.between += u32::from(!speaks_for && against.is_none());
         self.fors = self.fors << 1 | u64::from(speaks_for);
         self.against = self.against << 1 | u64::from(against.is_some());
         if self.looked == 0 {
             self.processors = processors();
         }
         self.looked = (self.looked + 1) % LOOK;
-        if self.raised {
+        if self.trial != Trial::None {
             self.lasted = self.lasted.saturating_add(1);
+            self.step += 1;
             if self.processors <= FEW {
-                return Some(self.turn(Why::Processors));
+                return Some(self.end(Why::Processors));
             }
             let last = self.against & ((1 << BACK[1]) - 1);
-            return against.filter(|_| last.count_ones() >= BACK[0]).map(|why| self.turn(why));
+            return match against.filter(|_| last.count_ones() >= BACK[0]) {
+                Some(why) => Some(self.end(why)),
+                None => self.proof(),
+            };
         }
+        self.counts.rested += u32::from(self.rest != 0);
         self.rest = self.rest.saturating_sub(1);
         let up = self.rest == 0
             && self.processors > FEW
             && self.fors.count_ones() >= UP[0]
             && self.against.count_ones() <= UP[1];
-        up.then(|| self.turn(Why::Tick))
+        up.then(|| {
+            self.lasted = 0;
+            self.goes_on(Trial::First { before: self.typical() });
+            self.turn(true, Why::Tick)
+        })
+    }
+
+    /// The mean time of the last [`PROOF`] frames, in microseconds, without the longest eighth.
+    fn typical(&self) -> u64 {
+        let mut times = self.times;
+        let times = &mut times[..self.seen.min(PROOF)];
+        times.sort_unstable();
+        let most = &times[..times.len() - times.len() / 8];
+        most.iter().map(|&time| u64::from(time)).sum::<u64>() / most.len().max(1) as u64
+    }
+
+    /// The trial's next step, once its frames are there.
+    fn proof(&mut self) -> Option<Change> {
+        const FRAMES: u32 = SETTLE + PROOF as u32;
+        match self.trial {
+            Trial::First { before } if self.step == FRAMES => self.verdict(before, self.typical(), AGAIN[0]),
+            Trial::Proved if self.step == self.again => {
+                self.goes_on(Trial::Down { before: self.typical() });
+                Some(self.turn(false, Why::Look))
+            }
+            Trial::Down { before } if self.step == FRAMES => {
+                self.goes_on(Trial::Up { before, without: self.typical() });
+                Some(self.turn(true, Why::Look))
+            }
+            Trial::Up { before, without } if self.step == FRAMES => {
+                self.verdict(without, (before + self.typical()) / 2, (2 * self.again).min(AGAIN[1]))
+            }
+            _ => None,
+        }
+    }
+
+    /// `without` the raise and `with` it: given up, or looked at again after so many frames.
+    fn verdict(&mut self, without: u64, with: u64, again: u32) -> Option<Change> {
+        self.compared = Some([without, with]);
+        if with + without / SHORTER >= without {
+            return Some(self.end(Why::NoShorter));
+        }
+        self.again = again;
+        self.goes_on(Trial::Proved);
+        None
+    }
+
+    fn goes_on(&mut self, trial: Trial) {
+        (self.trial, self.step) = (trial, 0);
     }
 
     /// Our waits are over: the title's tick begins.
@@ -220,19 +350,28 @@ impl Rule {
 
     /// The ticks have stopped for a while: nothing seen before counts.
     fn stopped(&mut self) -> Option<Change> {
-        (self.fors, self.against) = (0, 0);
-        self.raised.then(|| self.turn(Why::Pause))
+        (self.fors, self.against, self.seen) = (0, 0, 0);
+        (self.trial != Trial::None).then(|| self.end(Why::Pause))
     }
 
-    fn turn(&mut self, why: Why) -> Change {
-        if matches!(why, Why::Held | Why::Render) {
-            self.rest = if self.lasted >= LASTED { REST[0] } else { self.longer };
+    /// The raise ends. A pause and the processors say nothing of the next one.
+    fn end(&mut self, why: Why) -> Change {
+        if matches!(why, Why::Held | Why::Render | Why::NoShorter) {
+            let lasted = self.lasted >= LASTED && why != Why::NoShorter;
+            self.rest = if lasted { REST[0] } else { self.longer };
             self.longer = (2 * self.rest).min(REST[1]);
         }
-        self.raised = !self.raised;
-        (self.fors, self.against, self.lasted) = (0, 0, 0);
-        self.counts.changes += 1;
-        Change { raised: self.raised, why, said: self.counts.changes <= LINES }
+        self.counts.no_shorter += u32::from(why == Why::NoShorter);
+        (self.fors, self.against, self.seen) = (0, 0, 0);
+        self.goes_on(Trial::None);
+        self.turn(false, why)
+    }
+
+    /// The workers go up, or back, where they may be already (at the end of a raise in a look).
+    fn turn(&mut self, raised: bool, why: Why) -> Change {
+        self.counts.changes += u32::from(self.raised != raised);
+        self.raised = raised;
+        Change { raised, why, said: why != Why::Look && self.counts.changes <= LINES }
     }
 
     /// The counts, every [`SAY`].
@@ -254,7 +393,7 @@ struct Worker {
     slot: usize,
     id: u32,
     thread: OwnedHandle,
-    /// The level it is to have again; `None`: not raised by us.
+    /// The level it is to have again; `None`: not raised by us, or back.
     otherwise: Option<i32>,
 }
 
@@ -270,17 +409,20 @@ impl Worker {
         }
     }
 
-    /// Back, unless somebody else has set it since.
+    /// Back, unless somebody else has set it lower since. Who has it higher now may have it so for a
+    /// while and put the raise back then: it stays owed, and is asked after again.
     fn back(&mut self, level: i32) {
         use windows_sys::Win32::System::Threading::{GetThreadPriority, SetThreadPriority};
         let thread = self.thread.as_raw_handle();
-        if let Some(otherwise) = self.otherwise.take() {
-            // SAFETY: a thread handle of ours.
-            unsafe {
-                if GetThreadPriority(thread) == level {
-                    SetThreadPriority(thread, otherwise);
-                }
-            }
+        let Some(otherwise) = self.otherwise else { return };
+        // SAFETY: a thread handle of ours.
+        let is = unsafe { GetThreadPriority(thread) };
+        if is == level {
+            // SAFETY: as above.
+            unsafe { SetThreadPriority(thread, otherwise) };
+        }
+        if is <= level {
+            self.otherwise = None;
         }
     }
 }
@@ -368,11 +510,24 @@ fn how_high(raw: Option<&str>) -> i32 {
     raw.and_then(|v| v.trim().parse().ok()).unwrap_or(1).clamp(1, 2)
 }
 
-/// The plan, or why there is none. `otherwise`: the job workers' level, `None` where each thread has
-/// the title's; `ours`: whether they sleep by the layer.
-fn planned(most: usize, level: i32, otherwise: Option<i32>, ours: bool) -> Result<Plan, &'static str> {
-    match otherwise {
+/// The plan, or why there is none. `asked`: the level asked for; `cap`: what the cap for small
+/// processors leaves of one; `jobs`: the job workers' level, `None` where each thread has the title's;
+/// `ours`: whether they sleep by the layer.
+fn planned(
+    most: usize,
+    asked: i32,
+    cap: impl Fn(i32) -> i32,
+    jobs: Option<i32>,
+    ours: bool,
+) -> Result<Plan, &'static str> {
+    let (level, recording) = (cap(asked), cap(roles::HIGHEST));
+    match jobs.map(&cap) {
         None => Err("every thread runs at the priority the title asks for (CMAC_THREAD_ROLES=0)"),
+        // (Beside the recording only at level 2, asked for and uncapped.)
+        Some(_) if level >= recording && recording < roles::HIGHEST => {
+            Err("the recording and render threads have no higher priority here (CMAC_TITLE_PRIORITY_MAX, or 12 logical \
+                 processors or fewer)")
+        }
         Some(have) if have >= level => Err("they run at that priority or above it already (CMAC_JOB_PRIO)"),
         Some(_) if !ours => Err("they sleep as the title has them (CMAC_JOB_FUTEX=0, or another build)"),
         Some(_) => Ok(Plan { most, level }),
@@ -388,15 +543,13 @@ pub fn start(ours: bool) {
         if most == 0 {
             return None;
         }
-        // (The cap for small processors holds for both.)
-        let level = super::capped_title_priority(how_high(var(SWITCH_LEVEL).as_deref()));
-        let otherwise = roles::jobs().map(super::capped_title_priority);
-        let plan = planned(most, level, otherwise, ours);
+        let level = how_high(var(SWITCH_LEVEL).as_deref());
+        let plan = planned(most, level, super::capped_title_priority, roles::jobs(), ours);
         match plan {
-            Ok(_) => tracing::info!(
+            Ok(Plan { most, level }) => tracing::info!(
                 most,
                 level,
-                otherwise,
+                otherwise = roles::jobs().map(super::capped_title_priority),
                 recording = super::capped_title_priority(roles::HIGHEST),
                 "job workers: so many of the first pool are raised while the frame waits for the title's tick \
                  ({SWITCH}, {SWITCH_LEVEL})"
@@ -438,21 +591,35 @@ fn judge(plan: Plan) {
     let now = now();
     let mut rule = lock(&RULE);
     let change = rule.asked(now, cmac_gpu::reflex::held_us() * US, processors);
-    let (counts, processors) = (rule.due(now), rule.processors);
+    let (counts, processors, compared) = (rule.due(now), rule.processors, rule.compared);
+    // (With the processors, every so many frames: a worker that somebody had higher when they went back.)
+    let owed = !rule.raised && rule.looked == 1;
     drop(rule);
     if let Some(change) = change {
         turn(plan, change);
+    } else if owed {
+        lock(&WORKERS).turn(false, plan.level);
     }
     if let Some(c) = counts {
+        let known = lock(&WORKERS).all.len();
+        // (The last trial: a frame's mean time without the raise and with it.)
+        let [without_us, with_us] = compared.map_or([None; 2], |both| both.map(Some));
         tracing::info!(
-            "job workers ({SWITCH}): raised in {} of {} frames, {} changes; against it our wait, the card or a cap in \
-             {}, the render thread in {}; {} workers known, {processors} processors",
+            without_us,
+            with_us,
+            "job workers ({SWITCH}): raised in {} of {} frames, {} changes, {} raises made the frames no shorter; for \
+             a raise {} frames, neither for nor against {}, against it our wait, the card or a cap in {} and the \
+             render thread in {}; {} frames had to go by after a raise given up; {known} workers known, \
+             {processors} processors",
             c.raised,
             c.frames,
             c.changes,
+            c.no_shorter,
+            c.fors,
+            c.between,
             c.held,
             c.render,
-            lock(&WORKERS).all.len(),
+            c.rested,
         );
     }
 }
