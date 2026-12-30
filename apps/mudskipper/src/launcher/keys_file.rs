@@ -298,7 +298,7 @@ mod tests {
     /// The engine is told the folder over its own, where this launcher unpacked it and only there.
     #[test]
     fn an_unpacked_engine_is_told_the_folder_that_stays() {
-        let home = Path::new("C:/Users/p/mudskipper");
+        let home = Path::new("D:/play/mudskipper");
         let engines = home.join("cmac-engine");
         assert_eq!(lasting(home, &engines.join("0123456789abcdef").join("cmac.exe")), Some(engines.clone()));
         for other in [engines.join("cmac.exe"), "D:/cmac/release/cmac.exe".into(), home.join("cmac/cmac.exe"), "cmac.exe".into()] {
