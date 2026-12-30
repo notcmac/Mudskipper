@@ -1000,6 +1000,7 @@ pub(crate) extern "system" fn wait(
         crate::cardmem::pressure_tick(frame);
         crate::stall::start();
         crate::reflex::submit_begin();
+        crate::capture::flight::submit_begins();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.
             unsafe { token.write(frame) };

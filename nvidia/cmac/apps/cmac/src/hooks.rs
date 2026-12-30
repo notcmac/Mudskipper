@@ -1897,6 +1897,10 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     {
         cmac_gpu::whereabouts::publish([c.matrix[3][0], c.matrix[3][1], c.matrix[3][2]]);
     }
+    // The pictures of a benchmark flight (2026-12-30): each new frame's camera, for its present.
+    if token == 0 && cmac_gpu::capture::flight::on() {
+        cmac_gpu::capture::flight::frame_begins(camera().map(|c| [c.matrix[3][0], c.matrix[3][1], c.matrix[3][2]]));
+    }
     original(token)
 }
 

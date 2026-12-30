@@ -92,12 +92,18 @@ pub(crate) fn claim_pending() -> Option<Sender<PhotoFrame>> {
     PHOTOS.take()
 }
 
+/// Asks for the frame the calling thread is about to present ([`super::flight`]).
+/// An error: a photo waits for it already.
+pub(super) fn next_frame() -> Result<Receiver<PhotoFrame>> {
+    PHOTOS.request().map(|(_, receive)| receive)
+}
+
 /// Wait up to two seconds for a presented frame, then encode it at full
 /// resolution as an SDR PNG. Returns the request number and file bytes.
 pub fn capture_png() -> Result<(u64, Vec<u8>)> {
     let (id, receive) = PHOTOS.request()?;
     let photo = PHOTOS.wait(id, receive, PRESENT_TIMEOUT)?;
-    Ok((id, photo.rows()?.encode()?))
+    Ok((id, photo.png()?))
 }
 
 fn pixel_size(format: DXGI_FORMAT) -> Result<usize> {
@@ -113,6 +119,11 @@ fn pixel_size(format: DXGI_FORMAT) -> Result<usize> {
 }
 
 impl PhotoFrame {
+    /// The picture as a PNG file's bytes, whole size.
+    pub(super) fn png(&self) -> Result<Vec<u8>> {
+        self.rows()?.encode()
+    }
+
     fn rows(&self) -> Result<super::PngRows> {
         let format = self.footprint.Footprint.Format;
         let pixel_size = pixel_size(format)?;

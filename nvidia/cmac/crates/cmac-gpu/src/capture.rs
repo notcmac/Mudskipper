@@ -14,6 +14,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 // The game's Photo Mode pictures.
 pub mod photo;
+// Pictures at fixed places of a benchmark flight.
+pub mod flight;
 
 /// The folder frames go to, if capturing.
 pub(crate) fn folder() -> Option<&'static PathBuf> {
