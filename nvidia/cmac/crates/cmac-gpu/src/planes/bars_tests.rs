@@ -10,6 +10,7 @@ use windows::core::Interface;
 
 #[test]
 fn bars_only_clear_leaves_the_same_back_buffer() -> windows::core::Result<()> {
+    let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: all command resources live through the blocking fence wait.
     unsafe {
         let adapter = CreateDXGIFactory1::<IDXGIFactory4>()?.EnumWarpAdapter::<IDXGIAdapter>()?;

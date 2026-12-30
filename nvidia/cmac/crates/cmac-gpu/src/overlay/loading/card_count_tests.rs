@@ -27,10 +27,13 @@ struct Warp {
     allocator: ID3D12CommandAllocator,
     pass: Pass,
     signal: u64,
+    /// Last, so that it is given back after the device is gone.
+    _alone: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Warp {
     fn new() -> windows::core::Result<Self> {
+        let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: plain creation on the software adapter.
         unsafe {
             let adapter = CreateDXGIFactory1::<IDXGIFactory4>()?.EnumWarpAdapter::<IDXGIAdapter>()?;
@@ -41,7 +44,7 @@ impl Warp {
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             let pass = Pass::new(&device)?;
-            Ok(Self { device, queue, fence, allocator, pass, signal: 0 })
+            Ok(Self { device, queue, fence, allocator, pass, signal: 0, _alone })
         }
     }
 

@@ -250,6 +250,7 @@ mod tests {
     /// commands stay as they were.
     #[test]
     fn unfilled_commands_come_out_blank_and_the_others_untouched() -> windows::core::Result<()> {
+        let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
         const ONES: u32 = u32::MAX;
         const STALE: u32 = 0xdead_beef;
         // SAFETY: every buffer lives through the blocking fence wait, and each is written and read

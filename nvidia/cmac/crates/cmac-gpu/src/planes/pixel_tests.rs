@@ -11,6 +11,7 @@ use windows::core::Interface;
 // the process-wide cache used by the real presenter.
 #[test]
 fn color_filter_sdr_and_hdr10_pixels() -> windows::core::Result<()> {
+    let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: all command resources live through the blocking fence wait.
     unsafe {
         let adapter = CreateDXGIFactory1::<IDXGIFactory4>()?.EnumWarpAdapter::<IDXGIAdapter>()?;

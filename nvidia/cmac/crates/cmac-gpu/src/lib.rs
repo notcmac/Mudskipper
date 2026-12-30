@@ -291,7 +291,8 @@ pub mod rrraw;
 /// violation now and then with several devices at work; `rr::convert`'s and
 /// `rrraw`'s tests each had a lock of their own, so one of each still ran
 /// side by side (3 of 80 parallel runs of the two, 2026-12-25). Held by
-/// every test fixture that makes a WARP device, for the device's life.
+/// every test that sends work to a WARP device, for the device's life. (Five
+/// did not until 2026-12-30: about one full run in four ended that way.)
 #[cfg(test)]
 pub(crate) static WARP_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod patience;

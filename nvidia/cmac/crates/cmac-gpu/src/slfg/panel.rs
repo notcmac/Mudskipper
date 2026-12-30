@@ -355,6 +355,7 @@ mod tests {
     /// finished picture's colour; everything else is left to be generated.
     #[test]
     fn the_menu_and_its_edge_are_covered_and_nothing_else() -> windows::core::Result<()> {
+        let _alone = crate::WARP_ALONE.lock().unwrap_or_else(|e| e.into_inner());
         const W: usize = 8;
         const H: usize = 6;
         let scene = |x: usize, y: usize| [(x * 30) as u8, (y * 40) as u8, 7, 255];
