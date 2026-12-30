@@ -878,7 +878,9 @@ pub(super) fn to_lane(
     keep: Box<dyn Any + Send>,
 ) -> Option<(Result<(), String>, ID3D12Fence, u64)> {
     let pictures = p.pictures.clone()?;
-    let (result, fence, value) = on_lane(host, (&p.fence, p.sent), |list| context.generate(list, frame))?;
+    // (The graphics queue's own fence once Mud-Vision's picture ring has run: the main one never gets that value.)
+    let (graphics, sent) = p.behind_graphics();
+    let (result, fence, value) = on_lane(host, (&graphics, sent), |list| context.generate(list, frame))?;
     p.gdfg.lane_back = Some(LaneBack { fence: fence.clone(), value, pictures });
     p.gdfg.lane_hold(value, keep);
     Some((result, fence, value))
