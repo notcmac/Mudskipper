@@ -1622,7 +1622,18 @@ pub(crate) fn make_waiting() {
 fn record(handle: u64, view: View) {
     if write_record(handle, view) {
         mirror(handle, host::By::Write);
+        in_a_table(handle);
     }
+}
+
+/// 2026-12-30. A view the title made itself lies at `handle`, its host slot made too: a persistent
+/// table it is in counts the write, as it counts a copy ([`copy_simple`]). A list and a stage that
+/// know the table by that count then read it again. (The title is known to write those tables by
+/// copies alone, but nothing holds it to that, and no such view was ever looked for. Two compares
+/// for a view elsewhere.)
+#[inline]
+fn in_a_table(handle: u64) {
+    crate::tablefill::written(handle, 1);
 }
 
 /// Writes `view`'s record at `handle` without making the host slot. False
@@ -2409,6 +2420,37 @@ fn a_record_read_before_names_what_the_record_at_its_handle_names() {
     assert!(staged_record(handle).is_none() && staged_record_in(&whole(handle)).is_none());
 }
 
+// 2026-12-30. A view made in a persistent table is a write into it, as one copied there is.
+#[test]
+fn a_view_made_in_a_persistent_table_counts_as_a_write() {
+    use crate::tablefill::{self, Described};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    #[repr(align(32))]
+    struct Slots([[u64; 4]; 3]);
+    // (The title's tables are read once a run and stay: all of this is left for the run.)
+    let slots = |slots: Slots| std::ptr::from_mut(&mut Box::leak(Box::new(slots)).0) as u64;
+    static MADE: AtomicU8 = AtomicU8::new(0);
+    let table = slots(Slots([[0; 4]; 3]));
+    // Its layout: two slots (at +8) and no entry.
+    let layout = slots(Slots([[0, 2, 0, 0], [0; 4], [0; 4]]));
+    let object: &'static [u64; 2] = Box::leak(Box::new([layout, table]));
+    let array: &'static [usize; 1] = Box::leak(Box::new([std::ptr::from_ref(object) as usize]));
+    tablefill::persistent_tables(std::ptr::from_ref(array) as usize, 1, MADE.as_ptr() as usize, 0, 8);
+    // (Last: any thread reads the tables once that byte is set.)
+    MADE.store(1, Ordering::Release);
+    let Described::Persistent(i) = tablefill::unfilled(table) else { panic!("the table is not known") };
+
+    assert_eq!(tablefill::writes(i), 0);
+    create_cbv(std::ptr::null_mut(), &[0x1234_5000, 0x1, 256, 0], table);
+    assert_eq!(tablefill::writes(i), 1, "made by the device method");
+    placed_record(table + 32, View::Constant(0x1_1234_5000, 256));
+    assert_eq!(tablefill::writes(i), 2, "made as a view of placed memory");
+    create_cbv(std::ptr::null_mut(), &[0x1234_5000, 0x1, 256, 0], table + 64);
+    assert_eq!(tablefill::writes(i), 2, "past the table's end");
+    copy_simple(std::ptr::null(), 1, table, table + 64, VIEWS_KIND);
+    assert_eq!(tablefill::writes(i), 3, "copied, as before");
+}
+
 /// A description of `N` words, if the title passes one.
 fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
     // SAFETY: the title passes a description or null.
@@ -2517,6 +2559,7 @@ fn event_record(handle: u64, view: View) {
         write_words(handle, i, generation, Some(carried));
     });
     crate::texevents::slot_written(handle);
+    in_a_table(handle);
 }
 
 /// Runs `f`, a write at `handle`, while no making of the slot's host slot
@@ -2582,9 +2625,11 @@ fn placed_record(handle: u64, view: View) {
         && let Some(Some(host)) = heap.host.get()
     {
         host.remake(index, handle, host::By::Write);
+        in_a_table(handle);
         return;
     }
     mirror(handle, host::By::Write);
+    in_a_table(handle);
 }
 
 /// Device method.
@@ -2616,7 +2661,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
             crate::tablefill::will_write(dst, len);
         }
         stripes::copy_and_mirror(count, dst, src, step, back, kind);
-        // The only writes into the title's persistent tables.
+        // The only writes into the title's persistent tables known (but see [`in_a_table`]).
         if kind == VIEWS_KIND {
             crate::tablefill::written(dst, len);
         }
