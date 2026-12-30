@@ -59,7 +59,7 @@ xx60 card", an RX x600 counts too.
   Output resolution ..... 1920 x 1080
   Upscaler .............. Performance
   Ray tracing ........... Off
-  Draw distance ......... Console
+  Detail distance ....... Console
   Texture detail ........ 1 level down
 
 
@@ -70,7 +70,7 @@ xx60 card", an RX x600 counts too.
   Output resolution ..... 1920 x 1080
   Upscaler .............. Performance
   Ray tracing ........... Off
-  Draw distance ......... Console
+  Detail distance ....... Console
   Texture detail ........ 1 level down
   Why: as Xbox Series X, 8 GB cards gave 2 to 12 fps in 10 player reports. Series S keeps the
   memory free.
@@ -84,7 +84,7 @@ xx60 card", an RX x600 counts too.
   Upscaler .............. Balanced (Performance on an xx50 or xx60 card)
   Ray tracing ........... Low
   Ray Reconstruction .... On with an RTX 4070 or 5070 of any kind, otherwise Off
-  Draw distance ......... Console
+  Detail distance ....... Console
   Texture detail ........ Default (1 level down on an xx50 or xx60 card)
   Why Low and not Off: with rays Off, shop windows lose their reflections and lit signs their
   glow.
@@ -99,7 +99,7 @@ xx60 card", an RX x600 counts too.
   Ray tracing ........... High on an RTX card, where Medium is the same; Medium on a Radeon
                           (Low on an xx60 card)
   Ray Reconstruction .... On with an RTX 4070 Ti Super, 4080, 5070 Ti or 5080, otherwise Off
-  Draw distance ......... Console
+  Detail distance ....... Console
   Texture detail ........ Default (1 level down on an xx60 card)
 
 
@@ -111,7 +111,7 @@ xx60 card", an RX x600 counts too.
   Upscaler .............. Quality (Balanced on an RTX 3090 or 3090 Ti)
   Ray tracing ........... High on an RTX card, Medium on a Radeon
   Ray Reconstruction .... On with an RTX 4090 or 5090, otherwise Off
-  Draw distance ......... Console
+  Detail distance ....... Console
   Texture detail ........ Default
 
 
@@ -122,8 +122,8 @@ WANT MORE FRAMES?  In this order
      blue faults on shorelines: keep it for a PC that runs nothing else.
   3. Ray tracing one step lower.
   4. Frame generation, for more frames on screen: DLSS on RTX 40 and 50, Mudskipper's own (GDFG)
-     on RTX 20 and 30. On Radeon: Mudskipper's own too, or Mud-Vision if you choose it under Frame
-     generator. Mud-Vision is experimental.
+     on RTX 20 and 30. On Radeon: Mudskipper's own too (Default under Frame generator), or
+     Mud-Vision if you choose it there. Mud-Vision is experimental.
 
 WANT A BETTER PICTURE?
 ----------------------
@@ -169,7 +169,7 @@ MEMORY FULL (stutter, blurry or missing textures, a few fps)
 
 NEVER USE
 ---------
-  - Ultra Performance upscaling.
+  - Ultra Performance upscaling, unless you play on Potato, which uses it.
   - Native AA (DLAA) with Xbox Series S: the game crashes at the start.
   - A VRAM limit above your card's memory.
 

@@ -12,13 +12,13 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>{{FPS_ON}} fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>{{FPS_OFF}} fps with the three off</sub></td>
+    <td align="center"><h2>{{FPS_ON}} fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>{{FPS_OFF}} fps with the three off<br>slowest 1%: {{ON_LOW}} and {{OFF_LOW}}</sub></td>
     <td align="center"><h2>{{GAIN_224}}</h2>against our own 2.2.4<br><sub>same PC, same route, same settings</sub></td>
     <td align="center"><h2>1 download</h2>the setup, that's it<br><sub>it asks for no admin rights</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 1440p, Quality preset, DLSS Quality, ray tracing High, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave {{PACING_ON}} fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
+<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB, 1440p, Quality preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave {{PACING_ON}} fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
 
 <h3 align="center"><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download the setup</a></h3>
 
@@ -32,19 +32,19 @@ It doesn't come with the game. If you don't own it, this is a very pretty launch
 
 ## Why this one
 
-- **The reflections.** On GeForce RTX, Beer RR hands the raw rays straight to Ray Reconstruction. Chrome looks like chrome, wet roads look wet. It costs frames, so there's a switch, and both numbers are up there so you know what you're paying.
-- **It gets ready before you play.** Shaders are prepared up front, with one bar that tells you how long. The first time takes 10 to 15 minutes, or longer on a slower PC. Make a tea.
+- **The reflections.** On GeForce RTX, Beer RR hands the raw rays straight to Ray Reconstruction. Reflections in chrome and on wet roads come out sharper. It costs frames, so there's a switch, and both numbers are up there so you know what you're paying.
+- **It gets ready before you play.** Shaders are prepared up front, with one bar that tells you how long. The first time takes about 8 minutes on our PC, and can take 10 to 15 or more on a slower one. Make a tea.
 - **It tells you what's wrong.** Ready Check looks for the usual reasons a PC crashes or crawls, says it in plain words and offers a fix where there is one. Nothing changes until you say so.
 - **It measures itself.** The Benchmark page flies a fixed route and gives you your own numbers. Don't take ours for it.
 - **It looks after your saves.** Whatever changed is backed up before you play, and the last ten backups are kept.
-- **It dresses up.** Twenty themes, and the fish wears every one of them. So do the menus in the game. Our keys and controller combinations can be changed with a click.
+- **It dresses up.** Twenty themes, and the fish wears every one of them. So do F1, F3 and F5 in the game. Our keys and controller combinations can be changed with a click.
 
 ## GeForce or Radeon
 
 | | NVIDIA GeForce RTX | AMD Radeon |
 |---|---|---|
 | **Upscaling** | DLSS | FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000 |
-| **Extra frames** | DLSS frame generation on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision if you pick it (experimental) |
+| **Extra frames** | DLSS frame generation on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision (experimental) or Intel XeSS if you pick one of them |
 | **Quicker controls** | Reflex | Anti-Lag 2 (it steps aside while frame generation runs, except with Mud-Vision) |
 | **Reflections** | Ray Reconstruction with Beer RR | the game's own ray tracing |
 | **Who tested it** | us, on an RTX 5070 Ti | {{AMD_TESTED: what was really run, by whom, on which card}} |
@@ -75,7 +75,7 @@ On 8 GB, play at 1080p with ray tracing off. Every other card is in [best settin
 
 ## Stuck?
 
-Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the launcher's **Play** page, packs the logs and takes your Windows name and PC name out of them.
+Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue). **Report a problem**, on the launcher's **Play** page, packs the logs and takes your Windows name and PC name out of them.
 
 ## The rest
 
@@ -114,7 +114,7 @@ Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other peop
 
 **Single-player.** The mod menu is for single-player play on your own PC.
 
-**No warranty.** Mudskipper is provided as is, without warranty of any kind, as sections 15 and 16 of its licence say. You use it at your own risk. The launcher backs up your saves before every Play, and keeping your own backups is wise too.
+**No warranty.** Mudskipper is provided as is, without warranty of any kind, as sections 15 and 16 of its licence say. You use it at your own risk. The launcher backs up your saves before you play when they've changed, and keeping your own backups is wise too.
 
 **Rights holders.** If you believe something in this repository or one of its releases infringes your rights, please open an issue (or contact us on Discord) with the details. We will look into it promptly and remove material where that is right.
 

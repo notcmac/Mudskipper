@@ -36,7 +36,7 @@ If we haven't measured it, we say so.
 
 These were measured in other ways: other routes, other settings, sometimes one flight only. Don't compare them with the ones above.
 
-**Mudskipper 2.2.4 on a Radeon**: two flights of the VIrage reference flight on an RX 7900 XTX, the **Ultra** preset of that version, 4K output, FSR Balanced, frame generation off. It is the only Radeon we have numbers for ([release notes](release-notes/v2.2.4.md)).
+**Mudskipper 2.2.4 on a Radeon**: two flights of the VIrage reference flight on an RX 7900 XTX, the **Ultra** preset of that version, 4K output, FSR Balanced, frame generation off. (We didn't write down the processor, the ray tracing level or the drawn size.) It is the only Radeon we have numbers for ([release notes](release-notes/v2.2.4.md)).
 
 | Flight | Average | 1% low |
 |---|---|---|
@@ -73,4 +73,4 @@ Held still at the same spot, 2.0 averaged 66.2 fps against 54.7 for 1.5.4, the p
 
 ## Your own number
 
-Open **Benchmark** in the launcher. The first time it asks to download the tool that flies (6.4 MB). Then press **Start benchmark** and leave the PC alone. Your numbers will differ from ours with your processor and card. If you post the result, post the settings too. Everybody's nicer to each other that way.
+Open **Benchmark** in the launcher. The first time it asks to download the tool that flies (6.4 MB). Then press **Start benchmark** and leave the PC alone. Your numbers will differ from ours with your processor and card. If you post the result, post the settings too.
