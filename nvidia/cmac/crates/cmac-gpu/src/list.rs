@@ -1780,6 +1780,12 @@ extern "system" fn copy_buffer_region(
     len: u64,
 ) {
     let _zone = cmac_tracy::zone_fine!("list: copy buffer region");
+    // (`CMAC_RR_RAW_CENSUS`, a measurement: the title's copies read too; off, one load.)
+    if crate::rrraw::census::on()
+        && let (Some(list), Some(from)) = (host_list(this), buffer_range(src, src_offset, len))
+    {
+        crate::rrraw::census::copied(list, crate::rrraw::census::Source::Range(from as u64, len));
+    }
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
@@ -1809,6 +1815,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let Some(list) = host_list(this) else {
         return;
     };
+    crate::rrraw::census::copied(list, crate::rrraw::census::Source::Resource(src));
     if let (Some(to), Some(from)) = (
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
@@ -1914,6 +1921,7 @@ pub(super) fn copy_texture_region_snapshot(
     }) else {
         return;
     };
+    crate::rrraw::census::copied(list, crate::rrraw::census::Source::Resource(src.resource));
     let Some(to) = crate::resource::host_resource(dst.resource) else {
         // Texture to buffer: a read back. The list copies the texels
         // into a host buffer of ours; once it has run they go to the
@@ -2391,6 +2399,9 @@ extern "system" fn resolve(
     format: u32,
 ) {
     let _zone = cmac_tracy::zone_fine!("list: resolve");
+    if let Some(list) = host_list(this) {
+        crate::rrraw::census::copied(list, crate::rrraw::census::Source::Resource(src));
+    }
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
@@ -2574,6 +2585,9 @@ extern "system" fn clear_dsv(
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
     let _zone = cmac_tracy::zone_fine!("list: copy memory");
+    if let Some(list) = host_list(this) {
+        crate::rrraw::census::copied(list, crate::rrraw::census::Source::Range(src, len));
+    }
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0

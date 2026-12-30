@@ -1,10 +1,12 @@
 // Beer RR by Beer, as credited.
+pub(crate) mod census;
 pub(crate) mod distance;
 pub(crate) mod energy;
 pub(crate) mod guides;
 pub(crate) mod hit;
 pub(crate) mod indirect;
 pub(crate) mod layers;
+pub(crate) mod skip;
 pub mod state;
 
 pub use state::{ArmReport, TitleMode, arm, armed, frame_token, issue_token, requested, wanted};
@@ -50,6 +52,9 @@ const TRACE_VERTEX: u64 = 0x66d4_8483_2187_660b;
 const TRACE_PIXEL: [u64; 2] = [0xb0b1_3939_3368_8a5a, 0x791a_92af_b55b_daf6];
 const TRACES_KEPT: usize = 8;
 const READBACKS_KEPT: usize = 8;
+
+/// The energy pass in the card's times and in the census.
+const CARD_ENERGY: &str = "layer: Beer RR's energy pass";
 
 pub(crate) const SIBLING_ABSENT: &str = "sibling_absent";
 const FRAME_UNREADABLE: &str = "the frame constants are unreadable";
@@ -127,6 +132,11 @@ fn seen() -> MutexGuard<'static, Seen> {
 
 fn said(n: u64) -> bool {
     n <= 8 || n.is_power_of_two()
+}
+
+/// Whether the environment turns on a switch that is off unless set.
+fn switched_on(name: &str) -> bool {
+    std::env::var(name).ok().as_deref().and_then(state::parse_switch) == Some(true)
 }
 
 fn blocked(why: &'static str) {
@@ -600,6 +610,7 @@ pub(crate) fn dispatched(list: &HostList, program: u64, lookup: Lookup<'_>, boot
     let Some(role) = state::role_of(program) else {
         return false;
     };
+    skip::guard(program);
     if surfaces::captures(program)
         && let Some(key) = surface_capture_frame(boot, lookup)
     {
@@ -626,7 +637,7 @@ pub(crate) fn dispatched(list: &HostList, program: u64, lookup: Lookup<'_>, boot
         return boot_dispatched(list, frame, role, lookup);
     }
     match role {
-        Role::Sibling | Role::Cull => false,
+        Role::Sibling | Role::Cull | Role::Reader => false,
         Role::Prepass => {
             rays_seen(lookup);
             false
@@ -683,7 +694,9 @@ fn boot_dispatched(list: &HostList, frame: BootFrame, role: Role, lookup: Lookup
             }
             return false;
         }
-        Role::Resolve => boot_opaque(list, frame, || opaque(list, lookup, token, Some(frame))),
+        // (Recorded already where the title's dispatch was left out, or tried to be: `skip`.)
+        Role::Resolve => skip::recorded(frame)
+            .unwrap_or_else(|| boot_opaque(list, frame, || opaque(list, lookup, token, Some(frame)))),
         Role::Water | Role::Alpha => {
             let layer = if role == Role::Water { layers::Layer::Water } else { layers::Layer::Alpha };
             boot_layer(list, frame, layer, layer_bindings(list, lookup))
@@ -692,7 +705,7 @@ fn boot_dispatched(list: &HostList, frame: BootFrame, role: Role, lookup: Lookup
             boot_trace(list, frame, lookup, COMPUTE_TRACE, None);
             return false;
         }
-        Role::Sibling | Role::ComputeForm => return false,
+        Role::Sibling | Role::ComputeForm | Role::Reader => return false,
         Role::StockOnly | Role::SsrVariant => {
             // Some stock programs run for secondary views. The primary energy/hit stamps
             // determine whether this evaluate consumed a complete raw view.
@@ -828,6 +841,9 @@ fn record_energy(list: &HostList, token: Token, opaque: &Opaque, boot: Option<Bo
     let _readable = readable(list, reads.into_iter().chain(&opaque.title_rays))?;
     let fault = state::fault();
     let ray_grid = trace_grid(opaque.extent);
+    // (Its card time under a name of its own: until 2026-12-30 it stood in the row of the title's opaque
+    // resolve, whose dispatch it follows.)
+    crate::cardzones::own(list, CARD_ENERGY);
     let readback = energy::record(
         list,
         energy::Inputs {
@@ -850,6 +866,7 @@ fn record_energy(list: &HostList, token: Token, opaque: &Opaque, boot: Option<Bo
         },
         state::words_asked().then(|| u64::from(token.serial)),
     )?;
+    census::layer_wrote(list, CARD_ENERGY, opaque.outputs.each_ref().map(|output| output.title));
     if let Some(frame) = boot {
         state::boot_producer(list, frame, Producer::Energy);
     } else {
@@ -1345,6 +1362,8 @@ fn present_armed(list: &HostList) {
     poll_stamps();
     poll_words();
     let present = crate::queue::presented();
+    census::present(present);
+    skip::present(present);
     // (Every 120 presents until 2026-12-23: two lines eight times a second in the menus.)
     if present.is_multiple_of(1_200) {
         let counts = surfaces::counts();
