@@ -106,6 +106,19 @@
 //   it on a classed point (bright dots along treetops and car roofs on slide 2, even with the view still). A car
 //   starting off (N's stash motion still the road's) moves in N+1 unlike the road it uncovers: still revealed.
 
+// - CHASE (bit 17): a chase camera's subject still on the picture, the ground streaming past it (the user's 12-30
+//   drive: the back of the car ghosty, a ring round the player running in a circle; never with the view still). The
+//   ground behind the subject's rear lands, and N had the subject there (covered, or BEHIND); GLASS, HALO, STILL,
+//   REVEAL's same mover and STAY all ask the stash motion to be the landing's, so none lets it through, and the
+//   reveal search's 4 directions at 4 to 32 pixels copied the ground from stepped offsets: about N's own pixel at x,
+//   the ground frozen in a band behind the rear. With this bit a covered landing moving a mover's distance (over
+//   MV_STEADY_CHASE_MOVER render texels a frame) first walks from `was` toward x along its own motion line (-bm), a
+//   render texel at a time up to a |bm| + 2, and takes the first N point at its depth (not BEHIND): the ground
+//   stretched out from under the subject, as the gap slides do. None found, the search as before. A still ground
+//   (the view still, a car driving off) never walks.
+#define MV_FLAG_STEADY_CHASE (1u << 17)
+#define MV_STEADY_CHASE_MOVER 2.0
+#define MV_STEADY_CHASE_MOST 64
 #define MV_FLAG_STEADY_STAY (1u << 18)
 #define MV_FLAG_STEADY_STEP (1u << 19)
 #define MV_FLAG_STEADY_DIL (1u << 20)
@@ -339,6 +352,33 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float4 st = mv_stash_at(t);
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
     return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
+}
+// CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
+// first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
+// MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
+// own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
+// covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
+bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, out float2 src) {
+    src = was;
+    float2 mt = bm * render_size;
+    float l = length(mt);
+    bool got = false;
+    if (l > MV_STEADY_CHASE_MOVER) {
+        float2 stp = -mt / l / render_size;
+        int most = min((int)ceil(a * l) + 2, MV_STEADY_CHASE_MOST);
+        [loop] for (int k = 1; k <= most; k++) {
+            float2 t = was + float(k) * stp;
+            if (any(t < 0.0) || any(t > 1.0)) break;
+            bool at_depth = own ? mv_steady_own_near(t) <= bn * MV_STEADY_NEARER + 1e-6
+                                : mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
+            if (at_depth) {
+                src = t;
+                got = true;
+                break;
+            }
+        }
+    }
+    return got;
 }
 // STAY: N+1's nearest of the 3 x 3 around the landing bq is nearer than the landing (bn) by MV_STEADY_GLASS_TOL, is
 // N's own surface at `was` by N's own phase-82 nearness (within MV_STEADY_GLASS_TOL; not the stash's, the nearest of
