@@ -203,51 +203,16 @@ pub(super) fn when(when: When) -> String {
     }
 }
 
-/// Localised version of [`when`] for the F10 overlay menu.
+/// What F1 says of it, in the language chosen. A start's reason is for the log, which has it
+/// at each change of the row (`menu`), and for the file's comments ([`when`]): in the menu it
+/// told a player nothing.
 pub(super) fn when_localized(when: When) -> String {
-    match when {
-        When::Now => cmac_core::i18n::text("menu.effect.now").to_owned(),
-        When::Reset => cmac_core::i18n::text("menu.effect.reset").to_owned(),
-        When::Start(why) => cmac_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
-    }
-}
-
-fn start_reason_key(why: &str) -> Option<&'static str> {
-    let key = match why {
-        "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
-        "the display is told to the title, and the swap chain's colour space chosen, once at start" => {
-            "setting.start_reason.hdr_output"
-        },
-        "the display is told to the title once, at start" => {
-            "setting.start_reason.hdr_peak_nits"
-        },
-        "the hook is placed once, before the title starts" => {
-            "setting.start_reason.weather_fix"
-        },
-        "the title takes the value while it runs, but draws with it only once its renderer's resources are made again" => {
-            "setting.start_reason.rt_local_shadows"
-        },
-        "the title makes the texture for them once, as it starts" => "setting.start_reason.tinted_shadows",
-        "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
-        "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
-        "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
-        "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
-        _ => return None,
-    };
-    Some(key)
-}
-
-// 2026-12-11 (round 3 upstream sync): upstream's helper (#5878, vanya890,
-// 8a363853) takes `text(key)`, which shows the key itself
-// when the catalogue lacks it. This tree's catalogues are shared with
-// Mudskipper's launcher and live outside `nvidia\cmac`, so they gain the new
-// start reasons only when those are added there; until then the English
-// sentence shows, as it did before the keys.
-fn localize_start_reason(why: &str) -> &str {
-    match start_reason_key(why) {
-        Some(key) => cmac_core::i18n::lookup(key).unwrap_or(why),
-        None => why,
-    }
+    cmac_core::i18n::text(match when {
+        When::Now => "menu.effect.now",
+        When::Reset => "menu.effect.reset",
+        When::Start(_) => "menu.effect.start",
+    })
+    .to_owned()
 }
 
 /// The file as it is written when there is none: every option at its
@@ -433,84 +398,20 @@ mod tests {
         assert_eq!(entries, [("upscaler", "dlss"), ("reflex", "off"), ("sharpening", "0.2")]);
     }
 
-    /// The reasons already mapped to a locale key keep their localised text
-    /// under the default (English) catalog.
+    /// F1 says when a change takes effect and no more: no start's reason and no bracket, for
+    /// any setting; the file's comments keep the reason.
     #[test]
-    fn mapped_start_reasons_keep_their_localised_text() {
-        let mapped = [
-            ("the title makes its window and back buffers at this size once, at start", "setting.start_reason.resolution"),
-            ("no hook of the condition of the settings manager's update", "setting.start_reason.no_update_hook"),
-            ("neither DLSS nor FSR is there, or no hook of the title's frame reset", "setting.start_reason.no_upscaler_or_reset"),
-        ];
-        for (why, key) in mapped {
-            let expected = cmac_core::i18n::format("menu.effect.start", &[&cmac_core::i18n::text(key)]);
-            assert_eq!(when_localized(When::Start(why)), expected);
+    fn the_menu_says_when_a_change_takes_effect_without_the_reason() {
+        for key in ["menu.effect.now", "menu.effect.reset", "menu.effect.start"] {
+            let said = cmac_core::i18n::lookup(key).unwrap_or_else(|| panic!("{key} is in no catalog"));
+            assert!(!said.contains(['(', '{']), "{key}: {said}");
         }
-    }
-
-    /// The two reasons that used to fall through to raw English (upload
-    /// buffers, HUD reset) now have locale keys of their own: the key must
-    /// exist in the catalog (not fall back to the raw key) and the menu
-    /// text must be built from the catalog entry, like the mapped reasons.
-    #[test]
-    fn unmapped_start_reasons_have_locale_keys() {
-        for (why, key) in [
-            (
-                "host GPU upload buffers are chosen once at device startup",
-                "setting.start_reason.upload_buffers",
-            ),
-            (
-                "the experimental HUD frame reset is unavailable",
-                "setting.start_reason.hud_reset",
-            ),
-        ] {
-            assert!(
-                cmac_core::i18n::lookup(key).is_some(),
-                "{key} is missing from every locale catalog"
-            );
-            let out = when_localized(When::Start(why));
-            let expected = cmac_core::i18n::format("menu.effect.start", &[&cmac_core::i18n::text(key)]);
-            assert_eq!(out, expected);
-        }
-    }
-
-    /// Every start reason in the settings table must map to a catalogue key
-    /// that exists, and the overlay must use that translated sentence. Unlike
-    /// the pair lists above, this catches a new When::Start row automatically.
-    ///
-    /// 2026-12-11 (round 3 upstream sync): upstream #5878 (vanya890,
-    /// 8a363853). This tree's own rows (the translated screen effects and
-    /// the code patches: depth of field, the aim vignette, dark edges, heat
-    /// haze) have no catalogue sentence yet and show their English one, so
-    /// they are passed over here; any other row is held to upstream's rule.
-    #[test]
-    fn every_start_reason_in_the_table_has_a_localised_sentence() {
-        const THIS_TREES: [&str; 2] = [
-            "the title's shaders are translated with it once, at start",
-            "the title's code is patched for it once, before it runs",
-        ];
         for setting in SETTINGS {
-            let When::Start(why) = setting.when else {
-                continue;
-            };
-            if THIS_TREES.contains(&why) {
-                assert_eq!(start_reason_key(why), None, "{why} has a key now: drop it from THIS_TREES");
-                assert_eq!(
-                    when_localized(When::Start(why)),
-                    cmac_core::i18n::format("menu.effect.start", &[&why]),
-                    "{why}"
-                );
-                continue;
+            let said = when_localized(setting.when);
+            if let When::Start(why) = setting.when {
+                assert!(!said.contains(why), "{}: {said}", setting.key);
+                assert!(when(setting.when).contains(why), "{}: the file's comment", setting.key);
             }
-            let key = start_reason_key(why)
-                .unwrap_or_else(|| panic!("no locale key for start reason: {why}"));
-            assert!(
-                cmac_core::i18n::lookup(key).is_some(),
-                "locale key {key} for start reason {why} is missing from the catalogues"
-            );
-            let expected =
-                cmac_core::i18n::format("menu.effect.start", &[&cmac_core::i18n::text(key)]);
-            assert_eq!(when_localized(When::Start(why)), expected, "{why}");
         }
     }
 }

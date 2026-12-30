@@ -1619,7 +1619,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 value: at.custom.map_or_else(|| super::extra::name(o.values[at.index].1).to_owned(), |sens| sens.to_string()),
                 control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                 values,
-                dim: fixed,
+                dim: fixed || (o.key == "rr_raw" && super::beer_rr::needs_rr(s)),
                 pending,
                 default: false,
             }
@@ -1759,8 +1759,9 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             if super::extra::waiting(s, i) {
                 notes.push(format!("\t{}", cmac_core::i18n::format("menu.status.this_run", &[&super::extra::started_name(s, i)])));
             }
-            // Beer RR on, and what it runs on is not chosen (2026-12-22).
-            if o.key == "rr_raw" && super::beer_rr::idle(s) {
+            // Beer RR on, and what it runs on is not chosen (2026-12-22), or off without
+            // Ray Reconstruction.
+            if o.key == "rr_raw" && (super::beer_rr::idle(s) || super::beer_rr::needs_rr(s)) {
                 notes.push(t("look.start.rr_raw.needs").to_owned());
             }
             // The row's variable with CMAC_MENU_VARS=1 (2026-12-07, plan UI-7).

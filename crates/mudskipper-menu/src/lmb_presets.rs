@@ -21,7 +21,7 @@ pub struct Preset {
     pub series_s: bool,
     /// The upscaler's mode; the upscaler itself is DLSS in all five.
     pub upscaler_mode: &'static str,
-    /// DLSS Ray Reconstruction, and with it Ray tracing quality "Crisp" and
+    /// DLSS Ray Reconstruction, and with it Crisp reflections at "Crisp" and
     /// Beer RR (the source ties the three: `beer_rr`).
     pub ray_reconstruction: bool,
     /// Reflex with its boost, else Reflex alone.

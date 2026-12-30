@@ -1696,7 +1696,7 @@ mod tests {
             ("rt_experimental", "CMAC_RT_EXPERIMENTAL", &["0", "1"], &["32 steps", "Ultra ray-traced lighting", "frame rate", "1.0.2.1"]),
             ("rt_q3_probes", "CMAC_RT_Q3_PROBES", &["32", "16", "8"], &["32 is the usual choice", "frame rate"]),
             ("rt_probe_atlas_32", "CMAC_RT_PROBE_ATLAS_32", &["0", "1"], &["Warning: it breaks mirror reflections indoors", "pink and blue", "1.0.2.1"]),
-            ("rr_denoiser", "CMAC_RR_DENOISER", &["stock", "light", "raw"], &["only while Ray tracing quality is off", "1.0.2.1"]),
+            ("rr_denoiser", "CMAC_RR_DENOISER", &["stock", "light", "raw"], &["only while Crisp reflections is off", "1.0.2.1"]),
             ("rt_gi_ultra_hold", "CMAC_RT_GI_ULTRA_HOLD", &["0", "1"], &["the game uses high instead", "Off: ultra stays ultra"]),
         ];
         for (key, var, values, words) in rows {
@@ -1767,9 +1767,8 @@ mod tests {
         // file, as another test may have another language chosen at this moment.
         let english = include_str!("../../../../../../locales/en.json");
         let about = english.lines().find(|l| l.contains("\"look.start.rt_quality.about\"")).expect("the English help");
-        assert!(about.contains("farther") && about.contains("frame rate"), "{about}");
-        for part in ["Off:", "Crisp:", "Auto:", "Max:", "Raw and RR:"] {
-            assert!(about.contains(part), "{part} is not explained: {about}");
+        for part in ["farther", "frame rate", "Off", "Auto and Crisp need Ray Reconstruction"] {
+            assert!(about.contains(part), "{part} is not said: {about}");
         }
         if fixed(i) {
             return; // CMAC_RT_QUALITY set where the tests run: the row is fixed
@@ -1846,12 +1845,14 @@ mod tests {
         let off = (current(&s, i), waiting(&s, i), super::super::beer_rr::idle(&s));
         let file_off = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
         // The row on with something missing: the note.
-        let mut idle = Vec::new();
+        let (mut idle, mut grey) = (Vec::new(), Vec::new());
         for text in ["", "[picture]\nupscaler = fsr\nray_reconstruction = on\n", "[picture]\nupscaler = dlss\nray_reconstruction = off\n"] {
             let mut other = state(text);
             set(&mut other, i, 0);
             idle.push(super::super::beer_rr::idle(&other));
+            grey.push(super::super::beer_rr::needs_rr(&other));
         }
+        grey.push(super::super::beer_rr::needs_rr(&s));
         set(&mut s, i, 0);
         let on = (current(&s, i), waiting(&s, i), super::super::beer_rr::idle(&s));
         let file_on = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
@@ -1860,6 +1861,7 @@ mod tests {
         assert_eq!(off, (1, true, false), "off, it waits for the next start");
         assert!(file_off.contains("rr_raw = 0"), "{file_off:?}");
         assert_eq!(idle, [true; 3], "something it runs on is missing");
+        assert_eq!(grey, [true, false, true, false], "grey while Ray Reconstruction is off, and only then");
         assert_eq!(on, (0, false, false), "set back, it waits no more");
         assert!(!file_on.contains("rr_raw"), "on is the default: {file_on:?}");
     }

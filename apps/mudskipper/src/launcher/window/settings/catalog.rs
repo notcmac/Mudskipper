@@ -422,7 +422,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_RT_QUALITY",
         label: "look.start.rt_quality.label",
-        help: "Crisp traces ray-traced reflections farther and cleans them in two passes, and lighting reacts faster. Auto is the same as Crisp, and both work only while DLSS Ray Reconstruction is running. Max is stronger, Raw and RR leave the cleaning to DLSS Ray Reconstruction. It costs frame rate. Needs ray tracing on.",
+        help: "look.start.rt_quality.about",
         values: &[("", "launcher.value.off"), ("auto", "menu.choice.auto"), ("crisp", "Crisp"), ("max", "Max"), ("raw", "Raw"), ("rr", "RR")],
     },
     KeyRow {
@@ -452,7 +452,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     KeyRow {
         key: "CMAC_RR_DENOISER",
         label: "look.start.rr_denoiser.label",
-        help: "How the game cleans its reflections while DLSS Ray Reconstruction is working. Light is shorter, Raw is not at all and costs frame rate. Only while Ray tracing quality is off.",
+        help: "How the game cleans its reflections while DLSS Ray Reconstruction is working. Light is shorter, Raw is not at all and costs frame rate. Only while Crisp reflections is off.",
         values: &[("", "launcher.value.game_own"), ("light", "Light"), ("raw", "Raw")],
     },
     KeyRow {
@@ -1949,7 +1949,7 @@ mod tests {
             ("CMAC_RT_EXPERIMENTAL", &["1"], "costs frame rate"),
             ("CMAC_RT_Q3_PROBES", &["16", "8"], "32 is the usual choice"),
             ("CMAC_RT_PROBE_ATLAS_32", &["1"], "breaks mirror reflections indoors"),
-            ("CMAC_RR_DENOISER", &["light", "raw"], "Only while Ray tracing quality is off"),
+            ("CMAC_RR_DENOISER", &["light", "raw"], "Only while Crisp reflections is off"),
             ("CMAC_RT_GI_ULTRA_HOLD", &["1"], "Off: ultra stays ultra"),
         ] {
             let id = Id::Key(key);
@@ -2004,7 +2004,7 @@ mod tests {
         assert!(!changed.extra.contains("CMAC_RT_QUALITY"), "{}", changed.extra);
         assert_ne!(label(id), "look.start.rt_quality.label");
         let about = help(id);
-        assert!(about.contains("farther") && about.contains("costs frame rate"), "{about}");
+        assert!(about.contains("farther") && about.contains("Off costs no frame rate"), "{about}");
     }
 
     /// 2026-12-26, the owner: (words left out)

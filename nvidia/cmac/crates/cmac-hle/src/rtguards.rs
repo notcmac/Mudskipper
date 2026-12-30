@@ -1,6 +1,6 @@
 //! Guards for the title's ray tracing, on unless `CMAC_RT_GUARDS=0`, fixes for
 //! its ultra global illumination, on unless `CMAC_RT_ULTRA_FIXES=0`, and five
-//! optional changes of it, each off unless asked: the "Ray tracing quality"
+//! optional changes of it, each off unless asked: the "Crisp reflections"
 //! presets (`CMAC_RT_QUALITY`), the Ultra GI layer (`CMAC_RT_GI_ULTRA`), the
 //! experimental layer (`CMAC_RT_EXPERIMENTAL`), full-detail reflections
 //! (`CMAC_FULL_REFLECTIONS`) and the denoiser that follows DLSS Ray
@@ -79,7 +79,7 @@
 //! size: `CMAC_FULL_REFLECTIONS=grid` is that form. [`full_grid_asked`] is for the
 //! translator, whose fixes for the title's full-grid shaders are needed with it.
 //!
-//! # Ray tracing quality (`CMAC_RT_QUALITY`)
+//! # Crisp reflections (`CMAC_RT_QUALITY`)
 //!
 //! The source's `LARP_RT_ULTRA`, its values and their meaning: `crisp` (the
 //! reflection denoiser on with two spatial passes, reflections traced 1.5
@@ -1826,7 +1826,7 @@ fn quality_line(asked: Asked, quality: &Quality) -> String {
     let what = tuned_names(asked);
     match quality {
         Quality::Off => {
-            "ray tracing quality: off (the Ray tracing quality row or CMAC_RT_QUALITY sets a preset), nothing written".to_owned()
+            "ray tracing quality: off (the Crisp reflections row or CMAC_RT_QUALITY sets a preset), nothing written".to_owned()
         }
         Quality::OtherBuild => format!("ray tracing quality: {what}: not for this game build (1.0.2.1 only), nothing written"),
         Quality::LeftOut(why) => format!("ray tracing quality: {what} left out, nothing written: {why}"),

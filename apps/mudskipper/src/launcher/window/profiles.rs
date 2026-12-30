@@ -970,7 +970,7 @@ fn layout(experimental: &dyn Fn(&str) -> Option<(&'static str, &'static [&'stati
     use super::super::profile_check::{Layout, Place};
     const FIELDS: [&str; 14] = [
         "Console",
-        "Upscaler quality",
+        "Upscaler mode",
         "FSR version",
         "DLSS",
         "Frame generation",
