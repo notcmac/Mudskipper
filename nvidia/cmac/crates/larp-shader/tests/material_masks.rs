@@ -27,3 +27,16 @@ fn material_masks_square_the_specular_before_the_decode() {
     }
     assert!(!text.contains("(2.0f - gbSpec"), "the decode subtracts the unsquared texel");
 }
+
+/// The noise that shares out the reflection rays goes on for 256 frames, in both sources alike
+/// (2026-12-30).
+#[test]
+fn material_masks_noise_does_not_repeat_after_eight_frames() {
+    let shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders");
+    for dir in ["replace", "promoted"].map(|d| shaders.join(d)).iter().filter(|d| d.is_dir()) {
+        let text = std::fs::read_to_string(dir.join("f0c91b4d2578f5bf.compute.hlsl")).unwrap();
+        let line = "float ign = eval_ign(pCenter, (float)((frameIdx5504 + 4u) & 255u));";
+        assert_eq!(text.matches(line).count(), 1, "{}", dir.display());
+        assert!(!text.contains("frameIdx5504 & 7u"), "{}", dir.display());
+    }
+}

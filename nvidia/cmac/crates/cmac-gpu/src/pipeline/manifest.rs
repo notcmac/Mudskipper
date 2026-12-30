@@ -710,11 +710,12 @@ const RUNTIME_ONLY_VODKA9_DRAW: [&str; 13] = [
     "CMAC_PIPELINE_FLAGS",
 ];
 /// Another port lists its own names in `RUNTIME_ONLY` too.
-const RUNTIME_ONLY_VODKA090_EXPERIMENTS: [&str; 9] = [
+const RUNTIME_ONLY_VODKA090_EXPERIMENTS: [&str; 10] = [
     "CMAC_SAFECOPY_SSE2_CUTOFF",
     "CMAC_INDIRECT_ADAPTIVE_SPLIT",
     "CMAC_CLAMP_HOIST",
     "CMAC_BLANK_UNFILLED",
+    "CMAC_DISPATCH_CAP",
     "CMAC_RT_COMPACT_MOST",
     "CMAC_RT_SCOPED_BARRIERS",
     "CMAC_REFLEX_PAIRED_MARKS",
@@ -824,8 +825,9 @@ const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PR
 /// The title's stages on the processor, timed (`crate::stagetimes`), how many of its job workers
 /// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`), and how many run at a higher
 /// priority, and at which, while the frame waits for it (`cmac-hle` `placement/raise.rs`; 2026-12-30).
-const RUNTIME_ONLY_PROCESSOR: [&str; 4] =
-    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL"];
+/// And whether its idle threads run below normal instead (`cmac-hle` `placement.rs`).
+const RUNTIME_ONLY_PROCESSOR: [&str; 5] =
+    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL", "CMAC_IDLE_LIFT"];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).
