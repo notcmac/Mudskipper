@@ -361,10 +361,17 @@ struct Slot {
 
 /// A copy of a frame's own phase-82 depth (STEADY's GLASS), shared with every slide that binds it: a slide's clone (its
 /// lease, [`hold_for_list`]) is let go only once the list it was recorded into has run, behind that list's own signal.
-pub(crate) struct OwnTex(ID3D12Resource);
+/// Its bytes are counted in `memory::made` while it lives and taken off when the last holder lets it go.
+pub(crate) struct OwnTex(ID3D12Resource, u64);
 // SAFETY: D3D12 resources are free-threaded; an `OwnTex` is only cloned, named in lists and dropped.
 unsafe impl Send for OwnTex {}
 unsafe impl Sync for OwnTex {}
+
+impl Drop for OwnTex {
+    fn drop(&mut self) {
+        super::memory::freed(self.1);
+    }
+}
 
 /// One slot of the own-depth ring: N's own depth for N's slides, apart from the N+1 slots (written again by N + the
 /// slots in use while a slide of N may still wait at its gate: up to the card grid's hold or its 500 ms watchdog).
@@ -383,9 +390,25 @@ impl OwnSlot {
     }
 }
 
-/// Own-depth slots: the picture ring's 3 frames may each have slides pending; with every slot held a frame's copy is
-/// skipped (counted) and its slides take the stash's test.
-const OWN_SLOTS: usize = 3;
+/// Own-depth slots for `depth` N+1 slots in use: one more. N's slides may still be recorded until N + depth's present
+/// (with the picture ring, 3: until N+3's, `present` / `ring_reused`), and N + depth's phase-82 copy comes before that
+/// present, so it must find a slot other than N's: N, ..., N + depth - 1 and one free. (Without the ring, 2: N's
+/// slides go before N+1's present, so 3 is one to spare.) Pure.
+fn own_slots(depth: usize) -> usize {
+    depth.max(1) + 1
+}
+
+/// Title frames a retired own ring is kept at most while a copy into it was recorded and never signalled (its
+/// submission failed or never came): past every frame the title's lists can be behind the submit thread.
+const UNSIGNALLED_FRAMES: u64 = 16;
+
+/// An own ring a remake or reset replaced, kept until every copy recorded into it (in the title's lists, on the
+/// graphics queue, not behind our fence) has finished on the card ([`own_ring_free`]).
+struct RetiredOwn {
+    slots: Vec<OwnSlot>,
+    /// [`Copies::frames`] when it was retired.
+    at: u64,
+}
 
 /// Our textures (ring of 2 slots, 3 with the picture ring, × {depth, motion} made like the title's (same size and format, so a whole-resource
 /// copy holds), at render size; + surfaces with FILL), resting in a shader-readable state.
@@ -404,7 +427,9 @@ pub(crate) struct Copies {
     retired: Vec<[Slot; MOST_SLOTS]>,
     /// The own-depth ring (STEADY's GLASS only; else empty), and the rings a remake replaced.
     own: Vec<OwnSlot>,
-    retired_own: Vec<Vec<OwnSlot>>,
+    retired_own: Vec<RetiredOwn>,
+    /// The copies recorded since the start (one per title frame): the age of a retired own ring.
+    frames: u64,
 }
 
 const SLOT_NONE: Slot =
@@ -420,6 +445,7 @@ static COPIES: Mutex<Copies> = Mutex::new(Copies {
     retired: Vec::new(),
     own: Vec::new(),
     retired_own: Vec::new(),
+    frames: 0,
 });
 
 fn copies_lock() -> MutexGuard<'static, Copies> {
@@ -434,15 +460,31 @@ pub(crate) fn copies() -> Option<MutexGuard<'static, Copies>> {
 }
 
 impl Copies {
-    /// The own-depth ring retired with the copies (slides' leases keep their textures besides).
+    /// The own-depth ring retired with the copies: kept here until its copies have run ([`Copies::settle_own`]);
+    /// slides' leases keep its textures besides, behind our lists' signals.
     fn retire_own(&mut self) {
         let old = std::mem::take(&mut self.own);
         if !old.is_empty() {
-            if self.retired_own.len() >= RETIRED {
-                self.retired_own.remove(0);
-            }
-            self.retired_own.push(old);
+            self.retired_own.push(RetiredOwn { slots: old, at: self.frames });
         }
+    }
+
+    /// Retired own rings whose copies have all finished on the card (each slot's group signal, on its own queue's
+    /// fence) are let go; one with a copy never signalled after [`UNSIGNALLED_FRAMES`] too.
+    fn settle_own(&mut self) {
+        if self.retired_own.is_empty() {
+            return;
+        }
+        let host = crate::host::host();
+        let done = |s: Sent| {
+            // SAFETY: a host queue's live fence.
+            host.is_some_and(|h| unsafe { h.queue_fence(s.queue).GetCompletedValue() } >= s.value)
+        };
+        let frames = self.frames;
+        self.retired_own.retain(|r| {
+            let slots: Vec<_> = r.slots.iter().map(|o| (o.frame, o.ready)).collect();
+            !own_ring_free(&slots, r.at, frames, &done)
+        });
     }
 
     /// Remade for `key` (`descs`: motion, depth; `surfaces` with FILL): the old set retired. False if a texture
@@ -500,8 +542,9 @@ impl Copies {
         }
         // (GLASS: N's own depth, made like N+1's depth copies; none made leaves the ring empty, the stash's test.)
         if glass_wanted() {
-            let own: Option<Vec<OwnSlot>> = (0..OWN_SLOTS)
-                .map(|_| make(descs[1]).map(|t| OwnSlot { tex: Arc::new(OwnTex(t)), frame: None, ready: None, render: None }))
+            let bytes = placed_bytes(&like(descs[1]));
+            let own: Option<Vec<OwnSlot>> = (0..own_slots(self.depth))
+                .map(|_| make(descs[1]).map(|t| OwnSlot { tex: Arc::new(OwnTex(t, bytes)), frame: None, ready: None, render: None }))
                 .collect();
             self.own = own.unwrap_or_default();
         }
@@ -589,6 +632,8 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         surface_descs.clear();
     }
     let mut copies = copies_lock();
+    copies.frames += 1;
+    copies.settle_own();
     let with_surfaces = {
         let c = &mut *copies;
         match plan(c.made_for.as_ref(), &mut c.pending, c.failed_for.as_ref(), &key) {
@@ -631,7 +676,7 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         None
     } else {
         let held: Vec<_> = copies.own.iter().map(|o| (o.frame, o.leased())).collect();
-        match own_pick(&held, id) {
+        match own_pick(&held, id, held.len() as u64) {
             Some(i) => {
                 let o = &mut copies.own[i];
                 o.frame = Some(id);
@@ -742,15 +787,27 @@ fn glass_wanted() -> bool {
 
 /// The own slot frame `id`'s copy goes into (pure; `slots`: each one's frame and whether a slide holds it): never one a
 /// slide still holds, however long its gate is held (the card grid's hold, its 500 ms watchdog: the lease is let go only
-/// behind the slide list's own signal), nor one already holding `id`; an empty one first, else the oldest frame. None:
-/// every slot held, no copy (that frame's slides take the stash's test).
-fn own_pick(slots: &[(Option<FrameId>, bool)], id: FrameId) -> Option<usize> {
+/// behind the slide list's own signal), nor one whose frame's slides may still be recorded (a frame f within `late`
+/// frames of `id`: [`own_slots`], the lease only comes when a slide is recorded); an empty one first, else the oldest
+/// frame. None: no slot free, no copy (that frame's slides take the stash's test).
+fn own_pick(slots: &[(Option<FrameId>, bool)], id: FrameId, late: u64) -> Option<usize> {
     slots
         .iter()
         .enumerate()
-        .filter(|(_, (frame, leased))| !leased && *frame != Some(id))
+        .filter(|(_, (frame, leased))| !leased && frame.is_none_or(|f| f.0.saturating_add(late) <= id.0))
         .min_by_key(|(_, (frame, _))| frame.map_or(0, |f| f.0.saturating_add(1)))
         .map(|(i, _)| i)
+}
+
+/// A retired own ring may be let go (pure; `slots`: each one's frame and group signal): every copy recorded into it has
+/// finished on the card (`done`), or a copy never signalled was recorded `UNSIGNALLED_FRAMES` or more frames ago
+/// (`at`: when it was retired, `now`: the frames since the start).
+fn own_ring_free(slots: &[(Option<FrameId>, Option<Sent>)], at: u64, now: u64, done: &dyn Fn(Sent) -> bool) -> bool {
+    slots.iter().all(|&(frame, ready)| match (frame, ready) {
+        (None, _) => true,
+        (Some(_), Some(s)) => done(s),
+        (Some(_), None) => now.saturating_sub(at) >= UNSIGNALLED_FRAMES,
+    })
 }
 
 /// N's own phase-82 depth for N's slides (STEADY's GLASS): the copy made like N+1's, before the glass and the water, in
@@ -870,12 +927,15 @@ pub(crate) fn reset() {
 /// The copy sets [`reset`] and remakes retired, taken out to be let go once no list of ours can still name them
 /// (the caller holds them behind its fence: `dlssfg`'s `mv_reset` / `mv_follow` through `Presenting::retire`).
 /// None when nothing is retired. Without it the retired sets were only dropped by a later reset while on.
+/// (Retired own rings are not handed out: copies into them ran in the title's lists, which our fence does not cover;
+/// they are let go here once those copies have finished on the card, `Copies::settle_own`.)
 pub(crate) fn forget_retired() -> Option<Box<dyn std::any::Any + Send>> {
     let mut c = copies_lock();
-    if c.retired.is_empty() && c.retired_own.is_empty() {
+    c.settle_own();
+    if c.retired.is_empty() {
         return None;
     }
-    Some(Box::new((std::mem::take(&mut c.retired), std::mem::take(&mut c.retired_own))))
+    Some(Box::new(std::mem::take(&mut c.retired)))
 }
 
 /// Whether frame `id`'s copy may be written into a slot holding `held`: not when it already holds `id` (a slide
@@ -1138,29 +1198,72 @@ mod tests {
     fn an_own_slot_a_slide_holds_is_never_written() {
         let f = |n: u64| Some(FrameId(n));
         // (Empty first, then the oldest frame; never the one already holding this frame.)
-        assert_eq!(own_pick(&[(f(7), false), (None, false), (f(8), false)], FrameId(9)), Some(1));
-        assert_eq!(own_pick(&[(f(7), false), (f(5), false), (f(8), false)], FrameId(9)), Some(1));
-        assert_eq!(own_pick(&[(f(9), false), (f(5), true)], FrameId(9)), None);
+        // (Empty first, then the oldest frame old enough; never the one already holding this frame.)
+        assert_eq!(own_pick(&[(f(3), false), (None, false), (f(8), false)], FrameId(9), 3), Some(1));
+        assert_eq!(own_pick(&[(f(4), false), (f(2), false), (f(8), false)], FrameId(9), 3), Some(1));
+        assert_eq!(own_pick(&[(f(9), false), (f(2), true)], FrameId(9), 3), None);
         // (The oldest is held by a slide still at its gate: the next oldest.)
-        assert_eq!(own_pick(&[(f(7), false), (f(5), true), (f(8), false)], FrameId(9)), Some(0));
+        assert_eq!(own_pick(&[(f(4), false), (f(2), true), (f(8), false)], FrameId(9), 3), Some(0));
         // (Every slot held: no copy.)
-        assert_eq!(own_pick(&[(f(7), true), (f(5), true), (f(8), true)], FrameId(9)), None);
+        assert_eq!(own_pick(&[(f(4), true), (f(2), true), (f(3), true)], FrameId(9), 3), None);
     }
 
     #[test]
     fn a_gate_held_past_the_watchdog_keeps_its_slot() {
         // (A slide of frame 10 bound own slot 0 and waits at its gate: 500 ms at 60 fps is 30 frames. However many
         // frames come, slot 0 is not written while the lease is held: frames 11, 12, ... rotate through slots 1 and 2.)
-        let mut slots = [(Some(FrameId(10)), true), (None, false), (None, false)];
+        // (The picture ring's 3 N+1 slots: 4 own slots, a frame's slot free 4 frames on. With one held, some frames'
+        // copies are skipped: their slides take the stash's test.)
+        let late = own_slots(3) as u64;
+        let mut slots = [(Some(FrameId(10)), true), (None, false), (None, false), (None, false)];
+        let mut copied = 0;
         for id in 11..11 + 30u64 {
-            let at = own_pick(&slots, FrameId(id)).expect("a free slot");
-            assert_ne!(at, 0, "frame {id} wrote the held slot");
-            slots[at].0 = Some(FrameId(id));
+            if let Some(at) = own_pick(&slots, FrameId(id), late) {
+                assert_ne!(at, 0, "frame {id} wrote the held slot");
+                slots[at].0 = Some(FrameId(id));
+                copied += 1;
+            }
         }
+        assert!(copied >= 20, "{copied} of 30 frames copied while the gate held");
         assert_eq!(slots[0].0, Some(FrameId(10)), "frame 10's depth still in its slot");
         // (Let go behind the list's signal: the slot is free again, the oldest.)
         slots[0].1 = false;
-        assert_eq!(own_pick(&slots, FrameId(41)), Some(0));
+        assert_eq!(own_pick(&slots, FrameId(41), late), Some(0));
+    }
+
+    #[test]
+    fn ns_slot_outlives_n3s_copy_before_ns_late_slide_takes_its_lease() {
+        // (Picture ring: 3 N+1 slots, N's slides recorded until N+3's present. Frames 10, 11, 12 copied, no slide of 10
+        // recorded yet (no lease): 13's copy, before 13's present, must not take 10's slot.)
+        assert_eq!(own_slots(3), 4);
+        let late = own_slots(3) as u64;
+        let mut slots = [(None, false); 4];
+        for (k, id) in (10..13u64).enumerate() {
+            assert_eq!(own_pick(&slots, FrameId(id), late), Some(k));
+            slots[k].0 = Some(FrameId(id));
+        }
+        let at = own_pick(&slots, FrameId(13), late).expect("the spare slot");
+        assert_ne!(slots[at].0, Some(FrameId(10)), "13's copy wrote 10's depth before its last slide");
+        slots[at].0 = Some(FrameId(13));
+        // (After 13's present no slide of 10 is recorded: 14's copy takes 10's slot.)
+        assert_eq!(slots[own_pick(&slots, FrameId(14), late).unwrap()].0, Some(FrameId(10)));
+        // (Three slots would have had none to spare: 13's copy is skipped rather than write 10's.)
+        let three = [(Some(FrameId(10)), false), (Some(FrameId(11)), false), (Some(FrameId(12)), false)];
+        assert_eq!(own_pick(&three, FrameId(13), late), None);
+        // (Without the ring: 2 N+1 slots, 3 own.)
+        assert_eq!(own_slots(2), 3);
+    }
+
+    #[test]
+    fn a_retired_own_ring_goes_once_its_copies_ran() {
+        let s = |v: u64| Some(Sent { queue: 0, value: v });
+        let done = |sent: Sent| sent.value <= 5;
+        // (Every copy signalled and reached: free; one not reached: kept.)
+        assert!(own_ring_free(&[(Some(FrameId(1)), s(4)), (None, None)], 0, 1, &done));
+        assert!(!own_ring_free(&[(Some(FrameId(1)), s(4)), (Some(FrameId(2)), s(6))], 0, 1, &done));
+        // (A copy recorded and never signalled: kept, then let go after the frames bound.)
+        assert!(!own_ring_free(&[(Some(FrameId(2)), None)], 10, 10 + UNSIGNALLED_FRAMES - 1, &done));
+        assert!(own_ring_free(&[(Some(FrameId(2)), None)], 10, 10 + UNSIGNALLED_FRAMES, &done));
     }
 
     #[test]
