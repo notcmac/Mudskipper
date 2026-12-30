@@ -7,14 +7,17 @@
 //! every list of a frame (`crate::cardpace`): it holds the next tick back by
 //! what waited for nothing, and gives time back as soon as the card has none.
 //!
-//! It stands in only where Reflex is on (not Boost), the driver has it, no
+//! It stands in only where Reflex is on or at Boost, the driver has it, no
 //! frames are generated, and neither a frame cap nor VSync holds the frames.
 //! Everywhere else Reflex works as before. While it stands in, the driver's
 //! mode is off, as with Reflex off.
 //!
-//! 2026-12-30. `CMAC_TICK_PACE=boost` lets it stand in at Boost too. Of the
-//! driver's Boost only the sleep goes: the card's clocks stay up as Boost asks
-//! ([`keeps_clocks`]). Unset, Boost is the driver's alone, as before.
+//! 2026-12-30. At Boost too, unless `CMAC_TICK_PACE=1` (until then only with
+//! `boost`). Of the driver's Boost only the sleep goes: the card's clocks stay
+//! up as Boost asks ([`keeps_clocks`]). Measured on an RTX 5070 Ti at 2560x1440,
+//! three flights against three: 54.1 frames a second instead of 52.5, the card
+//! without work for 0.06 ms of a frame instead of 0.28 to 0.42, and 1.7 to
+//! 1.9 ms more of input delay by our own count.
 //!
 //! Its authors measured 62.0 frames a second instead of 56.7 in the city on an RTX 5080
 //! at 2560x1440; the figures of our engine are in the change's notes.
@@ -122,11 +125,11 @@ impl Law {
 enum Choice {
     /// `0`: the driver's sleep alone, as before 2026-12-24.
     Never,
-    /// In place of the driver's sleep, where the driver has one.
+    /// Unset, and `boost`: in place of the driver's sleep, where the driver
+    /// has one, with Reflex on and at Boost.
     InPlace,
-    /// `boost`: as [`Choice::InPlace`], and with Reflex at Boost too.
-    Boost,
-    /// `1`: also on a card whose driver has no Reflex (for trials).
+    /// `1`: not at Boost, and also on a card whose driver has no Reflex (for
+    /// trials).
     Always,
 }
 
@@ -134,15 +137,14 @@ fn choice_by(value: Option<&str>) -> Choice {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0" | "off" | "false" | "no") => Choice::Never,
         Some("1" | "on" | "true" | "always") => Choice::Always,
-        Some("boost") => Choice::Boost,
         _ => Choice::InPlace,
     }
 }
 
 /// Whether our wait may have the ticks at the mode asked for (`wanted`): at On,
-/// and at Boost where the choice names it.
+/// and at Boost unless the choice is `1`.
 const fn on_at(choice: Choice, wanted: u8) -> bool {
-    wanted == Mode::On as u8 || (wanted == Mode::Boost as u8 && matches!(choice, Choice::Boost))
+    wanted == Mode::On as u8 || (wanted == Mode::Boost as u8 && matches!(choice, Choice::InPlace))
 }
 
 fn choice() -> Choice {
@@ -152,7 +154,7 @@ fn choice() -> Choice {
         tracing::info!(
             ?choice,
             "low latency: our own wait before a game tick in place of the driver's sleep, without generated frames, a \
-             frame cap or VSync (CMAC_TICK_PACE; 0: the driver's sleep alone; boost: at Reflex's Boost too)"
+             frame cap or VSync (CMAC_TICK_PACE; 0: the driver's sleep alone; 1: not at Reflex's Boost)"
         );
         choice
     })
@@ -176,7 +178,7 @@ struct Now {
 const fn ours(choice: Choice, now: Now) -> bool {
     let offered = match choice {
         Choice::Never => false,
-        Choice::InPlace | Choice::Boost => now.driver,
+        Choice::InPlace => now.driver,
         Choice::Always => true,
     };
     offered && now.on && !now.generating && !now.held && now.timed
@@ -207,11 +209,10 @@ pub(crate) fn stands_in() -> bool {
     )
 }
 
-/// Whether our wait stands in at Boost now (`CMAC_TICK_PACE=boost`): the
-/// driver's mode is off then, and only the clocks of its Boost are asked for
-/// (`super::lift_now`).
+/// Whether our wait stands in at Boost now: the driver's mode is off then, and
+/// only the clocks of its Boost are asked for (`super::lift_now`).
 pub(super) fn keeps_clocks() -> bool {
-    choice() == Choice::Boost && WANTED.load(Relaxed) == Mode::Boost as u8 && stands_in()
+    WANTED.load(Relaxed) == Mode::Boost as u8 && stands_in()
 }
 
 static TICKS: LazyLock<Mutex<(Law, Option<Instant>)>> = LazyLock::new(|| Mutex::new((Law::new(), None)));
@@ -235,7 +236,7 @@ pub(super) fn before_tick() {
                 "the driver's sleep, no wait of ours"
             } else if keeps_clocks() {
                 "our own wait stands in for the driver's sleep at Boost, the driver's low latency mode off and the \
-                 card's clocks kept up meanwhile (CMAC_TICK_PACE=boost)"
+                 card's clocks kept up meanwhile (CMAC_TICK_PACE; 0: the driver's sleep)"
             } else {
                 "our own wait stands in for the driver's sleep"
             }
@@ -304,17 +305,142 @@ mod tests {
         for on in ["1", "on", "always"] {
             assert_eq!(choice_by(Some(on)), Choice::Always, "{on:?}");
         }
-        assert_eq!([None, Some(""), Some("auto")].map(choice_by), [Choice::InPlace; 3]);
-        assert_eq!([Some("boost"), Some(" Boost ")].map(choice_by), [Choice::Boost; 2]);
+        assert_eq!([None, Some(""), Some("auto"), Some("boost"), Some(" Boost ")].map(choice_by), [Choice::InPlace; 5]);
     }
 
     #[test]
-    fn boost_is_the_drivers_unless_the_choice_names_it() {
+    fn boost_is_ours_unless_the_choice_is_1() {
         let [off, on, boost] = [Mode::Off, Mode::On, Mode::Boost].map(|mode| mode as u8);
-        for choice in [Choice::Never, Choice::InPlace, Choice::Always] {
-            assert_eq!([off, on, boost].map(|mode| on_at(choice, mode)), [false, true, false], "{choice:?}");
+        assert_eq!([off, on, boost].map(|mode| on_at(Choice::InPlace, mode)), [false, true, true]);
+        assert_eq!([off, on, boost].map(|mode| on_at(Choice::Always, mode)), [false, true, false]);
+    }
+
+    /// A driver that takes every mode and whose sleep is over at once.
+    mod driver {
+        use std::ffi::c_void;
+        use std::sync::PoisonError;
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+        use super::super::super::testing::{TOLD, driver_told};
+        use super::super::super::{API, Api, Marker, SleepMode, tick_begin, tick_end};
+
+        static SLEPT: AtomicU64 = AtomicU64::new(0);
+
+        unsafe extern "C" fn set_sleep_mode(_: *mut c_void, mode: *mut SleepMode) -> i32 {
+            // SAFETY: the caller's structure.
+            let mode = unsafe { &*mode };
+            driver_told(mode.low_latency != 0, mode.boost != 0).unwrap()
         }
-        assert_eq!([off, on, boost].map(|mode| on_at(Choice::Boost, mode)), [false, true, true]);
+
+        unsafe extern "C" fn sleep(_: *mut c_void) -> i32 {
+            SLEPT.fetch_add(1, Relaxed);
+            0
+        }
+
+        unsafe extern "C" fn marker(_: *mut c_void, _: *mut Marker) -> i32 {
+            0
+        }
+
+        pub(super) fn install() {
+            *TOLD.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
+            assert!(API.set(Ok(Api { streamline: false, device: 0, set_sleep_mode, sleep, marker, get_latency: None })).is_ok());
+        }
+
+        /// What it was told since the last call, as low latency and boost.
+        pub(super) fn told() -> Vec<(bool, bool)> {
+            std::mem::take(TOLD.lock().unwrap_or_else(PoisonError::into_inner).as_mut().unwrap())
+        }
+
+        /// Runs a game tick: what the driver was told, and how often it slept.
+        pub(super) fn tick() -> (Vec<(bool, bool)>, u64) {
+            tick_begin();
+            tick_end();
+            (told(), SLEPT.swap(0, Relaxed))
+        }
+    }
+
+    /// The driver's mode off, then the clocks of Boost.
+    const OURS: [(bool, bool); 2] = [(false, false), (false, true)];
+    const DRIVERS: [(bool, bool); 1] = [(true, true)];
+
+    fn drivers_from_here(what: &str) {
+        assert_eq!(driver::tick(), (DRIVERS.to_vec(), 1), "{what}: Boost is the driver's again from this tick on");
+        assert!(!stands_in() && !STANDING.load(Relaxed) && super::super::ACTIVE.load(Relaxed), "{what}");
+        assert_eq!(driver::tick(), (vec![], 1), "{what}: told once, and it sleeps before every tick");
+    }
+
+    fn ours_from_here(what: &str) {
+        assert_eq!(driver::tick(), (OURS.to_vec(), 0), "{what}: no sleep of the driver's from this tick on");
+        assert!(stands_in() && STANDING.load(Relaxed) && !super::super::ACTIVE.load(Relaxed), "{what}");
+        {
+            let mut ticks = TICKS.lock().unwrap();
+            let law = &mut ticks.0;
+            assert!(law.works.is_empty() && law.wanted == FIRST_SPARE_US && law.held == 0, "{what}: it begins afresh");
+            // Something learnt, that must not outlive the next change.
+            law.works.push_back(40_000);
+            law.wanted = 9_000;
+        }
+        assert_eq!(driver::tick(), (vec![], 0), "{what}: told once");
+    }
+
+    /// Frame generation, a frame cap and VSync switched on and off in play, with Reflex at Boost: at the next
+    /// tick there is one wait, the driver's or ours, and the card's clocks are up with either.
+    #[test]
+    fn at_boost_the_ticks_change_hands_at_every_switch() {
+        const NAME: &str = "at_boost_the_ticks_change_hands_at_every_switch";
+        crate::host::alone_in_process::alone(module_path!(), NAME, &[("CMAC_TICK_PACE", ""), ("CMAC_REFLEX_CPU_SLEEP", "always")], || {
+            let generate = |on: bool| {
+                crate::dlssfg::ask(u32::from(on));
+            };
+            let cap = |on: bool| crate::frame::cap(Some(if on { 90 } else { 0 }));
+            let vsync = |on: bool| crate::host::set_vsync(on);
+            driver::install();
+            super::super::set(Mode::Boost);
+            cap(false);
+            vsync(false);
+            ours_from_here("the start");
+
+            let switches: [(&str, &dyn Fn(bool)); 3] = [("frame generation", &generate), ("a frame cap", &cap), ("VSync", &vsync)];
+            for (what, switch) in switches {
+                switch(true);
+                drivers_from_here(&format!("{what} on"));
+                switch(false);
+                ours_from_here(&format!("{what} off"));
+            }
+
+            // Two at once: ours only when both are off.
+            generate(true);
+            cap(true);
+            drivers_from_here("frame generation and a cap");
+            generate(false);
+            assert_eq!(driver::tick(), (vec![], 1), "the cap still holds the frames");
+            vsync(true);
+            cap(false);
+            assert_eq!(driver::tick(), (vec![], 1), "VSync does now");
+            vsync(false);
+            ours_from_here("both off");
+
+            // There and back between two ticks, seen by the thread that presents.
+            generate(true);
+            assert!(super::super::api().is_some());
+            assert_eq!(driver::told(), DRIVERS);
+            generate(false);
+            assert!(super::super::api().is_none());
+            assert_eq!(driver::told(), OURS);
+            assert_eq!(driver::tick(), (vec![], 0));
+
+            // The mode itself: the clocks go with Boost and come back with it, the wait stays ours.
+            for (mode, told, stands) in [
+                (Mode::On, (false, false), true),
+                (Mode::Boost, (false, true), true),
+                (Mode::Off, (false, false), false),
+                (Mode::Boost, (false, true), true),
+            ] {
+                super::super::set(mode);
+                assert_eq!(driver::tick(), (vec![told], 0), "{mode:?}");
+                assert_eq!(STANDING.load(Relaxed), stands, "{mode:?}");
+            }
+        });
     }
 
     #[test]
@@ -328,13 +454,12 @@ mod tests {
             ("a cap or VSync", Now { held: true, ..free }),
             ("no timestamps", Now { timed: false, ..free }),
         ] {
-            for choice in [Choice::InPlace, Choice::Boost, Choice::Always] {
+            for choice in [Choice::InPlace, Choice::Always] {
                 assert!(!ours(choice, now), "{what}, {choice:?}");
             }
         }
-        assert!(ours(Choice::Boost, free));
         let amd = Now { driver: false, ..free };
-        assert!(!ours(Choice::InPlace, amd) && !ours(Choice::Boost, amd), "nothing changes on a card without Reflex");
+        assert!(!ours(Choice::InPlace, amd), "nothing changes on a card without Reflex");
         assert!(ours(Choice::Always, amd), "but for a trial");
     }
 
