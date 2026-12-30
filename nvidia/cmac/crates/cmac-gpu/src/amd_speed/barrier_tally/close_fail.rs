@@ -1,6 +1,6 @@
 //! np-narrow (2026-12-27): a host list that did not close (`HostList::close_native`, Close's
 //! E_INVALIDARG on the first world frame with `CMAC_AMD_TWIN_GLOBAL_NARROW` on, 8/8 tries
-//! [measured, c2tg-result.md]) names itself, without the debug layer.
+//! [measured]) names itself, without the debug layer.
 //!
 //! - On any card (logging only, no behaviour change: the run ends there as before, `host::fail`):
 //!   one ERROR line `host list did not close: ...` and the black box's `lists_not_closed` (759),

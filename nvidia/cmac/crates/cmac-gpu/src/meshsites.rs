@@ -3,7 +3,7 @@
 //! vertex and primitive outputs stored at more than one site, and the output writes whose index is
 //! not the lane's own (`flattenedThreadIdInGroup`). AMD's driver stages every vertex output in
 //! group memory when an output has a second store site or a write's index is not the lane's
-//! (gbuffer.md K3, measured in RGA); this counts the programs that have that shape, so a change
+//! (K3, measured in RGA); this counts the programs that have that shape, so a change
 //! that removes it (K3) can be seen to, and a later one that brings it back is caught.
 //!
 //! Read-only: it parses the DXIL the translator wrote (LLVM 3.7 bitcode in unabbreviated records,

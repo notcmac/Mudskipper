@@ -6,7 +6,7 @@
 //! Standalone: test code only (`#[cfg(test)]`), so the exe holds none of it and nothing the
 //! engine records changes on any card. It runs on a device of its own, on the first AMD
 //! (0x1002) adapter only; on a PC without one it skips. It uses the card, so it is `#[ignore]`;
-//! run it by hand (only after the shader-save flight, lanes.md row 11), with the Windows SDK's
+//! run it by hand (only after the shader-save flight), with the Windows SDK's
 //! dxc (or the one `DXC` names):
 //! `cargo test -p cmac-gpu --lib ei_micro -- --ignored --nocapture`.
 //!

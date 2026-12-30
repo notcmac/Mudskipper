@@ -21,7 +21,7 @@
 //! dropped, would seldom see the room to come back. Counted with the holes, the drop's own effect
 //! is known: it turns at most 4096 - 512 = 3584 MiB of kept textures into holes.
 //!
-//! Why these numbers (read in code, `crate::cardmem`; figures from c4-full.md): with the 4096 MiB
+//! Why these numbers (read in code, `crate::cardmem`; figures of one measured flight): with the 4096 MiB
 //! ceiling at budget 22103 MB and used 18543 MB the target is 22103 - 22103/32 = 21413 MB, the
 //! reserve 1024 MB (a sixteenth, at most 1 GiB), so about 1846 MB is free before any holes. The
 //! store's target is the one without frame generation's burst room while `CMAC_KEPT_FOLLOW` is on

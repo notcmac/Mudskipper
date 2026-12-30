@@ -1,9 +1,9 @@
-//! risk-2 remainder (the next plan's wave N1, np-n1risk 2026-12-27; `n1/risk-2.md` 5a and 5b):
+//! risk-2 remainder (the next plan's wave N1, np-n1risk 2026-12-27):
 //! which outputs the B3 twin compares are read back by the title's CPU, and which programs write
 //! read-back memory, checked or refused.
 //!
-//! B3 already copies every UAV a dispatch binds, or refuses the whole check [read in code,
-//! risk-2.md point 1]. What was missing is visibility: whether a check covered a read-back output
+//! B3 already copies every UAV a dispatch binds, or refuses the whole check [read in code].
+//! What was missing is visibility: whether a check covered a read-back output
 //! (the E3 class: pose and camera results the CPU reads 2-3 frames later), and whether a program
 //! that writes read-back memory was ever checked at all. With `CMAC_AMD_READBACK_WRITERS` (AMD cards
 //! only, off by default; diagnostic, nothing recorded or bound changes, no key moves):
@@ -72,7 +72,7 @@ pub struct Tally {
     pub dropped: u64,
 }
 
-/// The programs a table keeps (a few hundred at most [estimate, risk-2.md 5b]).
+/// The programs a table keeps (a few hundred at most [estimate]).
 pub const MOST_PROGRAMS: usize = 1024;
 
 impl Tally {

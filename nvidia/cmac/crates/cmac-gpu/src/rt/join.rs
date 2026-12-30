@@ -1,5 +1,5 @@
-//! `CMAC_AMD_RT_JOIN_CALLS` (lane idle2-rtbar, 2026-12-23; section 2 of the idle-2 plan's
-//! `rt-builds.md`, with the range check its verify asked for): ray-tracing build calls that follow
+//! `CMAC_AMD_RT_JOIN_CALLS` (lane idle2-rtbar, 2026-12-23, with a check of the ranges):
+//! ray-tracing build calls that follow
 //! one another on a list with nothing recorded between share their barriers. AMD cards alone, off
 //! unless `1`; on any other card it is off whatever its value, and the marks it reads are not kept
 //! (`crate::barriers::held::track`).

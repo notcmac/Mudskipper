@@ -109,7 +109,7 @@ fn shard_add(plain: &AtomicU64, slot: usize, n: u64) {
 
 /// One add, `on` the caller's reading of [`on`]: off, the plain shared add of before.
 #[inline]
-// (`drawn`, `dispatched`, `read`: `crate::draw`'s, through the hook in hooks/barrier-tally.md.)
+// (`drawn`, `dispatched`, `read`: `crate::draw`'s, through a hook there.)
 #[allow(dead_code)]
 pub(crate) fn add_in(on: bool, plain: &AtomicU64, slot: usize, n: u64) {
     if on {
