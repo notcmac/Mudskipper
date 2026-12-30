@@ -327,8 +327,7 @@ pub const PRESET_KEYS: [&str; 10] = [
 /// Medium's textures at the title's own since 2026-12-08 (they were 1), as
 /// Mudskipper's launcher already gives its Medium the console's textures
 /// (`console_textures`): the launcher's default preset must not lower the
-/// textures (a friend's RTX 3060 Ti, (words left out); the user: (words left out)
-///).
+/// textures (they were flat on an RTX 3060 Ti).
 /// Only Low, chosen, lowers them.
 pub const GRAPHICS_PRESETS: [[Option<u32>; 10]; 4] = [
     [Some(1), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0)],
@@ -342,8 +341,7 @@ pub const HIGH_PRESET: usize = 3;
 
 /// The other quality levels the preset High raises to [`RAISED_TO`] (high,
 /// not ultra) where the title has them lower, beside [`PRESET_KEYS`]
-/// (2026-12-12, the to-do list: "graphics preset high but all graphics stay on
-/// console style": High covered the ten levels above only, so the lighting,
+/// (2026-12-12: High covered the ten levels above only, so the lighting,
 /// reflections, terrain, trees and the rest stayed at the console's medium or
 /// low). The other presets give them the title's own, so Console after High
 /// brings them back. Left out: the ray-traced shadows (above low they draw
@@ -684,9 +682,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        // (Frame generation counts in the cap since 2026-12-08: the user's
-        // (words left out)
-        //.)
+        // (Frame generation counts in the cap since 2026-12-08.)
         about: "Frames a second shown. With frame generation the generated frames count in it: 60 with 2x renders 30, with 3x 20, with 4x 15, so choose a higher cap or uncapped with it. Also the least step of the title's game clock. Cmac's frame clock holds it (`cmac_gpu::frame::cap`).",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
@@ -799,8 +795,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_EXPOSURE"),
     },
-    // DLSS 5 neural rendering: the owner, (words left out)
-    //.
+    // DLSS 5 neural rendering: optional, so it is in the launcher's settings and in F1.
     Setting {
         key: "neural_rendering",
         page: Page::Picture,
@@ -903,8 +898,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
-    // DLSS Ray Reconstruction: the owner, (words left out)
-    //. Off by default, as there.
+    // DLSS Ray Reconstruction, an optional add-on. Off by default, as there.
     Setting {
         key: "ray_reconstruction",
         page: Page::Picture,
@@ -915,7 +909,7 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("CMAC_RR"),
     },
-    // 2026-12-22, for the light shimmer the owner sees on wet and reflecting
+    // 2026-12-22, for the light shimmer seen on wet and reflecting
     // surfaces: each pick puts one correction back to how it was before, at the
     // next frame, so an eye can tell which of them the shimmer hangs on. "wet
     // roads" is one more to try, not yet seen in the game. A test row: "all new"
@@ -1191,8 +1185,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "graphics_preset",
         page: Page::Picture,
         label: "Graphics preset",
-        // ((High raises every quality level to high at least since 2026-12-12, `HIGH_RAISES`: the
-        // to-do list's "graphics preset high but all graphics stay on console style".) The first
+        // ((High raises every quality level to high at least since 2026-12-12, `HIGH_RAISES`.) The first
         // four are as they were.)
         about: "The game's quality levels at once: Low and Medium lighter for the card, Console the game's own, High every level at high or above (ray-traced shadows aside). Each level stays changeable on its own after. The five More Better presets also set the upscaler, frame generation and Reflex; PS5 Pro and High-End PC turn on Ray Reconstruction and Beer RR. Choosing another preset brings back what was there before. Game build 1.0.2.1 only.",
         target: Target::GraphicsPreset,
@@ -1500,8 +1493,8 @@ mod tests {
 
     /// Only Low, chosen by the player, lowers the textures: Medium (the
     /// launcher's default), Console and High leave them at the title's own
-    /// or raise them (2026-12-08: a friend's RTX 3060 Ti showed flat
-    /// textures; the user, (words left out)).
+    /// or raise them (2026-12-08: an RTX 3060 Ti showed flat
+    /// textures).
     #[test]
     fn no_preset_but_low_lowers_the_textures() {
         let at = PRESET_KEYS.iter().position(|k| *k == "texture_quality").expect("texture_quality is a preset key");

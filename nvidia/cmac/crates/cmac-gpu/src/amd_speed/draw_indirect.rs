@@ -1,4 +1,4 @@
-//! The AMD speed plan's `draw-indirect` lane (`research/speed-plan/exec/lanes.md` section 4, row 5):
+//! The AMD speed plan's `draw-indirect` lane:
 //! its black-box codes 809-816 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].

@@ -4,7 +4,7 @@
 //! any other card), off by default.
 //!
 //! It reuses B3's shadow check (`crate::tune::check`, the learning plan's §5 B3) with the four
-//! changes of the p05-s3 twin study (`research/speed-plan/p05-s3/u-twin.md` §2):
+//! changes of the p05-s3 twin study:
 //! 1. the classifier takes a resolved far jump (`s_setpc_b64`) as control flow, and
 //! 2. a buffer integer atomic that commutes and returns nothing (no `glc`) as an output traced like
 //!    a store, both only with [`sites::Rules::P05S3_TWIN`] (the tuning keeps v1's rules);

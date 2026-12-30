@@ -1,6 +1,5 @@
 //! The achievements in the F1 menu: a page of it to move through, filter, order and open one of
-//! them in (2026-12-22, the owner: (words left out)
-//!), and what a pop-up says ([`toast`]).
+//! them in (2026-12-22), and what a pop-up says ([`toast`]).
 //!
 //! The page is a drawer that slides in from the output's edge over the menu's own, as that one
 //! came in, and goes back the same way at Esc or B; the menu's second drawer beside it shows the

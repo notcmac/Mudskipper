@@ -154,7 +154,7 @@ static FRAMEHEAP_ALLOC_ORIG: AtomicUsize = AtomicUsize::new(0);
 // thread can ask a frame heap for room before the title has set the heap up (its init,
 // title+0xcc8170, and the first turn of its frame ring, title+0x26784b0, have not run: base and
 // state word 0). The title's allocator then breaks at its own `int3` (title+0x31f50), with no
-// debugger an unhandled 0x80000003 (flight XKWs2; `research/speed-plan/exec/crash-xkw.md`).
+// debugger an unhandled 0x80000003 (flight XKWs2).
 // There, and only there, a thread waits for the heap to be set up (Sleep(0), then Sleep(1), at
 // most `FRAMEHEAP_WAIT_CAP`) and takes the normal path; after the cap it falls back as before.
 // `CMAC_AMD_FRAMEHEAP_WAIT=0` leaves it out; another card never has it. The switch alone arms it at

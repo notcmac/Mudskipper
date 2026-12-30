@@ -1,6 +1,6 @@
 //! `CMAC_AMD_RT_BUILD_QUEUE=1` (off unless set; AMD cards alone, vendor 0x1002: on any other card
 //! it is off whatever its value, and nothing here runs). The cut plan's G-K4 / X10, the safe
-//! variant (`research/cut-plan/sections/gbuffer.md` K4, `00-cross-cutting.md` X10; 2026-12-25):
+//! variant (2026-12-25):
 //! the host ray-tracing structure builds of the title's phase-78 build calls run on the host's
 //! second queue ([`crate::queues::COMPUTE`]) beside the graphics queue's work, instead of inline in
 //! the title's graphics list. Only the builds move: phase 78's own title work (the skinning before
@@ -42,8 +42,8 @@
 //! No CPU wait is added: every wait is a queue wait on a value already signalled. And no wait can
 //! close a loop: each names work sent to the other queue before it.
 //!
-//! **What proves the partners.** The diagnostics flight of 2026-12-25 (`CMAC_CUT_DIAG`,
-//! `research/cut-plan/stage2-diag.md` item 1): the title work of phases 74-77 and 79-82 met the
+//! **What proves the partners.** The diagnostics flight of 2026-12-25 (`CMAC_CUT_DIAG`):
+//! the title work of phases 74-77 and 79-82 met the
 //! builds' inputs, scratch and structures in 0 of 17,912 frames, a lower bound (buffers alone,
 //! through their host copies). Inputs or scratch the counter does not see (the fed heap, the
 //! pieces' memory, ranges the card alone writes) keep a call inline.

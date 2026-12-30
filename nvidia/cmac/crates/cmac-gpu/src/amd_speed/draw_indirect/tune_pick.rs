@@ -12,7 +12,7 @@
 //! others) goes on to the search as today, so no row is ever refused: the same pipeline is bound,
 //! the same ticket and check given, every row's counts as before.
 //!
-//! What the plan row (PLAN.md section 7) asked and what is built instead [read in code]:
+//! What the plan row asked and what is built instead [read in code]:
 //! - The row index on `HostPipeline` (`pipeline/host.rs`, another lane's file, and a field on every
 //!   pipeline): the filter gives the same "a miss is one load" without it, inside this lane's files.
 //! - Skipping the draw's `TUNE_PICK` write on a miss: not built. The write clears a pick a dropped

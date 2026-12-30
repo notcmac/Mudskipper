@@ -2,7 +2,7 @@
 //! frame is the host submissions it is, how many of the boundaries between the title's
 //! submissions could be joined (J), and who reads the title's fence signals.
 //!
-//! The question it answers (PLAN.md 2b row p11-s1, gate of p11-a3 "J >= 3 a frame untimed"):
+//! The question it answers (plan row p11-s1, gate of p11-a3 "J >= 3 a frame untimed"):
 //! between two `ExecuteCommandLists` of one title queue, what stands? Nothing (two calls back to
 //! back), only waits already met, only signals that nobody is seen to read: those boundaries are
 //! J, the ones a join of title submissions (p11-a3) could take away without making any reader

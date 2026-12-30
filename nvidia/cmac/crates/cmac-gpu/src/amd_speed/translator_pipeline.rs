@@ -1,4 +1,4 @@
-//! The AMD speed plan's `translator-pipeline` lane (`research/speed-plan/exec/lanes.md` section 4, row 16):
+//! The AMD speed plan's `translator-pipeline` lane:
 //! its black-box codes 704-711 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].

@@ -4284,7 +4284,7 @@ static PLACED_CLOCK: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// Whether placed textures' idle ages are also met in wall time (`CMAC_PLACED_AGE_IN_TIME`: on unless `0`,
-/// `off`, `false` or `no` since 2026-12-12 evening, the user's word; read once, and said once whichever way).
+/// `off`, `false` or `no` since 2026-12-12 evening; read once, and said once whichever way).
 fn placed_age_in_time() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -4299,7 +4299,7 @@ fn placed_age_in_time() -> bool {
 }
 
 /// What a `CMAC_PLACED_AGE_IN_TIME` value asks (2026-12-12, round 8): on
-/// unless `0`, `off`, `false` or `no` (since 2026-12-12 evening, the user: (words left out); it was off unless asked).
+/// unless `0`, `off`, `false` or `no` (since 2026-12-12 evening, for speed; it was off unless asked).
 fn placed_age_in_time_asked(value: Option<&str>) -> bool {
     value.is_none_or(|v| {
         let v = v.trim();
@@ -5522,7 +5522,7 @@ mod placed_age_in_time_tests {
     use super::*;
 
     #[test]
-    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    // (On unless turned off since 2026-12-12 evening.)
     fn the_age_in_time_is_on_unless_turned_off() {
         for (value, on) in [(None, true), (Some("0"), false), (Some(" off "), false), (Some("1"), true), (Some(" On "), true)] {
             assert_eq!(placed_age_in_time_asked(value), on, "{value:?}");

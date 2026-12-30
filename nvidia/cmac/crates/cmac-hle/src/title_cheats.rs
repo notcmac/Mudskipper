@@ -1868,8 +1868,8 @@ fn facing(entity: usize) -> ([f32; 3], [f32; 3]) {
 // "put back" read the place written less whole 32 m steps on x and y, with
 // the height unchanged, and afterwards the player was falling (-297 m) where
 // nothing had loaded: the player had gone, and the numbers had moved under
-// it. Each later write in the old numbers then threw the player further
-// ("it goes like a million miles away"). Each update the steps are seen
+// it. Each later write in the old numbers then threw the player further.
+// Each update the steps are seen
 // here, and what is held (a teleport, noclip) is moved with them. The map,
 // which works in whole-world places, tells where the player is when it opens.
 

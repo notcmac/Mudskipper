@@ -1,4 +1,4 @@
-//! The AMD speed plan's `submission` lane (`research/speed-plan/exec/lanes.md` section 4, row 4):
+//! The AMD speed plan's `submission` lane:
 //! its black-box codes 801-808 (overflow 851-858) (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.

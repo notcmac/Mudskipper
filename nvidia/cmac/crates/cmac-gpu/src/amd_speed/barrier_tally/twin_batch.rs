@@ -100,7 +100,7 @@ pub(crate) struct Batch<'a> {
 
 /// Opens a batch on `list` when `want` and the switch is on, and no batch is open on this thread;
 /// else a batch that does nothing. Records nothing and does not count as a command on `list`.
-#[allow(dead_code)] // until the registry applies the hooks (research/speed-plan/exec/hooks/barrier-tally.md)
+#[allow(dead_code)] // until the registry applies the hooks
 pub(crate) fn open(list: &crate::rec::Rec, want: bool) -> Batch<'_> {
     if !(want && on()) {
         return Batch { list: None };

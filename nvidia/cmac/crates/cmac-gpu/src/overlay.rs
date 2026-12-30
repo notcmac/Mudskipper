@@ -94,8 +94,7 @@ pub enum Band {
     /// not drawn.
     Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
     /// Figures side by side, each in a tile of its own: its label above, its value large and a
-    /// note under it (the performance panel's average and lows; 2026-12-08, the user: the F3
-    /// menu (words left out)). Its spans are not drawn.
+    /// note under it (the performance panel's average and lows; 2026-12-08). Its spans are not drawn.
     Tiles(Vec<Tile>),
 }
 
@@ -188,7 +187,7 @@ impl Panel {
 /// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and its
 /// top right corner ([`show_at_right`]: the recording and the specs).
 ///
-/// (Restored 2026-12-07, the user's word: the panels (words left out). Plan
+/// (Restored 2026-12-07: the panels as they were before. Plan
 /// UI-8b had put the specs in a bottom right place of their own that day.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -262,7 +261,7 @@ fn gliding(place: Place, yes: bool) {
 fn put(place: Place, panel: Panel) {
     // The corner's, the top's and the top right's panels are painted in Mudskipper's look on a
     // thread of their own, which shows them ([`put_since`]); the grid draws them only where it
-    // cannot start (2026-12-08, the user: the F3 and F5 menus (words left out)).
+    // cannot start (2026-12-08).
     let panel = if place == Place::Middle {
         panel
     } else {
@@ -501,7 +500,7 @@ impl Look {
 
 // The palette of Mudskipper's own menu (`mudskipper-gpu` `overlay/ui.rs`):
 // its dark plum, rose accent and text, amber, teal and orange. (Restored
-// 2026-12-07, the user's word: the fps and specs panels (words left out);
+// 2026-12-07: the fps and specs panels as they were before;
 // plan UI-8b had taken the panel and text from `mudskipper_menu::hud`.)
 const BACKGROUND: [u8; 3] = [28, 16, 44];
 const BORDER: [u8; 3] = [102, 46, 90];
@@ -686,8 +685,8 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 col += cw;
                 continue;
             }
-            // 2026-12-11, the user's note (words left out): (words left out) ("make it look 1 to 1 same for
-            // all menus"): every character, ASCII too, comes from the shared menu crate's system
+            // 2026-12-11, one font for
+            // all menus: every character, ASCII too, comes from the shared menu crate's system
             // face (`mudskipper_menu::font::cell_mask`: Cascadia Mono, or Consolas), smoothed by
             // GDI at the picture's own size in its cell's columns, kept once drawn. The pixel
             // letters are drawn only where GDI cannot draw.
@@ -1452,9 +1451,7 @@ mod copy {
         let texel = texel(format)?;
         // While the settings menu shows in the middle, the corner's (F3's
         // performance panel) and the top right's (F5's specs, F2's mark) wait,
-        // shown again as it closes (2026-12-09, the user: (words left out)
-        // 
-        //; the F1 menu's page list and card are under them).
+        // shown again as it closes (2026-12-09; the F1 menu's page list and card are under them).
         let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         // (2026-12-11, round 3 upstream sync: upstream #2268, Kisanae, merge
         // 1c319030, keeps each place's upload as a pooled `Held`.)
@@ -1856,7 +1853,7 @@ mod copy {
         if f.Width + inset > width || f.Height + inset > height {
             return None;
         }
-        // The corners as before plan UI-8b (restored 2026-12-07, the user's word).
+        // The corners as before plan UI-8b (restored 2026-12-07).
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => under_right(super::panels::place((f.Width, f.Height), (width, height), inset), f.Height, height, inset),

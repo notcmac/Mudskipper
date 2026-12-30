@@ -1,4 +1,4 @@
-//! sc-cpu-01 (PLAN.md F0140, corrected): the map-only tile sends first in a graphics submission's
+//! sc-cpu-01 (F0140, corrected): the map-only tile sends first in a graphics submission's
 //! preparing (`CMAC_AMD_TILES_FIRST`: an AMD default; on another card a trial typed by hand).
 //!
 //! With `CMAC_FOLD_SENDS` (`crate::foldsends`) the layer's lists for the graphics queue are held
@@ -21,8 +21,8 @@
 //! preparing find what is new since. The same mappings, at an earlier place on the same queue: no
 //! command, view or byte the lists see changes; frame generation is not touched.
 //!
-//! Expected gain [estimate, PLAN.md]: 0-0.01 ms a frame (about 0.2 extra calls a frame [measured
-//! there] at about 0.045 ms a boundary [measured there], of which only the map-only share goes).
+//! Expected gain [estimate]: 0-0.01 ms a frame (about 0.2 extra calls a frame [measured]
+//! at about 0.045 ms a boundary [measured], of which only the map-only share goes).
 //! Kept if neutral and the split count falls.
 //!
 //! The black box: code 768 `tiles_first`, with the fold-sends line (the periodic lines) when anything
@@ -92,7 +92,7 @@ impl Counts {
         }
     }
 
-    // (Called from the hooks the registry applies: `exec/hooks/pieces-host.md`.)
+    // (Called from the hooks the registry applies.)
     #[cfg_attr(not(test), allow(dead_code))]
     fn moved(&self, pool: bool, sparse_maps: usize) {
         if !pool && sparse_maps == 0 {

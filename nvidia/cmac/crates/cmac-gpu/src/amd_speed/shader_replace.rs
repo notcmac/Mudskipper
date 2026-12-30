@@ -1,4 +1,4 @@
-//! The AMD speed plan's `shader-replace` lane (`research/speed-plan/exec/lanes.md` section 4, row 11):
+//! The AMD speed plan's `shader-replace` lane:
 //! its black-box codes 772-779 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`]. Empty at the registry's step 0 (2026-12-26): the lane adds its logic here.
@@ -1070,7 +1070,7 @@ mod raybin_tests {
 }
 
 // ---------------------------------------------------------------------------------------------
-// p05-s3 (research/speed-plan/p05-s3/FINAL-DESIGN.md): `CMAC_AMD_39F0_HAND`, a hand-written program
+// p05-s3: `CMAC_AMD_39F0_HAND`, a hand-written program
 // for 39f0e9aeb156a61c (the big ray program), which has no replacement in `shaders/replace`. Its
 // source (`shaders/amd-39f0/39f0e9aeb156a61c.compute.hlsl` and its `.hlsli` parts) is built only
 // into `target/shader-replace/amd-39f0/` and its `heap-2097152/` (`apps/cmac/build.rs`), which

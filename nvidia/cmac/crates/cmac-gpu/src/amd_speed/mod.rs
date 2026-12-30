@@ -1,5 +1,5 @@
-//! The AMD speed plan's seams (registry step 0, 2026-12-26; `research/speed-plan/exec/lanes.md`
-//! section 2, and `registry-step0.md` beside it for the lanes): one module per coding lane, so no
+//! The AMD speed plan's seams (registry step 0,
+//! 2026-12-26): one module per coding lane, so no
 //! lane edits a `mod` line, a switch table or the black box's own file.
 //!
 //! - [`switch`] / [`Switch`]: a `CMAC_AMD_*` switch, read once, on only where it is set (to anything
@@ -100,7 +100,7 @@ pub const fn on_for(asked: bool, amd: bool) -> bool {
 /// The AMD defaults table (the speed plan's Stage C, 2026-12-27): switches whose C4 final check
 /// passed, asked for when the environment leaves them unset. Still on only on an AMD card
 /// ([`on_for`]): on any other card these stay off (but a trial typed there, [`NVIDIA_TRIAL`]). Set to an off
-/// word (`CMAC_AMD_X=0`) any of them is off again. Results: `research/speed-plan/exec/c4-result.md`.
+/// word (`CMAC_AMD_X=0`) any of them is off again.
 pub const AMD_DEFAULT_ON: &[&str] = &[
     // The loader's thread-local plan made in parallel: start-up 1760 -> 347 ms (C2-L, C4).
     "CMAC_AMD_TLS_PLAN_PARALLEL",

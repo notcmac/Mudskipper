@@ -2,7 +2,7 @@
 //! by class, how long from its signal to the copy queue's finish, and how long the host queue put
 //! behind it waited for it.
 //!
-//! The question it answers (PLAN.md row sc-barriers-13): is a late copy at the hour switch a long
+//! The question it answers (plan row sc-barriers-13): is a late copy at the hour switch a long
 //! copy (then p14-a5's kind-scoped waits, only past [`LONG_MS`]), or is the copy short (51-77 MB is
 //! about 2-4 ms over the bus [estimate]) and the hitch a CPU stall elsewhere (thin_wait)?
 //!

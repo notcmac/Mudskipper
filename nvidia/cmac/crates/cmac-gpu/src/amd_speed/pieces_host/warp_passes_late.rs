@@ -1,11 +1,11 @@
-//! sc-diagnostics-07 (PLAN.md F0035): the six native camera-warp passes (`framewarp::native`,
+//! sc-diagnostics-07 (F0035): the six native camera-warp passes (`framewarp::native`,
 //! `prepare_before_world`) made on a thread of their own after the world shows, not on the title's
 //! hold thread (`CMAC_AMD_WARP_PASSES_LATE`, AMD cards only, off by default).
 //!
 //! Today [read in code] `pipeline::make::wait_until_all_made` calls
 //! `framewarp::native::prepare_before_world` on the title's thread while it holds the title before
 //! the world, also with Frame Warp off, so turning the warp on in play makes no pipeline. That build
-//! took 124-142 ms [measured, PLAN.md F0035] of the hold. With the switch on, and only while Frame
+//! took 124-142 ms [measured, F0035] of the hold. With the switch on, and only while Frame
 //! Warp's mode is Off at that moment, the hold skips it: a thread (`cmac-warp-passes`) waits until the
 //! world shows (`pipeline::before_world` false) or the warp is turned on, whichever is first, and then
 //! makes the same passes by the same call. Until they are made the warp acts as it does when they

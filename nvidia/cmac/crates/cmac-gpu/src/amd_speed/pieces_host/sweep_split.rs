@@ -1,4 +1,4 @@
-//! sc-barriers-08 (PLAN.md F0038, step 2): the sweep's sub-steps on the "prep places" hitch line.
+//! sc-barriers-08 (F0038, step 2): the sweep's sub-steps on the "prep places" hitch line.
 //!
 //! The "prep places" line (`crate::submitzones::places`, black box `prep_places` 956) times the
 //! sweep before a submission as one stage, "sweep". This splits that stage into its sub-steps:

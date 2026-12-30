@@ -1,4 +1,4 @@
-//! The RT drop bug (2026-12-29, `research/rt/drop-bug-2026-12-29.md`): two switches, on only on an
+//! The RT drop bug (2026-12-29): two switches, on only on an
 //! AMD card (vendor 0x1002, [`super::Switch`]); NVIDIA never takes them. The fix is in the AMD
 //! defaults table since 2026-12-29 (DROP1: drops stop after world entry, no hang in ~9 min, its
 //! pictures looked at and right; `=0` off); the measure is off by default.

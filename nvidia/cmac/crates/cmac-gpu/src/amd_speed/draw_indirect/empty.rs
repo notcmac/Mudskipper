@@ -17,8 +17,8 @@
 //!   group. It writes nothing else: no record, no budget. The title's barrier to execute-indirect,
 //!   widened to compute reads (`crate::barriers` `Read::widen`, in every build), orders its read
 //!   as it orders the clamp's.
-//! - **The words** come back with the budget's own (the hooks of p12-s1 in
-//!   `research/speed-plan/exec/hooks/draw-indirect.md`: zeroed with the card's copy
+//! - **The words** come back with the budget's own (the hooks of
+//!   p12-s1: zeroed with the card's copy
 //!   ([`super::gathers::tag_zeros`]), copied back ([`super::gathers::budget_copy_bytes`]), read and
 //!   zeroed at the list's next submission ([`super::gathers::take_tag_words`] calls [`take_words_for`]).
 //! - **Each window** of [`super::WINDOW_FRAMES`] frames (on the recording thread, at a count): the

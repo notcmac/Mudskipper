@@ -50,7 +50,7 @@ const WORDS: u32 = 16;
 const DRAWS: u32 = 4096;
 /// Run lengths: draws between two pipeline changes.
 const RUNS: [u32; 7] = [1, 2, 4, 8, 16, 32, 64];
-/// The run lengths the gate reads (PLAN.md p08-s7: "at runs of 4-16").
+/// The run lengths the gate reads (p08-s7: "at runs of 4-16").
 const GATE_RUNS: [u32; 3] = [4, 8, 16];
 /// The gate: merged + gather at most this share of today's card time.
 const GATE_RATIO: f64 = 0.5;

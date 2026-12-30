@@ -1,5 +1,5 @@
 //! `CMAC_CUT_DIAG=1` (off unless set; 2026-12-25, the cut plan's tooling items T5, T8 and T9,
-//! `research/cut-plan/sections/00-cross-cutting.md` X12): counters and log lines that the cut
+//! and X12): counters and log lines that the cut
 //! plan's Stage 2 decisions read from one diagnostics flight. AMD cards alone (vendor 0x1002): on
 //! any other card the switch is off whatever its value, and nothing here runs.
 //!

@@ -1825,7 +1825,7 @@ impl HostHeap {
             let failures = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             // 2026-12-22. The line said "what asked for it is not made" at
             // every refusal, also where the asker's smaller ask was served
-            // next and nothing was left unmade (the owner's log of that day,
+            // next and nothing was left unmade (a log of that day,
             // 15:14:35: `n=64 failures=1`, the bundles' `no_free_run=0`).
             // It says what is known here, and a line of its own says an
             // ask left with nothing (`crate::flickerwatch::slots_refused`).
@@ -2595,7 +2595,7 @@ impl HostHeap {
     /// debug layer's `COPY_DESCRIPTORS_WRITE_ONLY_DESCRIPTOR`). Its one caller is the bind of a
     /// bundle, which runs only with `CMAC_PROMOTE_BUNDLE` set, a trial; before that switch is
     /// offered the sources must come from a second heap that is not shader-visible, written
-    /// beside every staged, single and null slot (`nvidia/cmac-port-notes.md`).
+    /// beside every staged, single and null slot.
     pub(crate) fn copy_views(&self, first: u32, sources: &[u32]) -> bool {
         let end = self.dynamic_base + self.dynamic;
         let Some(host) = host() else {

@@ -376,7 +376,7 @@ fn card_limits() -> (u64, u64) {
         return limits;
     }
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    // On by default again, as in the previous build (Mudskipper(1)): the previous build's switch settings are kept on both engines (2026-12-07).
     let scaled = std::env::var("CMAC_CARD_BUFFERS").ok().is_none_or(|v| v.trim().eq_ignore_ascii_case("scaled"));
     let (most_mb, least_kb) = (number("CMAC_CARD_BUFFERS_MB"), number("CMAC_CARD_BUFFERS_LEAST_KB"));
     let card = card_memory();

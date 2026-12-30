@@ -495,9 +495,8 @@ static CAP_RATE: AtomicU64 = AtomicU64::new(0);
 
 /// Frames shown to each of the title's now: 1, or 2 to 6 while frame
 /// generation makes 1 to 5 between them (DLSS-G through Streamline, or
-/// ours: `crate::dlssfg`). Added 2026-12-08: the user's (words left out)
-/// 
-/// is how the cap is to work, so the clock holds the
+/// ours: `crate::dlssfg`). Added 2026-12-08: the cap counts the
+/// generated frames too, so the clock holds the
 /// title's frames to the cap over this.
 ///
 /// Only while frames are generated (2026-12-09, `dlssfg::generating_now`):
@@ -520,8 +519,7 @@ fn shown_each() -> u32 {
 /// With frame generation the cap counts the frames shown since 2026-12-08
 /// ([`shown_each`]): 60 with 2x holds the title at 30, with 3x at 20, with
 /// 4x at 15; uncapped stays no wait. Before, the cap held the title's own
-/// frames and the generated ones came on top (60 with 2x showed 120), which
-/// the user found as (words left out).
+/// frames and the generated ones came on top (60 with 2x showed 120).
 pub fn cap(rate: Option<u32>) {
     let us = match rate {
         Some(0) => UNCAPPED,
@@ -1081,9 +1079,8 @@ mod cap_tests {
         assert_eq!(effective_for(SIXTIETH, UNCAPPED, 0, 1), Duration::from_micros(1));
     }
 
-    /// With frame generation the cap counts the frames shown (2026-12-08,
-    /// the user: (words left out)
-    ///).
+    /// With frame generation the cap counts the frames shown (2026-12-08:
+    /// at a cap of 60 with 2x, 30 are drawn and the rest made, 3x and 4x alike).
     #[test]
     fn frame_generation_counts_in_the_cap() {
         let us = Duration::from_micros;

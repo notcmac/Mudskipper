@@ -25,7 +25,7 @@
 //!   checked C (read-back compares R, differed D), refused {why: n}`; meta `readback.compares` and
 //!   `readback.writers` with the same text.
 //!
-//! The tightened G7 gate (PLAN.md 4b, risk-2): "every checked hot program word for word, **and
+//! The tightened G7 gate (risk-2): "every checked hot program word for word, **and
 //! every program the black box names as a read-back writer in the flight is checked, or named with
 //! its refusal; a refused read-back writer blocks that lever's default (picdiff cannot stand in for
 //! it, E3)**". [`gate`] is that rule over the tally.

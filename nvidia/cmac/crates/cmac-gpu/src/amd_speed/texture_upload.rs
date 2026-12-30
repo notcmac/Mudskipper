@@ -1,4 +1,4 @@
-//! The AMD speed plan's `texture-upload` lane (`research/speed-plan/exec/lanes.md` section 4, row 8):
+//! The AMD speed plan's `texture-upload` lane:
 //! its black-box codes 833-840 (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].
@@ -130,7 +130,7 @@ pub const OBJECT_KINDS: [&str; 4] = ["video planes", "unmaps", "copies made", "l
 /// queue): its card time holds the copies and the bracket barriers around them.
 pub const OBJECT_ROW: &str = "layer: uploads into texture objects";
 
-/// Above this rate the copies are taken as bound by the bus reading upload memory (PLAN.md row
+/// Above this rate the copies are taken as bound by the bus reading upload memory (plan row
 /// sc-barriers-01: "more than ~15 GB/s"), the gate for the VRAM change.
 pub const BUS_BOUND_GBS: f64 = 15.0;
 
@@ -288,7 +288,7 @@ fn object_row_ms(rows: &[super::CardRow]) -> f64 {
 /// [`settle_event_words`]).
 pub const EV_HEAP_PASS_SETTLE: u16 = 834;
 
-/// A close's wait counted as long from this (PLAN.md row sc-streaming-08: "waits over 2 ms").
+/// A close's wait counted as long from this (plan row sc-streaming-08: "waits over 2 ms").
 pub const SETTLE_LONG_US: u64 = 2_000;
 
 static SETTLE_WAITS: Counter = Counter::new();

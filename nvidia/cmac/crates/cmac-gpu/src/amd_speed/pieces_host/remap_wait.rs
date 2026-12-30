@@ -1,4 +1,4 @@
-//! sc-streaming-11 (PLAN.md F0087): a change of title memory's mapping that waits for reads in
+//! sc-streaming-11 (F0087): a change of title memory's mapping that waits for reads in
 //! place, measured, and (`CMAC_AMD_REMAP_WAIT_UNLOCKED`, AMD cards only, off by default) waited
 //! for with the mapping table let go.
 //!

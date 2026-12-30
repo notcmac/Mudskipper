@@ -374,7 +374,7 @@ fn switch_on(value: Option<&str>) -> bool {
 /// p15-a3 (2026-12-26): whether the card's pieces are grouped on their own, without the
 /// trial bundles: `CMAC_AMD_DETILE_GROUP` on an AMD card and the scratch order by ranges.
 /// `Host::mips_send` asks it for its grouped flag and for retiring each piece's range with its
-/// submission (both lines together: `research/speed-plan/exec/hooks/mips.md`). Off this is one
+/// submission (both lines together). Off this is one
 /// cached read and the scratch order is not asked.
 // (Called by the host.rs hook once the registry applies it.)
 #[allow(dead_code)]

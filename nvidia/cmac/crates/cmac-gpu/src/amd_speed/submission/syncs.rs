@@ -8,7 +8,7 @@
 //!    the copy queue's clock calibrated to the CPU's (`GetClockCalibration`) a list's time splits
 //!    into **sent->started** (it stood behind earlier copies, or the queue had not reached it: a
 //!    late start) and **started->ended** (the copy itself). That is the question p14-a3, p14-a4 and
-//!    p14-a5 are gated on (PLAN.md: "p14-a1 shows late start, not copy duration").
+//!    p14-a5 are gated on ("p14-a1 shows late start, not copy duration").
 //! 2. **ECL split**: the title's `ExecuteCommandLists` calls, on its own thread, split into the wait
 //!    for our threads to translate its lists (`list::thin_submitted*`), the host's
 //!    `ExecuteCommandLists` calls made on that thread (`Host::execute_scoped`, with the graphics

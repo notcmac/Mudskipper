@@ -1,4 +1,4 @@
-//! The AMD speed plan's `twin-frame` lane (`research/speed-plan/exec/lanes.md` section 4, row 2):
+//! The AMD speed plan's `twin-frame` lane:
 //! its black-box codes 785-792 (overflow 923-929) (`mudskipper_blackbox::schema::reserved_events`), recorded through
 //! [`super::event`]; its switches through [`super::switch`] or [`super::Switch`], its counters behind
 //! [`super::w0::on`].
@@ -276,8 +276,8 @@ pub(crate) fn rt_post_words(dead: u64, empty: u64, calls: u64, calls_dead: u64, 
 
 static RT_FRAMES: super::w0::Counter = super::w0::Counter::new();
 
-/// A title present (`crate::host`'s frame meter, next to `crate::twinreaders::frame`; hook
-/// request in `exec/hooks/twin-frame.md`): counted while [`super::w0::on`].
+/// A title present (`crate::host`'s frame meter, next to `crate::twinreaders::frame`):
+/// counted while [`super::w0::on`].
 #[inline]
 // (Called once the registry applies the host.rs hook.)
 #[allow(dead_code)]
@@ -295,8 +295,8 @@ pub(crate) fn rt_post_frame() {
     RT_FRAMES.add(1);
 }
 
-/// `crate::host`'s every-second report (next to `crate::twinreaders::report`; hook request in
-/// `exec/hooks/twin-frame.md`): every 5 s, with frames and slots counted, [`rt_post_report`].
+/// `crate::host`'s every-second report (next to `crate::twinreaders::report`):
+/// every 5 s, with frames and slots counted, [`rt_post_report`].
 /// Off it returns at once.
 #[allow(dead_code)]
 pub(crate) fn rt_post_window() {
