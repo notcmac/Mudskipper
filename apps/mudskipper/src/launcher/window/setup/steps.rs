@@ -73,7 +73,7 @@ fn found_pc() -> [Option<String>; 4] {
         pc.card.as_ref().map(|(_, name, memory)| format!("{name}  \u{b7}  {} GB", gigabytes(*memory))),
         Some(short_cpu(&pc.cpu_name)).filter(|n| !n.is_empty()),
         pc.ram.map(|ram| format!("{} GB", pcchecks::memory_gb(ram, pcchecks::fitted_memory_kb()))),
-        super::super::screen().map(|(w, h, hz)| if hz > 0 { tf("launcher.found.screen_hz", &[&w, &h, &hz]) } else { format!("{w} \u{d7} {h}") }),
+        crate::launcher::choices::screen().map(|(w, h, hz)| if hz > 0 { tf("launcher.found.screen_hz", &[&w, &h, &hz]) } else { format!("{w} \u{d7} {h}") }),
     ]
 }
 
