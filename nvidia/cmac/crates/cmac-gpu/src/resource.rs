@@ -2151,7 +2151,7 @@ fn note_short(this: This) {
 /// the gate lets through are asked for again. Making one queues its fill and notes it
 /// made, as at a first use ([`hosted`]): the next submission makes its slots.
 pub(crate) fn copies_again() {
-    copies_again_by(|this| hosted(this, true).is_some());
+    copies_again_by(|this| crate::cardmem::commit::retrying(|| hosted(this, true).is_some()));
 }
 
 fn copies_again_by(make: impl Fn(This) -> bool) {

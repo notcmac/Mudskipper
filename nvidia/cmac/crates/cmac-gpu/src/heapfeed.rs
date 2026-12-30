@@ -4173,6 +4173,8 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
     // to be refused again.)
     let waited = coalesce.lost.len();
     let again = waited != 0 && LOST.due() != 0;
+    // (A retry only where this submission has no small writes of its own.)
+    let retry = again && coalesce.writes.is_empty();
     if waited > JOIN_OVER && !again {
         join(&mut coalesce.lost);
     }
@@ -4207,10 +4209,11 @@ fn coalesce_shards(sc: &mut SubmitCoalescer, queued: &mut Vec<Queued>, heap_star
                     Err(_) if refused => return None,
                     Err(want) => {
                         drop(made.take());
+                        let make = || if retry { crate::cardmem::commit::retrying(|| want.make()) } else { want.make() };
                         #[cfg(not(test))]
-                        let more = want.make();
+                        let more = make();
                         #[cfg(test)]
-                        let more = if crate::cardmem::commit::refusing() { None } else { want.make() };
+                        let more = if crate::cardmem::commit::refusing() { None } else { make() };
                         match more {
                             Some(m) => *made = Some(m),
                             None => {
@@ -4256,7 +4259,7 @@ fn told_of_lost(gate: &Gate, lost: usize, waited: usize, again: bool, cut: bool,
 fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     use crate::submitzones::parts::{Part, timed};
     // (First, with no lock of the feed's held: they are queued for this one.)
-    announce_again(|at, len| written(at, len, Event::Layer));
+    announce_again(|at, len| crate::cardmem::commit::retrying(|| written(at, len, Event::Layer)));
     let mut made: Option<Made> = None;
     let (mut guard, held) = loop {
         let mut guard = feed();

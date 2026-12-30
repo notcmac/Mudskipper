@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::cardmem::again::Gate;
+use crate::cardmem::{again::Gate, commit::retrying};
 
 static GATE: Gate = Gate::new("textures the title placed");
 
@@ -107,7 +107,7 @@ pub(super) fn ask_again() {
         });
         drop(event);
         let Some((late, slots)) = next else { return };
-        read_late(&late, true);
+        retrying(|| read_late(&late, true));
         let read = matches!(*late.state(), Bytes::Read(Some(_), _));
         let refused = with_registry(|r| {
             let make = r.asked(late.address, slots);
@@ -330,7 +330,7 @@ fn ask_object_again(host_wrote: impl Fn(usize) -> bool) -> bool {
     let Some((resource, host, (address, layout, footprints, runs, event))) = next else { return false };
     let Some(host) = host else { return true };
     let (upload, _) = with_runs(address, layout.size as usize, &runs, Reader::Object, |tiled| {
-        object_upload(&host, &layout, tiled, &footprints)
+        retrying(|| object_upload(&host, &layout, tiled, &footprints))
     });
     let sent = with_objects(|o| {
         if o.owed.all.get(&resource).is_none_or(|one| one.event != event) {

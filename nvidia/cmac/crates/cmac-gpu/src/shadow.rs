@@ -6311,7 +6311,7 @@ fn unfilled_tail(width: u64, len: u64) -> u64 {
 /// submission ([`owned_sends`]).
 pub(crate) fn owned_sends_waiting() -> bool {
     upload_again(|object| {
-        object_written(object);
+        crate::cardmem::commit::retrying(|| object_written(object));
     });
     OWNED_WAITING.load(Ordering::Acquire)
 }

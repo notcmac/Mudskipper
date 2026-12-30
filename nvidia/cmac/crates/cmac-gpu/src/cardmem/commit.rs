@@ -2,9 +2,9 @@
 //! (`CMAC_COMMIT_GIVE_BACK`): a heap, a texture or a buffer refused for want
 //! of memory was missing from then on (a texture never made shows as nothing).
 //! What nothing uses is given back first ([`give_back`]), then the call is made
-//! once more, never oftener. Where that was refused too, the next refusals give
-//! nothing back for a while ([`Rest`]). Who still lacks something asks for it
-//! again later ([`super::again`]).
+//! once more, never oftener. Who still lacks something asks for it again later
+//! ([`super::again`]); such a retry ([`retrying`]), and nothing else, gives
+//! nothing back for a while after giving back did not help one ([`Rest`]).
 //!
 //! 2026-12-22, 2026-12-30.
 
@@ -41,6 +41,21 @@ thread_local! {
     static GIVING: Cell<bool> = const { Cell::new(false) };
     /// How often an allocation on this thread stayed refused for want of memory.
     static SHORT: Cell<u64> = const { Cell::new(0) };
+    /// This thread asks again for what was refused before ([`retrying`]).
+    static RETRYING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `make`, which a gate ([`super::again::Gate`]) let through: its allocations are
+/// asked for again, not by the frame, and may give nothing back ([`Rest`]).
+pub(crate) fn retrying<T>(make: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            RETRYING.with(|r| r.set(self.0));
+        }
+    }
+    let _before = Before(RETRYING.with(|r| r.replace(true)));
+    make()
 }
 
 /// `make`, and whether an allocation in it stayed refused for want of memory:
@@ -93,10 +108,12 @@ fn give_back() -> u64 {
     trimmed.saturating_add(heaps)
 }
 
-/// How long nothing is given back after giving back did not help: 1 s, doubled
-/// up to 8 s while it goes on. Giving back takes empty heaps and kept memory
-/// from whoever uses them next, so done at every refusal it made them again and
-/// again.
+/// How long a retry ([`retrying`]) gives nothing back after giving back did not
+/// help one: 1 s, doubled up to 8 s while it goes on. Giving back takes empty
+/// heaps and kept memory from whoever uses them next, which a thing that is
+/// missing already is not worth at every try. What the frame itself asks for is
+/// neither held back by this nor counted in it: refused, some of it (a target) is
+/// missing for good.
 struct Rest {
     ms: u64,
     until: u64,
@@ -116,7 +133,8 @@ impl Rest {
 }
 
 /// `attempt`, and where `refused` says its error is one of memory and `on`,
-/// `give` once and `attempt` once more, unless `rest` says not yet.
+/// `give` once and `attempt` once more, unless this is a retry and `rest` says
+/// not yet.
 fn once_more<T, E>(
     on: bool,
     rest: &Mutex<Rest>,
@@ -136,15 +154,18 @@ fn once_more<T, E>(
     }
     COUNT[0].fetch_add(1, Relaxed);
     let short = || SHORT.with(|s| s.set(s.get() + 1));
-    let resting = || !rest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).over(now());
-    if !on || GIVING.with(Cell::get) || resting() {
+    let retry = RETRYING.with(Cell::get);
+    let rest = || rest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !on || GIVING.with(Cell::get) || retry && !rest().over(now()) {
         short();
         return Err(error);
     }
     let given = give();
     COUNT[3].fetch_add(given, Relaxed);
     let again = attempt();
-    rest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).gave(now(), again.is_ok());
+    if retry {
+        rest().gave(now(), again.is_ok());
+    }
     if again.as_ref().is_err_and(&refused) {
         short();
     }
@@ -278,24 +299,34 @@ mod tests {
         assert_eq!(run(false, &[oom]), (Err(oom), 1, 0), "CMAC_COMMIT_GIVE_BACK=0");
     }
 
+    /// Retries refused for good, every 16 ms for a minute, and beside each a request of the
+    /// frame's own: that one gets the give-back and the second try every time, whatever became
+    /// of the retries, and neither lengthens nor ends their rest.
     #[test]
-    fn giving_back_that_did_not_help_rests_ever_longer() {
+    fn retries_that_giving_back_did_not_help_rest_and_the_frames_requests_never_do() {
         let oom = NO_MEMORY[0];
         let rest = Mutex::new(Rest { ms: 0, until: 0 });
-        // Refused for good, asked for every 16 ms for a minute.
         let mut gave = 0;
         for now in (0..60_000).step_by(16) {
-            let (out, calls, given) = run_at(&rest, now, true, &[oom, oom]);
+            let (out, calls, given) = retrying(|| run_at(&rest, now, true, &[oom, oom]));
             assert_eq!((out, calls), (Err(oom), 1 + given), "nothing given back: no second try");
             gave += given;
+            assert_eq!(run_at(&rest, now, true, &[oom]), (Ok(2), 2, 1), "a target, made at the second try");
+            assert_eq!(run_at(&rest, now, true, &[oom, oom]), (Err(oom), 2, 1), "both, though refused before");
         }
         // At 0, 1, 3, 7 and then every 8 seconds, not 3750 times.
         assert_eq!(gave, 10);
         // Memory again: the first call is made as ever, and what helps is not held back.
-        assert_eq!(run_at(&rest, 60_000, true, &[]), (Ok(1), 1, 0));
+        assert_eq!(retrying(|| run_at(&rest, 60_000, true, &[])), (Ok(1), 1, 0));
         for now in [70_000, 70_016, 70_032] {
-            assert_eq!(run_at(&rest, now, true, &[oom]), (Ok(2), 2, 1));
+            assert_eq!(retrying(|| run_at(&rest, now, true, &[oom])), (Ok(2), 2, 1));
         }
+        // One within another's making is a retry to its end, and the thread none after it.
+        retrying(|| {
+            retrying(|| ());
+            assert!(RETRYING.with(Cell::get));
+        });
+        assert!(!RETRYING.with(Cell::get));
     }
 
     #[test]
