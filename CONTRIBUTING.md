@@ -36,7 +36,7 @@ $env:MUD_DLSS_PACK = '0'; $env:MUD_VISE_PACK = '0'; $env:MUD_XESS_PACK = '0'
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. The [README](README.md#build-it-yourself) says what the three left-out folders are and how to build with your own copies of them.
+The program is `target\release\mudskipper.exe`. [Build it yourself](docs/building.md) says what the three left-out folders are and how to build with your own copies of them.
 
 For a build of the launcher that logs more: `cargo build --locked --profile diag -p mudskipper --features diagnostics`.
 

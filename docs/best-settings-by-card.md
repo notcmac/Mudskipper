@@ -7,8 +7,8 @@ press Apply. All the presets are at the top of **Settings**.
 
 > **These are starting points, not measurements.** They come from the size of your card's memory, its
 > generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has
-> measured every card here, and 2.2 has not been measured on a Radeon card. The same list, with what
-> to do when memory is full, ships with each release as [BEST-SETTINGS.txt](BEST-SETTINGS.txt).
+> measured every card here. The only Radeon measured is an RX 7900 XTX, with 2.2.4. The same list, with
+> what to do when memory is full, is in [BEST-SETTINGS.txt](BEST-SETTINGS.txt).
 
 One engine plays on every card since 2.2, the CMAC Engine: DLSS on NVIDIA RTX cards, FSR on Radeon
 cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
@@ -28,7 +28,7 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
   on every xx50 and xx60, and Full on the others.
 - **Frame generation** is off in this list: it puts more frames on screen without making the game run
   faster. Turn it on after the rest feels right. DLSS on RTX 40 and 50, Mudskipper's own (GDFG) on
-  every other card.
+  RTX 20 and 30. On Radeon: {{MUDVISION: what it does, on which cards}}.
 - 8 GB cards play as an Xbox Series S because as a Series X they gave 2 to 12 fps in 10 player reports.
 - Ray tracing stays at Low rather than Off from 10 GB up: with it off, shop windows lose their
   reflections and lit signs their glow.
