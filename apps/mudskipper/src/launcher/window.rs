@@ -2366,7 +2366,7 @@ fn show_page(window: HWND, page: Page, kept: bool) {
     // (A list open on the page that goes is left as by Escape.)
     drop_down::give_back(window);
     // 2026-12-18: the Components page folds into Ready Check; opening it
-    // (a bottom chip) opens Ready Check at its components.
+    // (a chip under PLAY) opens Ready Check at its components.
     let page = if page == Page::Runtimes {
         page_checks::to_components();
         Page::Checks

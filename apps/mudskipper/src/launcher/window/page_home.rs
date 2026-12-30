@@ -312,7 +312,9 @@ fn layout(area: Rect, wants: Wants) -> Layout {
     let row = [cx - w / 2, foot - row_h, w, row_h];
     let mut cards: Vec<Rect> = Vec::with_capacity(3);
     let mut under = foot;
-    for h in session_h.into_iter().chain([ACHIEVEMENTS_H, EXTRAS_H]) {
+    // (Only as high as the window leaves it, whatever a session had to say.)
+    let most = foot - ay - CARDS_EDGE - ACHIEVEMENTS_H - EXTRAS_H - 2 * CARDS_GAP;
+    for h in session_h.map(|h| h.min(most)).into_iter().chain([ACHIEVEMENTS_H, EXTRAS_H]) {
         cards.insert(0, [ax + aw - PAGE_PAD - CARDS_W, under - h, CARDS_W, h]);
         under -= h + CARDS_GAP;
     }
@@ -1064,6 +1066,9 @@ mod tests {
                 assert_eq!(l.cx, WINDOW.0 / 2, "{l:?}: in the window's middle");
             }
         }
+        // A session with more to say than there is room for keeps the cards in the window.
+        let full = layout(AREA, Wants { session_h: Some(2_000), ..wants });
+        assert_eq!(full.cards[0][1], AREA[1] + CARDS_EDGE);
         // In a narrower window it moves to the left, no further than it must.
         let narrow = [AREA[0], AREA[1], 920, AREA[3]];
         let (cx, w) = middle(narrow, 300);
