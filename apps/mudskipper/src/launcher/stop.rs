@@ -605,8 +605,7 @@ mod tests {
         let lifecycle = std::fs::read_to_string(source.join("cmac-hle").join("src").join("modules").join("lifecycle.rs")).unwrap();
         assert!(lifecycle.contains("format!(\"Mudskipper \\u{00d7} {}\\0\", cmac_gpu::engine_name())"));
         let names = std::fs::read_to_string(source.join("cmac-gpu").join("src").join("nativefill.rs")).unwrap();
-        let named = names.split("pub fn engine_name()").nth(1).and_then(|rest| rest.split('}').next().map(str::to_owned)).unwrap();
-        assert!(named.contains(&format!("\"{}\"", crate::launcher::cmac::native::NAME)) && names.contains("\"CMAC\""), "{named}");
+        assert!(names.contains(&format!("if native {{ \"{}\" }} else {{ \"{}\" }}", crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::STANDARD)));
     }
 
     /// A process without a window that runs for a minute.

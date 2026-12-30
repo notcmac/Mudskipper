@@ -1045,6 +1045,7 @@ mod sampler {
                 names: None,
                 output,
                 rendered,
+                engine: crate::engine_name(),
             }
         }
 

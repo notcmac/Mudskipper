@@ -10,6 +10,9 @@ use crate::launcher::choices::{Choices, Maker};
 /// The engine's name, the same everywhere and in every language.
 pub(in crate::launcher) const NAME: &str = "CMAC Native";
 
+/// The standard engine's.
+pub(in crate::launcher) const STANDARD: &str = "CMAC";
+
 /// CMAC's switch for it: every native part that has not been switched by itself.
 pub(super) const SWITCH: &str = "CMAC_NATIVE";
 
@@ -21,6 +24,11 @@ pub(in crate::launcher) fn offered(c: &Choices) -> bool {
 /// Whether this engine is to play.
 pub(in crate::launcher) fn chosen(c: &Choices) -> bool {
     c.native_engine && offered(c)
+}
+
+/// The name of the engine that is to play.
+pub(in crate::launcher) fn in_use(c: &Choices) -> &'static str {
+    if chosen(c) { NAME } else { STANDARD }
 }
 
 #[cfg(test)]
@@ -43,6 +51,7 @@ mod tests {
             assert!(!without.contains_key(SWITCH), "{maker:?}");
             assert_eq!(with.remove(SWITCH).as_deref(), (maker == Maker::NvidiaRtx).then_some("1"), "{maker:?}");
             assert_eq!(with, without, "{maker:?}");
+            assert_eq!((in_use(&standard), in_use(&native)), ("CMAC", if maker == Maker::NvidiaRtx { "CMAC Native" } else { "CMAC" }), "{maker:?}");
         }
         let typed = Choices { maker: Maker::NvidiaRtx, native_engine: true, extra: format!("{SWITCH}=0"), ..Choices::default() };
         assert_eq!(env(&typed).get(SWITCH).map(String::as_str), Some("0"));

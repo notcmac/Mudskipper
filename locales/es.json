@@ -3,7 +3,6 @@
   "name": "Español",
   "aliases": ["es-ES", "es-MX", "es-419"],
   "messages": {
-    "launcher.engine.cmac": "Motor CMAC",
     "launcher.cmac.draw": "Se pasa al menú F1 de CMAC (distancia de detalle de objetos y hierba, calidad de árboles, vehículos en alto detalle, streaming de texturas), que puede cambiarlos mientras juegas.",
     "launcher.cmac.neural": "Se pasa al menú F1 de CMAC (Imagen: Renderizado neuronal y su resolución), que puede cambiarlo mientras juegas.",
     "launcher.draw.help": "Hasta dónde árboles, hierba, coches y objetos mantienen todo su detalle antes de pasar a versiones más simples. Consola son las distancias del propio juego y muestra más aparición repentina. Alto las amplía a la mitad más y carga texturas más rápido: mucha menos aparición repentina con un coste pequeño de FPS. Ultra llega más lejos. Compartido con el menú del juego (F1), que puede cambiar cada parte mientras juegas.",
@@ -1662,7 +1661,6 @@
     "look.default.title": "Por defecto: el valor que usa el juego por su cuenta.",
     "look.display.borderless": "Pantalla completa",
     "look.display.windowed": "Ventana",
-    "look.engine": "Motor CMAC",
     "look.exit.about": "Cierra el juego. Tus ajustes se conservan; se pierde el progreso no guardado.",
     "look.exit.again": "Pulsa otra vez para salir (se pierde lo no guardado).",
     "look.exit.label": "Salir del juego",

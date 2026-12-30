@@ -3,7 +3,6 @@
   "name": "繁體中文",
   "aliases": ["zh-Hant", "zh-HK", "zh-MO", "zh-CHT"],
   "messages": {
-    "launcher.engine.cmac": "CMAC 引擎",
     "launcher.cmac.draw": "傳給 CMAC 的 F1 選單（物件和草地細節距離、樹木品質、高細節車輛、材質串流），遊戲中可隨時變更。",
     "launcher.cmac.neural": "傳給 CMAC 的 F1 選單（畫面：神經渲染及其解析度），遊戲中可隨時變更。",
     "launcher.draw.help": "樹木、草地、車輛和物件在切換為簡化版本前保持完整細節的距離。主機為遊戲本身的距離，突然出現最多。高將其延長一半並更快載入材質：突然出現大幅減少，影格率代價很小。極高更遠。與遊戲內選單共用（F1），遊戲中可變更每一項。",
@@ -1662,7 +1661,6 @@
     "look.default.title": "預設：遊戲自身使用的值。",
     "look.display.borderless": "全螢幕",
     "look.display.windowed": "視窗",
-    "look.engine": "CMAC 引擎",
     "look.exit.about": "關閉遊戲。您的設定會保留；未儲存的進度將會遺失。",
     "look.exit.again": "再按一次以離開（未儲存的進度將會遺失）。",
     "look.exit.label": "離開遊戲",

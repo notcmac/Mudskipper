@@ -2014,7 +2014,7 @@ fn marked_view(s: &mut State) -> (SideView, Vec<super::sheet::Mark>) {
     let mut v = SideView {
         chinese,
         title: t("look.title").to_owned(),
-        engine: engine_said(cmac_gpu::engine_name(), t("look.engine")),
+        engine: cmac_gpu::engine_name().to_owned(),
         pages: pages.iter().map(|p| t(PAGES[p.def].name).to_owned()).collect(),
         page: at_page,
         in_pages: s.menu.look.in_pages,
@@ -2049,12 +2049,6 @@ fn marked_view(s: &mut State) -> (SideView, Vec<super::sheet::Mark>) {
     s.menu.look.scroll[def] = v.scroll;
     more::searched(s, &mut v, &mut marks);
     (v, marks)
-}
-
-/// The line at the page list's foot: standard CMAC in the player's own words (`said`), the native
-/// one by its own name, which is the same in every language (2026-12-28).
-fn engine_said(name: &str, said: &str) -> String {
-    if name == "CMAC" { said } else { name }.to_owned()
 }
 
 /// A cheat row's value, its values and its control: god mode a switch, the

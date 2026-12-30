@@ -1648,7 +1648,7 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
 
 /// The engine the next run plays, as the top bar and Home say it under the name.
 fn engine_tag(c: &Choices) -> &'static str {
-    if super::cmac::native::chosen(c) { super::cmac::native::NAME } else { t("launcher.engine.cmac") }
+    super::cmac::native::in_use(c)
 }
 
 

@@ -3,7 +3,6 @@
   "name": "Français",
   "aliases": ["fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr-LU"],
   "messages": {
-    "launcher.engine.cmac": "Moteur CMAC",
     "launcher.cmac.draw": "Transmis au menu F1 de CMAC (distance de détail des objets et de l'herbe, qualité des arbres, véhicules détaillés, streaming des textures), qui peut les changer en jeu.",
     "launcher.cmac.neural": "Transmis au menu F1 de CMAC (Image : Rendu neuronal et sa résolution), qui peut le changer en jeu.",
     "launcher.draw.help": "Jusqu'où arbres, herbe, voitures et objets gardent tous leurs détails avant de passer à des versions plus simples. Console reprend les distances du jeu et montre le plus d'apparitions soudaines. Élevé les repousse de moitié et charge les textures plus vite : beaucoup moins d'apparitions pour un faible coût en images par seconde. Ultra va plus loin. Partagé avec le menu du jeu (F1), qui peut changer chaque partie en jeu.",
@@ -1662,7 +1661,6 @@
     "look.default.title": "Par défaut : la valeur que le jeu utilise de lui-même.",
     "look.display.borderless": "Plein écran",
     "look.display.windowed": "Fenêtre",
-    "look.engine": "Moteur CMAC",
     "look.exit.about": "Ferme le jeu. Vos réglages sont conservés ; la progression non sauvegardée est perdue.",
     "look.exit.again": "Appuyez encore pour quitter (le non-sauvegardé est perdu).",
     "look.exit.label": "Quitter le jeu",

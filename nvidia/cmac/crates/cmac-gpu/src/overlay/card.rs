@@ -151,6 +151,8 @@ pub(super) struct Large {
     /// The size shown, and the one the title renders at (the same without an upscaler).
     pub(super) output: Option<[u32; 2]>,
     pub(super) rendered: Option<[u32; 2]>,
+    /// The engine that plays, by its name (`crate::engine_name`).
+    pub(super) engine: &'static str,
 }
 
 /// The steps of the large panel's spread of frame times, and the time its last one ends at.
@@ -955,8 +957,9 @@ impl Pen<'_> {
     }
 
     /// The line that says how frame generation stands, with its dot, under `y`, and
-    /// Mudskipper's name at the right where there is room; where it ends.
-    fn footer(&mut self, generation: Generation, left: f32, right: f32, y: f32) -> f32 {
+    /// Mudskipper's name and the `engine`'s (none where it is empty) at the right where there
+    /// is room; where it ends.
+    fn footer(&mut self, generation: Generation, engine: &str, left: f32, mut right: f32, y: f32) -> f32 {
         let k = self.k;
         let base = y + 23.0 * k;
         let (key, dot, colour) = standing(generation.making);
@@ -978,6 +981,9 @@ impl Pen<'_> {
         let from = left + 15.0 * k;
         let style = self.fitted(FOOT, text, right - from);
         let wide = self.put(style, from, base, colour, text);
+        if !engine.is_empty() && from + wide + 14.0 * k + self.measure(LABEL, engine).0 <= right {
+            right -= self.put_right(LABEL, right, base, DIM, engine) + 7.0 * k;
+        }
         if from + wide + 14.0 * k + self.measure(MARK, "MUDSKIPPER").0 <= right {
             self.put_right(MARK, right, base, PINK, "MUDSKIPPER");
         }
@@ -1214,13 +1220,13 @@ pub(super) fn paint_for(card: &Card, height: u32, live: bool) -> (Painted, Optio
         (y, line) = pen.graph(&card.times, LINE_FRAMES_LARGE, left, right, y, 112.0, live);
         y = pen.columns(card, left, right, y);
         y = pen.halves(card, large, left, right, y);
-        y = pen.footer(card.generation, left, right, y);
+        y = pen.footer(card.generation, large.engine, left, right, y);
     } else {
         y = pen.tags(&tags(card.generation, card.run), left, right, y);
         (y, line) = pen.graph(&card.times, LINE_FRAMES, left, right, y, 74.0, live);
         y = pen.columns(card, left, right, y);
         y = pen.memory("VRAM", card.vram, left, right, y);
-        y = pen.footer(card.generation, left, right, y);
+        y = pen.footer(card.generation, "", left, right, y);
         y = pen.quiet(card, left, right, y);
     }
     let h = ((y + BOTTOM * k).ceil() as u32).min(c.h);
@@ -1497,6 +1503,7 @@ pub(super) mod tests {
             names: Some(["RTX 5070 Ti".into(), "32.0.15.6614 (566.14)".into(), "Ryzen 7 9800X3D".into(), "32GB G.Skill DDR5-6000".into()]),
             output: Some([2560, 1440]),
             rendered: Some([1706, 960]),
+            engine: "CMAC",
         };
         vec![
             // Frame generation off, the memory half full.
@@ -1576,7 +1583,7 @@ pub(super) mod tests {
                     cpu_ms: Some(4.4),
                     busy: Some(73.0),
                     compiling: Some((3, 12)),
-                    large: Some(Large { limit: Some(Limit::Cap), cap: Some(60.0), ..large }),
+                    large: Some(Large { limit: Some(Limit::Cap), cap: Some(60.0), engine: "CMAC Native", ..large }),
                     ..quiet.clone()
                 },
             ),
@@ -1610,6 +1617,22 @@ pub(super) mod tests {
         }
         for key in ["graphics", "driver", "processor", "memory", "output", "rendered", "cap", "cap_none", "busy", "copied", "at_least"] {
             assert!(cmac_core::i18n::lookup(&format!("perf.card.{key}")).is_some(), "{key}");
+        }
+    }
+
+    /// The full panel names the engine, either one, on the line it has already.
+    #[test]
+    fn the_full_panel_names_the_engine_without_a_new_line() {
+        let large = |name: &str| samples().into_iter().find(|(n, _)| *n == name).expect("a sample").1;
+        for name in ["large", "large-cap"] {
+            let paint = |engine: &'static str| {
+                let mut card = large(name);
+                card.large.as_mut().expect("a large one").engine = engine;
+                paint_for(&card, 1080, false).0
+            };
+            let (none, standard, native) = (paint(""), paint("CMAC"), paint("CMAC Native"));
+            assert!(none.2 != standard.2 && standard.2 != native.2, "{name}: named");
+            assert_eq!([(standard.0, standard.1), (native.0, native.1)], [(none.0, none.1); 2], "{name}: no new line");
         }
     }
 

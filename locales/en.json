@@ -4,7 +4,6 @@
   "aliases": ["en-US", "en-GB"],
   "messages": {
     "launcher.custom.quality": "Graphics quality",
-    "launcher.engine.cmac": "CMAC engine",
     "launcher.cmac.draw": "Handed to CMAC's F1 menu (object and grass detail distance, tree quality, high-detail vehicles, texture streaming), which can change them while playing.",
     "launcher.cmac.neural": "Handed to CMAC's F1 menu (Picture: Neural Rendering and its resolution), which can change it while playing.",
     "launcher.draw.help": "How far trees, grass, cars and props keep full detail before they switch to simpler versions. Console is the game's own distances and shows the most pop-in. High pushes them out by half again and loads textures faster: much less pop-in for a small frame-rate cost. Ultra goes further. Shared with the in-game menu (F1), which can change each part while playing.",
@@ -1699,7 +1698,6 @@
     "look.default.title": "Default uses the game’s own value.",
     "look.display.borderless": "Full screen",
     "look.display.windowed": "Window",
-    "look.engine": "CMAC engine",
     "look.exit.about": "Closes the game. Your settings are kept; progress not saved is lost.",
     "look.exit.again": "Press again to exit (unsaved progress is lost).",
     "look.exit.label": "Exit game",

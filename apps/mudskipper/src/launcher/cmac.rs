@@ -3005,7 +3005,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
-        let name = if native::chosen(c) { native::NAME } else { "CMAC" };
+        let name = native::in_use(c);
         writeln!(out, "engine         {name}, NVIDIA RTX card (DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)

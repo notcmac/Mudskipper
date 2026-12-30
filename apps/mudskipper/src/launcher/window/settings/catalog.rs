@@ -1028,7 +1028,7 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
         ),
         Id::Mine(Mine::Lazy) => (off_on(), usize::from(c.lazy_pipelines)),
         // (Names, the same in every language.)
-        Id::Mine(Mine::Engine) => (vec!["CMAC".to_owned(), launcher::cmac::native::NAME.to_owned()], usize::from(c.native_engine)),
+        Id::Mine(Mine::Engine) => (vec![launcher::cmac::native::STANDARD.to_owned(), launcher::cmac::native::NAME.to_owned()], usize::from(c.native_engine)),
         Id::Mine(Mine::BeerRr) => (off_on(), usize::from(more_better::beer_on(c))),
         Id::Mine(Mine::Skin) => (super::super::skin::ALL.iter().map(|s| t(s.name).to_owned()).collect(), super::super::skin::current()),
         Id::Mine(Mine::Shortcut | Mine::Steam | Mine::Setup | Mine::Earlier | Mine::Colour | Mine::PackSave | Mine::PackUse) => (Vec::new(), 0),
