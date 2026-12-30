@@ -6383,6 +6383,17 @@ impl State {
             };
             crate::amd_speed::rt_drop_reads::binding(program)
         });
+        // (`CMAC_RR_RAW_CENSUS`, a measurement: who reads what the title's reflection programs write; off, one load.)
+        if crate::rrraw::census::on() {
+            crate::rrraw::census::bound(list, p, &crate::rrraw::census::Roots {
+                view: &|slot, dword| self.table_view(compute, slot, dword),
+                root: &|slot| match self.roots_ref(compute).get(usize::from(slot)) {
+                    Some(&Root::View(at, size)) => Some((at, size)),
+                    _ => None,
+                },
+                constant: &|slot, dword| self.user_value(compute, slot, RootType::Constants, dword),
+            });
+        }
         // (Idle-2 lane LISTS, 2026-12-23: counted as a list with a draw or dispatch, `crate::rec`.)
         list.list.drawn();
         // Only the indirect dispatch right after it can share a clamp; it takes the run out
@@ -11386,6 +11397,10 @@ impl State {
                 p.compute, p.mesh, self.topology
             ));
             return Prepare::Dropped;
+        }
+        // (`CMAC_RR_RAW_CENSUS`, as at the bind: the record and the count are read too.)
+        if crate::rrraw::census::on() {
+            crate::rrraw::census::arguments(list, p, (arguments, u64::from(stride) * u64::from(max)), count);
         }
         // Beer RR's sibling, as at a direct dispatch ([`Self::dispatch`]).
         let raw = if kind == DISPATCH && crate::rrraw::armed() { self.raw_dispatch(p) } else { None };
