@@ -44,7 +44,7 @@ The rules are in [`recommend.rs`](../crates/cmac-hle/src/settings/recommend.rs),
 |---|---|
 | GTX and other NVIDIA cards without ray tracing, Radeon before the RX 6000 | advice only: release builds do not start |
 | Intel Arc A-series | advice only: lacks a D3D12 feature cmac needs |
-| Intel Arc B-series | the row for its memory, with a note that only the Arc test build supports it (no reports yet) |
+| Intel Arc B-series | the row for its memory, with a note that Intel Arc isn't supported in this version |
 | A processor's own graphics picked instead of the card | advice: set `cmac.exe` to *High performance* in Windows graphics settings |
 | Steam Deck | advice only: no reports yet |
 | Linux / Proton | the same rows as Windows (2 reports, no numbers) |
