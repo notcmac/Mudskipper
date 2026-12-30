@@ -23,8 +23,8 @@
 //! # Hooks
 //!
 //! - `draw.rs` `Draw::dispatch`: while [`wanted`] and [`is_mask_program`], [`at_dispatch`] with the list and
-//!   the program's written textures. Until that line is in, nothing is ever seen: the switch logs once
-//!   ([`cascade_frame`]) and does nothing.
+//!   the program's written textures. If the mask is never seen, the switch logs once ([`cascade_frame`]) and
+//!   does nothing.
 //! - `host.rs` submit: [`mask_end`] over the submission's lists; after that list our list from [`record_copy`],
 //!   a fence group behind it, and [`copied`] with its value (as the cascades' copy).
 //! - `slide.rs`: bind `Maps::mask` as t14 (N+1) and t15 (N) and set flags bit 2 when it is Some.

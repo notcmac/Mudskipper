@@ -37,11 +37,11 @@ pub fn summary(r: &Report) -> String {
         }
         (None, None) => {}
     }
-    // (The run's conditions; lane m-report, 2026-12-22.)
+    // (The run's conditions; 2026-12-22.)
     if let Some(c) = &r.conditions {
         let _ = writeln!(o, "Conditions: {}\n", c.text());
     }
-    // (The run's scene; lane fx-report, 2026-12-22.)
+    // (The run's scene; 2026-12-22.)
     if r.scene.known() {
         let _ = writeln!(o, "Scene: {}\n", r.scene.text());
     }
@@ -89,10 +89,9 @@ pub fn summary(r: &Report) -> String {
         "| {:.1} | {:.1} | {:.1} | {:.1} | {:.1} (frame {}) | {} | {:.1} | {:.1} | {:.1}% |\n",
         s.mean_fps, s.low1_fps, s.low01_fps, s.median_ms, s.longest_ms, s.longest_frame, s.hitches, s.hitches_per_min, s.card_mean_ms, s.slower_than_45_pct
     );
-    // (The same numbers every run; lane v154-lows.)
+    // (The same numbers every run.)
     let _ = writeln!(o, "{}\n", s.user_numbers());
-    // (Plan item M-1: the best and worst 5-s windows, p90 and p99, the
-    // frame-to-frame swing; lane m-report.)
+    // (The best and worst 5-s windows, p90 and p99, the frame-to-frame swing.)
     let f = &s.feel;
     let _ = writeln!(o, "| best 5-s fps | worst 5-s fps | p90 ms | p99 ms | swing mean ms | swing p99 ms |");
     let _ = writeln!(o, "|---|---|---|---|---|---|");

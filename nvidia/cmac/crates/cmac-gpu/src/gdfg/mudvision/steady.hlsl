@@ -458,12 +458,6 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
     return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
 }
-// CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
-// first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
-// MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
-// own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
-// covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
-// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
 // HELD and the walk's: BEHIND's limit for a landing moving bm (max(a render texel, MV_STEADY_BEHIND_SHARE of bm)).
 float mv_steady_lim(float2 bm) {
     return max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
@@ -501,6 +495,12 @@ bool mv_steady_chase_at(float2 t, float2 bm, float bn, float limit, bool behind,
     else at_depth = mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
     return in_pic && at_depth;
 }
+// CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
+// first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
+// MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
+// own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
+// covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
+// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
 // (LIMB: `limb`, a classed x: the walk goes on to MV_STEADY_LIMB_MOST texels. RUN: an exit only with
 // MV_STEADY_CHASE_RUN ground texels in a row.)
 bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, bool held, bool limb, out float2 src) {

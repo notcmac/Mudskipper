@@ -137,6 +137,8 @@ impl Opt {
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = cmac_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
+                    // (An AMD card's own frame generation is GDFG: no DLSS there, FSR's on no card.)
+                    Target::FrameGenerator if menu::Card::now().amd => display_choice(self.def.target, "gdfg"),
                     Target::Upscaler | Target::FrameGenerator => {
                         cmac_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
@@ -456,7 +458,7 @@ fn env_with(
             "4" if s.target == Target::FrameGenerator => Some(4.0),
             // Mud-Vision (2026-12-29, AMD only): GDFG's generator in its mode; the mode itself is
             // asked for at the start ([`ask_mud_vision`]). On another card the word is no value,
-            // as before it (review: it must not put GDFG in DLSS-G's place on an NVIDIA card).
+            // as before it (it must not put GDFG in DLSS-G's place on an NVIDIA card).
             t if s.target == Target::FrameGenerator && t.eq_ignore_ascii_case(MUD_VISION) => {
                 mud_vision_value(s, cmac_gpu::amd_speed::amd)
             }
@@ -1214,7 +1216,7 @@ fn generator_asked(value: Option<f64>, amd: impl FnOnce() -> bool) -> Option<u32
 }
 
 /// Mud-Vision's slides when chosen in the menu and `CMAC_AMD_MUDVISION_SLIDES` is not set
-/// (2026-12-30: what the user's own runs typed).
+/// (2026-12-30: the most a frame gets; the screen's refresh rate decides how many are shown).
 const MUD_VISION_SLIDES: &str = "3";
 const MUD_VISION_SLIDES_SWITCH: &str = "CMAC_AMD_MUDVISION_SLIDES";
 /// Mud-Vision presents its slides on the present queue (`cmac_gpu::present_queue`), which the newest
@@ -1224,6 +1226,31 @@ const PRESENT_QUEUE_SWITCH: &str = "CMAC_PRESENT_QUEUE";
 /// The master switch was set by the menu's choice at this start (not typed): leaving Mud-Vision in
 /// the menu may turn it off again ([`mud_vision_changed`]).
 static MUD_VISION_BY_MENU: AtomicBool = AtomicBool::new(false);
+/// Mud-Vision's master switch was on once this start had read its settings: the run has its hooks
+/// and its swap chain. Without them Mud-Vision chosen in the menu begins with the next run.
+static MUD_VISION_AT_START: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`MUD_VISION_SWITCH`] is typed off, which keeps Mud-Vision off whatever is chosen.
+fn mud_vision_typed_off() -> bool {
+    std::env::var(MUD_VISION_SWITCH).is_ok_and(|v| groups::off_word(&v))
+}
+
+/// Whether Mud-Vision is chosen in this row and begins only with the next run ([`mud_vision_waits_of`]).
+fn mud_vision_waits(opt: &Opt) -> bool {
+    opt.def.target == Target::FrameGenerator
+        && mud_vision_waits_of(
+            opt.wanted.map(|i| opt.def.choices[i].text),
+            cmac_gpu::amd_speed::amd(),
+            MUD_VISION_AT_START.load(Ordering::Relaxed),
+            mud_vision_typed_off(),
+        )
+}
+
+/// [`mud_vision_waits`] for the choice `chosen`, on an AMD card or not, in a run that began with
+/// Mud-Vision or not, its switch typed off or not. Pure.
+fn mud_vision_waits_of(chosen: Option<&str>, amd: bool, at_start: bool, typed_off: bool) -> bool {
+    chosen == Some(MUD_VISION) && amd && !at_start && !typed_off
+}
 
 /// What the start does about Mud-Vision (2026-12-30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1333,14 +1360,21 @@ fn mud_vision_changed(s: &mut State, from: Pick, to: Pick, def: &Setting) {
             let two = s.opts[fg].def.choices.iter().position(|c| c.text == "2x");
             menu::change(s, fg, two);
         }
-        let typed_off = std::env::var(MUD_VISION_SWITCH).is_ok_and(|v| groups::off_word(&v));
-        if !typed_off {
+        if !mud_vision_typed_off() {
             cmac_gpu::ask_mud_vision(true);
         }
     } else if MUD_VISION_BY_MENU.load(Ordering::Relaxed) {
         cmac_gpu::ask_mud_vision(false);
     }
-    let said = if now { "chosen in the menu (its present queue and slides from the next start where this one had none)" } else { "left in the menu" };
+    let said = if !now {
+        "left in the menu"
+    } else if mud_vision_typed_off() {
+        "chosen in the menu, but its switch is typed off: off"
+    } else if MUD_VISION_AT_START.load(Ordering::Relaxed) {
+        "chosen in the menu"
+    } else {
+        "chosen in the menu: it starts with the next run, GDFG generates in this one"
+    };
     println!("settings       Mud-Vision: {said}");
     mudskipper_blackbox::set_meta("framegen.mud_vision", said);
 }
@@ -1413,6 +1447,8 @@ pub fn load(path: PathBuf) {
     }
     // (Mud-Vision's switches before anything reads them, 2026-12-30: AMD only.)
     mud_vision_start(&opts);
+    let master = std::env::var(MUD_VISION_SWITCH).is_ok_and(|v| !v.trim().is_empty() && !groups::off_word(&v));
+    MUD_VISION_AT_START.store(master, Ordering::Relaxed);
     let set: Vec<String> = opts
         .iter()
         .filter(|o| o.wanted.is_some())
@@ -3379,7 +3415,7 @@ mod tests {
         for text in ["mud-vision", "Mud-Vision", " MUD-VISION "] {
             assert_eq!(read(text), here, "{text:?}");
         }
-        // Review fix: on an AMD card only; on NVIDIA or Intel the word is no value.
+        // On an AMD card only; on NVIDIA or Intel the word is no value.
         assert_eq!(mud_vision_value(def, || true), mv);
         assert_eq!(mud_vision_value(def, || false), None);
         assert_eq!(read("gdfg"), gdfg);
@@ -3396,6 +3432,20 @@ mod tests {
         // The settings file's comment lists what it did before (another card's file unchanged).
         assert_eq!(file::values(def), "default, dlss, fsr, mvfg, ditto, gdfg");
         assert!(amd_only_choice(Target::FrameGenerator, MUD_VISION) && !amd_only_choice(Target::FrameGenerator, "gdfg"));
+    }
+
+    /// Mud-Vision picked in the menu waits for the next run only in a run that began without it;
+    /// no other choice, no other card, and not where its switch is typed off.
+    #[test]
+    fn mud_vision_picked_in_a_run_without_it_waits_for_the_next() {
+        use super::mud_vision_waits_of as waits;
+        assert!(waits(Some(MUD_VISION), true, false, false));
+        assert!(!waits(Some(MUD_VISION), true, true, false), "the run has it");
+        assert!(!waits(Some(MUD_VISION), true, false, true), "typed off");
+        assert!(!waits(Some(MUD_VISION), false, false, false), "another card");
+        for other in [None, Some("gdfg"), Some("mvfg"), Some("ditto")] {
+            assert!(!waits(other, true, false, false), "{other:?}");
+        }
     }
 
     /// Mud-Vision at the start (2026-12-30): chosen and GDFG generating on an AMD card, its master,

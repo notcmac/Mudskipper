@@ -1,7 +1,7 @@
 //! Revealed fill. Behind `CMAC_AMD_MUDVISION_FILL`
 //! (off by default) under the master; AMD only through [`super::switches`].
 //!
-//! - [`surfaces_for`]: for the slides after shown frame N, frame N+1's G-buffer albedo and normal (copied at
+//! - [`surfaces_of_next`]: for the slides after shown frame N, frame N+1's G-buffer albedo and normal (copied at
 //!   N+1's phase-82 cut by `inputs::record_copy`, in the same list as N+1's motion and depth, so
 //!   `inputs::NextMotion::ready` covers them), for the slide's t11/t12. None with FILL off, so the slide never sets
 //!   its FILL flag. [`surfaces_of_next`] takes N+1's id itself, as `inputs::next_motion` does.
@@ -37,19 +37,20 @@ pub(crate) fn wanted() -> bool {
 
 /// The frame whose surfaces the slides after shown frame `n` read: N+1 (the same frame as
 /// `inputs::next_motion(FrameId(n.0 + 1))`).
-#[cfg_attr(not(test), allow(dead_code))] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
+#[cfg(test)] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
 pub(crate) fn next_of(n: FrameId) -> FrameId {
     FrameId(n.0 + 1)
 }
 
 /// For the slides after shown frame `n` (N): N+1's albedo and normal, as copied by inputs::record_copy, once that
 /// copy's group signalled. None with FILL off, or where N+1's copy did not take the surfaces.
-#[cfg_attr(not(test), allow(dead_code))] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
+#[cfg(test)] // (present.rs names N+1 itself and calls `surfaces_of_next`.)
 pub(crate) fn surfaces_for(n: FrameId) -> Option<[ID3D12Resource; 2]> {
     surfaces_of_next(next_of(n))
 }
 
-/// [`surfaces_for`] by N+1's own id (`next`), for a caller holding it (as for `inputs::next_motion`).
+/// For the slides after shown frame N: the albedo and normal of N+1 (`next`, as for `inputs::next_motion`), once
+/// the copy's group signalled. None with FILL off, or where N+1's copy did not take the surfaces.
 pub(crate) fn surfaces_of_next(next: FrameId) -> Option<[ID3D12Resource; 2]> {
     if !wanted() {
         return None;

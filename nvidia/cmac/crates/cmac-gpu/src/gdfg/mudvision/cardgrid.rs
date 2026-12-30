@@ -439,7 +439,7 @@ pub(crate) fn reset() {
 }
 
 /// The release-to-run lead the core has measured.
-#[allow(dead_code)] // (Read by the tests and kept for the probe's use.)
+#[allow(dead_code)] // (No caller yet: kept for the probe's use.)
 pub(crate) fn lead() -> Duration {
     live(|l| l.core.lead())
 }
@@ -1060,12 +1060,11 @@ mod tests {
             }
             // The pacer: the next present, if it may go.
             let pacer_free = now >= busy_until && blocked_on.is_none();
-            if let Some(s) = blocked_on
+            if blocked_on.is_some()
                 && released_at.last().is_some_and(|&(_, t)| t >= now - dt)
             {
                 blocked_on = None;
                 busy_until = now + send_cost;
-                let _ = s;
             }
             if pacer_free {
                 if ring == 0 {

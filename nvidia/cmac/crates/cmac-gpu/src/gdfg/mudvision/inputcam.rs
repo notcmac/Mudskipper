@@ -2,7 +2,7 @@
 //! and not on the next real frame. Objects still move by N+1's motion; only the view turns.
 //!
 //! Behind `CMAC_AMD_MUDVISION_INPUT_CAM` (off by default) and the master ([`super::on`]); off, every tap returns
-//! at once and [`rotation_for`] is `None`, so the mouse path and the slides are as without it.
+//! at once and [`rotation_toward`] is `None`, so the mouse path and the slides are as without it.
 //!
 //! How it works [design]:
 //! - The mouse taps (cmac-hle `mousehook.rs`, beside Frame Warp's) add every raw count to a running total
@@ -16,7 +16,7 @@
 //! - A slide of N toward N+1 ([`rotation_toward`]) turns by the counts since **N+1's own** take (N+1's picture
 //!   already holds everything up to it), minus the counts dropped since, times the newest scale: yaw right and
 //!   pitch up, in radians, the title's own convention (`mousehook.rs` `look_returned`). No tie for N+1 yet:
-//!   no turn (counted in 1015's aux). [`rotation_for`] (no frame given) uses the newest tied frame.
+//!   no turn (counted in 1015's aux).
 //! - Snap-back (the step back when the real frame N+1, which lacks that input, lands) is bounded three ways:
 //!   the turn is capped at [`MAX_TURN_RAD`]; it fades out for slides more than [`FADE_FROM`] real intervals past the
 //!   base (late slides ease to the real camera); and [`blend_to_next`] eases later slides (fraction `a` → 1) toward
@@ -136,7 +136,7 @@ pub(crate) fn rotation_toward(next: FrameId, at: Instant) -> Option<[f32; 2]> {
 
 /// As [`rotation_toward`] for the newest tied frame (a caller that does not name N+1; while N's slides run,
 /// the newest frame read is N+1).
-#[cfg_attr(not(test), allow(dead_code))] // (present.rs's `input_turn` names N+1: `rotation_toward`.)
+#[cfg(test)] // (present.rs's `input_turn` names N+1: `rotation_toward`.)
 pub(crate) fn rotation_for(at: Instant) -> Option<[f32; 2]> {
     if !wanted() {
         return None;

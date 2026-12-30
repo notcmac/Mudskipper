@@ -287,8 +287,8 @@ fn switch_value_on(v: &str) -> bool {
 }
 
 /// Whether the Extra settings `extra` choose Mud-Vision: the last [`MUD_VISION`] there, any
-/// case, is on by the engine's own rule ("1", "on", "true", "yes", ...; review: "on" typed by hand
-/// was dropped without a word).
+/// case, is on by the engine's own rule ("1", "on", "true", "yes", ...), so that
+/// "on" typed by hand counts here too.
 pub(super) fn mud_vision_typed(extra: &str) -> bool {
     typed_last(extra, MUD_VISION).is_some_and(switch_value_on)
 }
@@ -296,7 +296,7 @@ pub(super) fn mud_vision_typed(extra: &str) -> bool {
 /// Frame generation as the Extra settings type it (`CMAC_FRAME_GENERATION`, the last one, any case): `Some(true)`
 /// for 2x to 6x (a Benchmark flight's `MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x`), `Some(false)` for 0 or off,
 /// `None` when not typed or another word (the row's choice stands). A typed `CMAC_` setting wins over the row
-/// (`cmac::cmac_env` hands it as typed), so Mud-Vision's decision follows it too (flights 2026-12-29).
+/// (`cmac::cmac_env` hands it as typed), so Mud-Vision's decision follows it too.
 pub(super) fn framegen_typed(extra: &str) -> Option<bool> {
     let v = typed_last(extra, "CMAC_FRAME_GENERATION")?.to_ascii_lowercase();
     match v.as_str() {
@@ -2032,7 +2032,7 @@ mod tests {
         assert!(mud_vision_typed(&on) && mud_vision_typed("A=1; cmac_amd_mudvision = 1 ;B=2"));
         assert!(!mud_vision_typed("") && !mud_vision_typed(&format!("{MUD_VISION}=0")));
         assert!(!mud_vision_typed(&format!("{MUD_VISION}=1;{MUD_VISION}=0")), "the last one counts");
-        // Review fix: the engine's words.
+        // The engine's words.
         for w in ["on", "TRUE", "yes", " 1 ", "\"1\""] {
             assert!(mud_vision_typed(&format!("{MUD_VISION}={w}")), "{w}");
         }
@@ -2053,7 +2053,7 @@ mod tests {
         let mv = Choices { extra: on.clone(), ..amd.clone() };
         assert!(mv.mud_vision_chosen() && mv.mud_vision_main());
         assert!(!Choices { framegen: false, ..mv.clone() }.mud_vision_main(), "frame generation off");
-        // Flights 2026-12-29: frame generation typed in the Extra settings counts, the last one.
+        // Frame generation typed in the Extra settings counts, the last one.
         assert_eq!(framegen_typed("MUD_BENCH_KEEP_FG=1;CMAC_FRAME_GENERATION=2x"), Some(true));
         assert_eq!(framegen_typed("cmac_frame_generation = 6X"), Some(true));
         assert_eq!(framegen_typed("CMAC_FRAME_GENERATION=3x;CMAC_FRAME_GENERATION=off"), Some(false));

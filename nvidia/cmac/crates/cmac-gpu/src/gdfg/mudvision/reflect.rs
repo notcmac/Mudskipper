@@ -33,7 +33,10 @@
 //! layer_found 0 while the switch is on.
 //!
 //! Off (the default, and always on another card): [`wanted`] is false, nothing is stored, counted or emitted,
-//! and [`layer_for`] / [`usable`] return `None`, so the slide's REFLECT flag is never set.
+//! and [`usable`] returns `None`, so the slide's REFLECT flag is never set.
+//!
+//! **No effect yet:** nothing calls [`at_combine`], so with the switch on no layer is ever found and the picture
+//! stays as it is; only the picture ring is off (`present.rs`), as with the other per-frame parts.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -133,10 +136,10 @@ fn slot(id: FrameId) -> usize {
     (id.0 % 2) as usize
 }
 
-/// The dispatch hook (not placed yet): the combine program of frame `id`
-/// was recorded with `layer` as its reflection input, final at `final_us` from the frame's Start when stamped.
-/// Nothing unless [`wanted`] and `program` is [`COMBINE_PROGRAM`].
-#[allow(dead_code)] // (No call site yet: needs a dispatch-path line where the combine's layer slot is known.)
+/// The dispatch hook (nothing calls it yet, so the switch has no effect on the picture): the combine
+/// program of frame `id` was recorded with `layer` as its reflection input, final at `final_us` from the
+/// frame's Start when stamped. Nothing unless [`wanted`] and `program` is [`COMBINE_PROGRAM`].
+#[allow(dead_code)] // (No call site yet: which input of the combine holds the layer is not known.)
 pub(crate) fn at_combine(program: u64, id: FrameId, layer: &ID3D12Resource, final_us: Option<u32>) {
     if !wanted() || !is_combine(program) {
         return;
@@ -145,7 +148,7 @@ pub(crate) fn at_combine(program: u64, id: FrameId, layer: &ID3D12Resource, fina
 }
 
 /// Frame `n`'s reflection layer, if one was reported for that frame. `None` while off.
-#[cfg_attr(not(test), allow(dead_code))] // (The slide pass picks N+1's layer itself: `for_slide`.)
+#[cfg(test)] // (The slide pass picks N+1's layer itself: `for_slide`.)
 pub(crate) fn layer_for(n: FrameId) -> Option<ID3D12Resource> {
     if !wanted() {
         return None;

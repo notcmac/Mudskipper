@@ -295,7 +295,7 @@ fn changed(said: &AtomicU32, key: u32) -> bool {
 
 /// The hang guard's counts for 1019 (`mudvision_guard`) that the host's swap chain side has (the pacer's
 /// waitable timeouts are its own: `present::say`): idle drains of the present queue over 1 s, and drains that ran
-/// out with lists still on the queue (`lists_unsent`). FRAC=fence is not built, so `frac_timeouts` stays 0.
+/// out with lists still on the queue (`lists_unsent`).
 static DRAINS_OVER_1S: AtomicU64 = AtomicU64::new(0);
 static DRAINS_UNSENT: AtomicU64 = AtomicU64::new(0);
 

@@ -5328,7 +5328,7 @@ impl State {
             self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
         }
         self.targets_viewed(list);
-        // Mud-Vision's M3 fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
+        // Mud-Vision's fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
         if crate::gdfg::mudvision::on()
             && crate::gdfg::mudvision::config().fill
             && self.targets.len() >= 2
@@ -7761,12 +7761,6 @@ impl State {
             .collect()
     }
 
-    /// 2026-12-25, `CMAC_AMD_BAKE_PROBE` (PO-K3, a measurement): what a watched bake reads and
-    /// writes, from the program's own list of the entries it uses (`crate::bakeprobe`): the group
-    /// counts, root constants, the bytes of each buffer view it reads (up to the end of its fixed
-    /// reads where it has no computed one, else the whole view and its size), its destination
-    /// (the record and the host texture), or a reason it is not followed. And the destination's
-    /// host texture (0: none known).
     /// The textures the bound compute program writes (its table UAVs that are textures with a host copy), as
     /// [`Draw::bake_parts`]' UAV branch finds them. For Mud-Vision's screen shadow mask (`shadow::mask::at_dispatch`).
     fn written_textures(&self, t: &crate::pipeline::Translated) -> Vec<std::sync::Arc<crate::resource::HostTexture>> {
@@ -7787,6 +7781,12 @@ impl State {
         out
     }
 
+    /// 2026-12-25, `CMAC_AMD_BAKE_PROBE` (PO-K3, a measurement): what a watched bake reads and
+    /// writes, from the program's own list of the entries it uses (`crate::bakeprobe`): the group
+    /// counts, root constants, the bytes of each buffer view it reads (up to the end of its fixed
+    /// reads where it has no computed one, else the whole view and its size), its destination
+    /// (the record and the host texture), or a reason it is not followed. And the destination's
+    /// host texture (0: none known).
     fn bake_parts(&self, t: &crate::pipeline::Translated, groups: [u32; 3]) -> (Vec<crate::bakeprobe::Part>, usize) {
         use crate::bakeprobe::{
             CARDS_OWN, MOST_BYTES, NO_VIEW, OTHER_KIND, Part, ROOT_VIEW, SHORT_VIEW, STORES, TOO_BIG, UAV_BUFFER,
@@ -11020,7 +11020,7 @@ impl State {
                     self.mudvision_velocity();
                 }
             }
-            // Mud-Vision's shadow fix (M3, `CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
+            // Mud-Vision's shadow fix (`CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
             // a depth target in a cascade phase names the cascade's matrix and texture.
             if crate::gdfg::mudvision::config().shadow && crate::gdfg::mudvision::shadow::wanted() {
                 self.mudvision_cascade();
