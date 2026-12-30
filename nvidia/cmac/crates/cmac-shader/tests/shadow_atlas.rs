@@ -19,14 +19,15 @@
 use std::path::Path;
 
 /// The words of every rule of `code.rs` whose `fnv` is `fnv`, in table order.
-fn rule_words(fnv: &str) -> Vec<u32> {
+fn rule_words(fnv: &str) -> Vec<Vec<u32>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit/by_hash/code.rs");
     let text = std::fs::read_to_string(path).unwrap();
-    let mut words = Vec::new();
+    let mut rules = Vec::new();
     for rule in text.split("Code {").skip(1) {
         if !rule.contains(&format!("fnv: {fnv},")) {
             continue;
         }
+        let mut words = Vec::new();
         let list = rule.split("words: &[").nth(1).unwrap();
         // Up to the list's `]`, past the comments (which name registers as `s[36:37]`).
         for line in list.lines().map(|l| l.split("//").next().unwrap().trim()) {
@@ -42,9 +43,10 @@ fn rule_words(fnv: &str) -> Vec<u32> {
                 break;
             }
         }
+        rules.push(words);
     }
-    assert!(!words.is_empty(), "no rule with fnv {fnv}");
-    words
+    assert_eq!(rules.len(), 4, "the rules with fnv {fnv}");
+    rules
 }
 
 /// `words` in SP3 syntax.
@@ -64,7 +66,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
     // stores with class 0 and puts the value above the class in the one it
     // encodes.
     assert_eq!(
-        text(&rule_words("0x342a_9848_c7dc_1377")),
+        text(&rule_words("0x342a_9848_c7dc_1377")[..2].concat()),
         [
             "s_and_b32 s39, s80, exec_lo",
             "s_mov_b32 s36, exec_lo",
@@ -88,7 +90,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
     // eb9a057a81d18c42 (the full-resolution trace) shifts the value it stores
     // with class 0, with the exec save it drops read from the one it keeps.
     assert_eq!(
-        text(&rule_words("0x40c3_10aa_bce1_82f4")),
+        text(&rule_words("0x40c3_10aa_bce1_82f4")[..2].concat()),
         [
             "s_mov_b64 s[36:37], exec",
             "v_fma_f32 v5, lit(0x427c0000), v5, 0.5",
@@ -97,6 +99,70 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
             "s_mov_b64 exec, s[36:37]",
         ]
     );
+}
+
+/// The conversion of the byte in `byte`, with three registers of its own (`t[0]` to `t[2]`), in SP3 syntax.
+fn conversion(byte: &str, t: [&str; 3]) -> Vec<String> {
+    let [u, some, dim] = t;
+    vec![
+        format!("v_lshrrev_b32 {u}, 2, {byte}"),
+        format!("v_mul_u32_u24 {u}, {u}, {u}"),
+        format!("v_cvt_f32_u32 {u}, {u}"),
+        format!("v_fma_f32 {u}, lit(0x3d839581), {u}, 1.0"),
+        format!("v_cvt_u32_f32 {u}, {u}"),
+        format!("v_and_b32 {dim}, lit(0x000000fe), {u}"),
+        format!("v_bfi_b32 {some}, 3, 1, {u}"),
+        format!("v_add_nc_u32 {u}, -1, {u}"),
+        // (As 32 lanes read it: the program of 64 has all of VCC here.)
+        format!("v_cmp_ne_u32 vcc_lo, 0, {dim}"),
+        format!("v_cndmask_b32 {byte}, {u}, {some}, vcc_lo"),
+    ]
+}
+
+/// What [`conversion`] makes of a packed byte.
+fn converted(p: u32) -> u32 {
+    let q = p >> 2;
+    let u = f32::from_bits(0x3d83_9581).mul_add((q * q) as f32, 1.0) as u32;
+    if u & 0xfe != 0 { u & !3 | 1 } else { u - 1 }
+}
+
+/// The two translated writers give the lighting's atlas the visibility over 255, the ends as a tile of one value
+/// reads, and the rest as class 0; the denoisers' atlas, stored before it, keeps the packed byte.
+#[test]
+fn translated_writers_give_the_lighting_its_own_byte() {
+    let full = rule_words("0x40c3_10aa_bce1_82f4");
+    assert_eq!(full[2], [0xBF82_0000 | (0x7328 - 0x6410) / 4]);
+    let mut want = vec!["s_waitcnt lgkmcnt(0)".to_owned()];
+    want.extend(conversion("v5", ["v6", "v7", "v8"]));
+    // (Without the last word: the decoder takes no branch out of what it is given.)
+    let made = text(&full[3][..full[3].len() - 1]);
+    assert_eq!(made[..want.len()], want);
+    // (Then the title's own store, moved whole, and back to the program's end.)
+    assert_eq!(full[3][full[3].len() - 3..], [0xF020_1F08, 0x0002_0509, 0xBF82_0000 | (0x1_0000 - (0x7370 - 0x6418) / 4)]);
+    assert_eq!(made.len(), want.len() + 1);
+
+    let half = rule_words("0x342a_9848_c7dc_1377");
+    assert_eq!(half[2][1..6], [0xF020_1F08, 0x0002_040D, 0xF020_1F0A, 0x0002_080C, 0xE]);
+    assert_eq!(half[2][6..], [0xBF82_0000 | (0x7fec - 0x70c0) / 4]);
+    let mut want = conversion("v4", ["v5", "v6", "v7"]);
+    want.extend(conversion("v8", ["v9", "v10", "v11"]));
+    let end = half[3].len() - 6;
+    assert_eq!(text(&half[3][..end]), want);
+    assert_eq!(half[3][end..end + 5], [0xF020_1F08, 0x0000_040D, 0xF020_1F0A, 0x0000_080C, 0xE]);
+    assert_eq!(half[3][end + 5..], [0xBF82_0000 | (0x1_0000 - (0x8074 - 0x70d0) / 4)]);
+
+    for p in 0..256u32 {
+        let (b, v) = (converted(p), ((p >> 2) as f32 / 63.0).powi(2));
+        assert!((b as f32 - 255.0 * v).abs() <= 2.01, "{p}: {b}");
+        // No tile edge at the ends, and class 0 between them.
+        match b {
+            // (Under a quarter of 1 % of the light.)
+            0 => assert!(p < 16, "{p}"),
+            255 => assert!(p >= 252, "{p}"),
+            _ => assert_eq!(b & 3, 1, "{p}: {b}"),
+        }
+    }
+    assert_eq!([0, 252].map(converted), [0, 255]);
 }
 
 /// The code lines of `text` as dxc compiles them with `CMAC_SHADOW_ATLAS_PACKED`

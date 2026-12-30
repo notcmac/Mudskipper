@@ -28,10 +28,10 @@
 // back what they are given: that build stays what it was. Include this after trace_shadow_rays.hlsli, which defines
 // the layout for the CMAC_REV9_SHADOWS build.
 //
-// Known gap: the two translated writers for lights whose shadows come from the screen alone (e6ac855a4cddb16d,
-// eb9a057a81d18c42) still store the packed byte, always of class 0. A dark pixel of theirs is 0, so they draw no tile
-// edges, but the lighting reads sqrt(v), and a tile that goes from them to a tracer starts from a history that is too
-// bright. A change of theirs is a change of the translator, which every player's shaders would be made again for.
+// The two translated writers for lights whose shadows come from the screen alone (e6ac855a4cddb16d, eb9a057a81d18c42)
+// make the same change since 2026-12-30, by rules of the translators (emit/by_hash/code.rs), which key those two alone:
+// 0 without light, 255 in full light, else a byte of class 0. Before, half their light read as the root of it, 0.5 for
+// 0.25 beside a tile of one value.
 
 // From the packed byte to the lighting's.
 uint lit_byte(uint p)

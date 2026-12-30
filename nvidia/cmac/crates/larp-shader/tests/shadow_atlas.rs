@@ -12,14 +12,19 @@
 use std::path::Path;
 
 /// The words of every rule of `code.rs` whose `fnv` is `fnv`, in table order.
-fn rule_words(fnv: &str) -> Vec<u32> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit/by_hash/code.rs");
+fn rule_words(fnv: &str) -> Vec<Vec<u32>> {
+    rule_words_in("src/emit/by_hash/code.rs", fnv)
+}
+
+fn rule_words_in(file: &str, fnv: &str) -> Vec<Vec<u32>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
     let text = std::fs::read_to_string(path).unwrap();
-    let mut words = Vec::new();
+    let mut rules = Vec::new();
     for rule in text.split("Code {").skip(1) {
         if !rule.contains(&format!("fnv: {fnv},")) {
             continue;
         }
+        let mut words = Vec::new();
         let list = rule.split("words: &[").nth(1).unwrap();
         // Up to the list's `]`, past the comments (which name registers as `s[36:37]`).
         for line in list.lines().map(|l| l.split("//").next().unwrap().trim()) {
@@ -35,9 +40,22 @@ fn rule_words(fnv: &str) -> Vec<u32> {
                 break;
             }
         }
+        rules.push(words);
     }
-    assert!(!words.is_empty(), "no rule with fnv {fnv}");
-    words
+    assert_eq!(rules.len(), 4, "the rules with fnv {fnv}");
+    rules
+}
+
+/// The rules of the two writers are the other translator's word for word: its test of the same name says what the
+/// last two of each compute.
+#[test]
+fn translated_writers_give_the_lighting_its_own_byte() {
+    for fnv in ["0x342a_9848_c7dc_1377", "0x40c3_10aa_bce1_82f4"] {
+        assert_eq!(rule_words(fnv), rule_words_in("../cmac-shader/src/emit/by_hash/code.rs", fnv), "{fnv}");
+        // This decoder reads the conversion whole, too. (Without the last word, a branch out of it.)
+        let words = &rule_words(fnv)[3];
+        assert!(text(&words[..words.len() - 1]).len() >= 12, "{fnv}");
+    }
 }
 
 /// `words` in SP3 syntax.
@@ -57,7 +75,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
     // stores with class 0 and puts the value above the class in the one it
     // encodes.
     assert_eq!(
-        text(&rule_words("0x342a_9848_c7dc_1377")),
+        text(&rule_words("0x342a_9848_c7dc_1377")[..2].concat()),
         [
             "s_and_b32 s39, s80, exec_lo",
             "s_mov_b32 s36, exec_lo",
@@ -81,7 +99,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
     // eb9a057a81d18c42 (ScreenSpaceOnlyFullRes) shifts the value it stores
     // with class 0, with the exec save it drops read from the one it keeps.
     assert_eq!(
-        text(&rule_words("0x40c3_10aa_bce1_82f4")),
+        text(&rule_words("0x40c3_10aa_bce1_82f4")[..2].concat()),
         [
             "s_mov_b64 s[36:37], exec",
             "v_fma_f32 v5, lit(0x427c0000), v5, 0.5",
