@@ -81,8 +81,9 @@ pub const PACE_RING: u16 = 3;
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
 /// 1021's `aux` for slide 1's even line (`CMAC_AMD_MUDVISION_SLIDE1=even`, 2026-12-30): uneven camera steps
-/// made with N+1's camera, uneven ones without it (made as gap frames), steady ones, and of all of them those that
-/// found N+1's camera known when recorded. Not the counts' line (aux 0).
+/// made with N+1's camera, uneven ones (or not judged, a camera missing) made as gap frames (N+1's camera not known
+/// yet, or its matrices did not form), steady ones, and of all of them those that found N+1's camera known when
+/// recorded. Made slides only. Not the counts' line (aux 0).
 pub const SLIDE1_EVEN: u16 = 1;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
 pub const RING_LOST_WARN_PCT: u64 = 2;
@@ -479,7 +480,7 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     }
     if !even.is_empty() {
         what.push_str(&format!(
-            "; slide 1 even: uneven with N+1's camera {}, uneven without it {}, steady {}, N+1's camera known {}",
+            "; slide 1 even: uneven with N+1's camera {}, uneven made as gap {}, steady {}, N+1's camera known {}",
             sum(&even, 0),
             sum(&even, 1),
             sum(&even, 2),
@@ -798,7 +799,7 @@ mod tests {
         let v = slides_made(&view(&e));
         assert_eq!(v[0].severity, Severity::Info, "{}", v[0].title);
         assert!(v[0].what.contains("made camera 12, made gap 188, fell back 0, not made 0"), "{}", v[0].what);
-        assert!(v[0].what.contains("uneven with N+1's camera 12, uneven without it 9, steady 179, N+1's camera known 110"), "{}", v[0].what);
+        assert!(v[0].what.contains("uneven with N+1's camera 12, uneven made as gap 9, steady 179, N+1's camera known 110"), "{}", v[0].what);
         assert_eq!(v[0].events.len(), 2);
         // The picture ring's line (1022 aux 3) is apart from the pacer's: info, then a warning past 2 % lost.
         let e = [
