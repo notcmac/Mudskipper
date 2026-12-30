@@ -14,8 +14,14 @@
 //   (review 2 2026-12-30: it was carried at the wire's motion, a halo of up to 2 pixels under parallax that snapped
 //   back on the real frames). A texel past the grid's side is farther (a wire on the first or last row or column is
 //   thin) and no gap's other side.
-// (Bit 21 is not used: landings judged within a render texel, tried in the twin, took a mover's inside for the
-// pixel just past its leading edge at a = 0.75; research note.)
+// - STEP (bit 21; was unused: landings judged within a render texel, tried in the twin, took a mover's inside for the
+//   pixel just past its leading edge at a = 0.75): the stash motion is N-1 to N, bm N+1 to N: motions over two
+//   different frames. At an uneven pace (the title's step N-1 -> N near nothing and N -> N+1 doubled, or the
+//   reverse: the flip books' repeat/jump quads) they disagree on every surface, so BEHIND called a receding car's
+//   own pixels another mover (covered: the reveal search pasted road into it in bands) and GLASS, HALO, STILL and
+//   REVEAL never matched (a guardrail torn). With this bit the stash motion is scaled by the camera's step N -> N+1
+//   over N-1 -> N (steady.rs `step_ratio`, sent in cam_override's first word, unused in mode 0) before every motion
+//   comparison: like with like. Within 20 % of 1, or unknown, 1 (the bit dropped: as before, byte for byte).
 // - REACT (bit 22): no pull of reactive points toward N's unmoved point in mode 0. The gap slides never pull, so
 //   water and glass went forward on two slides and back on the third. (No masks reach the stash today, so every
 //   point reads level 1 and nothing is pulled either way; kept so the slides agree once they do.)
@@ -83,6 +89,7 @@
 //   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (review 2's halo).
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
+#define MV_FLAG_STEADY_STEP (1u << 21)
 #define MV_FLAG_STEADY_REACT (1u << 22)
 #define MV_FLAG_STEADY_STILL (1u << 23)
 #define MV_FLAG_STEADY_SHARP (1u << 24)
@@ -111,6 +118,13 @@
 // (BEHIND: another mover nearer by this share; its motion off the landed one's by more than this share of it.)
 #define MV_STEADY_MOVER_NEARER 0.01
 #define MV_STEADY_BEHIND_SHARE 0.25
+
+// STEP: a stash point's motion (N-1 to N) over N's step to N+1 (the camera's step N -> N+1 over N-1 -> N in
+// cam_override's first word, mode 0 only), as the motions the comparisons hold it against (bm: N+1 to N). Without
+// the bit, the stash's own.
+float2 mv_steady_v(float4 st) {
+    return mv_has(MV_FLAG_STEADY_STEP) && mode == 0u ? st.xy * cam_override[0][0] : st.xy;
+}
 
 // N+1's nearness at render texel t (clamped to the grid).
 float mv_steady_near_at(int2 t) {
@@ -229,7 +243,7 @@ float mv_steady_own_near(float2 uv) {
 // motion) to within a render texel: drawn after phase 82 on the same mover (its glass), nothing N covered. A nearer
 // surface of another motion is the stash's 3 x 3 over a mover's edge (its soft edge left behind): covered, as before.
 bool mv_steady_glass(float2 was, float2 bm, float bn) {
-    float2 d = (mv_stash_at(was).xy + bm) * render_size;
+    float2 d = (mv_steady_v(mv_stash_at(was)) + bm) * render_size;
     return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < MV_STEADY_STILL_TEXELS;
 }
 // N's own phase-82 nearness at render texel t (clamped).
@@ -241,7 +255,7 @@ float mv_steady_own_near_at(int2 t) {
 // HALO: N's own depth at `was` saw the landed surface (bn), and the stash's nearer surface there moved with the landed
 // one (bm) within max(a render texel, MV_STEADY_HALO_SHARE of bm): only the stash's 3 x 3 covered it.
 bool mv_steady_halo(float2 was, float2 bm, float bn) {
-    float2 d = (mv_stash_at(was).xy + bm) * render_size;
+    float2 d = (mv_steady_v(mv_stash_at(was)) + bm) * render_size;
     float tol = max(MV_STEADY_STILL_TEXELS, MV_STEADY_HALO_SHARE * length(bm * render_size));
     return mv_steady_own_near(was) <= bn * (1.0 + MV_STEADY_GLASS_TOL) + 1e-6 && length(d) < tol;
 }
@@ -292,7 +306,7 @@ bool mv_steady_gaps(float2 bq, float2 bm, float bn, float2 was, out float2 src) 
 // mover, nearer in N (it receded), nothing it covered.
 bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
     float4 st = mv_stash_at(was);
-    return (mv_class_of(st.w) & stencil_mask) != 0u && length((st.xy + bm) * render_size) < MV_STEADY_STILL_TEXELS
+    return (mv_class_of(st.w) & stencil_mask) != 0u && length((mv_steady_v(st) + bm) * render_size) < MV_STEADY_STILL_TEXELS
         && mv_near_stash(st.z) <= bn * (1.0 + MV_STEADY_SAME_TOL) + 1e-6;
 }
 // BEHIND: N's surface at t is another mover than the landed one (bm, N+1's backward motion; bn its nearness): its
@@ -300,7 +314,7 @@ bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
 bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float4 st = mv_stash_at(t);
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
-    return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((st.xy + bm) * render_size) > lim;
+    return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
@@ -310,7 +324,7 @@ bool mv_steady_still(float2 was, float2 bm) {
     float2 pts[5] = { was, was - float2(8.0 * px.x, 0.0), was + float2(8.0 * px.x, 0.0), was - float2(0.0, 8.0 * px.y), was + float2(0.0, 8.0 * px.y) };
     bool still = true;
     [unroll] for (int k = 0; k < 5; k++) {
-        float2 d = (mv_stash_at(pts[k]).xy + bm) * render_size;
+        float2 d = (mv_steady_v(mv_stash_at(pts[k])) + bm) * render_size;
         still = still && length(d) < MV_STEADY_STILL_TEXELS;
     }
     return still;
