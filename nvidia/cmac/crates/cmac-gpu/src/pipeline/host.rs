@@ -1078,8 +1078,8 @@ pub(crate) struct HostPipeline {
     /// What an indirect execution asks of its programs: of `stages` as they are here, which
     /// never change.
     pub(crate) indirect: crate::indirect::PipelineFlags,
-    /// Whether `pso` was set on a list yet (`super::firstbind`).
-    pub(crate) first_bind: super::firstbind::FirstBind,
+    /// Whether `pso` and `tile_pso` were set on a list yet (`super::firstbind`).
+    pub(crate) first_bind: super::firstbind::FirstBinds,
     /// What it is to Beer RR: none on a boot that did not ask for it, and for every pipeline the raw reflections
     /// do not follow.
     pub(crate) raw: Option<super::raw::Part>,

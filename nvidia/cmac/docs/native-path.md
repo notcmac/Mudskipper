@@ -85,7 +85,10 @@ many nearly black parts as each other; the engine with Repeats in it, flown besi
 street, had up to 15 in 100 nearly black where the others had 0.1. The game started from a save
 (one place by day, the phone, the mod menu) looks as it does without the parts. One end of the
 program inside the driver (`nvwgf2umx.dll`, 0xC0000409) was seen in one of three runs with `check`
-on and not again; its cause is not known.
+on and not again; its cause is not known. (2026-12-30: it was seen once more, with no check on. Both
+times the driver stopped itself inside `SetPipelineState`, at an object of its own that was already
+gone; the same end was seen on 2026-12-18, before there was a native path, so these parts are not
+needed for it. With `CMAC_DRIVER_ABORT=1`, off unless set, such an end leaves a report and a dump.)
 
 (What follows was measured with Repeats in, and is older.)
 

@@ -51,6 +51,23 @@ impl FirstBind {
     }
 }
 
+/// The first sets of a title pipeline's two objects: its own, and the one for rectangles drawn as
+/// tiles (`HostPipeline::tile_pso`). Each is an object of the driver's, with a first set of its own:
+/// the tiles' took no turn until 2026-12-30.
+#[derive(Default)]
+pub(crate) struct FirstBinds {
+    own: FirstBind,
+    tile: FirstBind,
+}
+
+impl FirstBinds {
+    /// [`FirstBind::run`] for the object at `at`: the tiles' with `tile`.
+    #[inline]
+    pub(crate) fn run(&self, tile: bool, at: usize, set: impl FnOnce()) {
+        if tile { self.tile.run(at, set) } else { self.own.run(at, set) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +102,36 @@ mod tests {
         assert!(ran);
         let used: std::collections::HashSet<usize> = (0..256).map(|i| stripe(0x1_2340_0000 + i * 0x100)).collect();
         assert!(used.len() > STRIPES / 2, "{} stripes used", used.len());
+    }
+
+    /// The most threads inside the set of one object at once, of eight that set it at the same moment.
+    fn overlap(first: &FirstBinds, tile: bool, at: usize) -> usize {
+        let (inside, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    first.run(tile, at, || {
+                        most.fetch_max(inside.fetch_add(1, SeqCst) + 1, SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        inside.fetch_sub(1, SeqCst);
+                    });
+                });
+            }
+        });
+        most.load(SeqCst)
+    }
+
+    /// 2026-12-30: the first set of the tiles' object takes a turn too, also once the pipeline's
+    /// own object has been set, and the other way round.
+    #[test]
+    fn both_objects_of_a_pipeline_are_first_set_alone() {
+        let first = FirstBinds::default();
+        assert_eq!(overlap(&first, false, 0x7ff0_1234_5670), 1);
+        assert_eq!(overlap(&first, true, 0x7ff0_1234_9990), 1);
+        let first = FirstBinds::default();
+        assert_eq!(overlap(&first, true, 0x7ff0_1234_9990), 1);
+        assert_eq!(overlap(&first, false, 0x7ff0_1234_5670), 1);
     }
 }

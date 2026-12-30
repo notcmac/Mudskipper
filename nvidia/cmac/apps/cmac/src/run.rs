@@ -377,6 +377,8 @@ pub fn run(
     cmac_loader::write_dumps_to(temp.with_file_name("dumps"));
     cmac_loader::watch_for_hangs(cmac_hle::frames_begun);
     cmac_hle::modules::kernel::report_host_aborts();
+    // And the graphics driver's own, which no handler of ours sees (CMAC_DRIVER_ABORT=1, off without it).
+    cmac_loader::report_driver_aborts();
     cmac_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     cmac_hle::modules::d3d12x::stacks_at_stall(cmac_loader::dump_stacks);
