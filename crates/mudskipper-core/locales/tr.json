@@ -834,7 +834,7 @@
     "launcher.framegen_times.help": "2x: oyunun her karesinden sonra bir ara kare (10 fps, 20 olarak gösterilir). 3x: iki ara kare, oyunun kare süresinin üçte biri arayla eşit aralıklarla gösterilir (10 fps, 30 olarak gösterilir). 4x: üç ara kare (10 fps, 40 olarak gösterilir). Oyunun kendi kare hızı olduğu gibi kalır. Oyun içinde (F1) değiştirilebilir.",
     "launcher.framegen_times.label": "Oyun karesi başına kare",
     "launcher.framegen_times.short": "Oyunun ürettiği her kare için kaç kare gösterileceği.",
-    "launcher.mud_vision.count": "Mud-Vision: ekranınıza bağlı olarak çizilen her kare için en fazla 3 ek kare. 2x, 3x veya 4x bunu değiştirmez.",
+    "launcher.mud_vision.count": "Mud-Vision: ekranınıza bağlı olarak çizilen her kare için en fazla 3 ek kare. 2x, 3x veya 4x bunu değiştirmez. Kare sınırı yalnızca çizilen kareleri sayar.",
     "launcher.mud_vision.needs": "Mud-Vision yalnızca kareleri bizim kare üretimimiz üretirken çalışır: kare üretimini ve bir ölçekleyiciyi açın, Intel XeSS'i değil.",
     "launcher.mud_vision.off": "AMD kartların olağan kare üretimi. Kare ekstrapolasyonu için Mud-Vision'ı seçin.",
     "launcher.mud_vision.on": "Ek kareleri Mud-Vision üretir: gerçek kare hemen gösterilir, kaydırılmış kareler boşlukları doldurur. Deneysel.",

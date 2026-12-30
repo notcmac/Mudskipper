@@ -834,7 +834,7 @@
     "launcher.framegen_times.help": "2x : une image intermédiaire après chaque image du jeu (10 fps affichés comme 20). 3x : deux, affichées à intervalles réguliers d’un tiers du temps d’image du jeu (10 fps affichés comme 30). 4x : trois (10 fps affichés comme 40). La fréquence propre du jeu ne change pas. Modifiable en jeu (F1).",
     "launcher.framegen_times.label": "Images par image du jeu",
     "launcher.framegen_times.short": "Combien d'images sont affichées pour chaque image du jeu.",
-    "launcher.mud_vision.count": "Mud-Vision : jusqu'à 3 images en plus pour chaque image dessinée, selon votre écran. 2x, 3x ou 4x n'y change rien.",
+    "launcher.mud_vision.count": "Mud-Vision : jusqu'à 3 images en plus pour chaque image dessinée, selon votre écran. 2x, 3x ou 4x n'y change rien. La limite d’images ne compte que les images dessinées.",
     "launcher.mud_vision.needs": "Mud-Vision ne marche que lorsque notre génération d'images crée les images : activez la génération d'images et un upscaler, pas Intel XeSS.",
     "launcher.mud_vision.off": "La génération d'images habituelle d'une carte AMD. Choisissez Mud-Vision pour l'extrapolation d'images.",
     "launcher.mud_vision.on": "Mud-Vision crée les images en plus : l'image réelle s'affiche tout de suite et des images glissées comblent les vides. Expérimental.",
