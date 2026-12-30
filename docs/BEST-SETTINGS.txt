@@ -85,7 +85,7 @@ xx60 card", an RX x600 counts too.
   Ray tracing ........... Low
   Ray Reconstruction .... On with an RTX 4070 or 5070 of any kind, otherwise Off
   Draw distance ......... Console
-  Texture detail ........ Full (1 level down on an xx50 or xx60 card)
+  Texture detail ........ Default (1 level down on an xx50 or xx60 card)
   Why Low and not Off: with rays Off, shop windows lose their reflections and lit signs their
   glow. As a 12 GB card on our test PC, Low cost about 3 of 57 fps.
 
@@ -100,7 +100,7 @@ xx60 card", an RX x600 counts too.
                           (Low on an xx60 card)
   Ray Reconstruction .... On with an RTX 4070 Ti Super, 4080, 5070 Ti or 5080, otherwise Off
   Draw distance ......... Console
-  Texture detail ........ Full (1 level down on an xx60 card)
+  Texture detail ........ Default (1 level down on an xx60 card)
 
 
 24 GB AND MORE
@@ -112,7 +112,7 @@ xx60 card", an RX x600 counts too.
   Ray tracing ........... High on an RTX card, Medium on a Radeon
   Ray Reconstruction .... On with an RTX 4090 or 5090, otherwise Off
   Draw distance ......... Console
-  Texture detail ........ Full
+  Texture detail ........ Default
 
 
 WANT MORE FRAMES?  In this order
@@ -132,6 +132,8 @@ WANT A BETTER PICTURE?
   - Raw Reflections (Beer RR), RTX cards: Settings, one click. It works through Ray
     Reconstruction, so it costs an RTX 20 or 30 more than it does an RTX 40 or 50.
   - Texture sharpness: Sharp.
+  - Texture detail +1 or +2, with 16 GB or more: finer textures further away, for more video memory.
+    It holds back by itself while the card is nearly full.
 
 
 ALWAYS
@@ -156,6 +158,7 @@ CHECK IT IN THE GAME
 
 MEMORY FULL (stutter, blurry or missing textures, a few fps)
 ------------------------------------------------------------
+  Texture detail on +1 or +2? Put it back to Default before anything else. Then:
   1. Ray tracing Off.
   2. Output resolution 1920 x 1080.
   3. Close programs that hold the card: Discord, recorders, browsers. The launcher names them.

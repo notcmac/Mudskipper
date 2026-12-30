@@ -1,5 +1,7 @@
 # Keys in the game
 
+Don't like one? Change it: open **Info** in the launcher, click the key and press the new one.
+
 | Key | What it does |
 |---|---|
 | `F1` or `F10` | Settings menu |
@@ -10,13 +12,24 @@
 | `F6` | Free or lock the mouse |
 | `F7` | First person |
 | `F8` | Car camera centring: auto, stays put, the game's own |
-| `F11` or `Alt` + `Enter` | Window or full screen |
-| `Insert` | VISE mod menu |
+| `[` and `]` | Mouse slower, mouse faster |
+| `F11` or `Alt` + `Enter` | Window or full screen (these two are fixed) |
+| `Insert` | VISE mod menu (VISE's own key, set in its menu) |
 
-**First person on a controller:** hold View and click the right stick (Create and R3 on PlayStation). First person and the car camera key need version 1.0.2.1 of the game.
+First person and the car camera key need version 1.0.2.1 of the game.
 
-**Mod menu on a controller:** hold `RB` and press left on the d-pad (`R1` on PlayStation; VISE's own binding, set in its menu). Turn VISE, its plugins and scripts on or off on the launcher's Mods page.
+## On a controller
+
+| Hold together | On PlayStation | What it does |
+|---|---|---|
+| `View` + `Menu`, or `LB` + `RB` + `View` | `Create` + `Options`, or `L1` + `R1` + `Create` | Settings menu |
+| `View` + right stick click | `Create` + `R3` | First person |
+| `RB` + d-pad left | `R1` + d-pad left | VISE mod menu (VISE's own, set in its menu) |
+
+The first two rows are ours and change on the **Info** page as well: click the combination and hold the new one. It takes at least two buttons, because a single one would be lost to the game.
+
+Turn VISE, its plugins and scripts on or off on the launcher's Mods page.
 
 A PlayStation controller works too, with its buttons and light bar, and a DualSense with its adaptive triggers.
 
-The F keys from `F1` to `F10` can be changed. How, and every key of the game itself, is in [the engine's page on controls](../nvidia/cmac/docs/controls-and-input.md).
+The game's own keys, and how to change them, are in [the engine's page on controls](../nvidia/cmac/docs/controls-and-input.md).

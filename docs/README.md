@@ -6,8 +6,8 @@ Start with the page that fits what you want to do. The project's front page is t
 
 | Page | What it covers |
 |---|---|
-| [The launcher, page by page](launcher.md) | Every page of the launcher, the F1 menu, extra settings and the engine |
-| [Keys in the game](keys.md) | The keys, and what a controller can do |
+| [The launcher, page by page](launcher.md) | Every page of the launcher, the themes, texture detail, the F1 menu, extra settings and the engine |
+| [Keys in the game](keys.md) | The keys, the controller's combinations, and how to change them |
 | [If something goes wrong](help.md) | The usual problems, and how to report a new one |
 | [How we measure](how-we-measure.md) | What stands beside every frame rate we publish, and the older numbers |
 | [Best settings for your graphics card](best-settings-by-card.md) | What to choose on every RTX 20 to 50 and Radeon RX 6000 to 9000 card, for the best picture or the most frames. The same list as plain text is [BEST-SETTINGS.txt](BEST-SETTINGS.txt). |

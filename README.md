@@ -37,6 +37,7 @@ It doesn't come with the game. If you don't own it, this is a very pretty launch
 - **It tells you what's wrong.** Ready Check looks for the usual reasons a PC crashes or crawls, says it in plain words and offers a fix where there is one. Nothing changes until you say so.
 - **It measures itself.** The Benchmark page flies a fixed route and gives you your own numbers. Don't take ours for it.
 - **It looks after your saves.** Whatever changed is backed up before you play, and the last ten backups are kept.
+- **It dresses up.** Nineteen themes, and the fish wears every one of them. So do the menus in the game. Our keys and controller combinations can be changed with a click.
 
 ## GeForce or Radeon
 
@@ -54,9 +55,9 @@ Same launcher, same menus, same saves on both.
 
 1. **[Download the setup](https://github.com/notcmac/Mudskipper/releases/latest)**, the file that ends in `-Setup.exe`, and run it. Windows may show a blue box, because we haven't paid for a certificate. **More info**, then **Run anyway**.
 2. Show it the folder your game is in: the one with `MicrosoftGame.config`.
-3. Pick a preset, or keep the one it marks for your card. Press **Play**.
+3. Pick a preset, or keep the one it marks for your card. Press **PLAY**, the big one in the middle.
 
-In the game, **F1** opens the settings and **F3** shows how fast it's running. The first few sessions can still meet a new place or effect; each one is kept, so it stutters only once.
+In the game, **F1** opens the settings and **F3** shows how fast it's running ([all keys](docs/keys.md)). The first few sessions can still meet a new place or effect; each one is kept, so it stutters only once.
 
 ## What you need
 
@@ -71,7 +72,7 @@ On 8 GB, play at 1080p with ray tracing off. Every other card is in [best settin
 
 ## Stuck?
 
-Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. The launcher's **Report a problem** button packs the logs and takes your Windows name and PC name out of them.
+Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the left of the launcher's Home page, packs the logs and takes your Windows name and PC name out of them.
 
 ## The rest
 
