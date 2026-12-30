@@ -609,7 +609,7 @@ pub(crate) fn wait_rule(value: u64, completed: u64, own_sent: Option<u64>) -> Wa
     if value == 0 || completed >= value { WaitRule::Skip } else { WaitRule::Wait }
 }
 
-/// Mud-Vision's queue start probe (`gdfg::mudvision::probe`, M0): two
+/// Mud-Vision's queue start probe (`gdfg::mudvision::probe`): two
 /// textures of ours, a 4K-sized copy between them, the lists that run it and
 /// a fence behind each.
 struct Probe {
@@ -670,12 +670,12 @@ impl PresentQueue {
     /// value whose `Signal` call has returned (a `mudvision::frame::Sent`).
     /// The probe holds no present's turn: it runs between this queue's lists
     /// in the order it is sent. With `resolve`, the two stamps are resolved
-    /// into it at byte `at * 8` in the same list (the probe's own read-back,
-    /// L04). False: nothing was sent.
+    /// into it at byte `at * 8` in the same list (the probe's own read-back).
+    /// False: nothing was sent.
     ///
     /// Only under Mud-Vision's master (`mudvision::probe::effective`): its
     /// wait holds back every present sent after it, which only the slides,
-    /// which wait for the same value, can afford (review 2026-12-29).
+    /// which wait for the same value, can afford.
     pub(crate) fn probe(
         &self,
         device: &ID3D12Device,

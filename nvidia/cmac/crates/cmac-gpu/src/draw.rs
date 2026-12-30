@@ -5328,7 +5328,7 @@ impl State {
             self.w0.targets(handles, depth, &self.target_views, self.depth_view.as_ref());
         }
         self.targets_viewed(list);
-        // Mud-Vision's M3 fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
+        // Mud-Vision's fill (AMD only, off by default): a G-buffer-shaped set (two or more targets and depth).
         if crate::gdfg::mudvision::on()
             && crate::gdfg::mudvision::config().fill
             && self.targets.len() >= 2
@@ -11020,7 +11020,7 @@ impl State {
                     self.mudvision_velocity();
                 }
             }
-            // Mud-Vision's shadow fix (M3, `CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
+            // Mud-Vision's shadow fix (`CMAC_AMD_MUDVISION_SHADOW`, under the master): a draw into
             // a depth target in a cascade phase names the cascade's matrix and texture.
             if crate::gdfg::mudvision::config().shadow && crate::gdfg::mudvision::shadow::wanted() {
                 self.mudvision_cascade();
