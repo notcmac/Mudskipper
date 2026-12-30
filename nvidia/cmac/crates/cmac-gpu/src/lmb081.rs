@@ -827,6 +827,28 @@ pub(crate) fn host_shader_unpromoted(container: &[u8], quad: bool) -> Result<Hos
     crate::shader_cache::host_shader_unpromoted(container, quad)
 }
 
+/// 2026-12-30. The form `form` of the program of `container`, for turns with the one it runs today
+/// (`crate::pipeline::nvidia_turns`). Not kept in the cache.
+pub(crate) fn other_form(container: &[u8], form: &crate::pipeline::nvidia_turns::Form) -> Result<HostShader, String> {
+    use crate::pipeline::nvidia_turns::Form;
+    let knobs = match form {
+        Form::Vodka => return crate::shader_cache::host_shader(container),
+        Form::Short => return crate::vodka077::translate_shortened(container),
+        Form::Zones => return crate::vodka077::translate_sun_zones(container),
+        Form::With(_) => return Err("it is today's form".to_owned()),
+        Form::Lmb(knobs) => knobs.as_deref(),
+    };
+    let hash = u64::from_str_radix(&blake3::hash(container).to_hex()[..16], 16).unwrap_or_default();
+    if crate::shader_cache::postfx_strips(container).any() {
+        return Err("a screen effect of it is left out".to_owned());
+    }
+    if !may_be_given(container, hash) {
+        return Err("it shares a layout with other programs".to_owned());
+    }
+    ready();
+    theirs::with_tune(hash, knobs, || by_lmb(container, false, crate::vodka077::keeps_unpromoted(container)))?
+}
+
 /// The sibling of one of the five reflection programs that writes the reflections before the
 /// title's own filter, by this translator: `keep` as LMB's `RrRaw::keep`. None where the
 /// program is not one of them or is not this translator's to translate; `crate::shader_cache`

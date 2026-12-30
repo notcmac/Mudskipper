@@ -537,8 +537,10 @@ const RUNTIME_ONLY_INPUT090: [&str; 5] = [
 /// None reaches a pipeline's description. Kept apart so the lists above merge. (Ours, 2026-12-26: which cores
 /// the driver's background threads run on, `crate::aside`, and which of the title's two programs for the sun's
 /// shadows runs, `super::full_sun`: both are made whatever it says; and what takes turns within a run,
-/// `crate::turns`.)
-const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 12] = [
+/// `crate::turns`. Ours, 2026-12-30: two forms of a program by turns, `super::nvidia_turns`, whose second form goes
+/// into no cache; and the folder of shortened programs, whose content the translation's own key holds. NOT
+/// `CMAC_SUN_ZONE_SKIP`: it changes a translation.)
+const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 14] = [
     "CMAC_ALIAS_SHARE_APART",
     "CMAC_POOL_LIST",
     "CMAC_TURNS",
@@ -551,6 +553,8 @@ const RUNTIME_ONLY_VODKA090_KEEPING: [&str; 12] = [
     "CMAC_KEEP_MANIFESTS",
     "CMAC_CACHE_GC",
     "CMAC_CACHE_GC_GRACE_DAYS",
+    "CMAC_NVIDIA_PROGRAM_TURNS",
+    "CMAC_SHORTENED_PROGRAMS",
 ];
 /// Nor does the curve of the layer's own sharpening pass: a pipeline of ours behind the title's upscaler, none
 /// of the title's. Kept apart so the lists above merge as they are. (`CMAC_ANISO` and a number in
@@ -1814,6 +1818,12 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     if crate::vodka077::on() {
         hash.update(b"translator vodka077");
         hash.update(&crate::vodka077::key());
+        // 2026-12-30. And the shortened forms in place (`CMAC_SHORTENED_PROGRAMS`): what is in the
+        // folder, as its path says nothing of that. Nothing without the switch.
+        if let Some(own) = crate::vodka077::shortened_key() {
+            hash.update(b"shortened programs");
+            hash.update(&own);
+        }
     }
     // 2026-12-22. And the four programs' form for reflections at the screen's resolution while it
     // is asked for (`crate::shader_cache::ask_full_res_reflections`): the shader cache has it in

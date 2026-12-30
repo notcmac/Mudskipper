@@ -195,6 +195,17 @@ pub(crate) fn arm_twin(pso: usize, every: u64) -> bool {
     true
 }
 
+/// [`arm`] for two forms of a program by turns on an NVIDIA card (`crate::pipeline::nvidia_turns`, 2026-12-30), likewise
+/// a path of its own: refused while the tuning runs.
+pub(crate) fn arm_turns(pso: usize, every: u64) -> bool {
+    if !may_arm_twin(crate::pipeline::nvidia_turns::ready(), crate::tune::on(), pso) {
+        return false;
+    }
+    *ROTATION.lock().unwrap_or_else(|e| e.into_inner()) = Rotation::new(every);
+    ARMED.store(pso, Relaxed);
+    true
+}
+
 /// Nothing is checked any more (the session ended, the program's checks are done).
 pub(crate) fn disarm() {
     ARMED.store(0, Relaxed);

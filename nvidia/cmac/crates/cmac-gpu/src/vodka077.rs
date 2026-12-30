@@ -19,6 +19,12 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 use cmac_shader::emit::{HostShader, Strips};
 use larp_shader::emit as theirs;
 
+// Shortened forms of programs in their translations' place (`CMAC_SHORTENED_PROGRAMS`, off).
+mod shortened;
+pub(crate) use shortened::key as shortened_key;
+// The sun's soft shadows leave out tiles zone by zone (`CMAC_SUN_ZONE_SKIP`, off).
+mod sunzones;
+
 /// Where a raw view's byte shift lies in its own slot word, for a stage with packed shifts
 /// ([`packed_shifts`]): two bits, the shift's bits 2 and 3.
 #[allow(dead_code)]
@@ -182,9 +188,14 @@ pub(crate) fn strips(container: &[u8], asked: Strips) -> Strips {
     Strips { vignette: s.vignette, gradient: s.gradient, dof: s.dof, heat_haze: s.heat_haze }
 }
 
-/// `emit::rules_for`: the digest of its rules by hash for the program.
+/// `emit::rules_for`: the digest of its rules by hash for the program, and its shortened form where one may run in its
+/// place ([`shortened`]), or the change to its code ([`sunzones`]).
 pub(crate) fn rules_for(container: &[u8]) -> [u8; 32] {
-    theirs::rules_for(container)
+    let rules = theirs::rules_for(container);
+    match sunzones::mark(container).or_else(|| shortened::mark(container)) {
+        Some(mark) => *blake3::Hasher::new().update(&rules).update(&mark).finalize().as_bytes(),
+        None => rules,
+    }
 }
 
 /// `emit::differs_by_diagnostics`.
@@ -194,6 +205,13 @@ pub(crate) fn differs_by_diagnostics(container: &[u8]) -> bool {
 
 pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: Strips) -> Result<HostShader, String> {
     ready();
+    if let Some(changed) = sunzones::in_place(container) {
+        // (With other bytes it has another name, so nothing is put in a second time.)
+        match translate(&changed, quad, unpromoted, strips) {
+            Ok(made) => return Ok(made),
+            Err(why) => tracing::warn!("CMAC_SUN_ZONE_SKIP: the title's own code runs, the changed one has no translation: {why}"),
+        }
+    }
     let translate = || match quad {
         true => theirs::translate_quad_masked(container),
         false if own_waves(container) => theirs::translate_own_waves(container),
@@ -202,9 +220,39 @@ pub(crate) fn translate(container: &[u8], quad: bool, unpromoted: bool, strips: 
     let made = theirs::with_postfx_strips(their_strips(strips), || {
         if unpromoted { theirs::with_promote_cbvs_disabled(translate) } else { translate() }
     });
-    let made = made.map_err(|e| e.to_string())?;
+    let mut made = made.map_err(|e| e.to_string())?;
+    // (Its plain translation alone: any other is another program, some with the same bindings.)
+    if !quad && !unpromoted && !strips.any() && !own_waves(container) {
+        made = shortened::in_place(container, made);
+    }
     let reduced = made.stage == larp_shader::HwStage::Ms && outputs(container) > outputs(&made.dxil);
     Ok(ours(made, reduced))
+}
+
+/// 2026-12-30. The shortened form of the program of `container` ([`shortened`]), for turns with the one it runs today
+/// (`crate::pipeline::nvidia_turns`). Only where the translator's plain translation is what the layer would run of it:
+/// a program that is kept to another one (its constant views' bounds, the sun's tiles, a screen effect left out) has
+/// none, as in play.
+pub(crate) fn translate_shortened(container: &[u8]) -> Result<HostShader, String> {
+    ready();
+    let usual = theirs::translate(container).map_err(|e| e.to_string())?;
+    if crate::shader_cache::host_shader(container)?.dxil != usual.dxil {
+        return Err("this translator's plain translation of it is not what would run".to_owned());
+    }
+    let reduced = usual.stage == larp_shader::HwStage::Ms && outputs(container) > outputs(&usual.dxil);
+    Ok(ours(shortened::beside(container, usual)?, reduced))
+}
+
+/// 2026-12-30. The program that sorts the tiles of the sun's shadows, leaving out tiles zone by zone ([`sunzones`]), for
+/// turns likewise.
+pub(crate) fn translate_sun_zones(container: &[u8]) -> Result<HostShader, String> {
+    ready();
+    let changed = sunzones::changed(container)?;
+    let (unpromoted, strips) = (keeps_unpromoted(container), Strips::default());
+    if crate::shader_cache::host_shader(container)?.dxil != translate(container, false, unpromoted, strips)?.dxil {
+        return Err("another translation of it runs today".to_owned());
+    }
+    translate(&changed, false, unpromoted, strips)
 }
 
 /// 2026-12-22. [`translate`] of the Beer RR sibling of the program of `container`: the same

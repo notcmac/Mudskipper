@@ -2232,6 +2232,8 @@ const fn settle_whole(twin_done: bool, testing: u8) -> bool {
 /// nothing running.
 pub(crate) fn frame(interval: std::time::Duration) {
     duel::frame(interval);
+    // (2026-12-30, `CMAC_NVIDIA_PROGRAM_TURNS`: the comparisons of its forms, by the same check. One load without it.)
+    crate::pipeline::nvidia_turns::frame();
     if !CHECKING.load(Relaxed) {
         return;
     }
