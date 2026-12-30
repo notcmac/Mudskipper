@@ -4,16 +4,16 @@
 //!   a soft glow, the name, and under it the engine the next run plays: where
 //!   there are two, the choice between them (2026-12-28,
 //!   Settings' row before), else its name with the version;
-//! - (**"Next run"**, what the next run gets, stood on the right until
-//!   2026-12-11; it is in the window's left panel under "Your PC" since);
-//! - **the console**, a button under the updater (2026-12-23; twice as large
-//!   since 2026-12-28):
-//!   `Page::Console`;
+//! - **PLAY**, large, under the updater, and under it how things stand
+//!   (2026-12-30; the console's button stood there, which is in the window's
+//!   left panel since). The page gives them their places; `shell::large_play`
+//!   draws them;
 //! - **the game's row** at the bottom, under the hero: "Choose your game"
 //!   (numbered, one sentence on what to pick, Browse) until the game is
 //!   chosen, then one small line with where it is and a "Change" (2026-12-28;
 //!   the page's whole width before);
-//! - **three cards of one size**, one under the other at the right (2026-12-28): the **extras**, a switch each for the Ultimate Edition and the
+//! - **three cards of one size**, one under the other in the bottom right
+//!   corner (2026-12-28; in the middle up and down until 2026-12-30): the **extras**, a switch each for the Ultimate Edition and the
 //!   Vice City Pack, off until the player says they own it; the
 //!   **achievements** (`super::achievements`): how many the engine has recorded
 //!   as complete, their score and share, a click opens their page
@@ -22,15 +22,6 @@
 //!
 //! (The graphics preset's three choices stood above the extras on 2026-12-23
 //! for a day. The presets are in Settings.)
-//!
-//! Reworked 2026-12-11: the big line of
-//! state in the middle ("Ready to play" in its colour, with its dot) and the
-//! sentence under it ("Everything is in place. Press PLAY to start.", or the
-//! link to PC Checks) are gone in every state; the bottom bar's line and
-//! checks say it. The game's row moved from under the hero to the bottom.
-//!
-//! "Your PC" stands in the window's left panel and the readiness checks in
-//! its bottom bar, so Home repeats neither.
 //!
 //! The page keeps no state of its own. `draw` runs while the window's state
 //! is locked: it reads only what `window.rs` lists under "For the pages" as
@@ -44,6 +35,7 @@ use super::achievements::Shown;
 use super::super::choices::Choices;
 use super::super::cmac::native;
 use super::kit::{AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, Face, Hit, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Ui, mix, with_alpha};
+use super::shell::{FOOT_PAD, PLAY_H, PLAY_W, STATE_H, STATE_W};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
@@ -56,24 +48,17 @@ const EXTRA: u32 = 4;
 const EXTRA_LAST: u32 = EXTRA + 1;
 /// The achievements' card: opens their page (2026-12-22).
 const ACHIEVEMENTS: u32 = 6;
-/// The console's button under the updater (2026-12-23).
-const CONSOLE: u32 = 7;
 /// The engine's two (2026-12-28): CMAC, and CMAC's native path.
 const ENGINE: u32 = 8;
 const ENGINE_NATIVE: u32 = ENGINE + 1;
-// (2, "Change" on the "Next run" card, went with the card to the left panel
-// on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
-// the line of state, went with that line, 2026-12-11; 10 and 11, the engine
-// choice's halves, with CMAC for AMD the same day.)
 
-// (`NEXT_W`, `GAP`, `NEXT_HEAD` and `ROW_STEP`, the "Next run" card's
-// sizes, went with it to the left panel, 2026-12-11.)
 /// The least room kept above and below the hero's column.
 const EDGE: i32 = 16;
 /// The logo is drawn in a square of this side at most and at least: as
-/// large as the room left by what stands under it allows.
-const LOGO_MOST: i32 = 300;
-const LOGO_LEAST: i32 = 150;
+/// large as the room left by what stands under it allows. (It is the first to
+/// give way on a low page.)
+const LOGO_MOST: i32 = 340;
+const LOGO_LEAST: i32 = 110;
 /// The band of the logo's square the mudskipper itself stands in, from the
 /// square's top (the picture is clear above and below it): the hero is laid
 /// out by this band, not by the square.
@@ -90,11 +75,9 @@ const UPDATE_H: i32 = 36;
 /// The choice of the engine in the tag's place: the room above it and all it takes.
 const ENGINE_ABOVE: i32 = 6;
 const ENGINE_H: i32 = ENGINE_ABOVE + CHOICE_H;
-/// The console's button under the updater (2026-12-23; larger since 2026-12-28): the room above
-/// it, its height and its least width.
-const CONSOLE_ABOVE: i32 = 12;
-const CONSOLE_H: i32 = 46;
-const CONSOLE_W: i32 = 240;
+/// The room above PLAY, under the updater, and above what stands under PLAY.
+const PLAY_ABOVE: i32 = 20;
+const STATE_ABOVE: i32 = 14;
 /// The engine's version on the NVIDIA engine's tag (2026-12-18:
 /// "NVIDIA engine · 2.1", without the trial's mode). The release's own since 2026-12-21 (it said
 /// 2.1 on 2.1.3).
@@ -106,13 +89,13 @@ const DONE_H: i32 = 34;
 /// The widest the game's row is once the game is chosen (2026-12-28).
 const DONE_W: i32 = 470;
 /// The game's row along the page's bottom (2026-12-11): the room kept
-/// between it and what stands above it, and under it (above the bottom bar).
+/// between it and what stands above it. (Under it, and under the cards,
+/// [`FOOT_PAD`].)
 const ROW_ABOVE: i32 = 16;
-const ROW_BELOW: i32 = 18;
 /// The cards at the page's right end, one under the other and all of one size
 /// (2026-12-28): their width, the least height they have (they grow together by
 /// what the last session has to say), the room between two, and the least kept
-/// over the first and under the last.
+/// over the first.
 const CARDS_W: i32 = 330;
 const CARD_LEAST: i32 = 128;
 const CARDS_GAP: i32 = 12;
@@ -242,33 +225,38 @@ struct Stack {
     top: i32,
     name: i32,
     tag: i32,
-    /// The updater's top (2026-12-18), and the console's button's (2026-12-23).
+    /// The updater's top (2026-12-18), PLAY's, and that of what stands under
+    /// PLAY (2026-12-30).
     update: i32,
-    console: i32,
+    play: i32,
+    state: i32,
     /// Where the column ends.
     end: i32,
 }
 
 /// Lays the hero's column out in an area from `top`, `room` high: the logo
 /// as large as the rest allows (between [`LOGO_LEAST`] and [`LOGO_MOST`]),
-/// and the whole column in the middle, up and down. `tag_h` is what stands
+/// and the whole column a little over the middle, up and down, so that the
+/// list PLAY's arrow opens has its room under it. `tag_h` is what stands
 /// under the name: the engine's name, or the choice of it (2026-12-28).
 fn stack(top: i32, room: i32, tag_h: i32) -> Stack {
-    let words = NAME_ABOVE + NAME_H + tag_h + UPDATE_ABOVE + UPDATE_H + CONSOLE_ABOVE + CONSOLE_H;
+    let words = NAME_ABOVE + NAME_H + tag_h + UPDATE_ABOVE + UPDATE_H + PLAY_ABOVE + PLAY_H + STATE_ABOVE + STATE_H;
     let band = LOGO_TO - LOGO_FROM;
     let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
     let all = seen + words;
-    let from = top + ((room - all) / 2).max(4);
+    let from = top + ((room - all) / 3).max(4);
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
     let update = tag + tag_h + UPDATE_ABOVE;
-    Stack { side, seen, top: from, name, tag, update, console: update + UPDATE_H + CONSOLE_ABOVE, end: from + all }
+    let play = update + UPDATE_H + PLAY_ABOVE;
+    Stack { side, seen, top: from, name, tag, update, play, state: play + PLAY_H + STATE_ABOVE, end: from + all }
 }
 
 /// Where everything on the page stands (2026-12-28): the cards one under the
-/// other at the right end, in the middle up and down; in the room left of
-/// them the hero's column, over the game's row at the bottom.
+/// other in the bottom right corner; in the room left of
+/// them the hero's column, over the game's row at the bottom. The row and the
+/// last card stand on one line.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Layout {
     /// The column's middle, and the width it has.
@@ -303,10 +291,11 @@ fn layout(area: Rect, wants: Wants) -> Layout {
     let [ax, ay, aw, ah] = area;
     let Wants { row_h, update_w, tag_h, cards: n, card_h } = wants;
     let (x, w) = (ax + PAGE_PAD, row_width(area));
-    let row = [x, ay + ah - ROW_BELOW - row_h, w, row_h];
+    let foot = ay + ah - FOOT_PAD;
+    let row = [x, foot - row_h, w, row_h];
     let gaps = (n - 1) * CARDS_GAP;
-    let h = card_h.max(CARD_LEAST).min((ah - 2 * CARDS_EDGE - gaps) / n);
-    let from = ay + (ah - n * h - gaps) / 2;
+    let h = card_h.max(CARD_LEAST).min((ah - CARDS_EDGE - FOOT_PAD - gaps) / n);
+    let from = foot - n * h - gaps;
     let cards = (0..n).map(|i| [ax + aw - PAGE_PAD - CARDS_W, from + i * (h + CARDS_GAP), CARDS_W, h]).collect();
     Layout { cx: x + w / 2, column_w: update_w.max(COLUMN_LEAST).min(w), stack: stack(ay, row[1] - ROW_ABOVE - ay, tag_h), cards, row }
 }
@@ -334,18 +323,18 @@ fn line(ui: &Ui, text: &str, at: Rect, size: i32, weight: i32, rgb: u32, format:
 }
 
 /// Draws the page in `area` (layout units: everything right of the left
-/// panel, under the top bar and above the bottom bar) for the choices `c`.
-/// Called at every paint.
-pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
+/// panel and under the top bar) for the choices `c`. Called at every paint.
+/// Returns where PLAY stands, and what is under it (`shell::large_play`).
+pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) -> [Rect; 2] {
     #[cfg(test)]
     let c = &sampled_choices(c);
     let view = View::of(c);
-    paint(ui, area, &view);
+    paint(ui, area, &view)
 }
 
 /// The page for `v` in `area`: the hero's column over the game's row, and the
-/// cards at the right of both.
-fn paint(ui: &mut Ui, area: Rect, v: &View) {
+/// cards at the right of both. Returns as [`draw`].
+fn paint(ui: &mut Ui, area: Rect, v: &View) -> [Rect; 2] {
     let session = v.session.as_ref().filter(|_| v.game.is_some()).map(|s| session_said(ui, s, &v.recap));
     let said = updater_says(ui, &v.update);
     let wants = Wants {
@@ -359,15 +348,14 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
 
     hero(ui, l.cx - l.column_w / 2, l.column_w, &l.stack, v);
     updater(ui, l.cx, l.stack.update, &v.update, said);
-    let console = Button::secondary(t(super::Page::Console.name())).icon(Icon::Terminal);
-    let console_w = ui.button_w(&console).max(CONSOLE_W);
-    ui.button([l.cx - console_w / 2, l.stack.console, console_w, CONSOLE_H], &console, CONSOLE);
     extras(ui, l.cards[0], v);
     achievements(ui, l.cards[1], v.achievements);
     if let (Some(session), Some(&at)) = (&session, l.cards.get(2)) {
         last_session(ui, at, session);
     }
     step(ui, l.row, v);
+    let state_w = STATE_W.min(l.row[2]);
+    [[l.cx - PLAY_W / 2, l.stack.play, PLAY_W, PLAY_H], [l.cx - state_w / 2, l.stack.state, state_w, STATE_H]]
 }
 
 /// A card's ground in `at`, `over` as far as the mouse is over one that opens something.
@@ -719,23 +707,14 @@ fn step(ui: &mut Ui, at: Rect, v: &View) {
     ui.button([x + all - 14 - change_w, y, change_w, h], &change, BROWSE);
 }
 
-// (The engine choice, `engine`, `engine_height` and `engine_sizes`, went with
-// CMAC for AMD on 2026-12-11.)
-
-// (`next_run`, the "Next run" card, went to the left panel on 2026-12-11:
-// `shell::next_run`.)
-
 /// A click on one of this page's own regions: `id` is the number the page
 /// gave when it drew it. The window paints again afterwards.
 pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     let _ = c;
-    // (SETTINGS, the card's "Change", is the left panel's since 2026-12-11:
-    // Browse is the page's one place.)
     match id {
         BROWSE => super::browse(window),
         UPDATE => super::update_pressed(window),
         ACHIEVEMENTS => super::switch_page(window, super::Page::Achievements),
-        CONSOLE => super::switch_page(window, super::Page::Console),
         EXTRA | EXTRA_LAST => {
             if super::BUSY.load(std::sync::atomic::Ordering::Acquire) {
                 return;
@@ -809,7 +788,12 @@ mod tests {
     const WINDOW: (i32, i32) = (super::super::WIDTH, super::super::HEIGHT);
     const AREA: Rect = super::super::PAGE;
     /// The window's bars, drawn as plain bands round the page.
-    const BARS: (i32, i32, i32) = (super::super::TOP_H, super::super::SIDE_W, super::super::BOTTOM_H);
+    const BARS: (i32, i32) = (super::super::TOP_H, super::super::SIDE_W);
+
+    thread_local! {
+        /// PLAY's place and what is under it, as the last [`picture`] had them.
+        static PLACES: std::cell::Cell<[Rect; 2]> = const { std::cell::Cell::new([[0; 4]; 2]) };
+    }
 
     /// What a picture is of: the page as the window draws it, or a view
     /// made by hand.
@@ -866,21 +850,22 @@ mod tests {
                 tables.instant = true;
                 let mut ui = Ui::new(&canvas, &mut tables, 5_000);
                 // The window's ground (as the shell's backdrop has it), and
-                // its three bars as plain dark bands.
-                let (top, side, bottom) = BARS;
+                // its two bars as plain dark bands.
+                let (top, side) = BARS;
                 ui.c.fill_rect_argb([0, 0, width, height], with_alpha(kit::NIGHT, 1.0));
-                ui.c.gradient_v_argb([side, top, width - side, height - top - bottom], 0x30281a3c, 0x00281a3c);
+                ui.c.gradient_v_argb([side, top, width - side, height - top], 0x30281a3c, 0x00281a3c);
                 ui.c.radial_glow(width - 60, -28, 560, 380, 0x34d8487e);
-                ui.c.radial_glow(320, height + 40, 520, 320, 0x305a2a8a);
+                ui.c.radial_glow(320, height + 120, 520, 320, 0x305a2a8a);
                 ui.bound(area);
-                match of {
+                let places = match of {
                     Of::Choices(c) => draw(&mut ui, area, c),
                     Of::View(v) => paint(&mut ui, area, v),
-                }
+                };
+                PLACES.set(places);
                 ui.unbound();
                 // (Only round the window's own area: another is a test of fit alone.)
                 if area == AREA {
-                    for band in [[0, 0, width, top], [0, top, side, height - top - bottom], [0, height - bottom, width, bottom]] {
+                    for band in [[0, 0, width, top], [0, top, side, height - top]] {
                         ui.c.fill_rect_argb(band, 0xff110b1b);
                     }
                 }
@@ -924,11 +909,8 @@ mod tests {
 
     /// What every picture of the page must keep: its clickable places lie
     /// inside its area and none over another, Browse (or Change) is always
-    /// there (the way to Settings went with "Next run" to the left panel,
-    /// 2026-12-11), Browse below everything else (the game's row is the
-    /// page's bottom, 2026-12-11), and no single line of text is cut. (The
-    /// engine choice's halves went with CMAC for AMD, 2026-12-11: no region
-    /// of theirs is left, `the_samples_show_what_they_say`.)
+    /// there, Browse below everything else (the game's row is the
+    /// page's bottom, 2026-12-11), and no single line of text is cut.
     fn check(name: &str, area: Rect, v: &View, tables: &Tables, cut: &[String]) {
         let regions = tables.regions();
         for (n, r) in regions.iter().enumerate() {
@@ -948,9 +930,17 @@ mod tests {
         for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE) && r.at[0] < card[0]) {
             assert!(r.at[1] + r.at[3] <= browse && r.at[0] + r.at[2] <= card[0], "{name}: {r:?} stands below the game's row or in the cards");
         }
-        // The console's button is a large one (2026-12-28).
-        let console = regions.iter().find(|r| r.hit == Hit::Page(CONSOLE)).map(|r| r.at).expect("the console");
-        assert!(console[2] >= CONSOLE_W && console[3] == CONSOLE_H, "{name}: {console:?}");
+        // PLAY's place and what is under it (2026-12-30) lie in the page, over the game's row,
+        // and clear of everything that can be clicked.
+        let [play, state] = PLACES.get();
+        assert_eq!((play[2], play[3], state[3]), (PLAY_W, PLAY_H, STATE_H), "{name}");
+        assert!(play[1] + play[3] < state[1] && state[1] + state[3] <= browse, "{name}: {play:?} {state:?}");
+        for place in [play, state] {
+            assert_eq!(meet(place, area), Some(place), "{name}: {place:?} lies outside the page");
+            for r in regions {
+                assert_eq!(meet(place, r.at), None, "{name}: {r:?} lies over {place:?}");
+            }
+        }
         // The other engine can be chosen where there are two, but not while something runs.
         assert_eq!(has(tables, ENGINE) || has(tables, ENGINE_NATIVE), v.native.is_some() && v.owned_enabled, "{name}: the engine");
         assert!(cut.is_empty(), "{name}: text cut: {cut:?}");
@@ -975,8 +965,6 @@ mod tests {
             ];
             all.push((format!("{card}-recap"), View { session: Some(session.clone()), recap, ..view(maker, true) }));
             all.push((format!("{card}-session"), View { session: Some(session), ..view(maker, true) }));
-            // (The Series S's own state, the longest "Next run", went with
-            // the card to the left panel, 2026-12-11.)
         }
         // The native engine chosen (2026-12-28).
         all.push(("engine-native".into(), View { native: Some(true), ..view(Maker::NvidiaRtx, true) }));
@@ -1010,22 +998,22 @@ mod tests {
     }
 
     /// The big line of state and the sentence under it are gone, texts and
-    /// all (2026-12-11); the bottom bar keeps its own line.
+    /// all (2026-12-11); the quiet line under PLAY is the shell's.
     #[test]
-    fn the_line_of_state_is_gone_and_the_bottom_bar_keeps_its_own() {
+    fn the_line_of_state_is_gone_and_play_keeps_its_own() {
         use mudskipper_core::i18n;
         for key in ["launcher.home.sub.ready", "launcher.home.sub.choose", "launcher.home.sub.look", "launcher.home.sub.problem", "launcher.home.sub.checking", "launcher.home.checks.one", "launcher.home.checks.many"] {
             assert!(i18n::english(key).is_none(), "{key} is still in the catalog");
         }
-        assert_eq!(i18n::english("launcher.ready.all"), Some("Ready to play"), "the bottom bar's line");
+        assert_eq!(i18n::english("launcher.ready.all"), Some("Ready to play"), "the line under PLAY");
         let source = include_str!("page_home.rs");
         let (code, _) = source.split_once("mod tests {").unwrap_or((source, ""));
         assert!(!code.contains("headline_now") && !code.contains("\"launcher.ready."), "Home draws no line of state");
     }
 
-    /// The cards stand at the right end, one under the other and all of one
-    /// size (2026-12-28), in the middle up and down. Left of them the
-    /// game's row is at the page's bottom, and the hero's column fits above it,
+    /// The cards stand in the bottom right corner, one under the other and all
+    /// of one size (2026-12-28), on one line with the game's row left of them
+    /// (2026-12-30). The hero's column fits above that,
     /// in the middle of the room there; the logo is as large as the rest allows.
     #[test]
     fn the_cards_are_one_size_and_the_column_fits_beside_them() {
@@ -1033,7 +1021,7 @@ mod tests {
         for (row_h, cards, card_h) in [(DONE_H, 3, 0), (64, 2, 0), (110, 2, 0), (DONE_H, 3, 170), (DONE_H, 3, 900)] {
             let l = layout(AREA, Wants { row_h, cards, card_h, ..wants });
             let [row_x, row_y, row_w, h] = l.row;
-            assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - ROW_BELOW, row_h), "{l:?}: at the page's bottom");
+            assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - FOOT_PAD, row_h), "{l:?}: at the page's bottom");
             assert_eq!(l.cards.len() as i32, cards);
             let first = l.cards[0];
             assert!(first[3] >= CARD_LEAST.max(card_h.min(180)), "{l:?}: high enough");
@@ -1041,23 +1029,27 @@ mod tests {
                 assert_eq!(*card, [AREA[0] + AREA[2] - PAGE_PAD - CARDS_W, first[1] + n as i32 * (first[3] + CARDS_GAP), CARDS_W, first[3]], "{l:?}");
             }
             let last = l.cards[l.cards.len() - 1];
-            let (over, under) = (first[1] - AREA[1], AREA[1] + AREA[3] - last[1] - last[3]);
-            assert!((over - under).abs() <= 1 && over >= CARDS_EDGE, "{l:?}: {over} over them, {under} under them");
+            assert_eq!(last[1] + last[3], row_y + h, "{l:?}: on one line with the row");
+            assert!(first[1] - AREA[1] >= CARDS_EDGE, "{l:?}: room over them");
             assert!(l.stack.end + ROW_ABOVE <= row_y && l.stack.top >= AREA[1] + 4, "{l:?}: the column above the row");
             assert_eq!(l.cx, row_x + row_w / 2, "{l:?}: in the middle of what the cards leave");
             assert!(row_x + row_w + COLUMN_GAP == first[0] && l.column_w <= row_w, "{l:?}: clear of the cards");
         }
-        // Little in the column: the logo at its largest, in the middle of
-        // the room above the row.
+        // Little in the column: the logo at its largest, a third of the room
+        // that is left over the column and two under it.
         let roomy = layout(AREA, wants);
         assert_eq!(roomy.stack.side, LOGO_MOST);
         let room = roomy.row[1] - ROW_ABOVE - AREA[1];
-        assert!((roomy.stack.top - AREA[1] - (AREA[1] + room - roomy.stack.end)).abs() <= 1, "in the middle, up and down");
+        assert!((2 * (roomy.stack.top - AREA[1]) - (AREA[1] + room - roomy.stack.end)).abs() <= 2, "a little over the middle, up and down");
         // The lines follow each other, none over another.
         for (s, tag_h) in [(roomy.stack, ENGINE_H), (layout(AREA, Wants { row_h: 80, tag_h: TAG_H, ..wants }).stack, TAG_H), (stack(0, 400, TAG_H), TAG_H)] {
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + tag_h <= s.update && s.update + UPDATE_H < s.console && s.console + CONSOLE_H <= s.end, "{s:?}");
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + tag_h <= s.update, "{s:?}");
+            assert!(s.update + UPDATE_H < s.play && s.play + PLAY_H < s.state && s.state + STATE_H <= s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
+        // On a low page the fish gives way before anything else does.
+        let low = stack(0, 440, ENGINE_H);
+        assert!(low.side < LOGO_MOST && low.end <= 440 && low.play - low.update == roomy.stack.play - roomy.stack.update, "{low:?}");
         assert_eq!(stack(0, 100, TAG_H).side, LOGO_LEAST, "never smaller than its least");
     }
 
@@ -1110,7 +1102,7 @@ mod tests {
             let (tables, cut) = picture(name, None, AREA, Of::View(v));
             check(name, AREA, v, &tables, &cut);
             let at = |id: u32| tables.regions().iter().find(|r| r.hit == Hit::Page(id)).map(|r| r.at).expect("there");
-            (at(ACHIEVEMENTS), at(BROWSE), at(CONSOLE))
+            (at(ACHIEVEMENTS), at(BROWSE), PLACES.get())
         };
         let (_, said) = states().into_iter().find(|(name, _)| name == "nv-recap").expect("the state");
         assert_eq!(said.recap.len(), 3, "every line it has");
@@ -1125,11 +1117,7 @@ mod tests {
     #[test]
     fn the_samples_show_what_they_say() {
         let amd = choices(Maker::Amd);
-        // No card has an engine to choose since 2026-12-11 (CMAC for AMD
-        // removed), and "Next run" with its way to Settings is the left
-        // panel's since the same day: Home's only place is Browse.
-        // (And the updater's button since 2026-12-18.)
-        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST | ACHIEVEMENTS | CONSOLE | ENGINE | ENGINE_NATIVE)));
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE | UPDATE | EXTRA | EXTRA_LAST | ACHIEVEMENTS | ENGINE | ENGINE_NATIVE)));
         for n in 0..=3 {
             sample(n);
             let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));

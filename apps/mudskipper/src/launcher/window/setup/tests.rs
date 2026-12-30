@@ -97,14 +97,13 @@ fn state(maker: Maker) -> State {
         choices: c,
         page: Page::Home,
         trail: Trail::default(),
-        sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 4070", vram: "12" }),
+        sample: Some(Sample { checks: good, runtimes: good, rows: [Some(runtimes::Level::Good); 2], vram: "12" }),
         tab: Tab::Upscaling,
         edits: Cell::new(super::super::NO_EDITS),
         status: String::new(),
         cache: CacheHealth::Cold,
         progress: None,
         compile: CompileUi::default(),
-        panel: false,
     }
 }
 
@@ -348,7 +347,7 @@ fn every_step_fits_and_traps_nobody_in_every_language() {
             assert_eq!(has(&tables, Hit::Page(BACK)), s.flow.step != Step::Language, "{name}");
             assert!(has(&tables, Hit::Own(Own::Close)) && has(&tables, Hit::Own(Own::Minimize)), "{name}: the window cannot be closed");
             assert_eq!(has(&tables, Hit::Page(CLOSE)), s.flow.again, "{name}: only a setup run again is closed without its end");
-            assert!(!regions.iter().any(|r| matches!(r.hit, Hit::Own(Own::Play | Own::Nav(_) | Own::PlaySettings | Own::Panel | Own::Chip(_)))), "{name}: something of the launcher behind it answers");
+            assert!(!regions.iter().any(|r| matches!(r.hit, Hit::Own(Own::Play | Own::Nav(_) | Own::PlaySettings | Own::Chip(_)))), "{name}: something of the launcher behind it answers");
         }
     }
     assert!(wrong.is_empty(), "{} texts do not fit:\n{}", wrong.len(), wrong.join("\n"));

@@ -245,7 +245,7 @@ fn every_box_is_drawn_whole() {
     assert_eq!(toasts.len(), said.len());
     for r in &toasts {
         let [x, y, w, h] = r.at;
-        assert!(x > WIDTH / 2 && x + w <= WIDTH && y > TOP_H && y + h <= bottom_y(), "{r:?}");
+        assert!(x > WIDTH / 2 && x + w <= WIDTH && y > TOP_H && y + h <= HEIGHT, "{r:?}");
     }
     let restart = sample("restart", Page::Settings, hub::restart_box(), YES_BACK);
     check("restart over toasts", &restart, &open("pop-toasts-under-a-box", &restart));

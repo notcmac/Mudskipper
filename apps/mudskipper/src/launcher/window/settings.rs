@@ -571,13 +571,13 @@ fn changed(id: Id, c: &Choices, d: &Choices, rest: Option<&Choices>) -> bool {
     }
 }
 
-/// How far under the top bar the page begins, how far over the bottom bar it ends, and the room
+/// How far under the top bar the page begins, how far over the window's edge it ends, and the room
 /// between its columns.
 const TOP: i32 = 16;
 const FOOT: i32 = 14;
 const GAP: i32 = 26;
-/// The places' column, and the explanation's; where the page is narrower than this (the left
-/// panel is in) the explanation is a strip under the settings instead.
+/// The places' column, and the explanation's; where the page is narrower than this (at the
+/// window's own size) the explanation is a strip under the settings instead.
 const NAV_W: i32 = 200;
 const SIDE_W: i32 = 290;
 const WIDE: i32 = 1080;
@@ -1053,10 +1053,7 @@ fn quick(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3], mine: &[Id], was: &[QuickL
 /// opens with whole rows. `drop` is how far it has still to come up as it opens.
 fn start(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, drop: i32, was: &QuickSeen, enabled: bool) {
     let c = &s.choices;
-    // (How far the left panel has still to come in: what stands left of the list is the panel's
-    // part, the page's margin and the places.)
-    let to_come = (super::SIDE_W - (x - kit::PAGE_PAD - NAV_W - GAP)).max(0);
-    let head = 4 + profiles::cards(ui, c, [x, y + drop, w], w - to_come, enabled);
+    let head = 4 + profiles::cards(ui, c, [x, y + drop, w], enabled);
     let title = t("launcher.settings.quick");
     ui.c.text(title, [x, y + head + drop, w, profiles::TOOLS_H], 17, 700, INK, LINE);
     let title_w = ui.c.text_width(title, 17, 700) + 18;

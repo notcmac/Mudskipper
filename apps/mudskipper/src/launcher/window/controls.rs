@@ -171,12 +171,18 @@ fn centre([x, y, w, h]: Rect) -> (i32, i32) {
     (x + w / 2, y + h / 2)
 }
 
-fn next(items: &[kit::Region], current: Option<Hit>, key: usize) -> Option<Hit> {
+/// The place `key` leads to from `current` among `items`. From nowhere, on
+/// Home (`home`), it is what stands in PLAY's place (2026-12-30).
+fn next(items: &[kit::Region], current: Option<Hit>, key: usize, home: bool) -> Option<Hit> {
     let source = items
         .iter()
         .find(|r| Some(r.hit) == current && allowed(r.hit));
     let mut choices = items.iter().filter(|r| allowed(r.hit));
     let Some(source) = source else {
+        let play = |r: &&kit::Region| matches!(r.hit, Hit::Own(Own::Play | Own::PlayNow | Own::Hub(hub::Action::Go(_))));
+        if home && let Some(play) = choices.clone().find(play) {
+            return Some(play.hit);
+        }
         // The dock is a safe and obvious starting point. Never default to
         // committing a dialog's affirmative choice.
         return choices
@@ -220,7 +226,8 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
     match key {
         0x25..=0x28 => {
             // (In a box the arrows start from the answer Enter takes, 2026-12-22.)
-            let to = next(kit_tables().regions(), FOCUS.get().or_else(ask::enters), key);
+            let home = with(|s| s.page == Page::Home).unwrap_or(false);
+            let to = next(kit_tables().regions(), FOCUS.get().or_else(ask::enters), key, home);
             if let Some(to) = to {
                 FOCUS.set(Some(to))
             }
@@ -403,9 +410,24 @@ mod tests {
                 at: [x, y, 18, 18],
             })
             .collect::<Vec<_>>();
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x27), Some(Hit::Page(1)));
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x28), Some(Hit::Page(2)));
-        assert_eq!(next(&row, Some(Hit::Page(0)), 0x25), None);
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x27, false), Some(Hit::Page(1)));
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x28, false), Some(Hit::Page(2)));
+        assert_eq!(next(&row, Some(Hit::Page(0)), 0x25, false), None);
+    }
+
+    /// PLAY is the first place the arrows (and a controller) come to on Home, and the
+    /// arrow at its right end the next to the right; on the other pages it is a tab, as
+    /// before.
+    #[test]
+    fn play_is_the_first_place_on_home() {
+        let region = |hit, at| kit::Region { hit: Hit::Own(hit), at };
+        let all = [region(Own::Nav(Page::Home), [230, 8, 90, 36]), region(Own::Play, [400, 440, 262, 64]), region(Own::PlaySettings, [662, 440, 58, 64]), region(Own::Problem, [12, 600, 196, 36])];
+        for key in 0x25..=0x28 {
+            assert_eq!(next(&all, None, key, true), Some(Hit::Own(Own::Play)), "{key:#x}");
+            assert_eq!(next(&all, None, key, false), Some(Hit::Own(Own::Nav(Page::Home))), "{key:#x}");
+        }
+        assert_eq!(next(&all, Some(Hit::Own(Own::Play)), 0x27, true), Some(Hit::Own(Own::PlaySettings)));
+        assert_eq!(next(&all, Some(Hit::Own(Own::PlaySettings)), 0x25, true), Some(Hit::Own(Own::Play)));
     }
 
     /// An open list by keyboard (2026-12-22): from no row lit, the first key
