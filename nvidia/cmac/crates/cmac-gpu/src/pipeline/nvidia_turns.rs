@@ -730,6 +730,39 @@ mod tests {
         assert!(matches!(step(BOTH, (10, 0), (39, 1), false), Err((true, _))));
     }
 
+    /// The switch's file and `CMAC_CORPUS_DXBC_DIR`, the title's programs as `<name>.dxbc`: which of the file's forms can be
+    /// made, each line by itself, and which are the code of another form.
+    #[test]
+    #[ignore = "needs the title's programs"]
+    fn which_forms_can_be_made() {
+        let file = std::env::var(SWITCH).expect(SWITCH);
+        let dir = std::env::var("CMAC_CORPUS_DXBC_DIR").expect("CMAC_CORPUS_DXBC_DIR");
+        crate::shader_replace::open().unwrap();
+        let (mut made, mut seen) = (0, 0);
+        for line in std::fs::read_to_string(file.trim_start_matches('@')).unwrap().lines() {
+            let Some((hash, form, said)) = parsed(line).0.pop() else { continue };
+            let Ok(container) = std::fs::read(format!("{dir}/{hash:016x}.dxbc")) else { continue };
+            seen += 1;
+            let by = |form: &Form| super::super::translation_of(&container, |c| crate::lmb081::other_form(c, form));
+            let other = match by(&form) {
+                Ok(other) => other,
+                Err(why) => {
+                    println!("{hash:016x} {said}: {why}");
+                    continue;
+                }
+            };
+            made += 1;
+            let beside = |name: &str, form: &Form| match by(form) {
+                Ok(t) if t.host.dxil == other.host.dxil => format!("the code of {name}"),
+                Ok(t) => format!("bindings of {name}: {}", abi_difference(&t, &other).map_or("the same", |field| field)),
+                Err(why) => format!("no {name}: {why}"),
+            };
+            println!("{hash:016x} {said}: {}; {}", beside("vodka", &Form::Vodka), beside("plain", &Form::Lmb(None)));
+        }
+        println!("{made} of {seen} forms made");
+        assert!(made > 0);
+    }
+
     #[test]
     fn nothing_takes_turns_without_the_switch() {
         if std::env::var_os(SWITCH).is_none() {

@@ -209,6 +209,22 @@ fn comment_doc_and_test_edits_keep_the_digest_and_one_token_flips_it() {
 }
 
 #[test]
+fn code_between_the_sibling_lines_keeps_the_digest_and_code_after_them_flips_it() {
+    let files = all_sources();
+    let base = translator_digest(&files);
+    let mut edited = files.clone();
+    let lib = edited.get_mut("lib.rs").unwrap();
+    lib.push_str("\n// cmac-key:sibling-begin\nconst _: u8 = 1;\n// cmac-key:sibling-end\n");
+    assert_eq!(translator_digest(&edited), base);
+    edited.get_mut("lib.rs").unwrap().push_str("const _: u8 = 1;\n");
+    assert_ne!(translator_digest(&edited), base);
+    for name in translator_files() {
+        let count = |mark: &str| files[name].lines().filter(|l| l.trim() == mark).count();
+        assert_eq!(count("// cmac-key:sibling-begin"), count("// cmac-key:sibling-end"), "{name}");
+    }
+}
+
+#[test]
 fn normalization_keeps_what_compiles_and_drops_only_comments_and_tests() {
     let same = |a: &str, b: &str| normalize::normalized(a) == normalize::normalized(b);
     assert!(same("fn a()->u32{1}", "fn a() -> u32 {\n    1\n}"));

@@ -364,12 +364,28 @@ fn encode_tokens(tokens: Vec<String>) -> Vec<u8> {
     out
 }
 
+/// (CMAC, 2026-12-30.) `text` without the lines from `// cmac-key:sibling-begin` to `// cmac-key:sibling-end`: code that
+/// changes no translation unless a measurement asks for another one, which it keeps in no cache.
+pub fn without_siblings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut sibling = false;
+    for line in text.split_inclusive('\n') {
+        match line.trim() {
+            "// cmac-key:sibling-begin" => sibling = true,
+            "// cmac-key:sibling-end" => sibling = false,
+            _ if sibling => {}
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
 pub fn normalized(text: &str) -> Vec<u8> {
-    encode_tokens(code_tokens(text))
+    encode_tokens(code_tokens(&without_siblings(text)))
 }
 
 pub fn normalized_without_tracing(text: &str) -> Vec<u8> {
-    encode_tokens(without_tracing(code_tokens(text)))
+    encode_tokens(without_tracing(code_tokens(&without_siblings(text))))
 }
 
 pub fn digest_input<'a>(

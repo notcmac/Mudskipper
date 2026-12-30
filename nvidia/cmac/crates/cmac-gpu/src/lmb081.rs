@@ -838,21 +838,15 @@ pub(crate) fn other_form(container: &[u8], form: &crate::pipeline::nvidia_turns:
         Form::With(_) => return Err("it is today's form".to_owned()),
         Form::Lmb(knobs) => knobs.as_deref(),
     };
-    let hash = blake3::hash(container).to_hex()[..16].to_owned();
+    let hash = u64::from_str_radix(&blake3::hash(container).to_hex()[..16], 16).unwrap_or_default();
     if crate::shader_cache::postfx_strips(container).any() {
         return Err("a screen effect of it is left out".to_owned());
     }
-    if !may_be_given(container, u64::from_str_radix(&hash, 16).unwrap_or_default()) {
+    if !may_be_given(container, hash) {
         return Err("it shares a layout with other programs".to_owned());
     }
     ready();
-    let translate = || by_lmb(container, false, crate::vodka077::keeps_unpromoted(container));
-    // (The tunings built in are by program for the whole run: a form with others waits for a way to give them a call.)
-    let tuned = theirs::tunes_named(FASTER_TUNES).is_ok_and(|all| all.iter().any(|p| format!("{p:016x}") == hash));
-    match knobs {
-        None if !tuned || !with_tunings() => translate(),
-        _ => Err("its tunings cannot be given for one form yet".to_owned()),
-    }
+    theirs::with_tune(hash, knobs, || by_lmb(container, false, crate::vodka077::keeps_unpromoted(container)))?
 }
 
 /// The sibling of one of the five reflection programs that writes the reflections before the

@@ -512,10 +512,43 @@ pub(crate) fn tune_for(hash: u64) -> Option<ShaderTuneVec> {
     if hash == 0 {
         return None;
     }
+    // cmac-key:sibling-begin
+    if let Some((_, given)) = GIVEN.get().filter(|(program, _)| *program == hash) {
+        return given;
+    }
+    // cmac-key:sibling-end
     override_for(hash)
         .or_else(|| MEASURED.get().and_then(|t| t.lookup(hash)))
         .or_else(|| loaded_table().lookup(hash).filter(|tv| !tv.is_empty()))
 }
+
+// cmac-key:sibling-begin
+thread_local! {
+    /// The program [`with_tune`] gives a tuning of its own on this thread, and that tuning.
+    static GIVEN: std::cell::Cell<Option<(u64, Option<ShaderTuneVec>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// CMAC, 2026-12-30. `f` with program `hash` translated on this thread by the tuning `knobs` alone, a JSON object as a
+/// program has it in `CMAC_LMB_SHADER_TUNE_JSON`'s file, or by none: for a second form of a program beside the one that
+/// runs, which goes into no cache. An error where `knobs` tunes nothing.
+pub fn with_tune<R>(hash: u64, knobs: Option<&str>, f: impl FnOnce() -> R) -> Result<R, String> {
+    struct Back(Option<(u64, Option<ShaderTuneVec>)>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GIVEN.set(self.0);
+        }
+    }
+    let tuning = match knobs {
+        None => None,
+        Some(knobs) => {
+            let table = parse_tune_json(&format!("{{\"{hash:016x}\":{knobs}}}"))?.yielding_to(env_explicitly_off);
+            Some(table.exact.get(&hash).copied().ok_or("no tuning this translator knows, or one a switch turns off")?)
+        }
+    };
+    let _back = Back(GIVEN.replace(Some((hash, tuning))));
+    Ok(f())
+}
+// cmac-key:sibling-end
 
 /// The tunings [`set_measured_tunes`] was given.
 static MEASURED: OnceLock<LoadedTable> = OnceLock::new();
@@ -929,6 +962,24 @@ fn parse_tune_json(src: &str) -> Result<LoadedTable, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tuning_given_for_one_translation_is_that_program_s_and_ends_with_it() {
+        let (tuned, tuning) = STATIC_TUNE_TABLE[0];
+        let other = 0x1111_1111_2222_2222;
+        let before = tune_for(tuned);
+        let given = with_tune(tuned, Some(r#"{"sink_lca":"Off","promo_cap":0}"#), || (tune_for(tuned), tune_for(other)));
+        let expected = ShaderTuneVec { sink_lca: Some(SinkLcaMode::Off), promo_cap: Some(0), ..ShaderTuneVec::EMPTY };
+        assert_ne!(expected, tuning, "the program's own is another");
+        assert_eq!(given, Ok((Some(expected), None)));
+        assert_eq!(with_tune(tuned, None, || tune_for(tuned)), Ok(None), "without a tuning, its own does not count either");
+        assert_eq!(tune_for(tuned), before);
+        for nothing in ["{}", r#"{"no_such":1}"#, r#"{"promo_cap":3}"#, "[]", "{"] {
+            assert!(with_tune(tuned, Some(nothing), || ()).is_err(), "{nothing}");
+        }
+        assert!(std::panic::catch_unwind(|| with_tune(tuned, None, || -> u8 { panic!("a translation") })).is_err());
+        assert_eq!(tune_for(tuned), before, "given back after a panic");
+    }
 
     #[test]
     fn override_packs_merge_by_file_order_and_skip_what_does_not_parse() {
