@@ -300,6 +300,7 @@ extern "system" fn flipping() -> u64 {
     // The tick's frame is built: its number goes to the render thread.
     cmac_hle::reflex::frame_built();
     cmac_gpu::stagetimes::flipped();
+    cmac_hle::modules::placement::raise::flipped(); // (`CMAC_JOB_RAISE`, 2026-12-30)
     if !heapfeed::on() {
         return original();
     }

@@ -593,8 +593,23 @@ pub(super) fn pace(api: &Api) -> bool {
     !p.paused
 }
 
+/// What held the last frame presented back ([`held_us`]).
+static HELD_US: AtomicU64 = AtomicU64::new(0);
+
+/// How long the last frame presented was held back by the card, a frame cap or a full queue of
+/// pictures, in microseconds (2026-12-30, for `CMAC_JOB_RAISE`).
+pub fn held_us() -> u64 {
+    HELD_US.load(Relaxed)
+}
+
+/// (What a `Present` takes in any case counts for nothing.)
+fn held_us_of(load: Load) -> u64 {
+    load.gpu_wait_us + load.paced_us + load.present_us.saturating_sub(PRESENT_US[0])
+}
+
 /// A frame of the title's was presented.
 pub(crate) fn frame_load(load: Load) {
+    HELD_US.store(held_us_of(load), Relaxed);
     if policy() != CpuSleep::Auto {
         return;
     }
@@ -727,6 +742,14 @@ mod tests {
     /// A frame that waits for nothing.
     const FREE: Load = Load { gpu_wait_us: 0, present_us: 400, paced_us: 0 };
     const REPORTS: usize = 64;
+
+    /// 2026-12-30. The card, a cap and a `Present` that blocks hold a frame; an ordinary one does not.
+    #[test]
+    fn what_holds_a_frame_back() {
+        assert_eq!(held_us_of(FREE), 0);
+        assert_eq!(held_us_of(Load { gpu_wait_us: 1_500, paced_us: 700, ..FREE }), 2_200);
+        assert_eq!(held_us_of(Load { present_us: 9_000, ..FREE }), 7_000);
+    }
 
     fn until(state: &mut CpuBound, load: Load, busy: u64, most: u32) -> Option<(u32, Change)> {
         (1..=most).find_map(|n| state.frame(load, Some(busy), false).map(|to| (n, to)))

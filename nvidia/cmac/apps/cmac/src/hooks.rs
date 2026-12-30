@@ -1865,13 +1865,16 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 /// card has NVIDIA's driver or AMD's, not both); without the option a tick
 /// costs Anti-Lag 2 one atomic load.
 extern "system" fn ingame_ticking(state: usize) -> usize {
+    use cmac_hle::modules::placement::raise;
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
+    raise::tick_asked(); // (`CMAC_JOB_RAISE`, 2026-12-30; ahead of the waits, which can hide its calls)
     cmac_gpu::stagetimes::tick_asked();
     #[cfg(windows)]
     cmac_hle::antilag::tick_start();
     cmac_hle::reflex::tick_begin();
     cmac_gpu::stagetimes::tick_began();
+    raise::tick_began();
     crate::jobsleep::standby::ticking(true);
     let result = original(state);
     crate::jobsleep::standby::ticking(false);

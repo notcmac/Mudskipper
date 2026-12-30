@@ -67,6 +67,7 @@ mod activation;
 // 2026-12-24. Our own wait in place of the driver's sleep.
 mod own;
 pub(crate) use own::stands_in as own_wait;
+pub use cpubound::held_us;
 pub(crate) use cpubound::{Load, frame_load};
 pub(crate) use samples::FrameTiming;
 #[cfg(test)]

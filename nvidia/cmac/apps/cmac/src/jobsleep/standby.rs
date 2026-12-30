@@ -52,15 +52,8 @@ impl Seats {
     /// `slot` is a slot of one of the title's pools, or a stand-in with its layout.
     pub(super) unsafe fn take(&self, slot: usize, most: u32) -> Option<Seat<'_>> {
         // SAFETY: as this function's contract.
-        let slots = unsafe {
-            let pool = ((slot + SLOT_POOL) as *const usize).read_volatile();
-            if pool == 0 || !first_pool(pool) {
-                return None;
-            }
-            (pool as *const usize).read_volatile()
-        };
-        let at = slot.checked_sub(slots)? / SLOT_SIZE;
-        if at >= 64 {
+        let (first, at) = unsafe { place(slot) }?;
+        if !first || at >= 64 {
             return None;
         }
         self.taken.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| (n < most).then_some(n + 1)).ok()?;
@@ -73,6 +66,22 @@ impl Seats {
     pub(super) fn ready(&self) -> u64 {
         self.slots.load(Ordering::Acquire)
     }
+}
+
+/// Whether `slot` is one of the first pool's, and which of its pool's; `None` where it has none yet.
+///
+/// # Safety
+/// As [`Seats::take`].
+pub(super) unsafe fn place(slot: usize) -> Option<(bool, usize)> {
+    // SAFETY: as this function's contract.
+    let (first, slots) = unsafe {
+        let pool = ((slot + SLOT_POOL) as *const usize).read_volatile();
+        if pool == 0 {
+            return None;
+        }
+        (first_pool(pool), (pool as *const usize).read_volatile())
+    };
+    Some((first, slot.checked_sub(slots)? / SLOT_SIZE))
 }
 
 /// Whether `pool` is the one the frame's jobs go to.

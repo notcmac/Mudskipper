@@ -21,10 +21,10 @@ const MS: u64 = 1_000 * US;
 /// A line so often.
 const WINDOW: u64 = 5_000 * MS;
 /// Ticks further apart than this are no frames after one another (loading, a pause).
-const APART: u64 = 500 * MS;
+pub const APART: u64 = 500 * MS;
 /// The render thread stood for the tick if it was done so long before the flip; a flip that
 /// follows its end closer was waiting for it.
-const STOOD: u64 = 300 * US;
+pub const STOOD: u64 = 300 * US;
 /// A woken worker that runs so much later had no processor.
 const LATE: u64 = 100 * US;
 

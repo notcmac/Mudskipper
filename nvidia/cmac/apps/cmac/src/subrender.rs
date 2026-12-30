@@ -584,7 +584,9 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     // 2026-12-20. The scheduler and its splits run by default; `schedule::run` does no
     // extra work for a group not installed.
     cmac_gpu::stagetimes::render_began();
+    cmac_hle::modules::placement::raise::recording(true); // (`CMAC_JOB_RAISE`, 2026-12-30)
     let result = if schedule::wanted() { schedule::run(original, list, b, c, d) } else { original(list, b, c, d) };
+    cmac_hle::modules::placement::raise::recording(false);
     cmac_gpu::stagetimes::render_ended();
     result
 }

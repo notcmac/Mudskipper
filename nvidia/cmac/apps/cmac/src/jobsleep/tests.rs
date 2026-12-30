@@ -575,6 +575,22 @@ fn without_the_switch_nobody_stands_ready() {
     standby::ticking(false);
 }
 
+/// `CMAC_JOB_RAISE`: a worker says which slot of the first pool is its own; one of another pool that it
+/// is none, and one without a pool yet nothing, so that it is asked again. Unset, none is told of.
+#[test]
+fn a_worker_knows_its_place_in_the_first_pool() {
+    let s = Slots::new(3);
+    // SAFETY: stand-ins with the title's layout, here and below.
+    let place = |i: usize| unsafe { standby::place(s.slot(i)) };
+    assert_eq!((place(0), place(2)), (Some((true, 0)), Some((true, 2))));
+    unsafe { ((s.pool.at() + 0x10) as *mut u32).write_volatile(1) };
+    assert_eq!(place(2), Some((false, 2)));
+    unsafe { ((s.slot(2) + 0x08) as *mut usize).write_volatile(0) };
+    assert_eq!(place(2), None);
+    assert!(std::env::var_os("CMAC_JOB_RAISE").is_none(), "run with CMAC_JOB_RAISE unset");
+    assert!(!raise::on());
+}
+
 /// sc-everything-04: with `CMAC_AMD_JOB_WATCH_MS` unset (and on every card but AMD's) the watch is
 /// today's 1 ms, so the off path sleeps as before.
 #[test]
