@@ -349,7 +349,7 @@ impl Flights<'_> {
             c.extra = with_switches(&c.extra, "CMAC_CARD_TIMES=1");
             c.extra = with_typed(&c.extra, "CMAC_CARD_TIMES_FILE", Some(&file.to_string_lossy()));
         }
-        let plan = Plan { how: How::Track(self.track), repeats: 1, seconds: 0, warm: false, uncapped: true, variants: Vec::new() };
+        let plan = Plan { how: How::Track(self.track), repeats: 1, seconds: 0, warm: false, uncapped: true, variants: Vec::new(), mods: None };
         tool::fly(self.window, &c, self.track, &plan, &dir, entry, &|_| ())?;
         if stopping() {
             bail!("stopped");

@@ -115,6 +115,21 @@ pub(super) struct Plan {
     pub(super) warm: bool,
     pub(super) uncapped: bool,
     pub(super) variants: Vec<Variant>,
+    /// How many of the player's mods a scene flight has on (the command line's `--with-mods`,
+    /// 2026-12-30); `None`, as ever, without any.
+    pub(super) mods: Option<usize>,
+}
+
+/// What a result of `plan` keeps as its [`Entry::how`]: one with mods has their number in it, so
+/// that [`Entry::like`] never takes it for a plain one.
+fn how_name(plan: &Plan, tuning: bool) -> String {
+    let before = if tuning { TUNE_PREFIX } else { "" };
+    let mods = plan.mods.map_or_else(String::new, |n| format!("-with-{n}-mods"));
+    match plan.how {
+        How::Here => format!("here {}", plan.seconds),
+        How::Track(at) => format!("{before}{}{mods}", tool::TRACKS[at.min(tool::TRACKS.len() - 1)]),
+        How::Long(at, asked) => format!("{before}{}{mods}", tool::long_name(at, asked)),
+    }
 }
 
 /// The switches `extra` with those of `switches` (`;` between) in place of
@@ -586,12 +601,7 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
             series: stamp.clone(),
             variant: n,
             when: words(&super::local_stamp(std::time::SystemTime::now())),
-            how: match plan.how {
-                How::Here => format!("here {}", plan.seconds),
-                How::Track(at) if tuning(c) => format!("{TUNE_PREFIX}{}", tool::TRACKS[at.min(tool::TRACKS.len() - 1)]),
-                How::Track(at) => tool::TRACKS[at.min(tool::TRACKS.len() - 1)].to_owned(),
-                How::Long(at, asked) => format!("{}{}", if tuning(c) { TUNE_PREFIX } else { "" }, tool::long_name(at, asked)),
-            },
+            how: how_name(plan, tuning(c)),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             card: card.clone(),
             settings: settings_of(c, variant, plan.how).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
@@ -872,6 +882,22 @@ mod tests {
         let long = Entry { how: tool::long_name(0, 40), ..Entry::default() };
         assert!(!long.like(&measured));
         assert_eq!(long.how_text(), "Virage Reference 40 Min");
+    }
+
+    /// 2026-12-30: a flight with mods says so in its file and its row, and is compared only with
+    /// one that had as many.
+    #[test]
+    fn a_flight_with_mods_is_marked_and_stands_apart() {
+        let entry = |how, mods| {
+            let plan = Plan { how, repeats: 1, seconds: 60, warm: false, uncapped: true, variants: Vec::new(), mods };
+            Entry { how: how_name(&plan, false), track: "ab".into(), runs: vec![Figures { run: 1, fps: 50.0, ..Figures::default() }], ..Entry::default() }
+        };
+        let (plain, three) = (entry(How::Track(7), None), entry(How::Track(7), Some(3)));
+        assert_eq!((plain.how.as_str(), entry(How::Here, None).how.as_str(), entry(How::Long(0, 40), None).how.as_str()), ("jason-house", "here 60", "virage-reference-40-min"));
+        assert!(three.said().contains("how=jason-house-with-3-mods\n") && Entry::read("", &three.said()).how == three.how);
+        assert!(three.how_text() == "Jason House With 3 Mods" && as_text(&[three.clone()]).contains("With 3 Mods"));
+        assert!(!three.like(&plain) && !plain.like(&three) && !three.like(&entry(How::Track(7), Some(4))) && three.like(&three.clone()));
+        assert_eq!(entry(How::Long(0, 40), Some(3)).how, "virage-reference-40-min-with-3-mods");
     }
 
     #[test]

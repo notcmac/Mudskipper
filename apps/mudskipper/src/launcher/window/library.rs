@@ -215,7 +215,43 @@ thread_local! {
 
 /// The mods that load on the next Play (Home's banner).
 pub(super) fn mod_count() -> usize {
-    LIB.with_borrow(|l| if l.native { l.folders.iter().flat_map(|f| &f.files).filter(|m| m.on && m.health.is_none()).count() } else { 0 })
+    LIB.with_borrow(|l| if l.native { loading(&l.folders) } else { 0 })
+}
+
+fn loading(folders: &[Folder]) -> usize {
+    folders.iter().flat_map(|f| &f.files).filter(|m| m.on && m.health.is_none()).count()
+}
+
+/// How many mods Play with the choices `c` loads, for a flight with them (`benchmark --with-mods`,
+/// 2026-12-30): those of the mods folders, and VISE's plugins and scripts. Files are only read.
+/// An error where there are none, or where a typed switch says which are loaded: the scene tool,
+/// a mod itself, needs those switches.
+pub(in crate::launcher) fn mods_on(c: &Choices) -> Result<usize> {
+    let config = config().ok_or_else(|| anyhow::anyhow!("the mods folders are not known"))?;
+    let settings = c.settings(false);
+    for name in ["CMAC_NO_MODS", "CMAC_MODS_DIR", "CMAC_MODS_DIR_ONLY"] {
+        anyhow::ensure!(settings.get(name).is_none_or(|v| matches!(v.trim(), "" | "0")), "--with-mods does not go with {name}: take it out of Settings > Advanced first");
+    }
+    let folders = scan(&native_dirs(&config, extra_mods(&config).as_deref()), !config.join("native-mods.disabled").is_file());
+    let n = loading(&folders) + vise_loading(&vise_state(crate::mods::vise_dir(), false));
+    anyhow::ensure!(n > 0, "no mods are switched on: there is nothing to measure with --with-mods");
+    Ok(n)
+}
+
+/// The plugins VISE starts, and the scripts where its script plugin is one of them.
+fn vise_loading(v: &Vise) -> usize {
+    let on = |all: &[(String, PathBuf, bool)]| all.iter().filter(|(_, _, on)| *on).count();
+    if v.on { on(&v.plugins) + if v.luau { on(&v.scripts) } else { 0 } } else { 0 }
+}
+
+/// The extra mods folder the player chose.
+fn extra_mods(config: &Path) -> Option<PathBuf> {
+    fs::read_to_string(config.join("native-mods.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute())
+}
+
+/// Every native mods folder in load order, and whether it is the player's extra one.
+fn native_dirs(config: &Path, extra: Option<&Path>) -> Vec<(PathBuf, bool)> {
+    folders(config).into_iter().map(|d| (d, false)).chain(extra.map(|d| (d.to_path_buf(), true))).collect()
 }
 
 fn config() -> Option<PathBuf> {
@@ -529,10 +565,8 @@ pub(super) fn refresh(c: &Choices) {
         let _ = fs::remove_file(config.join("native-mods.disabled"));
     }
     let native = forced.is_none();
-    let extra = fs::read_to_string(config.join("native-mods.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|d| d.is_absolute());
-    let mut dirs: Vec<(PathBuf, bool)> = folders(&config).into_iter().map(|d| (d, false)).collect();
-    dirs.extend(extra.iter().map(|d| (d.clone(), true)));
-    let folders = scan(&dirs, native);
+    let extra = extra_mods(&config);
+    let folders = scan(&native_dirs(&config, extra.as_deref()), native);
     let vise = vise_state(crate::mods::vise_dir(), super::super::cmac::pack::carries_vise());
     let mut warnings = vec![];
     for m in folders.iter().flat_map(|f| &f.files) {
@@ -1553,6 +1587,7 @@ mod tests {
         fs::write(b.join("off.dll.disabled"), &good).unwrap();
         let folders = scan(&[(a.clone(), false), (b.clone(), true)], true);
         let health = |f: usize, name: &str| folders[f].files.iter().find(|m| m.name == name).map(|m| (m.on, m.health));
+        assert_eq!(loading(&folders), 1, "only one.dll of the first folder loads without a fault");
         assert_eq!(health(0, "one.dll"), Some((true, None)));
         assert_eq!(health(0, "two.asi"), Some((true, Some(Health::Conflict))));
         assert_eq!(health(0, "old.dll"), Some((true, Some(Health::Not64))));
@@ -1618,6 +1653,8 @@ mod tests {
         assert!(v.installed && v.on && v.changed && !v.watch && !v.luau);
         assert_eq!((v.plugins_dir.clone(), v.scripts_dir.clone()), (dir.join("plugins"), dir.join("lua")));
         assert_eq!(v.plugins.len(), 1);
+        // (No script plugin: the script does not run, and is not counted for a flight with mods.)
+        assert_eq!((vise_loading(&v), vise_loading(&Vise { luau: true, ..v.clone() }), vise_loading(&Vise { on: false, ..v.clone() })), (1, 2, 0));
         flip_parked(&v.scripts_dir, "a.luau", &v.scripts[0].1, true).unwrap();
         assert!(dir.join("lua/.disabled/a.luau").is_file());
         let v = vise_state(Some(dir.clone()), false);

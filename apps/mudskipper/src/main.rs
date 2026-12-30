@@ -103,6 +103,11 @@ enum Command {
         /// compared with ordinary ones (2026-12-29).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240), conflicts_with = "repeats")]
         minutes: Option<u32>,
+        /// Fly with the mods that are switched on in the launcher, as Play loads
+        /// them, to see what they cost. The result's name says how many there
+        /// were, and it is never compared with a flight without them (2026-12-30).
+        #[arg(long)]
+        with_mods: bool,
     },
     /// Find which of the game's shaders this PC's own NVIDIA RTX card runs faster
     /// in another version, by flying the same scene again and again, and have
@@ -293,7 +298,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Packs { require } => launcher::packs(&require),
         #[cfg(windows)]
-        Command::Benchmark { track, repeats, warm, capped, extra, engine, minutes } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra, engine.as_deref(), minutes),
+        Command::Benchmark { track, repeats, warm, capped, extra, engine, minutes, with_mods } => launcher::benchmark_here(&track, repeats, warm, !capped, &extra, engine.as_deref(), minutes, with_mods),
         #[cfg(windows)]
         Command::Tune { track, forget } => launcher::tune_here(&track, forget),
         Command::ZipLogs => ziplogs::run(),
@@ -373,6 +378,20 @@ mod tests {
         for bad in [&["--minutes", "0"][..], &["--minutes", "241"], &["--minutes", "long"], &["--minutes", "40", "--repeats", "2"]] {
             assert!(asked(bad).is_none(), "{bad:?}");
         }
+    }
+
+    /// 2026-12-30: `benchmark --with-mods`, off unless asked for, beside the other options.
+    #[cfg(windows)]
+    #[test]
+    fn a_benchmark_flies_with_mods_only_when_asked() {
+        let asked = |args: &[&str]| match Cli::try_parse_from(["mudskipper", "benchmark"].into_iter().chain(args.iter().copied())) {
+            Ok(Cli { command: Command::Benchmark { with_mods, .. } }) => Some(with_mods),
+            _ => None,
+        };
+        assert_eq!(asked(&[]), Some(false));
+        assert_eq!(asked(&["--track", "jason-house", "--with-mods", "--repeats", "3"]), Some(true));
+        assert_eq!(asked(&["--with-mods", "--minutes", "40"]), Some(true));
+        assert_eq!(asked(&["--with-mods=5"]), None);
     }
 }
 

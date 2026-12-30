@@ -349,12 +349,12 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
             _ => (&track, None),
         };
         let mut tool = Command::new(package.join("virage.exe"));
-        // Play's environment, the player's mods left out (`CMAC_MODS_DIR_ONLY`).
+        // Play's environment, the player's mods left out unless they were asked for.
         tool.env_clear().envs(play.get_envs().filter_map(|(k, v)| Some((k, v?))));
         for name in ["CMAC_NO_MODS", "CMAC_VISE_DIR", "BENCHMARK_BOOT_FALLBACK", "VIRAGE_SCOUT"] {
             tool.env_remove(name);
         }
-        tool.env("CMAC_MODS_DIR", &mods).env("CMAC_MODS_DIR_ONLY", "1");
+        tell_mods(&mut tool, &mods, plan.mods.is_some(), crate::mods::vise_dir());
         // sc-streaming-25 (the AMD speed plan): the previous flight's report (the tool ended its
         // game, so it wrote none) written now, not 60 s into this one; AMD and asked only.
         if let Some(done) = cmac::bb_report::before_start(&c.extra, vendor) {
@@ -426,6 +426,18 @@ pub(super) fn fly(window: usize, c: &Choices, at: usize, plan: &Plan, dir: &Path
         }
     }
     Ok(())
+}
+
+/// Which mods the flight's game loads: the scene tool's own in `own` alone, or, `with` the
+/// player's (2026-12-30), those too: the engine loads `own` first, then the folders it loads at
+/// every Play, and VISE from `vise`, which Play names the same way.
+fn tell_mods(tool: &mut Command, own: &Path, with: bool, vise: Option<PathBuf>) {
+    tool.env("CMAC_MODS_DIR", own);
+    if !with {
+        tool.env("CMAC_MODS_DIR_ONLY", "1");
+    } else if let Some(vise) = vise {
+        tool.env("CMAC_VISE_DIR", vise);
+    }
 }
 
 /// The runner's line naming the cache folder the flight's engine is told (`--cache`) and what
@@ -604,6 +616,20 @@ mod tests {
         assert_eq!((dir.as_path(), from), (Path::new("D:\\stagec\\cc-off-1"), CacheFrom::Typed));
         let (dir, from) = cache_folder(&Choices::default(), home);
         assert_eq!((dir, from), (home.join("cmac").join("cache"), CacheFrom::Default), "nothing typed: today's own\\cache");
+    }
+
+    /// 2026-12-30: without `--with-mods` the two switches there always were, and no VISE.
+    #[test]
+    fn the_players_mods_are_loaded_only_when_asked_for() {
+        let told = |with, vise: Option<&str>| {
+            let mut tool = Command::new("tool");
+            tell_mods(&mut tool, Path::new("own"), with, vise.map(PathBuf::from));
+            assert_eq!(tool.get_args().count(), 0);
+            tool.get_envs().map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.unwrap_or_default().to_string_lossy())).collect::<Vec<_>>()
+        };
+        assert_eq!(told(false, Some("vise")), ["CMAC_MODS_DIR=own", "CMAC_MODS_DIR_ONLY=1"]);
+        assert_eq!(told(true, Some("vise")), ["CMAC_MODS_DIR=own", "CMAC_VISE_DIR=vise"]);
+        assert_eq!(told(true, None), ["CMAC_MODS_DIR=own"]);
     }
 
     #[test]
