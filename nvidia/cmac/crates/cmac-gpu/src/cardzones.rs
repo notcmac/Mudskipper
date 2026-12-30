@@ -1513,6 +1513,8 @@ fn began_call(submission: u64, native: usize) -> bool {
 /// `queue`: noted at the first of them, for the time between lists
 /// ([`between`]). With the sums on only.
 pub(crate) fn sending(host: &crate::host::Host, queue: usize) {
+    // (`CMAC_CARD_DRY_COUNTS`: what the card's time without work was made of, if it had none.)
+    crate::host::sendprep::dry::sending(host);
     if !times() {
         return;
     }

@@ -24,6 +24,8 @@ use std::time::Instant;
 
 use crate::object::This;
 
+pub(crate) mod dry;
+
 const OFF: u8 = 0;
 const REPORT: u8 = 1;
 const LIVE: u8 = 2;
@@ -823,6 +825,9 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
                 call.group = g;
             }
         });
+        if g > 0 {
+            dry::next_group();
+        }
         let (taken, order) = crate::list::detach(&lists[plan.bounds[g]..plan.bounds[g + 1]]);
         n_lists += order.len();
         submitted = host.execute_late_group(taken, order, queue, [0; 2], submitted);
@@ -845,6 +850,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
 
 /// `Host::submit`, on entry.
 pub(super) fn begin() {
+    dry::begun();
     if mode() == OFF {
         return;
     }
@@ -895,6 +901,7 @@ pub(super) fn blocked() {
 
 /// `Host::submit`: the group was sent with its fence signalled behind it.
 pub(super) fn sent(sent: &super::Sent, runs: usize) {
+    dry::over();
     if mode() == OFF {
         return;
     }

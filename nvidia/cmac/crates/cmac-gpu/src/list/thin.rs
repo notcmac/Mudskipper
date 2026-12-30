@@ -2196,6 +2196,8 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
     let slots = &batch.slots;
     let placed = &mut batch.placed;
     let count = batch.lists;
+    // (`CMAC_CARD_DRY_COUNTS`: what this wait is made of while the card has no work, 2026-12-30.)
+    let mut fronting = crate::host::sendprep::dry::called(count, batch.began);
     let (graphics, sequence, published) = (batch.graphics, batch.sequence, batch.published);
     if !batch.urgent {
         // It is the next to be sent from here on: what [`close_batch`] left out.
@@ -2315,6 +2317,10 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
                 false
             });
             placed.settle(slots);
+            if fronting && slots.iter().flatten().next().is_some_and(|rec| rec.done() && rec.group_done()) {
+                fronting = false;
+                crate::host::sendprep::dry::front();
+            }
             if pending.is_empty() && !placed.waiting() {
                 break;
             }
@@ -2439,6 +2445,7 @@ fn finish(batch: &mut Batch, mut send: Option<&mut dyn FnMut(&[This])>, steal: b
     prefix.advance_placed(slots, placed, &mut out, false);
     debug_assert_eq!(prefix.next, slots.len());
     out.truncate(prefix.written);
+    crate::host::sendprep::dry::translated();
     if let Some((lists, sent)) = sent_early {
         send::sent_early(lists, sent.elapsed());
     }
