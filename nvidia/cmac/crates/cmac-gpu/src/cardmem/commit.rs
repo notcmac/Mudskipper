@@ -348,6 +348,21 @@ mod tests {
         assert_eq!(short_of(|| made(1)), (Some(1), false));
     }
 
+    /// Upload memory outside the heaps is asked for twice as well, above all while the heaps'
+    /// pause runs (from the second round on): then nothing else gives anything back for it.
+    #[test]
+    fn an_upload_buffer_of_its_own_has_a_second_try() {
+        if crate::pager::alone::run("cardmem::commit::tests::an_upload_buffer_of_its_own_has_a_second_try", &[]) {
+            return;
+        }
+        let Some(host) = crate::host::host() else { return };
+        let up = || host.upload_buffer(crate::hostmem::Pool::Upload, 64).is_some();
+        for _ in 0..3 {
+            assert_eq!(short_of(|| refusing_all(up)), (false, true));
+        }
+        assert_eq!(short_of(up), (true, false));
+    }
+
     #[test]
     fn a_refusal_while_giving_back_is_not_tried_again() {
         let _giving = Giving::enter().unwrap();

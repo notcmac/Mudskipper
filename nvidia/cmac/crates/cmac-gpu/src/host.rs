@@ -21437,8 +21437,10 @@ impl Host {
         };
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
+        // With a second try of its own: while the heaps' pause runs, which a retry of
+        // something missing can start too, this is the frame's only way to upload memory.
         // SAFETY: plain creation and mapping of an upload buffer.
-        let made = unsafe {
+        let made = crate::cardmem::commit::again("an upload buffer", size, || unsafe {
             let _making = crate::releases::making();
             self.device
                 .CreateCommittedResource(
@@ -21453,7 +21455,7 @@ impl Host {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                     b.Map(0, None, Some(&mut data))
                 })
-        };
+        });
         match made {
             Ok(()) => Some((
                 buffer.inspect(|b| {
