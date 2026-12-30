@@ -5422,10 +5422,9 @@ mod tests {
         eprintln!("paint, every page ({WIDTH} x {HEIGHT}): mean {mean:.2} ms, median {median:.2} ms");
     }
 
-    /// The Settings page while its search is typed in (2026-12-30, the owner: (words left out)
-    ///): the time of a paint with nothing typed,
-    /// a letter and a word, over F1's files as a player has them, and how many paints each
-    /// letter asks for until the page stands still. Run by hand:
+    /// The Settings page while its search is typed in (2026-12-30): the time of a paint with
+    /// nothing typed, a letter and a word, over F1's files as a player has them, and how many
+    /// paints each letter asks for until the page stands still. Run by hand:
     /// `cargo test -p mudskipper search_times -- --ignored --nocapture`.
     #[test]
     #[ignore = "measures paint times; run by hand with --nocapture"]

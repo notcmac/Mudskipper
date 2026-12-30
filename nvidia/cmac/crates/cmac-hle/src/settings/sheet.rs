@@ -267,8 +267,8 @@ struct Sheet {
     undo: bool,
     /// The output's size, once known.
     output: (u32, u32),
-    /// The menu's own picture, on a ground of so much see-through, and what it shows.
-    face: Surface<u8>,
+    /// The menu's own picture, on a ground of so much see-through in one theme, and what it shows.
+    face: Surface<Stand>,
     painted: Option<(Arc<Scene>, Pose, Geo)>,
     /// A picture is with the painter.
     away: bool,
@@ -317,8 +317,13 @@ impl Work {
     }
 }
 
+/// What a picture's ground depends on besides its size: how much is seen through it, and the
+/// launcher's theme (`mudskipper_menu::skins::look`, 2026-12-30).
+type Stand = (u8, u64);
+
 /// One painting: the canvas with all it takes, so that no lock is held while it is painted.
 struct Job {
+    stand: Stand,
     canvas: Canvas,
     ground: Option<Arc<Vec<Px>>>,
     g: Geo,
@@ -335,7 +340,7 @@ struct Job {
 impl Job {
     fn paint(mut self) -> Self {
         let began = Instant::now();
-        let ground = self.ground.get_or_insert_with(|| Arc::new(draw::ground(self.g, self.scene.view.see).px));
+        let ground = self.ground.get_or_insert_with(|| Arc::new(draw::ground(self.g, self.stand.0).px));
         for area in &self.areas {
             self.canvas.set_clip(*area);
             draw::paint(&mut self.canvas, self.g, ground, &self.scene, &self.pose);
@@ -683,17 +688,17 @@ impl Sheet {
         let pose = m.pose(now, self.live, caps.unwrap_or_default());
         let moves = m.paints(now);
         let g = Geo::of(self.output.0, self.output.1, &scene.view);
-        let (size, see) = (g.size(), scene.view.see);
+        let (size, stand) = (g.size(), (scene.view.see, mudskipper_menu::skins::look()));
         let areas = match &self.painted {
-            Some((was, at, _)) if self.face.kept(size, see) => draw::touched(g, (was, at), (&scene, &pose)),
+            Some((was, at, _)) if self.face.kept(size, stand) => draw::touched(g, (was, at), (&scene, &pose)),
             _ => vec![Area { x0: 0, y0: 0, x1: size.0, y1: size.1 }],
         };
         if areas.is_empty() {
             self.painted = Some((scene, pose, g));
             return Err(if moves { self.face.pace } else { anim::LIVE });
         }
-        let (canvas, ground) = self.face.lend(size, see, now);
-        Ok(Work::Menu(Box::new(Job { canvas, ground, g, output: self.output, scene, pose, areas, told: !same, hits: None, took: Duration::ZERO })))
+        let (canvas, ground) = self.face.lend(size, stand, now);
+        Ok(Work::Menu(Box::new(Job { stand, canvas, ground, g, output: self.output, scene, pose, areas, told: !same, hits: None, took: Duration::ZERO })))
     }
 
     /// Takes a picture back from the painter: what it painted is due at the next present. Gives
@@ -722,7 +727,7 @@ impl Sheet {
 
     fn done_menu(&mut self, job: Job) -> Option<(u32, u32, Hits)> {
         if let Some(ground) = job.ground {
-            self.face.back(job.canvas, (job.scene.view.see, ground), job.areas, job.took);
+            self.face.back(job.canvas, (job.stand, ground), job.areas, job.took);
         }
         let hits = job.hits.map(|mut hits| {
             // Where the drawers stand once they have come.

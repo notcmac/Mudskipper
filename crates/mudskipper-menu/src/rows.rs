@@ -239,7 +239,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
 ];
 
 /// The rows few players need, and those on trial: each page's at its end, folded behind one row,
-/// [`MORE_NAME`] (2026-12-30, the owner: (words left out)). Tabs, sections and keys as in [`LAYOUT`];
+/// [`MORE_NAME`] (2026-12-30). Tabs, sections and keys as in [`LAYOUT`];
 /// a key stands in one of the two.
 pub const MORE: &[(Tab, &[(&str, &[&str])])] = &[
     (

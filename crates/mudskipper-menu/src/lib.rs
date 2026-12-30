@@ -37,5 +37,7 @@ pub mod raster;
 pub mod rows;
 // 2026-12-18: shared F1 panel for both full-viewport and cropped uploads.
 pub mod side;
+// 2026-12-30: the launcher's skins, for the launcher and for cmac's menus and panels.
+pub mod skins;
 pub mod store;
 pub mod view;

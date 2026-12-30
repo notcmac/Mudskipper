@@ -639,7 +639,14 @@ fn held_back(interval: Duration, in_front: bool, background: Option<Duration>) -
 /// The game's window came to the front or left it (`crate::host::alt_enter`'s `WM_ACTIVATE`): with
 /// a background cap the interval is set again from now.
 pub(crate) fn window_in_front(front: bool) {
-    if IN_FRONT.swap(front, Ordering::Relaxed) == front || background().is_none() {
+    if IN_FRONT.swap(front, Ordering::Relaxed) == front {
+        return;
+    }
+    if front {
+        // (Back from the launcher, with another theme maybe: 2026-12-30.)
+        crate::overlay::wear_theme();
+    }
+    if background().is_none() {
         return;
     }
     // (The interval differs with the window in front and behind it, so the clock starts again there; nothing while it

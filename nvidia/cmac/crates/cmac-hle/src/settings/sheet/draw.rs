@@ -834,14 +834,19 @@ fn tool_cap(t: Geo, tool: &Tool) -> f32 {
 
 // ---------------------------------------------------------------- the ground
 
+/// Clear, but of the pill's own dark, so that its soft edge has no black in it.
+fn clear() -> canvas::Px {
+    let (r, g, b) = canvas::themed(INK);
+    [r, g, b, 0]
+}
+
 /// The two drawers with nothing on them: the gradient, the glass's sheen and hairline, the rail,
 /// the keys' strip. Painted once for a size and a see-through, and copied from after. What is
 /// outside them shows nothing.
 pub(super) fn ground(g: Geo, see: u8) -> Canvas {
     let (pw, ph) = g.size();
     let mut c = Canvas::new(pw, ph);
-    // (Clear, but of the pill's own dark, so that its soft edge has no black in it.)
-    c.px.fill([INK.0, INK.1, INK.2, 0]);
+    c.px.fill(clear());
     let alpha = (255.0 * (1.0 - f32::from(see.min(99)) / 100.0)).round() as u8;
     first(&mut c, g, alpha);
     second(&mut c, g, g.details(), alpha);

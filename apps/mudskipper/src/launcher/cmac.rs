@@ -3110,6 +3110,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if let Some(dir) = crate::mods::vise_dir() {
         cmd.env("CMAC_VISE_DIR", dir);
     }
+    // 2026-12-30: the game's menus and panels are painted in the theme picked here
+    // (`window::skin`, whose files are in this folder).
+    cmd.env("CMAC_THEME_DIR", home);
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);

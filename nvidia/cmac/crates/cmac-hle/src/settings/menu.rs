@@ -1530,8 +1530,8 @@ fn launchers_words(key: &str) -> Option<&'static str> {
 }
 
 /// What the card says of a row: a short text of its own (`look.short.`), the launcher's, else the
-/// first two sentences of its explanation, `about` (2026-12-30, the owner: (words left out)
-///). With "Show variable names" on, the explanation whole.
+/// first two sentences of its explanation, `about` (2026-12-30: fewer words on a page). With
+/// "Show variable names" on, the explanation whole.
 pub(super) fn short(key: &str, about: &str) -> String {
     if super::extra::show_vars() {
         return about.to_owned();

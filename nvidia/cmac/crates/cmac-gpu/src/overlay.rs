@@ -17,6 +17,7 @@
 // The overlay's letters moved to the shared menu crate on 2026-12-07 (plan
 // UI-1), so both engines' overlays use the same ones.
 use mudskipper_menu::font;
+use mudskipper_menu::skins::{self, themed};
 // 2026-12-18: opt-in performance warnings selected from F1.
 pub mod alerts;
 pub mod perf;
@@ -431,6 +432,19 @@ pub(crate) fn warm(host: &crate::host::Host, format: windows::Win32::Graphics::D
         tracing::warn!(format = format.0, "overlay: the blend pass was not made ready with the swap chain; panels are drawn solid");
     }
     stage::warm(host, format);
+    wear_theme();
+}
+
+/// Has every panel and menu here painted in the theme picked in the launcher, which keeps it in
+/// the folder `CMAC_THEME_DIR` names (2026-12-30). Read at the start, as the game's window comes
+/// to the front again and as F1 opens: a theme picked while the game runs is there as the player
+/// comes back to it. Without the variable, Mudskipper's own colours.
+pub fn wear_theme() {
+    static FROM: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let from = FROM.get_or_init(|| std::env::var_os("CMAC_THEME_DIR").filter(|dir| !dir.is_empty()).map(Into::into));
+    if let Some(dir) = from {
+        skins::wear_kept(dir);
+    }
 }
 
 /// Whether a panel is to be drawn.
@@ -564,8 +578,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
-    let mut pixels = vec![BACKGROUND; (width * height) as usize];
+    let mut pixels = vec![themed(BACKGROUND); (width * height) as usize];
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+        let colour = themed(colour);
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
             let row = (y * width) as usize;
@@ -660,6 +675,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     }
     let is_zh_tw = cmac_core::i18n::language() == "zh-TW";
     for (column, top, big, text, colour) in texts {
+        let colour = themed(colour);
         let mut col = column;
         for c in text.chars() {
             let cw = cmac_core::i18n::char_width(c) as u32 * big;

@@ -113,43 +113,9 @@ pub(super) fn size_for(choice: u32, window: (f32, f32), made_for: (f32, f32)) ->
     (wanted.clamp(0.85, 1.35) * 20.0).round() as u32 * 5
 }
 
-/// A colour as the player types it: `#f97316`, `f97316` or `#f71`.
-pub(super) fn colour(text: &str) -> Option<[u8; 3]> {
-    let digits = text.trim();
-    let digits = digits.strip_prefix('#').unwrap_or(digits);
-    let digits: Vec<u8> = digits.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
-    match digits[..] {
-        [r, g, b] => Some([r * 17, g * 17, b * 17]),
-        [a, b, c, d, e, f] => Some([a * 16 + b, c * 16 + d, e * 16 + f]),
-        _ => None,
-    }
-}
-
-/// How well two colours are told apart (WCAG's contrast, 1 to 21).
-pub(super) fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let light = |c: [u8; 3]| {
-        let part = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2])
-    };
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// `wanted` made lighter or darker until it is seen on `ground` (a contrast
-/// of 3, what WCAG asks of a control), and the colour of text on it. A colour
-/// that is seen already stays as it was typed.
-pub(super) fn accent_on(wanted: [u8; 3], ground: [u8; 3]) -> ([u8; 3], [u8; 3]) {
-    const BLACK: [u8; 3] = [0; 3];
-    const WHITE: [u8; 3] = [255; 3];
-    let better = |on: [u8; 3]| if contrast(on, WHITE) > contrast(on, BLACK) { WHITE } else { BLACK };
-    let to = better(ground);
-    let mixed = |n: u16| -> [u8; 3] { std::array::from_fn(|i| ((u16::from(wanted[i]) * (20 - n) + u16::from(to[i]) * n) / 20) as u8) };
-    let accent = (0..=20).map(mixed).find(|&c| contrast(c, ground) >= 3.0).unwrap_or(to);
-    (accent, better(accent))
-}
+// (A colour of the player's own: `mudskipper_menu::skins` since 2026-12-30, which the game's menus
+// are painted by too.)
+pub(super) use mudskipper_menu::skins::colour;
 
 /// The places of `names` that fit what is typed, the best first: every word
 /// typed must be in the name, and one that starts a word there counts more
@@ -184,6 +150,8 @@ pub(super) fn find(typed: &str, names: &[&str]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    use mudskipper_menu::skins::{accent_on, contrast};
+
     use super::*;
 
     const NAMES: [&str; 5] = ["Off", "DLSS Quality", "DLSS Balanced", "FSR 4", "Über"];

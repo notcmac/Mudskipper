@@ -885,6 +885,8 @@ fn restart_changes(s: &State) -> Vec<String> {
 /// The menu opened: the page list has the keys, the groups are as they were left (closed until
 /// 2026-12-30), and what waits for a restart now is noted (2026-12-09).
 pub(super) fn opened(s: &mut State) {
+    // (A theme picked in the launcher since: 2026-12-30.)
+    cmac_gpu::overlay::wear_theme();
     let values = restart_values(s);
     let p = &mut s.menu.look;
     p.in_pages = true;
@@ -2482,6 +2484,36 @@ pub(super) mod tests {
             }
         }
         assert!(rows > 40, "{rows} rows were checked");
+    }
+
+    /// The first pages in every theme of the launcher (`theme-<id>-f1-<page>` where
+    /// `MUD_MENU_SHOT` names a folder). Run alone:
+    /// `cargo test -p cmac-hle --lib f1_in_every_theme -- --ignored`.
+    #[test]
+    #[ignore = "changes the theme of the whole test process: run it alone"]
+    fn f1_in_every_theme() {
+        use mudskipper_menu::skins;
+        let file = super::super::file::File::parse("");
+        let path = std::env::temp_dir().join(format!("f1-themes-{}.ini", std::process::id()));
+        let mut s = State {
+            opts: super::super::startup_options(&path, &file),
+            path, file, menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        opened(&mut s);
+        let all = pages(&s);
+        for (n, skin) in skins::ALL.iter().enumerate() {
+            skins::wear(n, None);
+            for (i, page) in all.iter().enumerate().take(4) {
+                s.menu.look.page = page.def;
+                s.menu.look.in_pages = false;
+                s.menu.look.row.resize(PAGES.len(), 0);
+                s.menu.look.row[page.def] = 1;
+                let (view, marks) = marked_view(&mut s);
+                let scene = scene_of(&s, view, marks);
+                super::super::sheet::checked(&scene, 1920, 1080, &format!("theme-{}-f1-{i}", skin.id));
+            }
+        }
+        skins::wear(0, None);
     }
 
     /// No name in the list and no explanation in the card is cut off, in any language, at the
