@@ -18,7 +18,8 @@
 // Mode 0 with `CMAC_AMD_MUDVISION_STEADY` (steady.hlsl): a thin surface of N+1's 3 x 3 landed on, a covered
 // landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened; with N's own
 // phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass, a treetop's halo) not
-// revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth.
+// revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth; one whose N surface
+// is another mover only slightly nearer (a tyre over its road) revealed (BEHIND).
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -127,6 +128,9 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         float2 was = bq + bm;
         // (Covered in N: N's surface there nearer than this one.)
         bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
+        // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
+        bool behind = mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_BEHIND);
+        if (!covered && behind && mv_steady_behind(was, bm, bn)) covered = true;
         // (STEADY's GLASS: N's own depth from before the glass, like N+1's, says what N covered.)
         if (covered && mv_has(MV_FLAG_STEADY_GLASS) && mv_steady_glass(was, bm, bn)) covered = false;
         // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
@@ -144,6 +148,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
             float2 dirs[4] = { float2(-px.x, 0.0), float2(px.x, 0.0), float2(0.0, -px.y), float2(0.0, px.y) };
             bool near_found = false;
             // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)
+            // (BEHIND's skip is not asked of GAPS' rings: they take a point by N's own depth at the landed depth,
+            // and the stash there is the 3 x 3 of the leaves around the gap, another mover: it would veto every gap.)
             if (mv_has(MV_FLAG_STEADY_GAPS)) {
                 float2 g;
                 if (mv_steady_gaps(bq, bm, bn, was, g)) {
@@ -154,7 +160,8 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
-                    if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6) {
+                    if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6
+                        && !(behind && mv_steady_behind(t, bm, bn))) {
                         src = t;
                         near_found = true;
                     }

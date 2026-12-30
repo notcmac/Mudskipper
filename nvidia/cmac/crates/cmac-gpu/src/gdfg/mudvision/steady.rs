@@ -45,8 +45,11 @@ pub(crate) mod flag {
     pub const GAPS: u32 = 1 << 29;
     /// The parts that read N's own phase-82 depth (t5): its copy is made and bound when any is on.
     pub const OWN_DEPTH: u32 = GLASS | HALO | GAPS;
+    /// A landing whose N surface is another mover nearer by only 1 % (a tyre over its road) is covered too, and the
+    /// reveal search skips such points.
+    pub const BEHIND: u32 = 1 << 30;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS;
+    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -56,8 +59,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 19] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps"];
-    const BITS: [u32; 19] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS];
+    const WORDS: [&str; 20] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind"];
+    const BITS: [u32; 20] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -124,6 +127,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::HALO, 0, "halo on by default");
         assert_eq!(parse(Some("gaps"), true), flag::GAPS);
         assert_ne!(flag::ALL & flag::GAPS, 0, "gaps on by default");
+        assert_eq!(parse(Some("behind"), true), flag::BEHIND);
+        assert_ne!(flag::ALL & flag::BEHIND, 0, "behind on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -160,6 +165,9 @@ mod tests {
         assert_eq!(flag::OWN_DEPTH, flag::GLASS | flag::HALO | flag::GAPS);
         // (HALO's and GAPS' constants are the twin's.)
         assert!(src.contains("#define MV_STEADY_HALO_SHARE 0.15") && src.contains("#define MV_STEADY_GAPS_TEXELS 3") && src.contains("#define MV_STEADY_GAPS_MIN 0.5"));
+        assert!(src.contains("#define MV_FLAG_STEADY_BEHIND (1u << 30)"));
+        assert_eq!(flag::BEHIND, 1 << 30);
+        assert!(src.contains("#define MV_STEADY_MOVER_NEARER 0.01") && src.contains("#define MV_STEADY_BEHIND_SHARE 0.25"));
         // (GLASS's tolerance is slide.hlsl's covered test's.)
         assert!(src.contains("#define MV_STEADY_GLASS_TOL 0.1") && include_str!("slide.hlsl").contains("#define MV_DEPTH_TOL 0.1"));
         // (No other flag of the slide shader is that high.)
@@ -1134,5 +1142,57 @@ mod tests {
             assert_eq!(ghost, 0, "a {a}");
             assert!(((16.0 - 8.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "a {a}");
         }
+    }
+
+    // ---- BEHIND (wheels and low bodywork of fast cars, slides 1-2): another mover only slightly nearer than the
+    // landed surface.
+
+    /// A fast car's low band (its tyres, 12 pixels) only 2 % nearer than the road under it, driving left 6 texels a
+    /// frame. The road it uncovers at a lands, N there had the tyre: within the covered test's 10 % it read as seen
+    /// and took N's tyre (the smear behind the wheels). With BEHIND: covered, the road. Classed and not.
+    #[test]
+    fn a_fast_cars_low_tyre_band_leaves_no_smear_on_the_road() {
+        let tyre = 0.102f32;
+        let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: tyre, vel: -6.0, span: Some((20.0, 32.0)), tex: car }];
+        for classed in [false, true] {
+            let mut s = layered(&layers);
+            if classed {
+                s.stash = Img::new(RW, RH, |x, y| {
+                    let mut v = s.stash.at(x, y);
+                    if v[2] == tyre {
+                        v[3] = 8.0;
+                    }
+                    v
+                });
+            }
+            for a in [0.5f32, 0.75] {
+                // (The uncovered band [32 - 12a, 32) and the tyre itself [20 - 12a, 32 - 12a).)
+                let from = (32.0 - 12.0 * a).ceil() as u32;
+                let smear = |img: &Img| (from..32).filter(|&x| img.at(x, 12)[0] > 0.8).count();
+                let all = s.slide(a, BASE | flag::ALL);
+                let (before, after) = (smear(&s.slide(a, BASE | (flag::ALL & !flag::BEHIND))), smear(&all));
+                eprintln!("tyre band classed {classed} a {a}: tyre pixels on the road before {before}, after {after} of {}", 32 - from);
+                assert!(before >= (32 - from) as usize - 1, "classed {classed} a {a}: the smear without BEHIND ({before})");
+                assert_eq!(after, 0, "classed {classed} a {a}");
+                // (The tyre itself still where it is.)
+                assert!(((20.0 - 12.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "classed {classed} a {a}");
+            }
+        }
+    }
+
+    /// BEHIND's guard: the same 2 %-nearer band moving with the road (a flat road's markings, a surface's own shadow,
+    /// parked): never covered, byte for byte as without it; and the BEHIND bit with every other part off is mode 0
+    /// as before on every scene where nothing is another mover.
+    #[test]
+    fn a_slightly_nearer_surface_moving_with_the_road_is_never_covered() {
+        for vel in [0.0f32, 3.0] {
+            let layers = [Layer { near: 0.1, vel, span: None, tex: road }, Layer { near: 0.102, vel, span: Some((20.0, 32.0)), tex: car }];
+            let s = layered(&layers);
+            for a in [0.25f32, 0.5, 0.75] {
+                assert_eq!(s.slide(a, BASE | flag::ALL), s.slide(a, BASE | (flag::ALL & !flag::BEHIND)), "vel {vel} a {a}");
+            }
+        }
+        let w = water(false);
+        assert_eq!(w.slide(0.75, BASE | flag::ALL), w.slide(0.75, BASE | (flag::ALL & !flag::BEHIND)));
     }
 }

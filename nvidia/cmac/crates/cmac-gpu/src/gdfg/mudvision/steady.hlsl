@@ -68,6 +68,12 @@
 //   closes such gaps, so the search found no N point at the road's depth and pasted the leaves. A landing that did
 //   not move (under 0.5 texel) is no gap of this kind, and a mover's trailing band (as wide as its motion, 4 texels
 //   and up) is not tiny.
+// - BEHIND (bit 30): the covered test asks N's surface to be nearer by MV_DEPTH_TOL (10 %), but a fast car's tyres and
+//   low bodywork are only 0 to 4 % nearer than the road under them: the road the car uncovered landed, read as seen,
+//   and took N's tyre there (a dark smear or tear behind the wheels on slides 1 and 2). A landing whose N surface is
+//   another mover (its stash motion off the landed one's by more than a render texel and a quarter of the landed
+//   motion) and nearer by MV_STEADY_MOVER_NEARER (1 %) is covered too, and the reveal search skips such points (else
+//   it took the tyre 4 pixels on). Same motion (a flat road, its own shadow, a car's own pixels): never.
 
 #define MV_FLAG_STEADY_DIL (1u << 20)
 #define MV_FLAG_STEADY_REACT (1u << 22)
@@ -78,6 +84,7 @@
 #define MV_FLAG_STEADY_GLASS (1u << 27)
 #define MV_FLAG_STEADY_HALO (1u << 28)
 #define MV_FLAG_STEADY_GAPS (1u << 29)
+#define MV_FLAG_STEADY_BEHIND (1u << 30)
 // (slide.hlsl's MV_DEPTH_TOL, defined after this fragment.)
 #define MV_STEADY_GLASS_TOL 0.1
 // (A stash level at or above this, of 7: the game's reactive or transparency mask says water, glass, smoke.)
@@ -93,6 +100,9 @@
 // moving less than MV_STEADY_GAPS_MIN texels has no direction.)
 #define MV_STEADY_GAPS_TEXELS 3
 #define MV_STEADY_GAPS_MIN 0.5
+// (BEHIND: another mover nearer by this share; its motion off the landed one's by more than this share of it.)
+#define MV_STEADY_MOVER_NEARER 0.01
+#define MV_STEADY_BEHIND_SHARE 0.25
 
 // N+1's nearness at render texel t (clamped to the grid).
 float mv_steady_near_at(int2 t) {
@@ -248,6 +258,13 @@ bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
     float4 st = mv_stash_at(was);
     return (mv_class_of(st.w) & stencil_mask) != 0u && length((st.xy + bm) * render_size) < MV_STEADY_STILL_TEXELS
         && mv_near_stash(st.z) <= bn * (1.0 + MV_STEADY_SAME_TOL) + 1e-6;
+}
+// BEHIND: N's surface at t is another mover than the landed one (bm, N+1's backward motion; bn its nearness): its
+// stash motion off bm by more than a render texel and a quarter of bm, and nearer by MV_STEADY_MOVER_NEARER.
+bool mv_steady_behind(float2 t, float2 bm, float bn) {
+    float4 st = mv_stash_at(t);
+    float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
+    return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((st.xy + bm) * render_size) > lim;
 }
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
