@@ -650,8 +650,8 @@ const RUNTIME_ONLY_TITLE_CRASHES: [&str; 25] = [
 /// painted and drawn by the layer's own programs over the title's picture. With their prefix below, the
 /// `CMAC_PANEL_` ones (size, corner, colour, motion): F1 and the launcher set them, and choosing another
 /// size of F3's card for the next start threw the warm manifest away. Kept apart so the lists above
-/// merge as they are.
-const RUNTIME_ONLY_PANELS: [&str; 2] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER"];
+/// merge as they are. And the folder the launcher keeps its theme in, for the panels' colours (2026-12-30).
+const RUNTIME_ONLY_PANELS: [&str; 3] = ["CMAC_PERF_OVERLAY", "CMAC_FPS_COUNTER", "CMAC_THEME_DIR"];
 /// Nor do these: where a list notes the copies it holds (`crate::host` `heldlately`), whether the bind path counts the fed heap's copy it reads (`crate::draw`
 /// `held`), and whether a table's constant view asked twice by a list is filled twice (`crate::draw` `constants_once`); how the fed heap's bytes reach their
 /// upload memory and which upload memory it is (`crate::heapfeed` `keep`, `fastcopy`); which kept tables and views are found without asking again (`crate::draw`

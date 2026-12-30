@@ -63,7 +63,7 @@ pub(super) enum Action {
     /// such a file read into it (`cmac::cachepack`).
     PackSave,
     PackUse,
-    /// 2026-12-23, "Tune my PC" beside "Adaptive Engine" ([`tune_now`]), and Settings >
+    /// 2026-12-23, "Tune my card" beside "Adaptive Engine" ([`tune_now`]), and Settings >
     /// Advanced's two learning resets (`cmac::learning`).
     TuneNow,
     LibraryReset,
@@ -969,7 +969,7 @@ fn layout(experimental: &dyn Fn(&str) -> Option<(&'static str, &'static [&'stati
     use super::super::profile_check::{Layout, Place};
     const FIELDS: [&str; 14] = [
         "Console",
-        "Upscaler quality",
+        "Upscaler mode",
         "FSR version",
         "DLSS",
         "Frame generation",
@@ -1365,6 +1365,24 @@ pub(super) fn rest(c: &Choices, d: &Choices) -> Option<Choices> {
             p
         })
     })
+}
+
+/// What [`rest`] goes by besides the choices: the profile in use and the saved ones.
+pub(super) struct Stood {
+    base: Option<String>,
+    older: String,
+    saved: Vec<Picture>,
+}
+
+impl Stood {
+    pub(super) fn now() -> Stood {
+        LIST.with_borrow(|l| Stood { base: l.base.clone(), older: l.older.clone(), saved: l.saved.iter().map(|s| s.picture.clone()).collect() })
+    }
+
+    /// Whether it all is as it was.
+    pub(super) fn stands(&self) -> bool {
+        LIST.with_borrow(|l| self.base == l.base && self.older == l.older && self.saved.iter().eq(l.saved.iter().map(|s| &s.picture)))
+    }
 }
 
 /// The preset or saved profile in use put into `c` whole, where one is (Reset all).
@@ -2287,7 +2305,7 @@ fn perform(window: HWND, a: Action) -> Result<()> {
     Ok(())
 }
 
-/// "Tune my PC" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
+/// "Tune my card" (2026-12-23, the learning plan's A5 and B6): the Benchmark page's first track
 /// twice, unattended, with the engine's tuning in its session mode (`CMAC_TUNE=session`). Not
 /// while the game or a job runs; without the scene tool the page's own install is offered,
 /// and nothing is fetched without that press. Its results are kept apart from measuring runs
@@ -2304,7 +2322,7 @@ fn tune_now(window: HWND, c: &Choices) {
         return;
     }
     if !tool::view().installed {
-        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.now.label")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
+        let get = ask::yes(window, ask::Popup::question(t("launcher.tune.go")).text(t("launcher.tune.now.needs_tool")).yes(t("launcher.tune.now.install")).no(t("launcher.pop.cancel")));
         if get {
             tool::install(window);
         }
@@ -3900,8 +3918,7 @@ mod tests {
         let settings = table(include_str!("../../../../../nvidia/cmac/crates/cmac-game/src/settings.rs"), "pub const SETTINGS: &[Setting] = &[", &["key: ", "untested(", "fov("]);
         let mut menu = table(include_str!("../../../../../nvidia/cmac/crates/cmac-hle/src/settings/extra.rs"), "const STARTS: &[Start] = &[", &["key: "]);
         assert!(settings.len() > 100 && menu.len() > 70, "{} {}", settings.len(), menu.len());
-        let placed = mudskipper_menu::rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter().flat_map(|(_, keys)| keys.iter()));
-        menu.extend(placed.map(|k| k.trim_start_matches(['+', '*']).to_owned()));
+        menu.extend(mudskipper_menu::rows::placed().map(|(_, _, k)| k.trim_start_matches(['+', '*']).to_owned()));
         menu.extend(cmac::experimental::STARTS.map(|(k, _)| k.to_owned()));
         menu.retain(|k| !NO_ROW.contains(&k.as_str()) && !settings.contains(k));
         (settings, menu)

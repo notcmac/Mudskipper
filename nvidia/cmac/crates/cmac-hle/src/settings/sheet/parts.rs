@@ -10,11 +10,12 @@ use cmac_gpu::overlay::stage::{Ink, Pane, Part, Piece, Plot, Shape};
 use mudskipper_menu::input::{Hits, Rect};
 
 use super::anim::{self, Spring};
-use super::canvas::Rgb;
+use super::canvas::{Rgb, themed};
 use super::draw::{self, Side};
 use super::{Sheet, card_out, place};
 
 fn ink(rgb: Rgb, a: f32) -> Ink {
+    let rgb = themed(rgb);
     [f32::from(rgb.0) / 255.0, f32::from(rgb.1) / 255.0, f32::from(rgb.2) / 255.0, a]
 }
 

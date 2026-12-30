@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use crate::paint::*;
+use crate::skins::themed_rgb;
 
 #[repr(C)]
 pub(crate) struct BitmapInfoHeader {
@@ -182,7 +183,9 @@ impl Canvas {
     }
 
     /// Text at `x` with its middle at `mid`.
-    pub(crate) fn text(&mut self, x: f32, mid: f32, text: &str, font: Font, (r, g, b): Rgb) {
+    /// (Each colour in the launcher's theme, here as in the shapes below: 2026-12-30.)
+    pub(crate) fn text(&mut self, x: f32, mid: f32, text: &str, font: Font, rgb: Rgb) {
+        let (r, g, b) = themed_rgb(rgb);
         let f = self.font(font);
         let wide: Vec<u16> = text.encode_utf16().collect();
         // (2026-12-11, the user's note (words left out): (words left out): the heading
@@ -262,6 +265,7 @@ impl Canvas {
     }
 
     pub(crate) fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: Rgb, a: f32, solid: bool) {
+        let rgb = themed_rgb(rgb);
         let (w, h) = (self.w, self.h);
         let px = self.px();
         for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
@@ -274,6 +278,7 @@ impl Canvas {
     }
 
     pub(crate) fn gradient(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, left: Rgb, right: Rgb) {
+        let (left, right) = (themed_rgb(left), themed_rgb(right));
         let (w, h) = (self.w, self.h);
         let px = self.px();
         let span = (x1 - x0).max(1.0);
@@ -297,6 +302,7 @@ impl Canvas {
 
     /// A shape by its signed distance (negative inside) over its box, smoothed at the edge.
     pub(crate) fn shape(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: Rgb, a: f32, solid: bool, d: impl Fn(f32, f32) -> f32) {
+        let rgb = themed_rgb(rgb);
         let (w, h) = (self.w, self.h);
         let px = self.px();
         for y in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(h) {

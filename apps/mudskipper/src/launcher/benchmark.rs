@@ -89,7 +89,7 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
         4 => of("CMAC_TEXTURE_DETAIL", &[(t("launcher.value.full"), "full"), ("-1", "1 level down"), ("-2", "2 levels down")]),
         PROFILE => vec![("Series X", String::new()), ("Series S", String::new())],
         LEARNING => vec![(t("launcher.value.off"), LEARNING_OFF.to_owned()), (t("launcher.value.on"), LEARNING_ON.to_owned())],
-        ENGINE => vec![("CMAC", String::new()), (cmac::native::NAME, String::new())],
+        ENGINE => vec![(cmac::native::STANDARD, String::new()), (cmac::native::NAME, String::new())],
         _ => Vec::new(),
     }
 }
@@ -184,7 +184,7 @@ pub(super) fn settings(c: &Choices, variant: &Variant) -> Vec<(&'static str, Str
             FRAME_GENERATION if c.framegen && c.fsr != 0 => format!("{}x", c.framegen_times.clamp(2, 4)),
             FRAME_GENERATION => t("launcher.value.off").to_owned(),
             4 | LEARNING => t("launcher.bench.as_set").to_owned(),
-            ENGINE => (if cmac::native::chosen(c) { cmac::native::NAME } else { "CMAC" }).to_owned(),
+            ENGINE => cmac::native::in_use(c).to_owned(),
             _ => (if c.series_s { "Series S" } else { "Series X" }).to_owned(),
         }
     };

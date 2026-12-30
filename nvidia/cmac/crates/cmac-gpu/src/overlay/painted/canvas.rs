@@ -6,6 +6,8 @@
 
 use std::cell::RefCell;
 
+use mudskipper_menu::skins::themed;
+
 /// How much larger the figures (Bahnschrift) are drawn than the size asked.
 pub(crate) const FIGURES: f32 = 1.18;
 
@@ -92,6 +94,7 @@ impl Canvas {
         align: Align,
         text: &str,
     ) -> f32 {
+        let color = themed(color);
         // (Bahnschrift's condensed figures look smaller than Verdana's labels at one size.)
         let size = if weight >= 600 && size <= 18.0 * self.k {
             size * FIGURES
@@ -171,6 +174,7 @@ impl Canvas {
         alpha: f32,
         text: &str,
     ) -> f32 {
+        let color = themed(color);
         let Some(found) = drawn(face, size, weight, text) else {
             return 0.0;
         };

@@ -1288,7 +1288,7 @@ pub(crate) fn tune_here(track: &str, forget: bool) -> Result<()> {
             println!("{from:.1} FPS before, {to:.1} FPS now: {:+.1} FPS with {shaders} shaders changed. Play uses them from now on.", to - from);
             println!("To take it back: mudskipper tune --forget");
         }
-        benchmark::tune::Outcome::Same { from, to } => println!("{from:.1} FPS now, {to:.1} FPS with the best list: not better, so nothing was changed."),
+        benchmark::tune::Outcome::Same { from, to } => println!("{from:.1} FPS now, {to:.1} FPS with the best list: not clearly better, so nothing was changed."),
         benchmark::tune::Outcome::Nothing => println!("No shader is faster the other way on this card: nothing was changed."),
     }
     Ok(())

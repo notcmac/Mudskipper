@@ -17,10 +17,6 @@ pub(crate) enum Sub {
     /// Settings > Advanced's learning rows on an AMD card (2026-12-23, the learning plan's A5;
     /// not of Experimental, so not in [`Sub::ALL`]).
     Learning,
-    /// The same rows on an NVIDIA RTX card: off until tested there.
-    Testing,
-    /// The same rows on any other card: off until tested there.
-    TestingOther,
 }
 
 impl Sub {
@@ -35,8 +31,6 @@ impl Sub {
             Sub::Detail => "Detail and streaming",
             Sub::World => "World, vehicles and people",
             Sub::Learning => mudskipper_core::i18n::text("launcher.learning.section"),
-            Sub::Testing => mudskipper_core::i18n::text("launcher.learning.section_nv"),
-            Sub::TestingOther => mudskipper_core::i18n::text("launcher.learning.section_other"),
         }
     }
 }
@@ -95,7 +89,7 @@ pub(crate) const ALL: &[Field] = &[
     x("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", Sub::Detail, QUALITY),
     x("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", Sub::Lighting, QUALITY),
     x("water_quality", "Water quality", "Quality of water.", Sub::Water, QUALITY),
-    x("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", Sub::World, SWITCH),
+    x("async_compute_enabled", "Asynchronous compute", "Lets the game run work on its asynchronous compute queue.", Sub::World, SWITCH),
     x("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", Sub::Lighting, QUALITY),
     x("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", Sub::Shadows, &["low", "medium", "high", "ultra", "ultra+"]),
     x("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", Sub::World, SWITCH),
@@ -142,7 +136,7 @@ pub(crate) const ALL: &[Field] = &[
     x("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", Sub::Water, &["1", "2", "4", "8"]),
     x("terrain_quality", "Terrain quality", "Quality of the terrain.", Sub::World, QUALITY),
     x("terrain_shadow_quality", "Terrain shadow quality", "Quality of the terrain's shadows.", Sub::Shadows, QUALITY),
-    x("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", Sub::World, SWITCH),
+    x("transfer_queues_enabled", "Transfer queues", "Lets the game use its transfer queues.", Sub::World, SWITCH),
     x("tree_quality", "Tree quality", "Quality of trees.", Sub::World, QUALITY),
     x("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees.", Sub::World, SWITCH),
     x("imposter_quality", "Imposter quality", "Quality of imposters (flat stand-ins for distant objects).", Sub::Detail, QUALITY),

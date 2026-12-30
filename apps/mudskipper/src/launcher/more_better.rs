@@ -290,7 +290,7 @@ pub(super) fn follow(c: &mut Choices, at: usize) {
 
 /// One of the five was chosen in F1 ([`follow`] has put it into `c`), where the
 /// launcher held `first` before: that is kept for leaving it, unless the first
-/// of the five was chosen before. Ray tracing quality as F1 has it now
+/// of the five was chosen before. Crisp reflections as F1 has it now
 /// (`rt_quality`), where F1 could change it: the launcher's own choice of it is
 /// a switch, which F1 shows as fixed.
 pub(super) fn keep_first(first: &Choices, c: &mut Choices, rt_quality: &str) {

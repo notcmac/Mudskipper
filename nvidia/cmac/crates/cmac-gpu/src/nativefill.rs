@@ -37,9 +37,14 @@ pub(crate) fn native() -> bool {
 }
 
 /// The engine that plays, by the name the launcher has for it (its `cmac::native::NAME`), the same
-/// in every language: the window's title, F5's panel and the F1 menu's foot say it.
+/// in every language: the window's title, F3's full panel, F5's, the F1 menu's foot and a
+/// recording's head say it.
 pub fn engine_name() -> &'static str {
-    if native() { "CMAC Native" } else { "CMAC" }
+    named(native())
+}
+
+fn named(native: bool) -> &'static str {
+    if native { "CMAC Native" } else { "CMAC" }
 }
 
 /// What a part's own switch asks for (`CMAC_NATIVE_TABLES`, `CMAC_NATIVE_FINDS`).
@@ -322,6 +327,8 @@ mod tests {
             assert_eq!((mode(Some("1")), mode(Some("on"))), (Mode::On, Mode::On));
             assert_eq!(mode(Some(" Check")), Mode::Check);
         }
+        assert_eq!((named(false), named(true)), ("CMAC", "CMAC Native"));
+        assert_eq!(engine_name(), named(native()));
     }
 
     /// The parts of a layout's word, as the title's fill takes them: `and 7FFh`, `bextr 20Ch` or 4

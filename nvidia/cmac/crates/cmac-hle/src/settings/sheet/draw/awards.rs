@@ -16,7 +16,7 @@ use mudskipper_menu::input::Rect;
 use super::{
     Area, At, BERRY, CAP_DOWN, CAP_PREV, CAP_UP, CAPS, CARD_CORNER, CARD_END, CARD_PAD, CARD_TOP, CARD_X, Canvas, Cascade, DIM, EDGE, FOCUS, FOOT, FOOT_RULE,
     GAP, Geo, Glyphs, HEADER, HEIGHT, INK, IVORY, LILAC, LIST_BOTTOM, LIST_LOOSE, LIST_TOP, LIST_X0, LIST_X1, MAIN_W, MINT, PAGE_KEYS, PEACH, PINK, PLUM, Paint,
-    RADIUS, RAIL_W, Rgb, SECOND, SHOWS, SLIVER, SNOW, SWITCH_W, TOOLS_END, TRACK, TRAY, WARM, WHITE, anim, below, brand, canvas, cap, chevron, feet, first, marker_at,
+    RADIUS, RAIL_W, Rgb, SECOND, SHOWS, SLIVER, SNOW, SWITCH_W, TOOLS_END, TRACK, TRAY, WARM, WHITE, anim, below, brand, canvas, cap, chevron, clear, feet, first, marker_at,
     merged, mix, page_keys, rect, ruled, say, second, slider, strip, tray,
 };
 
@@ -263,7 +263,7 @@ pub(in crate::settings::sheet) fn open(g: Geo) -> [f32; 4] {
 pub(in crate::settings::sheet) fn ground(g: Geo, see: u8) -> Canvas {
     let (pw, ph) = size(g);
     let mut c = Canvas::new(pw, ph);
-    c.px.fill([INK.0, INK.1, INK.2, 0]);
+    c.px.fill(clear());
     let alpha = (255.0 * (1.0 - f32::from(see.min(99)) / 100.0)).round() as u8;
     first(&mut c, g, alpha);
     second(&mut c, g, g.details(), alpha);
@@ -327,6 +327,7 @@ fn halo(c: &mut Canvas, g: Geo, cx: f32, cy: f32, size: f32, metal: Metal) {
 fn donut(c: &mut Canvas, g: Geo, cx: f32, cy: f32, r: f32, t: f32, share: f32, from: Rgb, to: Rgb) {
     let (cx, cy, r, t) = (g.s(cx), g.s(cy), g.s(r), g.s(t));
     let area = Area::of(cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0).meet(c.clip());
+    let (dim, from, to) = (mix(INK, TRACK, 0.55), canvas::themed(from), canvas::themed(to));
     for y in area.y0..area.y1 {
         for x in area.x0..area.x1 {
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
@@ -338,7 +339,7 @@ fn donut(c: &mut Canvas, g: Geo, cx: f32, cy: f32, r: f32, t: f32, share: f32, f
             let turn = (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0);
             // Its end is a pixel soft.
             let lit = ((share - turn) * std::f32::consts::TAU * d + 0.5).clamp(0.0, 1.0) * f32::from(u8::from(share > 0.0));
-            let rgb = mix(mix(INK, TRACK, 0.55), mix(from, to, turn), lit);
+            let rgb = canvas::blend(dim, canvas::blend(from, to, turn), lit);
             let a = cover * (0.75 + 0.25 * lit);
             let p = &mut c.px[(y * c.w + x) as usize];
             let over = |under: u8, own: u8| (f32::from(under) + (f32::from(own) - f32::from(under)) * a).round() as u8;
@@ -411,7 +412,7 @@ pub(in crate::settings::sheet) fn medal(g: Geo, m: Medal) -> Canvas {
     let n = medal_size(g);
     let mut c = Canvas::new(n, n);
     // (Clear, but of the colour that is laid on it, so that no soft edge has black in it.)
-    let base = if m.lit { light(m.metal) } else { PLUM };
+    let base = if m.lit { light(m.metal) } else { canvas::themed(PLUM) };
     c.px.fill([base.0, base.1, base.2, 0]);
     if m.lit {
         halo(&mut c, g, MEDAL / 2.0, MEDAL / 2.0, MEDAL_SIZE, m.metal);
@@ -1068,7 +1069,7 @@ pub(in crate::settings::sheet) fn plain(w: u32, h: u32, v: &View) -> ((u32, u32)
     let mut out = Vec::with_capacity(pw * ph);
     for line in c.px.chunks_exact(c.w as usize).take(ph) {
         out.extend_from_slice(&line[..left]);
-        out.extend(std::iter::repeat_n([INK.0, INK.1, INK.2, 0], gap));
+        out.extend(std::iter::repeat_n(clear(), gap));
         out.extend_from_slice(&line[x0..x0 + right]);
     }
     let (mut hots, on_card) = hots(g, v);

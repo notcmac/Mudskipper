@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+pub(super) use mudskipper_menu::skins::themed_rgb as themed;
+
 pub(super) type Rgb = (u8, u8, u8);
 pub(super) type Px = [u8; 4];
 
@@ -43,7 +45,25 @@ pub(super) enum Paint {
     Across(Rgb, Rgb),
 }
 
+impl Paint {
+    /// Its colours in the launcher's theme.
+    fn themed(self) -> Self {
+        match self {
+            Paint::Flat(c) => Paint::Flat(themed(c)),
+            Paint::Down(t, b) => Paint::Down(themed(t), themed(b)),
+            Paint::Across(l, r) => Paint::Across(themed(l), themed(r)),
+        }
+    }
+}
+
+/// Between `a` and `b`, each in the launcher's theme. (As everything here that is given a colour:
+/// `mudskipper_menu::skins` knows the menu's, and one it does not know stays as it is.)
 pub(super) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    blend(themed(a), themed(b), t)
+}
+
+/// [`mix`] of two colours that are in the theme already: for every pixel.
+pub(super) fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
@@ -120,6 +140,7 @@ impl Canvas {
     /// A box with soft edges where they fall between pixels.
     pub(super) fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: Rgb, a: f32) {
         let Some(area) = self.part(x0, y0, x1, y1) else { return };
+        let rgb = themed(rgb);
         for y in area.y0..area.y1 {
             let cy = ((y + 1) as f32).min(y1) - (y as f32).max(y0);
             let row = (y * self.w) as usize;
@@ -146,6 +167,7 @@ impl Canvas {
             return self.rect(x0, y0, x1, y1, rgb, a);
         }
         let Some(area) = self.part(x0, y0, x1, y1) else { return };
+        let paint = paint.themed();
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
         for y in area.y0..area.y1 {
@@ -154,7 +176,7 @@ impl Canvas {
             let row = (y * self.w) as usize;
             let flat = match paint {
                 Paint::Flat(c) => c,
-                Paint::Down(t, b) => mix(t, b, (py - y0) / (y1 - y0)),
+                Paint::Down(t, b) => blend(t, b, (py - y0) / (y1 - y0)),
                 Paint::Across(l, _) => l,
             };
             // The stretch between the corners has one coverage for the whole row.
@@ -172,7 +194,7 @@ impl Canvas {
                     continue;
                 }
                 let rgb = match paint {
-                    Paint::Across(l, rr) => mix(l, rr, (px - x0) / (x1 - x0)),
+                    Paint::Across(l, rr) => blend(l, rr, (px - x0) / (x1 - x0)),
                     _ => flat,
                 };
                 over(&mut self.px[row + x as usize], rgb, cover);
@@ -188,6 +210,7 @@ impl Canvas {
         }
         let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
         let Some(area) = self.part(x0 - hi - 1.0, y0 - hi - 1.0, x1 + hi + 1.0, y1 + hi + 1.0) else { return };
+        let rgb = themed(rgb);
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
         // Deeper inside than this on both axes, nothing is covered: skipped a row at a time.
@@ -253,6 +276,7 @@ impl Canvas {
         let Some(area) = self.part(ax.min(bx) - h - 1.0, ay.min(by) - h - 1.0, ax.max(bx) + h + 1.0, ay.max(by) + h + 1.0) else {
             return;
         };
+        let rgb = themed(rgb);
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = (dx * dx + dy * dy).max(1e-6);
         for y in area.y0..area.y1 {
@@ -276,6 +300,7 @@ impl Canvas {
         if area.empty() || a <= 0.0 {
             return;
         }
+        let rgb = themed(rgb);
         let a = cover_of(a) * self.veil >> 8;
         for py in area.y0..area.y1 {
             let row = (py * self.w) as usize;

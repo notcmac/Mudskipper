@@ -1343,10 +1343,10 @@ pub const SETTINGS: &[Setting] = &[
     // UI-0, 2026-12-07).
     // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
     untested("ambient_lighting_quality", "Ambient lighting quality", "Quality of the sky's and bounced light over the world.", 0x494, Kind::I32, QUALITY, When::Now),
-    untested("desired_fps", "Title frame-rate field (unused)", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
+    untested("desired_fps", "Game's own frame rate", "A frame rate the game keeps beside the cap; nothing that uses it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Reset),
-    untested("graphics_quality_preset", "Title preset field (unused)", "The title's graphics preset number; no reader of it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
+    untested("graphics_quality_preset", "Game's own preset", "The game's graphics preset number; nothing that uses it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
     untested("hair_quality", "Hair quality", "Quality of hair.", 0x4b0, Kind::I32, QUALITY, When::Now),
     untested("lighting_quality", "Lighting quality", "Quality of the lighting.", 0x4b4, Kind::I32, QUALITY, When::Now),
@@ -1414,7 +1414,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
     untested("shadow_particle_shadows", "Particle shadows", "Shadows of particles.", 0x5a9, Kind::Bool, SWITCH, When::Now),
     untested("shadow_soft_shadows", "Soft shadows", "Soft shadows.", 0x5ac, Kind::I32, QUALITY, When::Reset),
-    untested("sharpen_intensity", "Title sharpening field (unused)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
+    untested("sharpen_intensity", "Game's own sharpening", "A second sharpening strength of the game; nothing that uses it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
     // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
     untested("terrain_quality", "Terrain quality", "Quality of the terrain.", 0x5bc, Kind::I32, QUALITY, When::Now),

@@ -1916,7 +1916,7 @@ fn forget_waiting() {
 pub(super) fn pick_waits() -> bool {
     let mut kept = WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((at, waits)) = *kept
-        && !cfg!(test)
+        && !f1_read_anew()
         && at.elapsed() <= std::time::Duration::from_secs(2)
     {
         return waits;
@@ -2899,6 +2899,21 @@ thread_local! {
     /// The launcher's folder whose F1 files a test's Settings show; none: no file of the PC the
     /// tests run on is read.
     pub(super) static F1_FOR_TEST: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Whether they are kept for two seconds as the launcher keeps them (the search's timing),
+    /// or read at every call.
+    pub(super) static F1_KEPT_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether F1's files are read again at every call: in the tests, which change them in between.
+fn f1_read_anew() -> bool {
+    #[cfg(test)]
+    {
+        !F1_KEPT_FOR_TEST.get()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// The launcher's folder, for what F1's files hold ([`menu_value`], [`pick_waits`]).
@@ -2917,25 +2932,40 @@ fn f1_home() -> Option<PathBuf> {
 /// that have no value of their own (2026-12-20: no Auto row). The file is read at
 /// most every two seconds: the page asks at every paint.
 pub(crate) fn menu_value(key: &str) -> Option<String> {
-    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
-    held_value(&TEXT, MenuFile::Settings, key)
+    held(MenuFile::Settings).as_ref().and_then(|f| ini_value(&f.text, key))
 }
 
 /// The same for a start option, kept in the menu's own file (2026-12-22).
 pub(crate) fn menu_start(key: &str) -> Option<String> {
-    static TEXT: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
-    held_value(&TEXT, MenuFile::Menu, key)
+    held(MenuFile::Menu).as_ref().and_then(|f| ini_value(&f.text, key))
 }
 
-fn held_value(text: &std::sync::Mutex<Option<(std::time::Instant, String)>>, file: MenuFile, key: &str) -> Option<String> {
-    let mut kept = text.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cfg!(test) || kept.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(2)) {
+/// What F1's files say, as numbers that change with it: how often each was found changed, and
+/// whether a picked preset waits ([`pick_waits`]). For a page that keeps what it worked out.
+pub(super) fn f1_turn() -> (u64, u64, bool) {
+    let turn = |file| held(file).as_ref().map_or(0, |f| f.turn);
+    (turn(MenuFile::Settings), turn(MenuFile::Menu), pick_waits())
+}
+
+/// One of F1's files as last read.
+struct Held {
+    at: std::time::Instant,
+    text: String,
+    /// One more each time it held something else than before.
+    turn: u64,
+}
+
+fn held(file: MenuFile) -> std::sync::MutexGuard<'static, Option<Held>> {
+    static KEPT: [std::sync::Mutex<Option<Held>>; 2] = [const { std::sync::Mutex::new(None) }; 2];
+    let mut kept = KEPT[file as usize].lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if f1_read_anew() || kept.as_ref().is_none_or(|f| f.at.elapsed() > std::time::Duration::from_secs(2)) {
         let text = f1_home()
             .and_then(|home| title_settings(&home.join("cmac")).iter().find_map(|f| std::fs::read_to_string(f.with_file_name(file.name())).ok()))
             .unwrap_or_default();
-        *kept = Some((std::time::Instant::now(), text));
+        let turn = kept.as_ref().map_or(1, |f| f.turn + u64::from(f.text != text));
+        *kept = Some(Held { at: std::time::Instant::now(), text, turn });
     }
-    kept.as_ref().and_then(|(_, text)| ini_value(text, key))
+    kept
 }
 /// `key`'s value in `text` (cmac's settings file: `key = value` lines in
 /// sections, `;` and `#` comments), trimmed; none without the key
@@ -3042,7 +3072,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
-        let name = if native::chosen(c) { native::NAME } else { "CMAC" };
+        let name = native::in_use(c);
         writeln!(out, "engine         {name}, NVIDIA RTX card (DLSS, Ray Reconstruction, Reflex): {}", cmac.exe.display())?;
     } else if c.maker == Maker::Amd {
         // (2026-12-22, one engine for both makers.)
@@ -3147,6 +3177,9 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     if let Some(dir) = crate::mods::vise_dir() {
         cmd.env("CMAC_VISE_DIR", dir);
     }
+    // 2026-12-30: the game's menus and panels are painted in the theme picked here
+    // (`window::skin`, whose files are in this folder).
+    cmd.env("CMAC_THEME_DIR", home);
     cmd.stdout(out.try_clone()?).stderr(out.try_clone()?);
     let spawned = cmd.spawn();
     super::window::progress(window, None);

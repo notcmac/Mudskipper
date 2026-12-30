@@ -561,7 +561,8 @@ const ORANGE: [u8; 3] = [255, 154, 82];
 const WHITE: [u8; 3] = [246, 242, 250];
 const TEXT: [u8; 3] = [208, 196, 222];
 
-fn ink([r, g, b]: [u8; 3], alpha: f32) -> Ink {
+fn ink(rgb: [u8; 3], alpha: f32) -> Ink {
+    let [r, g, b] = mudskipper_menu::skins::themed(rgb);
     [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, alpha]
 }
 
