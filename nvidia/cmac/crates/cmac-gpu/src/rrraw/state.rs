@@ -182,7 +182,6 @@ pub fn parse_mode(value: Option<&str>) -> Mode {
 pub enum KeepError {
     NotHex12,
     AllZero,
-    NeedsDiagnostics,
 }
 
 impl fmt::Display for KeepError {
@@ -190,7 +189,6 @@ impl fmt::Display for KeepError {
         f.write_str(match self {
             Self::NotHex12 => "not_12_bit_hex",
             Self::AllZero => "all_zero",
-            Self::NeedsDiagnostics => "needs_diagnostics_build",
         })
     }
 }
@@ -268,20 +266,12 @@ impl Knobs {
     pub fn from_env(diagnostics: bool, keep: Option<&str>, guides: Option<&str>, specmv: Option<&str>) -> (Self, Option<KeepError>) {
         use super::guides::surfaces::{GuidePolicy, boot_guide_policy};
 
+        // (The mask in every build since 2026-12-30: 442 halves the rays of solid things.)
         let asked = keep.map(parse_keep);
-        let guides = boot_guide_policy(true, guides) == GuidePolicy::Surfaces;
-        if !diagnostics {
-            let refused = match asked {
-                Some(Ok(mask)) if mask != Self::BOOT.keep => Some(KeepError::NeedsDiagnostics),
-                Some(Err(why)) => Some(why),
-                _ => None,
-            };
-            return (Self { guides, ..Self::BOOT }, refused);
-        }
         let knobs = Self {
             keep: asked.and_then(Result::ok).unwrap_or(Self::BOOT.keep),
-            guides,
-            specmv: specmv.and_then(parse_switch).unwrap_or(Self::BOOT.specmv),
+            guides: boot_guide_policy(true, guides) == GuidePolicy::Surfaces,
+            specmv: specmv.filter(|_| diagnostics).and_then(parse_switch).unwrap_or(Self::BOOT.specmv),
         };
         (knobs, asked.and_then(Result::err))
     }
@@ -3115,7 +3105,6 @@ mod tests {
         }
         assert_eq!(KeepError::AllZero.to_string(), "all_zero");
         assert_eq!(KeepError::NotHex12.to_string(), "not_12_bit_hex");
-        assert_eq!(KeepError::NeedsDiagnostics.to_string(), "needs_diagnostics_build");
         assert_eq!(parse_guides("surfaces"), Some(true));
         assert_eq!(parse_guides("none"), Some(false));
         assert_eq!(parse_guides("on"), None);
@@ -3144,9 +3133,14 @@ mod tests {
 
     #[test]
     fn rr_raw_build_without_diagnostics_selects_only_the_boot_settings() {
-        assert_eq!(Knobs::from_env(false, Some("0x244"), Some("surfaces"), Some("1")), (Knobs::BOOT, Some(KeepError::NeedsDiagnostics)));
+        // The mask is every build's; unset, and refused, it is the default.
+        let half = Knobs { keep: 0x442, ..Knobs::BOOT };
+        assert_eq!(Knobs::from_env(false, Some("442"), Some("surfaces"), Some("1")), (half, None), "no reflection motion vectors here");
+        assert!(half.selectable(false, Request { keep: Some(0x442), ..Request::default() }));
+        assert!(!half.selectable(false, Request { keep: Some(DEFAULT_KEEP), ..Request::default() }));
+        assert_eq!(Knobs::from_env(false, None, None, None), (Knobs::BOOT, None));
+        assert_eq!(Knobs::from_env(false, Some("zz"), None, None), (Knobs::BOOT, Some(KeepError::NotHex12)));
         assert_eq!(Knobs::from_env(false, Some("444"), Some("surfaces"), Some("1")), (Knobs::BOOT, None));
-        assert_eq!(Knobs::from_env(true, Some("0x244"), None, None).0.keep, 0x244, "the same value is taken by a diagnostics build");
         for setting in ["off", "none", "0", "false", " OFF "] {
             let (knobs, refused) = Knobs::from_env(false, None, Some(setting), None);
             assert_eq!(knobs, Knobs { guides: false, ..Knobs::BOOT });
