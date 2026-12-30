@@ -63,6 +63,7 @@ pub(super) fn backdrop(ui: &mut Ui) {
     c.gradient_v_argb([0, 0, width, height], with_alpha(HAZE, 0.19), with_alpha(HAZE, 0.0));
     c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x3400_0000 | GLOW_TOP);
     c.radial_glow(SIDE_W + 120, height + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
+    super::cyber::edge(ui);
 }
 
 /// The tabs that are their picture alone so that all of them fit `room`: as
