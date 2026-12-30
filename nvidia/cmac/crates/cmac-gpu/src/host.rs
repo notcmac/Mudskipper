@@ -11719,6 +11719,38 @@ fn late_helper() {
     }
 }
 
+/// What `work` panicked with, if it did; every lock it held is free again by then.
+fn panicked(work: impl FnOnce()) -> Option<String> {
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).err()?;
+    let words = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+    Some(words.unwrap_or("it left no words").to_owned())
+}
+
+/// `work` of a thread that never ends and that others wait for: should it panic, the run
+/// ends with a report instead of standing still for good. (The panic's place is in the
+/// crash log.)
+fn waited_for(what: &str, work: fn()) {
+    if let Some(why) = panicked(work) {
+        fail(format_args!("the thread that {what} panicked: {why}"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_panic_of_a_thread_others_wait_for_is_told_and_leaves_no_lock_taken() {
+    assert_eq!(panicked(|| ()), None);
+    assert_eq!(panicked(|| panic!("plain words")).as_deref(), Some("plain words"));
+    assert_eq!(panicked(|| std::panic::panic_any(7)).as_deref(), Some("it left no words"));
+    // The report takes locks that the thread may have held.
+    let line = Mutex::new(0);
+    let why = panicked(|| {
+        let _held = line.lock().unwrap();
+        panic!("flight {}", 3);
+    });
+    assert_eq!(why.as_deref(), Some("flight 3"));
+    assert!(!matches!(line.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+}
+
 /// Starts the threads of [`late`], once: the one that looks at what
 /// queues hold, the lander, and the one that lands flights.
 fn late_threads() {
@@ -11728,12 +11760,14 @@ fn late_threads() {
             tracing::warn!(error = %e, "submissions: no thread to look at what queues hold once flights land");
         }
         // Without it landed lists would never come back for reuse.
-        if let Err(e) = std::thread::Builder::new().name("cmac-land".into()).spawn(lander) {
+        let land = || waited_for("resets the lists of landed submissions", lander);
+        if let Err(e) = std::thread::Builder::new().name("cmac-land".into()).spawn(land) {
             fail(format_args!("no thread to reset the lists of landed submissions: {e}"));
         }
         tracing::debug!("submissions: sent to the card without a wait for each, landed by a thread of their own");
         // Without it nothing would ever land.
-        if let Err(e) = std::thread::Builder::new().name("cmac-relay".into()).spawn(relay_worker) {
+        let relay = || waited_for("lands submissions sent ahead", relay_worker);
+        if let Err(e) = std::thread::Builder::new().name("cmac-relay".into()).spawn(relay) {
             fail(format_args!("no thread to land submissions sent ahead: {e}"));
         }
     });
