@@ -55,6 +55,10 @@
 //!   the target, where `crate::cardmem::trim` lets idle copies go, and that trimmer leaves the
 //!   empty heaps to this worker ([`watches`]). Before, the trimmer threw the spare away and this
 //!   made it again, several times a second, until the use went down.
+//! - With `CMAC_GEOMETRY_MIX` this worker also gives the empty heaps of the streamed geometry's
+//!   chunks back: at a pace, quicker from where the kept mip textures give way, and over the
+//!   budget one at each look (`crate::heaps::pace_geometry`). Without the mix they go as they
+//!   empty, as before.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -159,9 +163,9 @@ pub(crate) fn start() {
 /// [`start`] apart from the switch and the thread, for the tests: with `on`
 /// false nothing is done at all (`spawn` is not called, `once` not touched),
 /// however often it is called; with it true `spawn` is called once. The
-/// worker is the one caller of `crate::heaps::rooms`, `make_next` and
-/// `release_idle_empty`, and this file has no other thread or timer: so off,
-/// no heap is made ahead and none is given back by it.
+/// worker is the one caller of `crate::heaps::rooms`, `make_next`,
+/// `release_idle_empty` and `pace_geometry`, and this file has no other thread
+/// or timer: so off, no heap is made ahead and none is given back by it.
 fn start_from(on: bool, once: &OnceLock<()>, spawn: impl FnOnce()) {
     if on {
         once.get_or_init(spawn);
@@ -203,6 +207,9 @@ fn worker() {
             };
             if crate::heaps::room_to_keep(r.kind, keeping[i]) {
                 tracing::debug!(kind = r.kind as usize, mb = r.size >> 20, "next heap ahead: a kept empty heap given back");
+            }
+            if r.kind == Kind::CardGeometryTiles && crate::heaps::pace_geometry(card) {
+                tracing::debug!("next heap ahead: an empty heap of the streamed geometry's chunks given back");
             }
             let what = step(r.wanted, r.empty, room, pressed);
             if what != Step::Refuse {

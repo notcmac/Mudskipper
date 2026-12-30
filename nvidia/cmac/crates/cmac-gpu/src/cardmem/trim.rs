@@ -237,6 +237,12 @@ static THREAD: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 static TIER: AtomicU8 = AtomicU8::new(0);
 static STRETCH: AtomicU64 = AtomicU64::new(1);
 
+/// Whether the card was over its budget at the last look, or is not back at its target since
+/// ([`Tier::Over`]): every idle empty heap goes then. Never with `CMAC_VRAM_TRIM=0`.
+pub(crate) fn over() -> bool {
+    TIER.load(Relaxed) == Tier::Over as u8
+}
+
 const LET_GO: usize = 0;
 const LET_GO_BYTES: usize = 1;
 const MADE_AGAIN: usize = 2;

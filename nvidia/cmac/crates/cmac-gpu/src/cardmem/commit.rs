@@ -72,7 +72,7 @@ fn give_back() -> u64 {
     let Some(_giving) = Giving::enter() else { return 0 };
     crate::host::relieve();
     let trimmed = super::trim::trim_urgent();
-    let heaps = crate::heaps::release_empty_card_heaps(0);
+    let heaps = crate::heaps::release_empty_card_heaps(0).saturating_add(crate::heaps::release_empty_geometry_heaps());
     crate::directslab::reclaim();
     crate::rt::trim_transients();
     crate::mips::readpool::empty();

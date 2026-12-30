@@ -148,6 +148,19 @@ impl Figures {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
 
+    /// The target the kept mip textures go by (`crate::mips` `Store::trim`): before frame
+    /// generation's burst room, with `CMAC_KEPT_FOLLOW=0` after it.
+    pub(crate) fn kept_target(&self) -> u64 {
+        if kept_follow() { self.base_target() } else { self.target() }
+    }
+
+    /// The bytes by which the use and the reserve are past that target. While there are any, kept
+    /// mip textures are dropped, and the streamed geometry's empty heaps go back sooner
+    /// (`crate::heaps::pace_geometry`).
+    pub(crate) fn past_kept(&self) -> u64 {
+        self.used.saturating_add(self.reserve()).saturating_sub(self.kept_target())
+    }
+
     /// Over the budget (a lower launch budget counts; a zero budget is no limit).
     pub(crate) fn over_budget(&self) -> bool {
         self.budget != 0 && self.used > self.budget
