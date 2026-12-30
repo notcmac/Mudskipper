@@ -39,9 +39,14 @@
 //! the resource's or the heap's ([`Tag`]), which the host releases then, as
 //! `crate::host`'s `Gone` and `crate::heaps`' pieces are; no release path
 //! has to know of the account. A piece of `crate::heaps` is taken out by
-//! that module's own private data, so a piece costs two atomic adds and
+//! that module's own private data, so a piece costs three atomic adds and
 //! nothing else. The counts are atomics, read without a lock of the
 //! layer's by the panel four times a second ([`now`]).
+//!
+//! Beside the bytes, how many objects they are ([`objects`]), the textures
+//! the device has alive ([`textures_alive`]) and the host pipelines
+//! ([`pipelines_alive`]): what the session watch says once a minute, for a
+//! session that grows over hours (`crate::sessionwatch`, 2026-12-29).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -165,6 +170,16 @@ pub(crate) fn place_of(heap: &D3D12_HEAP_PROPERTIES) -> Place {
 /// pieces of `crate::heaps`' heaps (not `crate::texheap`'s, read at
 /// [`now`]).
 static BYTES: [[AtomicU64; 2]; N] = [const { [const { AtomicU64::new(0) }; 2] }; N];
+/// How many objects and pieces those bytes are, by pool, both places
+/// together: whether a pool grows by more of them or by larger ones.
+static OBJECTS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+/// The textures of [`Pool::Textures`] the device has alive (its buffers are
+/// not in it). One the layer let go of is in it until the last reference
+/// goes, a descriptor slot's for one, so this less
+/// `crate::resource::copies_alive`'s is what is kept past its release.
+static TEXTURES: Alive = Alive::new();
+/// The host pipelines the device has alive ([`pipeline`]).
+static PIPELINES: Alive = Alive::new();
 /// `crate::heaps`' heaps by place, and the bytes of their pieces taken.
 static HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static IN_HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -173,10 +188,64 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 
 fn add(pool: Pool, place: Place, bytes: u64) {
     BYTES[pool as usize][place as usize].fetch_add(bytes, Ordering::Relaxed);
+    OBJECTS[pool as usize].fetch_add(1, Ordering::Relaxed);
 }
 
 fn sub(pool: usize, place: usize, bytes: u64) {
     BYTES[pool][place].fetch_sub(bytes, Ordering::Relaxed);
+    OBJECTS[pool].fetch_sub(1, Ordering::Relaxed);
+}
+
+/// A count of what is alive and of its bytes: up where one is made, down
+/// where it goes.
+pub(crate) struct Alive([AtomicU64; 2]);
+
+impl Alive {
+    pub(crate) const fn new() -> Alive {
+        Alive([const { AtomicU64::new(0) }; 2])
+    }
+
+    /// One of `bytes` was made.
+    pub(crate) fn enter(&self, bytes: u64) {
+        self.0[0].fetch_add(1, Ordering::Relaxed);
+        self.0[1].fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// One [`Alive::enter`] counted with `bytes` is gone.
+    pub(crate) fn leave(&self, bytes: u64) {
+        self.0[0].fetch_sub(1, Ordering::Relaxed);
+        self.0[1].fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// How many are alive, and their bytes.
+    pub(crate) fn read(&self) -> [u64; 2] {
+        self.0.each_ref().map(|n| n.load(Ordering::Relaxed))
+    }
+}
+
+/// How many objects and pieces each pool holds, in [`POOLS`]' order. Not in
+/// it: the title's streamed textures, which `crate::texheap` counts by
+/// bytes alone.
+pub(crate) fn objects() -> [u64; N] {
+    OBJECTS.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
+/// The textures of [`Pool::Textures`] the device has alive, and their bytes.
+pub(crate) fn textures_alive() -> [u64; 2] {
+    TEXTURES.read()
+}
+
+/// The host pipelines the device has alive ([`pipeline`]).
+pub(crate) fn pipelines_alive() -> u64 {
+    PIPELINES.read()[0]
+}
+
+/// Host pipeline `pso` is counted until the host destroys it. Its memory is
+/// the driver's, which says its size to nobody: a count alone. For the one
+/// place every host pipeline is made at, `crate::pipeline::blobs`
+/// `pipeline`.
+pub(crate) fn pipeline(pso: &ID3D12PipelineState) {
+    tag(pso, None, 0, Some(&PIPELINES));
 }
 
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
@@ -198,7 +267,9 @@ pub(crate) fn committed_sized(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource
         // SAFETY: a plain query on a live device.
         (unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }, true)
     };
-    tag(resource, pool, place_of(heap), bytes);
+    // (`asked`: a texture and no buffer.)
+    let alive = (asked && pool == Pool::Textures).then_some(&TEXTURES);
+    tag(resource, Some((pool, place_of(heap))), bytes, alive);
     asked.then_some(bytes)
 }
 
@@ -207,7 +278,9 @@ pub(crate) fn committed_sized(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource
 pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
     // SAFETY: a plain query of a live heap.
     let desc = unsafe { heap.GetDesc() };
-    tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);
+    // (A heap of the texture objects' is one texture's own, `crate::placedrt`.)
+    let alive = (pool == Pool::Textures).then_some(&TEXTURES);
+    tag(heap, Some((pool, place_of(&desc.Properties))), desc.SizeInBytes, alive);
 }
 
 /// A heap of `crate::heaps`' of `bytes` was made at `place`;
@@ -234,22 +307,34 @@ pub(crate) fn piece_back(pool: Pool, place: Place, bytes: u64) {
     IN_HEAPS[place as usize].fetch_sub(bytes, Ordering::Relaxed);
 }
 
-/// Counts `bytes` at `place` into `pool` until the host destroys `object`.
-fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
-    let tag = Box::into_raw(Box::new(Tag { methods: &METHODS, refs: AtomicU32::new(1), pool, place, bytes }));
-    // SAFETY: a COM object of ours, its first field its method table; the
-    // `IUnknown` made here owns the reference it was made with.
-    let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
-    // Counted first: the host may release the tag at once on a refusal.
-    add(pool, place, bytes);
+/// Counts `bytes` into `pool` (the pool and the place), and the object into
+/// `alive`, until the host destroys `object`.
+fn tag(object: &ID3D12Object, pool: Option<(Pool, Place)>, bytes: u64, alive: Option<&'static Alive>) {
+    let unknown = tagged(pool, bytes, alive);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own and releases it when it destroys the object.
     if let Err(e) = unsafe { object.SetPrivateDataInterface(&KEY, &unknown) } {
         // `unknown` goes here and takes the bytes out again.
         if UNTAGGED.fetch_add(1, Ordering::Relaxed) == 0 {
-            tracing::warn!(error = %e, pool = pool.name(), bytes, "memory account: a host object takes no private data and is not counted (said once; counted)");
+            let pool = pool.map_or("none, a pipeline", |(pool, _)| pool.name());
+            tracing::warn!(error = %e, pool, bytes, "memory account: a host object takes no private data and is not counted (said once; counted)");
         }
     }
+}
+
+/// A [`Tag`], counted from here (the host may release it at once on a
+/// refusal) until its last reference goes.
+fn tagged(pool: Option<(Pool, Place)>, bytes: u64, alive: Option<&'static Alive>) -> IUnknown {
+    if let Some((pool, place)) = pool {
+        add(pool, place, bytes);
+    }
+    if let Some(alive) = alive {
+        alive.enter(bytes);
+    }
+    let tag = Box::into_raw(Box::new(Tag { methods: &METHODS, refs: AtomicU32::new(1), pool, bytes, alive }));
+    // SAFETY: a COM object of ours, its first field its method table; the
+    // `IUnknown` made here owns the reference it was made with.
+    unsafe { IUnknown::from_raw(tag.cast()) }
 }
 
 /// A counted object's pool, place and bytes: private data of the object, a
@@ -259,9 +344,11 @@ fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
 struct Tag {
     methods: &'static Methods,
     refs: AtomicU32,
-    pool: Pool,
-    place: Place,
+    /// The pool and place its bytes are in; none for a pipeline.
+    pool: Option<(Pool, Place)>,
     bytes: u64,
+    /// The count of its own kind it is in as well, if any.
+    alive: Option<&'static Alive>,
 }
 
 #[repr(C)]
@@ -302,9 +389,14 @@ impl Tag {
         // SAFETY: a live `Tag`.
         let left = unsafe { &*this.cast::<Tag>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
-            // SAFETY: the last reference: made by `Box::into_raw` in `tag`.
+            // SAFETY: the last reference: made by `Box::into_raw` in `tagged`.
             let tag = unsafe { Box::from_raw(this.cast::<Tag>()) };
-            sub(tag.pool as usize, tag.place as usize, tag.bytes);
+            if let Some((pool, place)) = tag.pool {
+                sub(pool as usize, place as usize, tag.bytes);
+            }
+            if let Some(alive) = tag.alive {
+                alive.leave(tag.bytes);
+            }
         }
         left
     }
@@ -764,6 +856,57 @@ mod tests {
     fn a_short_report_stays_on_one_line_per_part() {
         assert_eq!(continued("memory: a 1, b 2"), "memory: a 1, b 2");
         assert_eq!(continued("memory: a 1; b 2"), "memory: a 1;\n  b 2");
+    }
+}
+
+/// The counts of what is alive (2026-12-29).
+#[cfg(test)]
+mod alive_tests {
+    use super::*;
+
+    #[test]
+    fn a_count_goes_up_where_one_is_made_and_down_where_it_goes() {
+        let alive = Alive::new();
+        assert_eq!(alive.read(), [0, 0]);
+        alive.enter(100);
+        alive.enter(20);
+        assert_eq!(alive.read(), [2, 120]);
+        alive.leave(100);
+        assert_eq!(alive.read(), [1, 20]);
+        alive.leave(20);
+        assert_eq!(alive.read(), [0, 0]);
+    }
+
+    /// As the host holds it: its own reference beside the maker's, and the
+    /// count stands until the last of them goes.
+    #[test]
+    fn a_tag_counts_its_object_until_the_last_reference_goes() {
+        static PIPELINES_HERE: Alive = Alive::new();
+        let made = tagged(None, 0, Some(&PIPELINES_HERE));
+        assert_eq!(PIPELINES_HERE.read(), [1, 0]);
+        let hosts = made.clone();
+        drop(made);
+        assert_eq!(PIPELINES_HERE.read(), [1, 0], "the host holds it");
+        let second = tagged(None, 0, Some(&PIPELINES_HERE));
+        assert_eq!(PIPELINES_HERE.read(), [2, 0]);
+        drop(hosts);
+        assert_eq!(PIPELINES_HERE.read(), [1, 0]);
+        drop(second);
+        assert_eq!(PIPELINES_HERE.read(), [0, 0]);
+    }
+
+    /// The pool of the sharpening pass: no test beside this one makes any of
+    /// it without a device, and one with a device may (so "at least" and the
+    /// kind's own count are what is asked).
+    #[test]
+    fn a_tag_of_a_pool_is_in_its_objects_and_in_its_kinds_count() {
+        static TEXTURES_HERE: Alive = Alive::new();
+        let tag = tagged(Some((Pool::Sharpen, Place::Card)), 4096, Some(&TEXTURES_HERE));
+        assert!(objects()[Pool::Sharpen as usize] >= 1);
+        assert!(now().pools[Pool::Sharpen as usize][Place::Card as usize] >= 4096);
+        assert_eq!(TEXTURES_HERE.read(), [1, 4096]);
+        drop(tag);
+        assert_eq!(TEXTURES_HERE.read(), [0, 0]);
     }
 }
 

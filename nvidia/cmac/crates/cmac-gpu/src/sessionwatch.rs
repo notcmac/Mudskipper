@@ -22,11 +22,17 @@
 //!   [`SETTLE`] samples the line says the frame rate and the wait before
 //!   and after, and what every figure changed by across the break. A
 //!   cutscene drawn by the world's own passes with no cut to black is not
-//!   a break by this test; the minute's lines cover it.
+//!   a break by this test; the minute's lines cover it;
+//! - **the counts' line** with each minute's (2026-12-29): how many host
+//!   textures by kind, objects by pool and host pipelines there are, with
+//!   the change since the last line and since the first minute in the world
+//!   ([`counts`], [`Growth`]). A pool's MB do not say which of these grew
+//!   over a session of hours.
 //!
 //! The figures are read only when a line needs them ([`Watch::feed`]'s
 //! `figures`), so a second with no line costs a few float operations.
-//! `CMAC_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none.
+//! `CMAC_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none, nor the
+//! texture census (`CMAC_TEXTURE_CENSUS`, `crate::resource::census_minute`).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -431,6 +437,103 @@ fn figures() -> Vec<Figure> {
     out
 }
 
+/// Figures under one heading of the counts' line.
+type Group = (&'static str, Vec<Figure>);
+
+/// What a long session makes and lets go of (2026-12-29): the title's
+/// textures and their host copies by kind, the host pipelines, and how many
+/// objects each pool of the account's holds. Atomics alone, counted where
+/// one is made or let go: no lock, and no walk of anything.
+///
+/// "Held past their release" is what the device has alive of the texture
+/// objects less what the layer still names: a texture the title and the
+/// layer let go of that something keeps a reference to (a descriptor slot
+/// showing it, for as long as the title does not write that slot again).
+/// A texture just made or just let go is in it for a moment, and its MB are
+/// off by what a heap of a texture's own is larger than the texture.
+fn counts() -> [Group; 3] {
+    use crate::resource::CopyKind;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut textures = vec![
+        Figure::count("the title's alive", crate::resource::title_textures()),
+        Figure::count("host copies made so far", crate::resource::COPIES_MADE.load(Relaxed)),
+    ];
+    let mut named = [0u64; 2];
+    for (kind, [n, bytes]) in CopyKind::ALL.into_iter().zip(crate::resource::copies_alive()) {
+        textures.push(Figure::count(kind.name(), n));
+        textures.push(Figure::bytes(kind.name(), bytes));
+        if kind.texture_object() {
+            named = [named[0] + n, named[1] + bytes];
+        }
+    }
+    let [n, bytes] = crate::hostmem::textures_alive();
+    textures.push(Figure::count("held past their release", n.saturating_sub(named[0])));
+    textures.push(Figure::bytes("held past their release", bytes.saturating_sub(named[1])));
+    let [made, loaded, _, _] = crate::pipeline::host_counts();
+    let pipelines = vec![
+        Figure::count("made so far", made),
+        Figure::count("loaded so far", loaded),
+        Figure::count("pipelines alive", crate::hostmem::pipelines_alive()),
+    ];
+    let objects = crate::hostmem::POOLS
+        .into_iter()
+        .zip(crate::hostmem::objects())
+        .map(|(pool, n)| Figure::count(pool.name(), n))
+        .collect();
+    [("host textures", textures), ("host pipelines", pipelines), ("objects by pool", objects)]
+}
+
+/// The counts' line over the session: what it says the changes against.
+struct Growth {
+    last: Vec<Figure>,
+    /// The first line once a minute was in the world, and its number: what
+    /// the load makes is no growth.
+    first: Option<(u32, Vec<Figure>)>,
+}
+
+impl Growth {
+    const START: Growth = Growth { last: Vec::new(), first: None };
+
+    /// Minute `minute`'s line; `world`: a minute of the run was in the world.
+    /// A figure that is 0 and was 0 is left out, and so are the brackets of
+    /// one with no change.
+    fn line(&mut self, minute: u32, world: bool, now: &[Group]) -> String {
+        let all: Vec<Figure> = now.iter().flat_map(|(_, figures)| figures.iter().cloned()).collect();
+        if world && self.first.is_none() {
+            self.first = Some((minute, all.clone()));
+        }
+        let none: &[Figure] = &[];
+        let (since, first) = match &self.first {
+            Some((minute, first)) => (format!("minute {minute}"), first.as_slice()),
+            None => ("the first in the world, not here yet".to_owned(), none),
+        };
+        let one = |f: &Figure| {
+            let change = |then: &[Figure]| {
+                then.iter().find(|t| t.name == f.name && t.bytes == f.bytes).map_or(0, |t| f.said() - t.said())
+            };
+            let changes = (change(&self.last), change(first));
+            let unit = if f.bytes { " MB" } else { "" };
+            match changes {
+                (0, 0) if f.value == 0 => None,
+                (0, 0) => Some(format!("{} {}{unit}", f.name, f.said())),
+                (minute, session) => Some(format!("{} {}{unit} ({minute:+}, {session:+})", f.name, f.said())),
+            }
+        };
+        let groups: Vec<String> = now
+            .iter()
+            .map(|(heading, figures)| {
+                format!("{heading}: {}", figures.iter().filter_map(one).collect::<Vec<_>>().join(", "))
+            })
+            .collect();
+        let line = format!(
+            "session counts: minute {minute}, in brackets the change since the last line and since {since}; {}",
+            groups.join("; ")
+        );
+        self.last = all;
+        line
+    }
+}
+
 /// The scene as this watch tells breaks, for the self-tuning shaders
 /// (`crate::tune`, the learning plan's F4 "one scene clock", 2026-12-23): a
 /// number that goes up by one as each break begins (the world back after
@@ -546,7 +649,7 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
     STARTED.call_once(|| tracing::info!("{}", crate::flickerwatch::start_line()));
     crate::flickerwatch::second(secs, fps, draws);
     static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
-    let (lines, minute) = {
+    let (lines, minute, number, world) = {
         let mut w = WATCH
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -561,13 +664,22 @@ pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
             },
             &mut figures,
         );
-        (lines, w.minutes != minutes)
+        // (A best minute: one has been in the world.)
+        (lines, w.minutes != minutes, w.minutes, w.best.is_some())
     };
     for line in lines {
         match line {
             Line::Info(l) => tracing::info!("{l}"),
             Line::Warn(l) => tracing::warn!("{l}"),
         }
+    }
+    // With each minute's line, the counts behind the pools' MB, and the
+    // texture census where it is asked for, on a thread of its own. 2026-12-29.
+    if minute {
+        static GROWTH: Mutex<Growth> = Mutex::new(Growth::START);
+        let line = GROWTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner).line(number, world, &counts());
+        tracing::info!("{line}");
+        crate::resource::census_minute(number, world);
     }
     // With each minute's line, what became of the card detile's pieces
     // (`crate::detile_gpu::tally`): a line of its own, so the figures above
@@ -869,5 +981,53 @@ mod tests {
         ];
         assert_eq!(changes(&from, &to), "b -60 (now 40), heaps +2 (now 5)");
         assert_eq!(changes(&from, &from), "nothing by 8 MB or more");
+    }
+
+    /// The counts' line (2026-12-29) over four minutes: `depth` copies and
+    /// their MB, and the pipelines made.
+    #[test]
+    fn the_counts_say_what_came_and_went_since_the_last_line_and_since_the_world_began() {
+        let at = |depth: u64, mb: u64, made: u64| -> [Group; 2] {
+            [
+                ("host textures", vec![Figure::count("depth", depth), Figure::bytes("depth", mb << 20)]),
+                ("host pipelines", vec![Figure::count("made so far", made)]),
+            ]
+        };
+        let mut g = Growth::START;
+        // Before the world: no first line to tell the session's growth from.
+        assert_eq!(
+            g.line(1, false, &at(0, 0, 900)),
+            "session counts: minute 1, in brackets the change since the last line and since the first in the world, not \
+             here yet; host textures: ; host pipelines: made so far 900"
+        );
+        assert_eq!(
+            g.line(2, true, &at(40, 300, 1000)),
+            "session counts: minute 2, in brackets the change since the last line and since minute 2; host textures: depth \
+             40 (+40, +0), depth 300 MB (+300, +0); host pipelines: made so far 1000 (+100, +0)"
+        );
+        // Up.
+        assert_eq!(
+            g.line(3, true, &at(45, 310, 1000)),
+            "session counts: minute 3, in brackets the change since the last line and since minute 2; host textures: depth \
+             45 (+5, +5), depth 310 MB (+10, +10); host pipelines: made so far 1000"
+        );
+        // And down, to nothing: still said, as it changed.
+        assert_eq!(
+            g.line(4, true, &at(0, 0, 1007)),
+            "session counts: minute 4, in brackets the change since the last line and since minute 2; host textures: depth \
+             0 (-45, -40), depth 0 MB (-310, -300); host pipelines: made so far 1007 (+7, +7)"
+        );
+    }
+
+    /// Every figure of the counts' line has a name of its own (with its
+    /// unit), or its change would be told against another's.
+    #[test]
+    fn no_two_counts_share_a_name() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (heading, figures) in counts() {
+            for f in figures {
+                assert!(seen.insert((f.name, f.bytes)), "{heading}: {}", f.name);
+            }
+        }
     }
 }

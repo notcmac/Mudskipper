@@ -1007,11 +1007,12 @@ pub(crate) fn pipeline(
         // 2026-12-17. A sampler-only creation is also a cold driver call.
         let started = Instant::now();
         let pso = create(None)?;
+        crate::hostmem::pipeline(&pso);
         super::first_use::driver(false, started.elapsed());
         crate::drivercache::uncached_pipeline_created();
         return Ok(pso);
     }
-    pipeline_in(store(), name, kind, create, cached_blob)
+    pipeline_in(store(), name, kind, create, cached_blob).inspect(crate::hostmem::pipeline)
 }
 
 fn pipeline_in<T>(
