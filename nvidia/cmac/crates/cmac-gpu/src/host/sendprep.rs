@@ -292,6 +292,13 @@ fn add(i: usize, n: u64) {
     TOTAL[i].fetch_add(n, Relaxed);
 }
 
+/// [`add`] for a call, `light` ([`front`]) or not. A light one is counted apart: [`TOTAL`] steers the
+/// threshold of the heavy ones ([`next_step`], [`middle_step`]).
+fn add_of(light: bool, i: usize, n: u64) {
+    let counts = if light { &front::LIGHT } else { &TOTAL };
+    counts[i].fetch_add(n, Relaxed);
+}
+
 /// Says a must-be-zero event, the first few times.
 fn said(counter: &str, what: std::fmt::Arguments) {
     static SAID: AtomicU64 = AtomicU64::new(0);
@@ -690,6 +697,8 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
 /// The call this thread is sending, for the hooks in `Host::submit`.
 struct Call {
     mode: u8,
+    /// Cut by [`front`]: counted apart ([`add_of`]).
+    light: bool,
     bounds: Vec<usize>,
     summaries: Kept,
     /// Report: where each group's runs end in the one submission.
@@ -760,7 +769,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     let planning = Instant::now();
     let mut submitted = Some(host.submitted.lock().unwrap_or_else(|e| e.into_inner()));
     let plan = plan_with(lists, threshold, groups);
-    add(PLAN_US, planning.elapsed().as_micros() as u64);
+    add_of(light, PLAN_US, planning.elapsed().as_micros() as u64);
     // 2026-12-15: keep both ordering locks through a veto. Returning to the
     // caller could let another submission drain the first copy. Preserve the
     // CMAC graphics hook exactly once after releasing the submission lock.
@@ -794,6 +803,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
             CALL.with(|c| {
                 *c.borrow_mut() = Some(Call {
                     mode: m,
+                    light,
                     bounds: plan.bounds,
                     summaries: Kept::default(),
                     run_ends,
@@ -817,6 +827,7 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     CALL.with(|c| {
         *c.borrow_mut() = Some(Call {
             mode: m,
+            light,
             bounds: plan.bounds.clone(),
             summaries: plan.summaries,
             run_ends: Vec::new(),
@@ -846,15 +857,20 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
         crate::dlssfg::graphics_submitted(host, n_lists);
     }
     let sends = CALL.with(|c| c.borrow_mut().as_mut().map(|call| std::mem::take(&mut call.sends))).unwrap_or_default();
-    add(GROUPS, sends.len() as u64);
+    count_sends(light, &sends);
+    true
+}
+
+/// A live call's groups went at `sends`.
+fn count_sends(light: bool, sends: &[Instant]) {
+    add_of(light, GROUPS, sends.len() as u64);
     if sends.len() > 1 {
-        add(SPLIT, 1);
-        add(EARLY, (sends.len() - 1) as u64);
+        add_of(light, SPLIT, 1);
+        add_of(light, EARLY, (sends.len() - 1) as u64);
         let last = sends[sends.len() - 1];
         let advance: u64 = sends[..sends.len() - 1].iter().map(|&t| last.duration_since(t).as_micros() as u64).sum();
-        add(ADVANCE_US, advance);
+        add_of(light, ADVANCE_US, advance);
     }
-    true
 }
 
 /// `Host::submit`, on entry.
@@ -903,7 +919,7 @@ pub(super) fn blocked() {
         if let Some(call) = c.borrow().as_ref()
             && call.group > 0
         {
-            add(LATER_BLOCKED, 1);
+            add_of(call.light, LATER_BLOCKED, 1);
         }
     });
 }
@@ -924,8 +940,8 @@ pub(super) fn sent(sent: &super::Sent, runs: usize) {
                 (Some(&first), Some(&last)) => first.duration_since(begun) + now.duration_since(last),
                 _ => now.duration_since(begun),
             };
-            add(SUBMITS, 1);
-            add(OUTSIDE_US, outside.as_micros() as u64);
+            add_of(call.light, SUBMITS, 1);
+            add_of(call.light, OUTSIDE_US, outside.as_micros() as u64);
         }
         if call.mode == REPORT {
             let groups = call.run_ends.len();
@@ -983,7 +999,7 @@ pub(super) fn sent(sent: &super::Sent, runs: usize) {
             add(DEP_UNSENT, 1);
             said("sent_with_unsent_dependency", format_args!("group {g} of {}: {}", call.bounds.len() - 1, reason_name(why)));
         }
-        add(PLAN_US, now.elapsed().as_micros() as u64);
+        add_of(call.light, PLAN_US, now.elapsed().as_micros() as u64);
     });
 }
 
@@ -1110,6 +1126,85 @@ mod tests {
         // The duplicate guard returns before the title lists are inspected.
         let list: This = std::ptr::dangling();
         assert_eq!(plan(&[list, list]).bounds, [0, 2]);
+    }
+
+    /// Sends a call cut in two through the hooks, its second part held up by flights, and gives what it
+    /// added to [`TOTAL`].
+    fn counted(light: bool) -> [u64; N] {
+        let before: [u64; N] = std::array::from_fn(|i| TOTAL[i].load(Relaxed));
+        let _clear = Clear;
+        let summaries = Kept((0..2).map(|_| Summary { weight: 1, ..Summary::default() }).collect());
+        CALL.with(|c| {
+            *c.borrow_mut() = Some(Call {
+                mode: LIVE,
+                light,
+                bounds: vec![0, 1, 2],
+                summaries,
+                run_ends: Vec::new(),
+                group: 0,
+                last_sent: None,
+                sends: Vec::new(),
+                begun: None,
+                prepared: Vec::new(),
+            })
+        });
+        add_of(light, PLAN_US, 1_000_000);
+        for group in 0..2 {
+            CALL.with(|c| c.borrow_mut().as_mut().unwrap().group = group);
+            begin();
+            blocked();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            sent(
+                &super::super::Sent {
+                    number: 0,
+                    queue: crate::queues::GRAPHICS,
+                    fence: 1 + group as u64,
+                    card: None,
+                    back: Vec::new(),
+                    closed: Vec::new(),
+                    backs: Vec::new(),
+                    writes: Vec::new(),
+                    touch: None,
+                    layers: Vec::new(),
+                    sent_at: Default::default(),
+                },
+                1,
+            );
+        }
+        let sends = CALL.with(|c| std::mem::take(&mut c.borrow_mut().as_mut().unwrap().sends));
+        count_sends(light, &sends);
+        std::array::from_fn(|i| TOTAL[i].load(Relaxed) - before[i])
+    }
+
+    #[test]
+    fn light_cuts_do_not_move_the_threshold() {
+        let steering =
+            [LATER_BLOCKED, EARLY, PLAN_US, SUBMITS, OUTSIDE_US, ADVANCE_US, UNMATCHED, ORDER_BAD, DEP_UNSENT];
+        // Five seconds of heavy submissions that go well, and with them what one call more adds.
+        let mut window = [0; N];
+        window[SUBMITS] = 400;
+        window[EARLY] = 200;
+        window[OUTSIDE_US] = 40_000;
+        window[PLAN_US] = 8_000;
+        window[ADVANCE_US] = 60_000;
+        let steps = |more: [u64; N]| {
+            let d = std::array::from_fn(|i| window[i] + more[i]);
+            (middle_step(&d, 200.0), next_step(1, &d, 200.0, None))
+        };
+        assert_eq!(steps([0; N]), (1, 2));
+
+        let light = counted(true);
+        assert_eq!(steering.map(|i| light[i]), [0; 9]);
+        assert_eq!(steps(light), (1, 2));
+        let apart = |i: usize| front::LIGHT[i].load(Relaxed);
+        assert_eq!([LATER_BLOCKED, EARLY, SUBMITS, SPLIT, GROUPS].map(apart), [1, 1, 2, 1, 2]);
+        assert!(apart(PLAN_US) >= 1_000_000 && apart(OUTSIDE_US) >= 2_000 && apart(ADVANCE_US) >= 1_000);
+
+        // A heavy one counts as before, and one whose second part waited takes the threshold back.
+        let heavy = counted(false);
+        assert_eq!([LATER_BLOCKED, EARLY, SUBMITS, SPLIT, GROUPS].map(|i| heavy[i]), [1, 1, 2, 1, 2]);
+        assert!(heavy[PLAN_US] >= 1_000_000 && heavy[OUTSIDE_US] >= 2_000 && heavy[ADVANCE_US] >= 1_000);
+        assert_eq!(steps(heavy), (0, 0));
     }
 
     #[test]

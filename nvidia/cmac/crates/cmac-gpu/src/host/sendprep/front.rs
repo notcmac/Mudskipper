@@ -13,7 +13,8 @@
 //! list twice, or has a read-back pending, goes whole; both parts go in the title's order under one
 //! hold of the submission lock and of the queue's line, so the title's own signal comes after the
 //! second. The parent's live counters `order_violations` and `sent_with_unsent_dependency` watch
-//! these cuts too.
+//! these cuts too. Their planning, sends and waits are counted apart ([`LIGHT`]) and said in this file's
+//! line: the parent's counts of those steer from which weight on a submission is a heavy one.
 //!
 //! Never the lists closed first while a later one is still being translated (2026-12-30): nothing
 //! says of a list before its translation ends that it holds none of the above.
@@ -47,6 +48,9 @@ fn on() -> bool {
 static MET: AtomicU64 = AtomicU64::new(0);
 static WENT: AtomicU64 = AtomicU64::new(0);
 
+/// What [`super::add_of`] counts of the light calls, by the parent's places, since the last [`line`].
+pub(super) static LIGHT: [AtomicU64; super::N] = [const { AtomicU64::new(0) }; super::N];
+
 /// Whether a submission too light to be cut may be cut in two after all: the switch is on, and
 /// neither host queue has anything of ours left to run.
 pub(super) fn may_go(host: &Host) -> bool {
@@ -74,7 +78,13 @@ pub(super) fn went() {
 pub(super) fn line(frames: f64) {
     if on() {
         let [met, went] = [&MET, &WENT].map(|n| n.swap(0, Relaxed) as f64 / frames.max(1.0));
-        tracing::info!("  {SWITCH}: a frame, {met:.2} light submissions found the card without work, {went:.2} went in two");
+        let counts: [u64; super::N] = std::array::from_fn(|i| LIGHT[i].swap(0, Relaxed));
+        let [ahead, planning] = [super::ADVANCE_US, super::PLAN_US].map(|i| counts[i] as f64 / 1e3 / frames.max(1.0));
+        tracing::info!(
+            "  {SWITCH}: a frame, {met:.2} light submissions found the card without work, {went:.2} went in two, the \
+             first part {ahead:.2} ms ahead, for {planning:.3} ms of planning; second parts that waited for flights: {}",
+            counts[super::LATER_BLOCKED]
+        );
     }
 }
 
