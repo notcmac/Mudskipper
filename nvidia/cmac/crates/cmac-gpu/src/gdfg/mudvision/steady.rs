@@ -11,7 +11,9 @@
 //! given back, on the gap slides too; only with an edge part on: `CMAC_AMD_MUDVISION_EDGES=off` is the plain gap
 //! frame, which has no sharpening, so the mode-0 slides are not sharpened either and every slide is as soft as
 //! before: [`with_edges`]), `glass` (a covered landing judged against N's own phase-82 depth, copied before the glass
-//! as N+1's is, where its copy is still held and done: a moving car's window not revealed; else the stash's test).
+//! as N+1's is, where its copy is still held and done: a moving car's window not revealed; else the stash's test),
+//! `across` (DIL's re-landing also within half a render texel of a thin surface N+1's texels missed along its run:
+//! a drop wire's soft picture lands on the wire, not the ground beside it).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -34,8 +36,11 @@ pub(crate) mod flag {
     /// A covered landing is judged against N's own phase-82 depth (before the glass, as N+1's), where its copy is
     /// still held and done (`present::record_next`; else the stash's test as before): glass is not revealed.
     pub const GLASS: u32 = 1 << 27;
+    /// DIL's re-landing also within half a render texel across a thin surface N+1's texels missed along its run
+    /// (under a texel wide: a drop wire's soft picture in N lands on the wire, not on the ground beside it).
+    pub const ACROSS: u32 = 1 << 31;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS;
+    pub const ALL: u32 = DIL | REACT | STILL | SHARP | REVEAL | GLASS | ACROSS;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -45,8 +50,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 17] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass"];
-    const BITS: [u32; 17] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS];
+    const WORDS: [&str; 18] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "across"];
+    const BITS: [u32; 18] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::ACROSS];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -109,6 +114,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::REVEAL, 0, "reveal on by default");
         assert_eq!(parse(Some("glass"), true), flag::GLASS);
         assert_ne!(flag::ALL & flag::GLASS, 0, "glass on by default");
+        assert_eq!(parse(Some("across"), true), flag::ACROSS);
+        assert_ne!(flag::ALL & flag::ACROSS, 0, "across on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -138,6 +145,8 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_REVEAL (1u << 26)"));
         assert!(src.contains("#define MV_FLAG_STEADY_GLASS (1u << 27)"));
         assert_eq!(flag::GLASS, 1 << 27);
+        assert!(src.contains("#define MV_FLAG_STEADY_ACROSS (1u << 31)"));
+        assert_eq!(flag::ACROSS, 1 << 31);
         // (GLASS's tolerance is slide.hlsl's covered test's.)
         assert!(src.contains("#define MV_STEADY_GLASS_TOL 0.1") && include_str!("slide.hlsl").contains("#define MV_DEPTH_TOL 0.1"));
         // (No other flag of the slide shader is that high.)
@@ -944,5 +953,141 @@ mod tests {
             assert_eq!(ghost, 0, "a {a}");
             assert!(((16.0 - 8.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "a {a}");
         }
+    }
+
+    // ---- ACROSS: a near drop wire, diagonal and under a render texel wide, over a textured road under parallax (a
+    // camera strafe: the wire `vw` texels a frame, the road 1). N's picture has the wire's soft footprint (the
+    // coverage of each picture pixel, as an upscaler's accumulation of every jitter); N+1's raw depth holds the wire
+    // only in the texels whose centre it covers (jitter dashes); N's stash the nearest of 3 x 3.
+
+    const WIRE_W: f32 = 1.2;
+
+    #[derive(Clone, Copy)]
+    struct Drop {
+        /// Texels a frame (the road: 1).
+        vw: f32,
+        /// Picture rows down per picture pixel across.
+        slope: f32,
+        /// The wire's row at picture x 0, at N.
+        y0: f32,
+    }
+
+    impl Drop {
+        /// The wire's distance (picture pixels, across it) from point (x, y) at time t.
+        fn dist(&self, x: f32, y: f32, t: f32) -> f32 {
+            let u = x - 2.0 * self.vw * t;
+            (y - (self.y0 + self.slope * u)).abs() / (1.0 + self.slope * self.slope).sqrt()
+        }
+        /// The picture at time t: the wire's coverage of each pixel (4 x 4 samples) over the road.
+        fn picture(&self, t: f32) -> Img {
+            Img::new(W, H, |x, y| {
+                let mut cov = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        let (sx, sy) = (x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0);
+                        if self.dist(sx, sy, t) < WIRE_W / 2.0 {
+                            cov += 1.0 / 16.0;
+                        }
+                    }
+                }
+                let u = x as f32 + 0.5 - 2.0 * t;
+                let v = (1.0 - cov) * (0.6 + 0.15 * (u * 0.9).sin() + 0.1 * (u * 0.4 + y as f32 * 0.7 + 1.0).sin());
+                [v, v, v, 1.0]
+            })
+        }
+        fn scene(&self) -> Scene {
+            let on = |tx: i32, ty: i32, t: f32| {
+                let (tx, ty) = (tx.clamp(0, RW as i32 - 1), ty.clamp(0, RH as i32 - 1));
+                self.dist((tx * 2 + 1) as f32, (ty * 2 + 1) as f32, t) < WIRE_W / 2.0
+            };
+            let vw = self.vw;
+            let stash = Img::new(RW, RH, |tx, ty| {
+                let near = (-1..=1).any(|dy| (-1..=1).any(|dx| on(tx as i32 + dx, ty as i32 + dy, 0.0)));
+                if near { [vw / RW as f32, 0.0, 0.5, 0.0] } else { [1.0 / RW as f32, 0.0, 0.1, 0.0] }
+            });
+            let motion = Img::new(RW, RH, |tx, ty| [if on(tx as i32, ty as i32, 1.0) { -vw } else { -1.0 }, 0.0, 0.0, 0.0]);
+            let depth = Img::new(RW, RH, |tx, ty| [if on(tx as i32, ty as i32, 1.0) { 0.5 } else { 0.1 }, 0.0, 0.0, 0.0]);
+            Scene { n: self.picture(0.0), stash, motion, depth, n_depth: None }
+        }
+        /// (gaps, lost, core): the wire's core pixels (centre on the wire at a) the slide shows as the road, and the
+        /// runs of columns holding them along the wire; columns 6..42.
+        fn gaps(&self, s: &Img, truth: &Img, a: f32) -> (usize, usize, usize) {
+            let (mut gaps, mut lost, mut core, mut was) = (0, 0, 0, false);
+            for x in 6..W - 6 {
+                let mut hole = false;
+                for y in 0..H {
+                    if self.dist(x as f32 + 0.5, y as f32 + 0.5, a) < WIRE_W / 2.0 {
+                        core += 1;
+                        if s.at(x, y)[0] > truth.at(x, y)[0] + 0.2 {
+                            lost += 1;
+                            hole = true;
+                        }
+                    }
+                }
+                gaps += usize::from(hole && !was);
+                was = hole;
+            }
+            (gaps, lost, core)
+        }
+        /// The road's pixels from `from` to `to` picture pixels past the wire's edge (at a, and at N along the road's
+        /// motion) that the slide got wrong.
+        fn road_wrong(&self, s: &Img, truth: &Img, a: f32, from: f32, to: f32) -> usize {
+            (6..W - 6)
+                .flat_map(|x| (2..H - 2).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let d = self.dist(xc, yc, a).min(self.dist(xc - 2.0 * a, yc, 0.0)) - WIRE_W / 2.0;
+                    d > from && d <= to
+                })
+                .filter(|&(x, y)| (s.at(x, y)[0] - truth.at(x, y)[0]).abs() > 0.06)
+                .count()
+        }
+    }
+
+    /// (Fix plan slide 2: near drop wires beaded and dashed on slide 2.) A diagonal wire under a render texel wide
+    /// over a road under parallax, at slopes 0.3, 0.5 and 1.5, four phases on the grid and three slide times. With
+    /// ACROSS the wire's soft footprint lands on the wire: the shallow (0.5) wire whole wherever it was dashed at phase
+    /// 4 and 5 (`whole`), far fewer gaps over every scene, none more anywhere, and the road past 2 pixels of the wire's
+    /// edge as it was (the half texel taken is next to the wire). The remaining gaps are points between two diagonal
+    /// stair steps N+1 holds the wire in, more than half a texel from both (a gap check for the diagonal partner).
+    #[test]
+    fn a_diagonal_drop_wire_under_parallax_stays_whole() {
+        let no_across = flag::ALL & !flag::ACROSS;
+        let (mut gb_all, mut ga_all, mut nb_all, mut na_all, mut fb_all, mut fa_all, mut whole_before) = (0, 0, 0, 0, 0, 0, 0);
+        for vw in [3.0f32, 2.0] {
+            for slope in [0.5f32, 0.3, 1.5] {
+                for y0 in [4.0f32, 4.5, 5.0, 5.5] {
+                    let w = Drop { vw, slope, y0: if slope > 1.0 { y0 - 20.0 } else { y0 } };
+                    let s = w.scene();
+                    for a in [0.25f32, 0.5, 0.75] {
+                        let truth = w.picture(a);
+                        let before = s.slide(a, BASE | no_across);
+                        let after = s.slide(a, BASE | flag::ALL);
+                        let ((gb, lb, core), (ga, la, _)) = (w.gaps(&before, &truth, a), w.gaps(&after, &truth, a));
+                        let (nb, na) = (w.road_wrong(&before, &truth, a, 0.0, 2.0), w.road_wrong(&after, &truth, a, 0.0, 2.0));
+                        let (fb, fa) = (w.road_wrong(&before, &truth, a, 2.0, 99.0), w.road_wrong(&after, &truth, a, 2.0, 99.0));
+                        eprintln!("drop wire vw {vw} slope {slope} y0 {y0} a {a}: gaps {gb} -> {ga}, core lost {lb} -> {la} of {core}; road wrong within 2 px {nb} -> {na}, past {fb} -> {fa}");
+                        assert!(ga <= gb && la <= lb, "{vw} {slope} {y0} a {a}: more of the wire lost ({ga} > {gb} or {la} > {lb})");
+                        if slope == 0.5 && (y0 == 4.0 || y0 == 5.0) {
+                            whole_before += gb;
+                            assert_eq!(ga, 0, "{vw} {slope} {y0} a {a}: the wire in dashes");
+                        }
+                        gb_all += gb;
+                        ga_all += ga;
+                        nb_all += nb;
+                        na_all += na;
+                        fb_all += fb;
+                        fa_all += fa;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "drop wire totals: gaps {gb_all} -> {ga_all} (whole scenes {whole_before} -> 0); road wrong within 2 px {nb_all} -> {na_all}, past {fb_all} -> {fa_all}"
+        );
+        assert!(whole_before >= 10, "the scenes show the dashes: {whole_before}");
+        assert!(ga_all * 3 <= gb_all, "gaps {gb_all} -> {ga_all}");
+        assert!(na_all <= nb_all, "the road beside the wire: {nb_all} -> {na_all}");
+        assert!(fa_all * 100 <= fb_all * 101, "the road past the wire: {fb_all} -> {fa_all}");
     }
 }
