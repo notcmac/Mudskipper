@@ -1,23 +1,19 @@
-//! The Home page (2026-12-10, the launcher rework; the user: Home (words left out)
-//! 
-//!). Calm and clear, one screen, nothing to scroll:
+//! The Home page (2026-12-10, the launcher rework). Calm and clear, one screen, nothing to scroll:
 //!
 //! - **the hero**, in the middle of the room left of the cards: the logo over
 //!   a soft glow, the name, and under it the engine the next run plays: where
-//!   there are two, the choice between them (2026-12-28, the owner: (words left out)
-//!, of Settings' row), else its name with the version;
+//!   there are two, the choice between them (2026-12-28,
+//!   Settings' row before), else its name with the version;
 //! - (**"Next run"**, what the next run gets, stood on the right until
 //!   2026-12-11; it is in the window's left panel under "Your PC" since);
 //! - **the console**, a button under the updater (2026-12-23; twice as large
-//!   since 2026-12-28, the owner: (words left out)):
+//!   since 2026-12-28):
 //!   `Page::Console`;
 //! - **the game's row** at the bottom, under the hero: "Choose your game"
 //!   (numbered, one sentence on what to pick, Browse) until the game is
-//!   chosen, then one small line with where it is and a "Change" (2026-12-28,
-//!   the owner: (words left out); the page's whole width before);
-//! - **three cards of one size**, one under the other at the right (2026-12-28,
-//!   the owner: (words left out)
-//!): the **extras**, a switch each for the Ultimate Edition and the
+//!   chosen, then one small line with where it is and a "Change" (2026-12-28;
+//!   the page's whole width before);
+//! - **three cards of one size**, one under the other at the right (2026-12-28): the **extras**, a switch each for the Ultimate Edition and the
 //!   Vice City Pack, off until the player says they own it; the
 //!   **achievements** (`super::achievements`): how many the engine has recorded
 //!   as complete, their score and share, a click opens their page
@@ -25,10 +21,9 @@
 //!   there is one.
 //!
 //! (The graphics preset's three choices stood above the extras on 2026-12-23
-//! for a day; the owner: (words left out). The presets are in Settings.)
+//! for a day. The presets are in Settings.)
 //!
-//! Reworked 2026-12-11 (the user: (words left out)
-//!): the big line of
+//! Reworked 2026-12-11: the big line of
 //! state in the middle ("Ready to play" in its colour, with its dot) and the
 //! sentence under it ("Everything is in place. Press PLAY to start.", or the
 //! link to PC Checks) are gone in every state; the bottom bar's line and
@@ -100,10 +95,9 @@ const ENGINE_H: i32 = ENGINE_ABOVE + CHOICE_H;
 const CONSOLE_ABOVE: i32 = 12;
 const CONSOLE_H: i32 = 46;
 const CONSOLE_W: i32 = 240;
-/// The engine's version on the NVIDIA engine's tag (2026-12-18, the owner:
-/// (words left out), without the trial's mode; 2.0 since 2026-12-18,
-/// the owner: (words left out)). The release's own since 2026-12-21 (the owner: it said 2.1 on
-/// 2.1.3).
+/// The engine's version on the NVIDIA engine's tag (2026-12-18:
+/// "NVIDIA engine · 2.1", without the trial's mode). The release's own since 2026-12-21 (it said
+/// 2.1 on 2.1.3).
 const NV_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
@@ -206,7 +200,7 @@ impl View {
             engine_tag: super::engine_tag(c),
             // 2026-12-17. Keep the requested comparison visible even if
             // the stored frame cap and generation settings differ.
-            // ("NVIDIA engine · 1.6" since 2026-12-18, the owner: no trial mode
+            // ("NVIDIA engine · 1.6" since 2026-12-18: no trial mode
             // or frame cap in it; Mudskipper's own engine keeps its version.)
             version: NV_VERSION,
             native: native::offered(c).then(|| native::chosen(c)),
@@ -521,7 +515,7 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // The glow: dusk rose behind the mudskipper, a warmer light where it
     // stands, and a thin horizon under it that fades out to both sides.
     // (Both lights rise and fall a little with the fish's glow, 2026-12-12;
-    // much more since midday, the user: (words left out): from about half
+    // much more since midday: from about half
     // to a third more than they were. Was 0.75 + 0.5 * glow.)
     let swell = 0.35 + 1.0 * glow;
     c.radial_glow(cx, s.top + s.seen / 2, s.side * 3 / 4, s.seen, with_alpha(ROSE_BRIGHT, 0x30 as f32 / 255.0 * swell));
@@ -529,20 +523,16 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     let (ground, half) = (s.top + s.seen + 1, s.side * 11 / 20);
     c.gradient_h_argb([cx - half, ground, half, 1], 0, with_alpha(ROSE_BRIGHT, 0.0), with_alpha(ROSE_BRIGHT, 0.60));
     c.gradient_h_argb([cx, ground, half, 1], 0, with_alpha(ROSE_BRIGHT, 0.60), with_alpha(ORANGE, 0.0));
-    // The fish's own halo, in its shape, behind it (2026-12-12, the user:
-    // (words left out); `super::glow`).
+    // The fish's own halo, in its shape, behind it (2026-12-12, `super::glow`).
     let fish = [cx - s.side / 2, s.top - (s.side as f32 * LOGO_FROM).round() as i32, s.side, s.side];
     super::glow::draw(c, super::logo(), fish, glow);
-    // The fish itself breathes with its glow (2026-12-12 midday, the to-do
-    // list: "audio responsive logo too"): a little larger at the glow's
+    // The fish itself breathes with its glow (2026-12-12 midday): a little larger at the glow's
     // brightest, about its middle (`glow::logo_scale`). (Since 2026-12-12
-    // afternoon, the user: (words left out)
-    //: drawn at fractions of a pixel from one copy made at its
+    // afternoon: drawn at fractions of a pixel from one copy made at its
     // largest, `Canvas::image_breathing`. It grew in whole layout units
     // before, about ten steps a breath, and each new size had the 1024-pixel
     // logo scaled again with GDI+'s best filter, about 11 ms, in a paint.)
-    // (Anchored since 2026-12-12 evening, the user: (words left out)
-    //: drawn as a still picture, its
+    // (Anchored since 2026-12-12 evening: drawn as a still picture, its
     // square fixed by the layout alone, on whole pixels, the same size in the
     // same place at every paint; nothing of the glow reaches it. Only the
     // halo behind it and the lights around it breathe. It was drawn grown
@@ -643,9 +633,7 @@ fn updater_says(ui: &Ui, u: &Updater) -> Said {
     Said { icon, tint, text, button, text_w, button_w, w }
 }
 
-/// How bright the fish's glow is in this paint (2026-12-12, the user: (words left out)
-/// 
-///): after PLAY, while the game makes sound in
+/// How bright the fish's glow is in this paint (2026-12-12): after PLAY, while the game makes sound in
 /// its first minutes (either engine, `super::super::music`), it follows the
 /// music wherever the window can be seen; otherwise it breathes while the
 /// launcher is in front. Anywhere else, or with Windows' animations off, it
@@ -664,8 +652,7 @@ fn fish_glow(ui: &mut Ui) -> f32 {
         return STILL;
     }
     // (About 60 frames a second whenever the launcher is in front since
-    // 2026-12-12 afternoon, the user: (words left out)
-    //; until then only for the opening tune with no game
+    // 2026-12-12 afternoon; until then only for the opening tune with no game
     // running, else the slow tick, `Ui::glow_clock`.)
     match ui.glow_clock() {
         Some(now) => brightness(breath(now), heard),
@@ -1023,8 +1010,7 @@ mod tests {
     }
 
     /// The big line of state and the sentence under it are gone, texts and
-    /// all (2026-12-11, the user: (words left out)
-    ///); the bottom bar keeps its own line.
+    /// all (2026-12-11); the bottom bar keeps its own line.
     #[test]
     fn the_line_of_state_is_gone_and_the_bottom_bar_keeps_its_own() {
         use mudskipper_core::i18n;
@@ -1038,8 +1024,7 @@ mod tests {
     }
 
     /// The cards stand at the right end, one under the other and all of one
-    /// size (2026-12-28, the owner: (words left out)
-    ///), in the middle up and down. Left of them the
+    /// size (2026-12-28), in the middle up and down. Left of them the
     /// game's row is at the page's bottom, and the hero's column fits above it,
     /// in the middle of the room there; the logo is as large as the rest allows.
     #[test]

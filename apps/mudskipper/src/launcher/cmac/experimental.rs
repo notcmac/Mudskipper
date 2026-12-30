@@ -53,7 +53,7 @@ const fn x(key: &'static str, label: &'static str, about: &'static str, sub: Sub
     Field { key, label, about, sub, values }
 }
 
-/// 2026-12-20 (the owner: (words left out)): what a
+/// 2026-12-20 (every row not set was shown at its lowest): what a
 /// row not set in F1's file stands at, the title's own values as cmac reads them from its
 /// settings block at start ("the title's own values:" in a run's log, the console's, build
 /// 1.0.2.1), then cmac's own settings' defaults (cmac_game::settings). A value the menu does

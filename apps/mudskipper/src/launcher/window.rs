@@ -123,8 +123,7 @@ const SEARCH: i32 = 103;
 /// The Marketplace's search (2026-12-28, `page_market::typed`).
 const MARKET_SEARCH: i32 = 104;
 
-// The window, 1260 x 760 layout units since 2026-12-11 (the user: (words left out)
-//; 1160 x
+// The window, 1260 x 760 layout units since 2026-12-11 (less compressed; 1160 x
 // 700 from the launcher rework of 2026-12-10, 1152 x 648 before): about 8%
 // more each way, all of it the open page's. Where the screen's work area is
 // smaller than that at its scale (1366 x 768 at 100%, 1920 x 1080 at 150%)
@@ -136,8 +135,7 @@ const WIDTH: i32 = 1260;
 const HEIGHT: i32 = 760;
 const TOP_H: i32 = 52;
 // 240 since 2026-12-11 (200 before): the left panel holds "Next run" under
-// "Your PC" (the user: (words left out)
-//), a name and its value on one line where they fit.
+// "Your PC", a name and its value on one line where they fit.
 const SIDE_W: i32 = 240;
 const BOTTOM_H: i32 = 80;
 // (At the window's own size: `bottom_y` and `page_area` are the layout's as
@@ -149,10 +147,8 @@ const BOTTOM_Y: i32 = HEIGHT - BOTTOM_H;
 #[cfg(test)]
 const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
 
-// Where cmac plays (an NVIDIA card's, or any but AMD's), 2026-12-08, the
-// user: (words left out)
-//, (words left out)
-//. Each engine and card has its own rows on the Settings page
+// Where cmac plays (an NVIDIA card's, or any but AMD's), 2026-12-08: only
+// the settings its engine uses. Each engine and card has its own rows on the Settings page
 // since the launcher rework (2026-12-10, `settings::items`): the fixed
 // table of widgets at fixed places, with its second set of places for
 // cmac, is gone.
@@ -161,8 +157,7 @@ const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
 /// live since the launcher rework), and GitHub's once the repository is
 /// public: empty until then, and it says "coming soon".
 const DISCORD_URL: &str = "https://discord.gg/UjhwgXUuue";
-// (The public repository since 2026-12-12 late evening, the user: (words left out)
-//, (words left out).)
+// (The public repository since 2026-12-12 late evening.)
 const GITHUB_URL: &str = "https://github.com/notcmac/Mudskipper";
 
 /// The keys in the game on the Info page: the keys, what they do (a catalog
@@ -232,17 +227,13 @@ enum Page {
     Benchmark,
     /// PC Checks (`page_checks.rs`).
     Checks,
-    /// Shown as "Components" (`page_runtimes.rs`; the user: (words left out)
-    ///). No tab since 2026-12-11 (the
-    /// user: (words left out)): the bottom bar's Engine and
+    /// Shown as "Components" (`page_runtimes.rs`). No tab since 2026-12-11: the bottom bar's Engine and
     /// upscaler chips open it, where their files are missing.
     Runtimes,
     /// Every setting, by topic (`settings.rs`).
     Settings,
     /// What the game and the launcher print (`page_console.rs`): not a tab,
-    /// Home's Console button opens it (2026-12-23, the owner: (words left out)
-    /// 
-    ///; a Settings sub-tab from 2026-12-11 until then).
+    /// Home's Console button opens it (2026-12-23; a Settings sub-tab from 2026-12-11 until then).
     Console,
     /// Info (`page_info.rs`): not a tab, the left panel's button opens it.
     Info,
@@ -299,9 +290,8 @@ impl Page {
 }
 
 /// The pages behind the open one and, after a step back, ahead of it
-/// (2026-12-23, the owner: (words left out)
-/// 
-///), as a browser keeps them.
+/// (2026-12-23, for the mouse's back buttons and the back button on every
+/// screen), as a browser keeps them.
 #[derive(Default)]
 struct Trail {
     behind: Vec<Page>,
@@ -439,9 +429,7 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum What {
     // (`Engine`, the engine an AMD card played, Mudskipper or CMAC, went
-    // with CMAC for AMD on 2026-12-11, the user: (words left out)
-    // 
-    //: an AMD card plays Mudskipper's engine alone.)
+    // with CMAC for AMD on 2026-12-11: an AMD card plays Mudskipper's engine alone.)
     // Settings: Graphics
     Fsr,
     FsrVersion,
@@ -505,7 +493,7 @@ enum What {
     #[allow(dead_code)]
     Defaults,
     // (`Tier`, "FIT MY CARD", the card-memory tier's preset, gone
-    // 2026-12-08 with the tier system, at the user's word.)
+    // 2026-12-08 with the tier system.)
     /// The launch overrides' text box (2026-12-10: a row of its own).
     Overrides,
     // Settings: Game & tools
@@ -604,9 +592,7 @@ struct State {
     progress: Option<Progress>,
     /// The compile-before-play question and PLAY NOW (2026-12-06).
     compile: CompileUi,
-    /// The left panel (Your PC, Next run) is slid in (2026-12-12, the user:
-    /// (words left out)
-    ///): out at every
+    /// The left panel (Your PC, Next run) is slid in (2026-12-12): out at every
     /// start, its handle slides it in and out ([`Own::Panel`]).
     panel: bool,
 }
@@ -664,8 +650,7 @@ fn page_key() -> u64 {
     kit::key("page", 0)
 }
 
-// (The launcher's opening went on 2026-12-28, the owner: (words left out)
-//: half a second of black and a fade, then the film of the
+// (The launcher's opening went on 2026-12-28: half a second of black and a fade, then the film of the
 // logo and the opening tune. The window opens with its page drawn, in silence.)
 
 /// The window's dusk-plum border.
@@ -686,8 +671,7 @@ fn px(v: i32) -> i32 {
     v * DPI.load(Ordering::Relaxed) as i32 / 96
 }
 
-/// Where the drawing starts in the window, in pixels (2026-12-11, the user:
-/// (words left out)): (0, 0) at the window's
+/// Where the drawing starts in the window, in pixels (2026-12-11): (0, 0) at the window's
 /// own size; maximised or full screen, the launcher is drawn as large as the
 /// screen takes it whole, in the middle, with the night around it.
 static ORIGIN: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
@@ -766,9 +750,7 @@ fn fit_size(window: HWND) {
     fit_window(window);
 }
 
-/// The layout's size now, in layout units (2026-12-11, the user: (words left out)
-/// 
-///): [`WIDTH`] x [`HEIGHT`] at the window's
+/// The layout's size now, in layout units (2026-12-11): [`WIDTH`] x [`HEIGHT`] at the window's
 /// own size; filling the screen, the whole screen at the scale
 /// [`fill_dpi`] picks, so the bars, the left panel and PLAY stand at the
 /// screen's edges and the open page takes the room between them (the
@@ -803,9 +785,7 @@ fn page_area_at(side: i32) -> Rect {
     [side, TOP_H, lw() - side, bottom_y() - TOP_H]
 }
 
-// The left panel slides in and out (2026-12-12, the user: (words left out)
-// 
-//): out of the way when the launcher
+// The left panel slides in and out (2026-12-12): out of the way when the launcher
 // opens, so the page has the whole width; a handle on its edge slides it in
 // and out, and the open page makes room as it comes (the text boxes, real
 // controls, follow their rows).
@@ -991,9 +971,7 @@ fn fit_dpi(system: u32, work_w: i32, work_h: i32) -> u32 {
 }
 
 /// The scale the launcher is drawn at where it fills a screen of `w` x `h`
-/// pixels, from the window's own scale `normal` (2026-12-11, the user:
-/// (words left out)
-///): half way between its own scale (everything as small as
+/// pixels, from the window's own scale `normal` (2026-12-11): half way between its own scale (everything as small as
 /// in the window: "zoomed out") and the largest at which the window's own
 /// layout fits the screen whole (what it was: "zoomed in"). The layout then
 /// takes the rest of the screen ([`LAYOUT`]). 1440p at 100% draws at 144%,
@@ -1013,7 +991,7 @@ fn colour(rgb: u32) -> COLORREF {
 /// Whether the upscaler row offers Intel XeSS: where cmac plays, with the XeSS component
 /// Ready Check installs (`libxess.dll`, handed over as `CMAC_XESS_PATH`). Without it the
 /// row's line points to Ready Check (`settings::catalog::why`). Never on an AMD card
-/// (2026-12-29, the user: no XeSS upscaler on AMD; FSR there, whatever was saved):
+/// (2026-12-29: no XeSS upscaler on AMD; FSR there, whatever was saved):
 /// [`xess_sr_for`].
 pub(super) fn xess_sr_offered(c: &Choices) -> bool {
     xess_sr_for(c.maker, super::addons::installed("xess").is_some())
@@ -1070,9 +1048,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     }
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
-        // Where cmac plays, from native down ([`NV_LADDER`], 2026-12-08, the
-        // user: (words left out)
-        //).
+        // Where cmac plays, from native down ([`NV_LADDER`], 2026-12-08).
         What::Fsr => (
             NV_LADDER
                 .iter()
@@ -1094,8 +1070,8 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             // (To 4x on a card without DLSS's frame generation, 2026-12-23.)
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times_in_effect() - 1) } else { 0 };
             let (mut names, at): (Vec<String>, usize) = fixed(&FRAMEGEN_LEVELS[..usize::from(c.framegen_times_most())], at);
-            // Intel XeSS frame generation after GDFG's on an AMD or Intel card (2026-12-29,
-            // the user): 2x on AMD, to 4x on Intel ([`Choices::xess_fg_most`]); one generator
+            // Intel XeSS frame generation after GDFG's on an AMD or Intel card (2026-12-29):
+            // 2x on AMD, to 4x on Intel ([`Choices::xess_fg_most`]); one generator
             // at a time ([`choose`]).
             let gdfg = names.len();
             names.extend((2..=c.xess_fg_most()).map(|n| tf("launcher.framegen_level.xess", &[&format!("{n}x")])));
@@ -1324,8 +1300,7 @@ pub(super) fn saves_used(window: HWND) {
 
 /// A folder picked in Windows' own Explorer-style folder dialog (its
 /// address bar, side panel, search and recent places), with `title` over it,
-/// or `None` if none was picked. Since 2026-12-18 (the owner: (words left out)
-///):
+/// or `None` if none was picked. Since 2026-12-18 (easier to find one's way in):
 /// the old tree dialog only where this one cannot be made.
 fn pick_folder(window: HWND, title: &str) -> Option<String> {
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND as Owner};
@@ -1421,9 +1396,7 @@ fn picked(window: HWND, extra: Option<String>) {
 
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     // The upscaler and frame generation stay usable as a Series S where the
-    // CMAC engine plays (2026-12-12, the to-do list: "fg in launcher is locked
-    // and unable to use when on series s ... make sure you can change and not
-    // greyed out"): it runs DLSS and its frame generation with the Series S
+    // CMAC engine plays (2026-12-12): it runs DLSS and its frame generation with the Series S
     // console (`cmac::cmac_env`, since 2026-12-06), so only the rows were
     // locked (every card since 2026-12-22, one engine for both makers).
     match what {
@@ -1508,13 +1481,11 @@ pub(super) fn picture_line(c: &Choices) -> String {
 /// The Home screen's "Detected hardware" rows: name, value, colour (in the
 /// display language, made when drawn).
 ///
-/// Where cmac plays (2026-12-08, the user: (words left out)
-///): the card, its memory, the
+/// Where cmac plays (2026-12-08): the card, its memory, the
 /// processor, its cores, the memory, the screen and the DLSS files (an RTX
 /// card's) or the upscaler; not the makers (the names say them) nor the
 /// E-cores, which Mudskipper's engine's thread placement alone reads. On
-/// every engine since 2026-12-10 (the user: (words left out)
-///).
+/// every engine since 2026-12-10.
 fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
     use crate::launcher::pc::{self as maker, gigabytes};
     let pc = maker::pc();
@@ -1524,7 +1495,7 @@ fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
             rows.push((t("launcher.row.graphics_card").into(), name.clone(), INK));
             // The card's memory alone since 2026-12-08: the "game aim"
             // beside it (85% of what Windows gives a game) was the card
-            // safety feature's figure, taken out at the user's word.
+            // safety feature's figure, taken out with it.
             rows.push((t("launcher.row.video_memory").into(), format!("{} GB", gigabytes(*memory)), INK));
         }
         None => rows.push((t("launcher.row.graphics_card").into(), t("launcher.found.none").into(), AMBER)),
@@ -1584,9 +1555,7 @@ fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
 }
 
 /// The Home screen's "Current settings" rows for `c`: what the next run gets
-/// (2026-12-08 where cmac plays, the user: (words left out)
-///; on every engine since 2026-12-10, "same for current
-/// settings"): the upscaler with what upscales in one, frame generation, the
+/// (2026-12-08 where cmac plays, on every engine since 2026-12-10): the upscaler with what upscales in one, frame generation, the
 /// cap, Reflex on an RTX card or Anti-Lag 2 on an AMD one, the output, ray
 /// tracing and the graphics; the console only when it is the Series S.
 fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
@@ -1652,10 +1621,9 @@ fn engine_tag(c: &Choices) -> &'static str {
 }
 
 
-/// The launcher's version as shown: "v1.0" for 1.0.0 (2026-12-08, the user:
-/// (words left out)), and the third number too once it is not 0:
-/// "v1.1.1" for 1.1.1 (2026-12-08 evening, the user: (words left out)
-///; before, a patch release still read "v1.1").
+/// The launcher's version as shown: "v1.0" for 1.0.0 (2026-12-08),
+/// and the third number too once it is not 0:
+/// "v1.1.1" for 1.1.1 (2026-12-08 evening; before, a patch release still read "v1.1").
 fn version() -> &'static str {
     // 2026-12-17. Distinguish the local trial from the public package,
     // without changing Cargo's version or the public updater channel.
@@ -1690,7 +1658,7 @@ fn passes(c: &Choices) -> String {
 // `version`, `DISCORD_URL` and `INFO_KEYS` (safe anywhere).
 
 // (`HEADLINE`, the bottom bar's line kept for Home's line of state, went
-// with that line, 2026-12-11: the user found it "too messy".)
+// with that line, 2026-12-11.)
 
 /// Home: what the launcher found of this PC, one row each: its name, its
 /// value, and the value's colour (`0xRRGGBB`). Safe in `draw`.
@@ -1913,8 +1881,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // The readiness checks, once for this paint: the bottom bar's. (No page
     // asks for its line since Home's line of state went, 2026-12-11.)
     let checks = shell::readiness(&shell::seen(s));
-    // (The progress banner over the page went on 2026-12-18, the user:
-    // (words left out): the bottom bar
+    // (The progress banner over the page went on 2026-12-18: the bottom bar
     // shows the same progress.)
     match s.page {
         Page::Home => page_home::draw(ui, area, &s.choices),
@@ -1984,9 +1951,7 @@ fn over_all(ui: &mut Ui, s: &State) {
 /// ([`paint`]).
 const TICK: usize = 1;
 
-// The fish's glow and what can be seen of the window (2026-12-12, the user:
-// (words left out)
-//): the glow breathes only while the launcher is the window in
+// The fish's glow and what can be seen of the window (2026-12-12): the glow breathes only while the launcher is the window in
 // front, and follows the game's music only while nothing covers it, so a
 // launcher behind the game never paints for it (the game may need the
 // processor). Where the glow would move and may not, a slow look (twice a
@@ -2038,15 +2003,13 @@ fn glow_held() {
 /// Whether the glow may move with the window at `sight`: with the game's
 /// `music`, wherever it can be seen; its breath wherever it can be seen too,
 /// but only in front while a game is `playing` (its processor is the game's).
-/// (The breath was in front only until 2026-12-12, the user: (words left out)
-///: a launcher beside another window
+/// (The breath was in front only until 2026-12-12: a launcher beside another window
 /// stood still.)
 fn glow_may_move(sight: u8, music: bool, playing: bool) -> bool {
     if music || !playing { sight >= SEEN } else { sight == FRONT }
 }
 
-// The frame clock (2026-12-11, the user: (words left out)
-//): while something eases to
+// The frame clock (2026-12-11, 60 frames a second or more): while something eases to
 // its place, a thread of its own asks the window for a frame once each of
 // the screen's refreshes (60 a second at least), on time to the
 // millisecond: Rust's `thread::sleep` waits on Windows' high-resolution
@@ -2099,7 +2062,7 @@ fn frame_period(hz: u32, paint_us: u32) -> std::time::Duration {
 
 /// The time between two frames for something that moves all the time
 /// (`kit::Motion::Steady`: the fish's breath, a job's sheen; 2026-12-12
-/// afternoon, the user: (words left out)): the most whole refreshes of the
+/// afternoon): the most whole refreshes of the
 /// screen that still make 60 frames a second or more (one on a 60 Hz screen,
 /// two on 120 and 144 Hz, four on 240 Hz), or longer where a paint needs it
 /// ([`frame_period`]), so an idle launcher in front paints 60 to 120 times
@@ -2191,8 +2154,8 @@ fn start_ticking(window: HWND, steady: bool) -> bool {
 }
 
 /// Puts this thread (the window's own, or its frame clock's) over the work
-/// that fills every core while the game is prepared (2026-12-23, the owner:
-/// (words left out)). Both only draw, a millisecond or two a frame.
+/// that fills every core while the game is prepared (2026-12-23, the
+/// loading bar lagged). Both only draw, a millisecond or two a frame.
 fn before_the_workers() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
     // SAFETY: this thread's own handle; refused, it stays as it was.
@@ -2270,9 +2233,8 @@ impl Drop for Layer {
     }
 }
 
-/// What a frame is drawn into, kept from one frame to the next (2026-12-11,
-/// the user: (words left out)
-///; a full paint took 28 ms at the new size, so the
+/// What a frame is drawn into, kept from one frame to the next (2026-12-11:
+/// a full paint took 28 ms at the new size, so the
 /// window could not keep up with 60 frames a second): the frame itself,
 /// and the ground behind every page (the night, its gradient and its two
 /// glows, `shell::backdrop`), which never changes and was drawn anew at
@@ -2743,7 +2705,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
 
 /// A choice was changed on a page: it is kept at once, so that nothing is
 /// lost if the launcher is closed another way than by its button
-/// (2026-12-10: "changes are saved by themselves"; they were kept on Play
+/// (2026-12-10; they were kept on Play
 /// and on closing). Not while something runs: the game's own menu writes
 /// the same settings then, and what the window shows is read again when the
 /// run is over (`DONE`).
@@ -2876,7 +2838,7 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let users = super::memory::card_users().unwrap_or_default();
     found.extend(doctor::sharing(&c, card, &users));
     // (4K on 16 GB of memory with the RAM tier asked for was told here until
-    // 2026-12-08: the tier system, taken out at the user's word.)
+    // 2026-12-08: the tier system, taken out.)
     // The page file and the disk (S3.6, 2026-12-06), where asked for.
     if doctor::system_checks(&c) {
         found.extend(doctor::system_now());
@@ -3005,9 +2967,8 @@ fn hide(window: HWND) {
 static PLAYING: AtomicBool = AtomicBool::new(false);
 
 /// The last run crashed and nothing was done about it yet: "Report a problem"
-/// is lit until it is pressed or the game is started again (2026-12-28, the
-/// owner: (words left out)
-///; [`lit_after_a_crash`]).
+/// is lit until it is pressed or the game is started again (2026-12-28,
+/// [`lit_after_a_crash`]).
 static CRASHED: AtomicBool = AtomicBool::new(false);
 /// A run has just ended, and how it went is still being read from its output.
 static ENDED_NOW: AtomicBool = AtomicBool::new(false);
@@ -3027,16 +2988,14 @@ fn lit_after_a_crash(ui: &mut kit::Ui, at: kit::Rect) {
     }
 }
 
-/// The game has started: the launcher stays open and says so (2026-12-07,
-/// the user's word: (words left out)). It was hidden
+/// The game has started: the launcher stays open and says so (2026-12-07). It was hidden
 /// until the game ended and then shown again; now it closes with the game
 /// instead (`DONE`), and closing it meanwhile only hides it (`WM_CLOSE`).
 /// The same on both engines. (Since 2026-12-08 it no longer closes with
 /// the game: it stays open and comes back to the front when the game ends.)
 ///
 /// `pid` is the game's process: the fish's glow follows its music for its
-/// first minutes (2026-12-12, the user: (words left out)
-///; `super::music`).
+/// first minutes (2026-12-12, `super::music`).
 pub(super) fn playing(window: HWND, pid: u32) {
     PLAYING.store(true, Ordering::Release);
     CRASHED.store(false, Ordering::Release);
@@ -3056,9 +3015,7 @@ pub(super) fn playing(window: HWND, pid: u32) {
 }
 
 /// Whether the launcher closes when a run of `job` ends with `code`, the
-/// game having been played. Never since 2026-12-08, the user's word: (words left out)
-/// 
-///. From 2026-12-07 it closed when the game ended as a
+/// game having been played. Never since 2026-12-08. From 2026-12-07 it closed when the game ended as a
 /// player closing it ends it (Alt+F4 or its window: exit code 0); now the
 /// launcher stays open and comes to the front, saying the game ended, ready
 /// to play again. Closing the launcher itself while the game runs still
@@ -3434,8 +3391,7 @@ static GAME_LOOKED: Mutex<String> = Mutex::new(String::new());
 /// Opens the logs folder (`%LOCALAPPDATA%\mudskipper\logs`); says its path
 /// where it cannot be opened (its window says it where it was, 2026-12-22).
 /// Before 2026-12-06 it started `explorer.exe` by name and said nothing when
-/// that failed, so on some friends' PCs the button did nothing ("should open
-/// the logs folder on any pc"). Now the Windows shell opens the folder as a
+/// that failed, so on some PCs the button did nothing. Now the Windows shell opens the folder as a
 /// double-click would (`ShellExecuteW`), then Explorer from the Windows
 /// folder by its full path, and the path is always shown.
 /// Opens `url` in the browser, as the logs folder is opened ([`open_logs`]),
@@ -3556,9 +3512,7 @@ fn problem_ready_box(path: &str, copied: bool, way: &Way) -> ask::Popup {
 /// thread has taken it.
 static PROBLEM: Mutex<Option<(std::path::PathBuf, Way)>> = Mutex::new(None);
 
-/// "Report a problem" (2026-12-26, the user: (words left out)
-/// 
-///; the "SEND A BUG
+/// "Report a problem" (2026-12-26, what Portwatch did, made simpler; the "SEND A BUG
 /// REPORT" of 2026-12-06 before): one box to write in, or not; then the logs,
 /// what `mudskipper doctor` prints (from this program run again without a
 /// window), the diagnostics and the player's words in one zip on the Desktop
@@ -3807,8 +3761,7 @@ fn act(window: HWND, what: What) {
             }
             return;
         }
-        // NVIDIA's engine (cmac), 2026-12-08, the user: (words left out)
-        //. Translate
+        // NVIDIA's engine (cmac), 2026-12-08: Translate
         // has nothing to do there (cmac translates as the game asks), which
         // is now said; Warm makes cmac's pipelines ahead (`cmac::warm`), or
         // says they are all made.
@@ -3822,7 +3775,7 @@ fn act(window: HWND, what: What) {
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
         // 2026-12-17. Only explicit foreground jobs can be cancelled here.
-        // 2026-12-19: never on one press. The owner's Play of 14:23:14 had
+        // 2026-12-19: never on one press. One Play had
         // its first pipeline pass cancelled 9 s in, and a second Play was
         // needed: the big button turns to CANCEL in Play's place, where a
         // mouse, Enter or a controller's press lands again. 2026-12-22: asked
@@ -3886,20 +3839,19 @@ fn act(window: HWND, what: What) {
     // The compile-before-play choice (2026-12-06, the master plan's S2.2,
     // `super::compile`): where many pipelines are still to be made, they are
     // compiled first with "Always compile pipelines before playing" on.
-    // Off, Play plays: no question since 2026-12-07 (the user's word: with
+    // Off, Play plays: no question since 2026-12-07 (with
     // the switch off the question stopped Play, its Play now held back by the
     // memory check). Cmac's preload passes are left out where what is left
     // fits in this PC's memory; where it does not (cmac failed at the
     // commit limit compiling ~9,000 in the game, 2026-12-05) they still run,
     // and PLAY NOW starts the game as soon as the rest fits.
-    // 2026-12-19, the owner: (words left out)
-    // Play
+    // 2026-12-19: Play
     // makes every pipeline and shader before the game, on both engines,
     // whatever "Always compile pipelines before playing" says (that switch
     // now only keeps the start screen's input held while the few kept in
     // memory are loaded). No question and no offer stands between Play and
     // that: a player's "Not now" (or the first start's "No") left CMAC's
-    // passes out, and on 2026-12-18 a friend's RTX 5080 then remade 83,548
+    // passes out, and on 2026-12-18 an RTX 5080 PC then remade 83,548
     // pipelines at the game's menu for four and a half minutes, with hitches
     // in play after. Only Play settings' explicit "Play now" leaves them out.
     if jobs.contains(&Job::Play) && how == Some(play_menu::NOW) {
@@ -4016,7 +3968,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // that just appeared).
         WM_NCCALCSIZE => 0,
         // Its edges and corners size it while it is neither maximised nor
-        // full screen (2026-12-18, the user: (words left out)).
+        // full screen (2026-12-18).
         WM_NCHITTEST => edge_at(window, l) as LRESULT,
         // (No caption is painted when the window gains or loses the focus.)
         // SAFETY: as the system called us; -1 says "do not repaint the frame".
@@ -4090,8 +4042,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 // The window is dragged by the empty parts of its top bar
                 // and of its left panel.
                 // A double-click on the top bar's empty part maximises the
-                // window or brings it back (2026-12-11, the user: (words left out)
-                //); the first press
+                // window or brings it back (2026-12-11); the first press
                 // started the drag, so the second is told by its time here.
                 None if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && (0..lw()).contains(&x) && (0..TOP_H).contains(&y) && second_bar_press(message, x, y) => {
                     toggle_maximise(window);
@@ -4322,9 +4273,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         }
         DONE if closes_with_the_game(PLAYING.swap(false, Ordering::AcqRel), l == Job::Play as LPARAM, w as u32) => {
             // The game was closed (Alt+F4 or its window): the launcher
-            // closes too, choices kept, and does not come back (2026-12-07,
-            // the user's word: (words left out)
-            //). Both engines.
+            // closes too, choices kept, and does not come back (2026-12-07). Both engines.
             let _ = keep(&chosen(window));
             // SAFETY: our window.
             unsafe { DestroyWindow(window) };
@@ -4353,8 +4302,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 SetForegroundWindow(window);
             }
             match code {
-                // (A job that simply finished says nothing, 2026-12-18, the user:
-                // (words left out).)
+                // (A job that simply finished says nothing, 2026-12-18.)
                 // (After Stop, what became of it, 2026-12-22: closed by itself,
                 // stopped while it started, or ended after the wait.)
                 0 if play => stop_said(window, t("launcher.status.game_ended")),
@@ -4432,8 +4380,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // Closing the launcher while something runs stops it and then
             // closes (2026-12-06). It used to refuse ("wait until what is
             // running has ended") while cmac's pipeline passes went on,
-            // the game's window opening again with each: "when you close
-            // the launcher it will reopen it, dont do this". A game being
+            // the game's window opening again with each. A game being
             // played is not ended: the launcher is hidden now and closes
             // once the game has (it stays open while the game runs since
             // 2026-12-07, so it can be closed then).
@@ -4444,7 +4391,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             if BUSY.load(Ordering::Acquire) {
                 // (Kept over Mudskipper(1)'s "wait" message in the merge,
-                // 2026-12-06: closing stops everything, the user's rule.)
+                // 2026-12-06: closing stops everything.)
                 CLOSE_WHEN_DONE.store(true, Ordering::Release);
                 cancel();
                 ask::toast_about(window, "job", Tone::Busy, t("launcher.pop.toast.closing"));
@@ -4463,7 +4410,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             unsafe { DefWindowProcW(window, message, w, l) }
         }
         // Maximised, full screen or back: the drawing's scale and place
-        // (2026-12-11, the user: (words left out)).
+        // (2026-12-11).
         WM_SIZE => {
             fit_window(window);
             // SAFETY: as the system called us.
@@ -4641,8 +4588,7 @@ pub(super) fn run() -> Result<()> {
         // the window with its own animations, and gives it its shadow and
         // rounded corners. `WM_NCCALCSIZE` makes the whole window ours to
         // draw, so no caption shows.
-        // (WS_MAXIMIZEBOX since 2026-12-11, the user: (words left out)
-        //: Windows maximises it too, Win+Up and Win+Down.)
+        // (WS_MAXIMIZEBOX since 2026-12-11: Windows maximises it too, Win+Up and Win+Down.)
         // (WS_THICKFRAME since 2026-12-18: the window can be sized by its
         // edges, `edge_at`; the layout takes the room, `fit_window`.)
         let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
@@ -4741,8 +4687,7 @@ mod tests {
     mod quick_setup;
 
     /// The shown version is the package's with a trailing ".0" left off:
-    /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
-    /// (words left out)).
+    /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening).
     #[test]
     fn the_version_shows_the_third_number_unless_it_is_zero() {
         let full = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -4776,7 +4721,7 @@ mod tests {
     /// What moves all the time (the fish's breath, a job's sheen) paints
     /// 60 to 120 times a second in step with the screen, never every
     /// refresh of a fast one, and less often only where a paint needs
-    /// longer (2026-12-12 afternoon, the user: (words left out)).
+    /// longer (2026-12-12 afternoon).
     #[test]
     fn a_steady_motion_paints_about_60_a_second_in_step_with_the_screen() {
         let us = |hz, paint| steady_period(hz, paint).as_micros();
@@ -4851,9 +4796,7 @@ mod tests {
         assert_eq!(fit_dpi(96, 0, 0), 48, "never under half size");
     }
 
-    /// Filling the screen (2026-12-11, the user: (words left out)
-    /// 
-    ///): half way between the window's own scale and the largest
+    /// Filling the screen (2026-12-11): half way between the window's own scale and the largest
     /// at which its layout fits whole; the layout at that scale covers the
     /// whole screen and is never smaller than the window's own.
     #[test]
@@ -4916,7 +4859,7 @@ mod tests {
     }
 
     /// The launcher stays open when the game ends, however it ends
-    /// (2026-12-08, the user's word; it closed on Alt+F4 from 2026-12-07).
+    /// (2026-12-08; it closed on Alt+F4 from 2026-12-07).
     #[test]
     fn the_launcher_stays_open_when_the_played_game_is_closed() {
         assert!(!closes_with_the_game(true, true, 0), "Alt+F4: the launcher stays open");
@@ -4984,7 +4927,7 @@ mod tests {
         assert_eq!(at, 2, "a 6x kept from the other engine shows as 4x here");
     }
 
-    /// 2026-12-29, the user: Intel XeSS frame generation as the frame generation row's
+    /// 2026-12-29: Intel XeSS frame generation as the frame generation row's
     /// other generator on an AMD card, 2x only (Intel caps other makers' cards there), GDFG
     /// the default; one at a time. NVIDIA's row and an older NVIDIA card's are as before.
     #[test]
@@ -5021,7 +4964,7 @@ mod tests {
         }
     }
 
-    /// 2026-12-29, the user: no XeSS upscaler on an AMD card, with Ready Check's XeSS or
+    /// 2026-12-29: no XeSS upscaler on an AMD card, with Ready Check's XeSS or
     /// without; NVIDIA and Intel cards as before.
     #[test]
     fn the_xess_upscaler_is_never_offered_on_amd() {
@@ -5146,8 +5089,7 @@ mod tests {
         assert!(found_rows(&nv).len() <= 8);
     }
 
-    /// The upscaler and frame generation as a Series S (2026-12-12, the to-do
-    /// list: "fg in launcher is locked ... when on series s"): usable where
+    /// The upscaler and frame generation as a Series S (2026-12-12): usable where
     /// the CMAC engine plays, an AMD card's too since 2026-12-22 (one engine
     /// for both makers; locked there before, on Mudskipper's engine).
     #[test]
@@ -5277,9 +5219,7 @@ mod tests {
     }
 
     /// The time a frame of the window takes, through `render` as `paint`
-    /// calls it, into a picture that stands for the window (2026-12-11, the
-    /// user: (words left out)
-    ///): each page of the NVIDIA sample, frames 16 ms
+    /// calls it, into a picture that stands for the window (2026-12-11): each page of the NVIDIA sample, frames 16 ms
     /// apart after a few to warm up; the mean and the median in ms are
     /// printed for each page and for all. Run by hand:
     /// `cargo test -p mudskipper paint_times -- --ignored --nocapture`
@@ -5482,8 +5422,7 @@ mod tests {
         crate::launcher::cmac::F1_FOR_TEST.set(None);
     }
 
-    /// The frames a window shows while something moves (2026-12-11, the
-    /// user: (words left out)): a
+    /// The frames a window shows while something moves (2026-12-11): a
     /// real window on the screen, see-through and never focused, paints the
     /// Settings page as the launcher's own does, for two seconds paced by
     /// the frame clock and two by the 15 ms window timer it replaced (set
@@ -5699,7 +5638,7 @@ mod tests {
                     assert!(r.at[0] + r.at[2] <= WIDTH - 46 * 3, "{prefix} {page:?}: {r:?}");
                 }
                 // (The GitHub link too since 2026-12-12 late evening, the
-                // repository public: "update launcher so it shows github link too".)
+                // repository public.)
                 for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Problem, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }

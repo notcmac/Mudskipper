@@ -82,8 +82,8 @@ pub(crate) const DEFAULT_CHARSET: u32 = 1;
 
 pub(crate) type Font = (&'static str, u32, i32);
 
-/// How much of the size asked the heading face is drawn at (2026-12-11, the
-/// user's note (words left out): (words left out); see [`Canvas::drawn_px`]).
+/// How much of the size asked the heading face is drawn at (2026-12-11;
+/// see [`Canvas::drawn_px`]).
 pub(crate) const HEAD_SCALE: f32 = 0.86;
 
 /// A DIB section to paint on: shapes into its pixels, text with GDI as it
@@ -148,7 +148,7 @@ impl Canvas {
     /// The pixels `font` is drawn at: the size asked, but the heading face at
     /// [`HEAD_SCALE`] of it.
     ///
-    /// 2026-12-11, the user's note (words left out): (words left out): the heading face
+    /// 2026-12-11: the heading face
     /// is Segoe UI Semibold now (`crate::paint::HEAD_FACE`). The painters' head
     /// sizes were set for Bahnschrift SemiBold Condensed, whose letters are
     /// about a third narrower; drawn a little smaller, the titles, pages,
@@ -188,7 +188,7 @@ impl Canvas {
         let (r, g, b) = themed_rgb(rgb);
         let f = self.font(font);
         let wide: Vec<u16> = text.encode_utf16().collect();
-        // (2026-12-11, the user's note (words left out): (words left out): the heading
+        // (2026-12-11: the heading
         // face is Segoe UI Semibold now, whose rise is the body's, so every
         // face sits by 0.70 of the size it is drawn at; 0.62 was Bahnschrift's,
         // kept for Chinese text, which is drawn as before.)

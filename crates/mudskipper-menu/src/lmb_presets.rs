@@ -77,7 +77,7 @@ pub const NOT_CARRIED: &[(&str, &str, &str)] = &[
 const EVERY: (&str, &str) = ("tree_tessellation_enabled", "off");
 
 /// The two levels of the sun's shadows no preset sets, whatever the source's
-/// table has for them (2026-12-22, the owner's decision): cmac keeps them low
+/// table has for them (2026-12-22): cmac keeps them low
 /// on NVIDIA cards, where higher ones draw the sun's shadows in square blocks
 /// (the launcher's `SUN_SHADOW_FIX`, 2026-12-08: screen-space sun shadows 0,
 /// soft shadows low), and the source's PS5 Pro and High-End PC would raise

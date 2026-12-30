@@ -28,8 +28,7 @@ pub enum Tab {
     // 2026-12-18: keep existing tab IDs while giving camera controls and
     // effects a page outside the nested graphics settings.
     Effects,
-    // 2026-12-26: the pages of the launcher (the owner: (words left out)
-    //): ray tracing on a page of its own, DLSS 5's rows in a group.
+    // 2026-12-26: the pages of the launcher: ray tracing on a page of its own, DLSS 5's rows in a group.
     RayTracing,
     Neural,
 }
@@ -92,9 +91,7 @@ impl Tab {
 /// one of the menu's own rows (its style, text size, ...), `+name` a choice
 /// taken at the start (cmac's `extra::STARTS`).
 pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
-    // 2026-12-26, laid out anew by the launcher's own pages (the owner: (words left out)
-    // 
-    //). The rows and their credits are those of before; a row that belongs to a page of
+    // 2026-12-26, laid out anew by the launcher's own pages. The rows and their credits are those of before; a row that belongs to a page of
     // the launcher's Settings stands on the page of the same name here.
     (
         Tab::Display,
@@ -105,9 +102,8 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "+display_mode",
                     "resolution",
                     "frame_rate",
-                    // A frame-rate cap typed as a number, under the cap's own choices (2026-12-12, the
-                    // to-do list: "fps cap, allow user input in f1 settings under frame rate cap in
-                    // display"): cmac's `look::Item::TypedCap`.
+                    // A frame-rate cap typed as a number, under the cap's own choices (2026-12-12):
+                    // cmac's `look::Item::TypedCap`.
                     "*frame_cap_typed",
                     // cmac's VSync row, after the frame-rate cap.
                     "+vsync",
@@ -136,8 +132,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         &[
             // The FSR version's row on an AMD card alone (cmac's menu decides, 2026-12-09).
             ("look.section.upscaler", &["upscaler", "upscaler_mode", "upscaler_sharpening", "+dlss_preset", "+fsr_version"]),
-            // The frames rows with the upscaler (2026-12-09, the user: (words left out)
-            //).
+            // The frames rows with the upscaler (2026-12-09).
             ("look.section.generation", &["frame_generation", "frame_generator"]),
             // AMD Anti-Lag 2 beside Reflex.
             ("look.section.latency", &["reflex", "antilag2", "frame_warp"]),
@@ -181,8 +176,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::RayTracing,
         &[
-            // All of it in one place, as in the launcher (the owner: (words left out)
-            //).
+            // All of it in one place, as in the launcher, Beer RR and Crisp too.
             (
                 "look.section.ray_tracing",
                 &["+ray_tracing", "ray_reconstruction", "+rr_raw", "+rt_quality", "+full_reflections", "global_illumination_quality", "reflection_quality"],
@@ -215,8 +209,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // keys it does not shape, and the page shows none of the input's own rows
             // (cmac's `look::shown_key`).
             ("look.section.pad", &["+prompts", "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
-            // "Mouse & Keyboard", with keyboard driving (2026-12-09, the user: (words left out)
-            //).
+            // "Mouse & Keyboard", with keyboard driving (2026-12-09).
             ("look.section.mouse_keyboard", &["+sensitivity", "+invert_y", "+wheel_invert", "*keyboard_driving"]),
             ("look.section.camera", &["+vehicle_auto_center"]),
             (
@@ -309,10 +302,9 @@ pub const MORE_NAME: &str = "look.group.more";
 pub const HIDDEN: &[&str] = &[];
 // ------------------------------------------------ the Graphics page's simple view (2026-12-13)
 //
-// 2026-12-13, the user's request: the F1 menu's Graphics page shows by
+// 2026-12-13: the F1 menu's Graphics page shows by
 // default only three graphics presets (Low, Medium, Console) and an
-// "Advanced" switch, "so people dont have graphical issues and it just
-// works"; only with Advanced on are the individual graphics settings shown.
+// "Advanced" switch, against settings that harm the picture; only with Advanced on are the individual graphics settings shown.
 // Both engines' F1 reads these, so the simple view is one choice for both:
 // the preset buttons and the switch stand at the top of the Graphics page
 // (their own section, not a group), the per-quality rows (the Quality,

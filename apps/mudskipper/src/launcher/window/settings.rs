@@ -1,17 +1,14 @@
 //! The Settings page. Ctrl+F, Ctrl+K or / go to the search; Esc clears it.
 //!
-//! 2026-12-23, the owner: (words left out)
-//!, with the explanation "on the right hand side
-//! of the screen", everything "pushed up really far", no title and a small search box
-//! over the video memory. So one topic is open at a time ([`Tab`]), its settings one
+//! 2026-12-23, laid out as another port does it, easier to skim: the explanation on the
+//! right, everything far up, no title and a small search box
+//! over the video memory. One topic is open at a time ([`Tab`]), its settings one
 //! compact line each under headings (`catalog::heading`), and what the one under the
 //! mouse or the keys does stands on the right in full ([`about`]). (Until then: groups
 //! that opened and closed down one page, each setting with its text under it.)
 //!
-//! 2026-12-25, the owner: (words left out)
-//!, then of the first try that day:
-//! "make it cleaner, easier to read, have profile options ... take info from the best
-//! builds". So the places stand down the left ([`nav`]), and the page opens on Quick
+//! 2026-12-25, reworked to be easy for new players with every setting still there to change:
+//! the places stand down the left ([`nav`]), and the page opens on Quick
 //! setup ([`start`]): the presets, a card each across the top, and under them the few settings
 //! that matter most in one list. My profiles is
 //! a place of its own (`profiles::page`), and each topic one of its own, roomy, with what
@@ -969,8 +966,7 @@ pub(super) fn quick_words<'v>(ui: &Ui, labels: &[&'v str], most: i32) -> (Vec<&'
     (short, w)
 }
 
-/// The quick settings (2026-12-28, the owner: (words left out)
-/// and (words left out)): one list from top to bottom, a row each, its name on the left and
+/// The quick settings (2026-12-28): one list from top to bottom, a row each, its name on the left and
 /// its control on the right: a switch, else its values side by side where they fit, else one
 /// between two arrows, each as wide as it needs. The same settings as on their own pages. `was`
 /// is the list as last drawn, `mine` those of [`QUICK`] there are. Returns its height.
@@ -1757,8 +1753,7 @@ mod tests {
     }
 
     /// The Quick setup's settings are there on every card, each a choice of two or more with its
-    /// value among them (2026-12-28, the owner: (words left out)
-    ///); a press of a value is that setting's own.
+    /// value among them (2026-12-28); a press of a value is that setting's own.
     #[test]
     fn the_quick_settings_are_everyones() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
@@ -1794,8 +1789,7 @@ mod tests {
         }
     }
 
-    /// 2026-12-25, the owner: (words left out)
-    ///. The main view holds a game's own graphics menu (the
+    /// 2026-12-25: every setting can be changed, Potato in use or not. The main view holds a game's own graphics menu (the
     /// screen, the upscaler, frame generation, ray tracing, quality and distances) and every
     /// setting that is no graphics setting; "Show all" every setting there is; and neither goes
     /// by the preset in use.

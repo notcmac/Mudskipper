@@ -17,7 +17,7 @@
 //! `end_title`): the title is suspended as the console suspends it (a second
 //! at most, in which it saves), a save still being written is waited for,
 //! the settings and the play time are written, the pipelines made in the run
-//! are kept, and the process ends with code 0. Forty of the owner's runs took
+//! are kept, and the process ends with code 0. Forty recorded runs took
 //! 10 to 90 ms for it. A process ended by force does none of that; the save
 //! before the one being written stays whole (cmac-hle `xgamesave.rs`: a new
 //! version is written beside it and takes its place in one rename).
@@ -45,7 +45,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 
 /// How long the game has to close by itself. The engine's own steps are bounded: a second
 /// for the title's suspend, three for a save still being written; the rest took under a
-/// tenth of a second in the owner's runs.
+/// tenth of a second in those runs.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a game that is to be ended by force is left alone while it writes
 /// a save ([`saving_now`]), and how often that is looked at meanwhile.
