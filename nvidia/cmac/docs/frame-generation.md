@@ -1,6 +1,6 @@
 # GDFG: frame generation from the game's own data
 
-GDFG (game data frame generation) is Mudskipper's own frame generation. It makes the frames between two real ones from what the game already knows: how far each surface moved, how deep it lies, and where the interface is. It needs no special hardware. It is the generator used where NVIDIA's DLSS frame generation cannot run, and `CMAC_FRAME_GENERATOR=gdfg` picks it on any card.
+GDFG (game data frame generation) is Mudskipper's own frame generation. It makes the frames between two real ones from what the game already knows: how far each surface moved, how deep it lies, and where the interface is. It needs no special hardware. It is the generator used where NVIDIA's DLSS frame generation cannot run, and `CMAC_FRAME_GENERATOR=gdfg` picks it on any card. On a Radeon, Mud-Vision can be chosen instead: it shows each real frame at once and fills the wait for the next one with frames moved on from it.
 
 The code is [`crates/cmac-gpu/src/gdfg.rs`](../crates/cmac-gpu/src/gdfg.rs) with its shader, [`gdfg/gdfg.hlsl`](../crates/cmac-gpu/src/gdfg/gdfg.hlsl).
 

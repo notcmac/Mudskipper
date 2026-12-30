@@ -23,10 +23,11 @@ labels: bug
 - Memory (RAM):
 - Windows version:
 - Mudskipper version (shown in the launcher):
+- Engine (shown on the launcher's Play page): CMAC / CMAC Native
 
 ## The launcher's bug report
 
-<!-- In the launcher: "Report a problem", in the panel on the left (it saves a zip to your Desktop). Attach that zip.
+<!-- In the launcher: "Report a problem", on the left (it saves a zip to your Desktop). Attach that zip.
      It holds the logs and what the launcher found on your PC, with your Windows user and
      computer names taken out. Without it we can usually only guess. -->
 
