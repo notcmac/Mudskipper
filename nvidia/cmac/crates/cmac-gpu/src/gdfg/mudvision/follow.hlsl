@@ -26,7 +26,10 @@ float2 mv_follow_src(float2 p) {
     if (!mv_has(MV_FLAG_FOLLOW)) return p;
     float4 f = mv_follow_at(p);
     float code = mv_follow_code(f.z);
-    float2 q = p - a * f.xy;
+    // (STEADY's CHASE (bit 17) with STEP (bit 19; steady.hlsl, defined after this fragment), mode 0: d is N-1 to N,
+    // the slide steps N to N+1: d scaled by the step ratio (cam_override's first word), as every other motion there.)
+    float k = (flags & ((1u << 17) | (1u << 19))) == ((1u << 17) | (1u << 19)) && mode == 0u ? cam_override[0][0] : 1.0;
+    float2 q = p - a * k * f.xy;
     if (code < 0.5 || any(q < 0.0) || any(q > 1.0)) return p;
     if (!(code > 1.5 || mv_follow_code(mv_follow_at(q).z) > 1.5)) return p;
     float2 ground = float2(f.z - 16.0 * code, f.w);

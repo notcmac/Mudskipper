@@ -56,6 +56,7 @@ pub(crate) mod flag {
     pub const STEADY_GAPS: u32 = crate::gdfg::mudvision::steady::flag::GAPS;
     pub const STEADY_BEHIND: u32 = crate::gdfg::mudvision::steady::flag::BEHIND;
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
+    pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -74,6 +75,10 @@ const STEADY_SAME_TOL: f32 = 0.3;
 /// `steady.hlsl`'s `MV_STEADY_MOVER_NEARER` and `MV_STEADY_BEHIND_SHARE`: BEHIND's other mover.
 const STEADY_MOVER_NEARER: f32 = 0.01;
 const STEADY_BEHIND_SHARE: f32 = 0.25;
+/// `steady.hlsl`'s `MV_STEADY_CHASE_MOVER` and `MV_STEADY_CHASE_MOST`: CHASE walks a landing moving more render texels
+/// than this, at most that many.
+const STEADY_CHASE_MOVER: f32 = 2.0;
+const STEADY_CHASE_MOST: i32 = 64;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
@@ -550,6 +555,34 @@ impl Inputs<'_> {
             && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
     }
 
+    /// `mv_steady_chase`: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over
+    /// STEADY_CHASE_MOVER texels), the first point at the landing's depth (bn): with N's own depth held and a part
+    /// that reads it on (as slide.rs binds it), that depth not nearer than bn by STEADY_NEARER; else `seen` (the
+    /// stash's covered test, not BEHIND's other mover).
+    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool) -> Option<[f32; 2]> {
+        let own = self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY);
+        let at_depth = |t: [f32; 2]| if own { self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6 } else { seen(t) };
+        let r = self.c.render_size;
+        let mt = [bm[0] * r[0], bm[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if l <= STEADY_CHASE_MOVER {
+            return None;
+        }
+        let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let most = ((self.c.a * l).ceil() as i32 + 2).min(STEADY_CHASE_MOST);
+        for k in 1..=most {
+            let t = [was[0] + k as f32 * stp[0], was[1] + k as f32 * stp[1]];
+            if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return None;
+            }
+            if at_depth(t) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
     /// `mv_steady_behind`: N's surface at t another mover than the landed one (bm, bn): its stash motion off bm by
     /// more than a render texel and a quarter of bm, and nearer by STEADY_MOVER_NEARER.
     fn steady_behind(&self, t: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
@@ -796,6 +829,13 @@ impl Inputs<'_> {
                 && let Some(g) = self.steady_gaps(bq, bm, bn, src)
             {
                 return Next { seen: false, src: g, n1, landed: true, kept_far: false };
+            }
+            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
+            // (STEADY's CHASE: first along the landing's own motion line, out from under what covered it.)
+            if self.c.has(flag::STEADY_CHASE)
+                && let Some(t) = self.steady_chase(src, bm, bn, &seen)
+            {
+                return Next { seen: false, src: t, n1, landed: true, kept_far: surface_kept(t) };
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
             let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];

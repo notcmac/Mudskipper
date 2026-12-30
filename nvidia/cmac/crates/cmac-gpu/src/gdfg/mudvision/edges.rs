@@ -70,10 +70,13 @@ pub(crate) mod twin {
         pub shadow: bool,
         /// `CMAC_AMD_MUDVISION_STEADY`'s sharp (the ahead pass's ext.w bit 4, `gapframe.rs`'s `mv_sharp`).
         pub sharp: bool,
+        /// `CMAC_AMD_MUDVISION_STEADY`'s chase (the ahead pass's ext.w bit 8 with `reveal`, the mending pass's
+        /// prm.w bit 4 with `dilate`): a chase camera's subject still on the picture over a streaming background.
+        pub chase: bool,
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false };
+    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false };
+    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -129,10 +132,17 @@ pub(crate) mod twin {
     /// [`follow_field`]; `gates` false: without its cheap gates and early stops (the light of all 16 ring texels,
     /// the motion bounds, and here the search's first hits too), as before they were added: the same field.
     pub(crate) fn follow_field_by(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool) -> Img {
+        follow_field_with(stash, pic, last, k, gates, true)
+    }
+
+    /// [`follow_field_by`]; `chase` (STEADY's CHASE, the field pass's prm.x): an evidence point whose ground point a
+    /// frame ago is not on the ground in N's stash (under a still caster: a chase camera's own car) votes in the
+    /// caster's frame instead.
+    pub(crate) fn follow_field_with(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool) -> Img {
         let now = light(stash, pic);
         let prev = last.map(|l| light(stash, l));
         let grown = bounds(stash, k);
-        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates));
+        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase));
         zone(&raw, &now, k)
     }
 
@@ -170,7 +180,8 @@ pub(crate) mod twin {
 
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool) -> [f32; 4] {
+    #[allow(clippy::too_many_arguments)]
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -340,8 +351,23 @@ pub(crate) mod twin {
                 let off = (0.5 * len(dt)).clamp(0.75, 0.25 * r1 as f32);
                 let e = along(if side == 0 { hi + off } else { (lo - off).max(-back) });
                 let te = stash.load(e[0].floor() as i32, e[1].floor() as i32);
-                if same(v2(te), vg, size) {
-                    let (n, l) = (at(now, e), at(prev, sub(e, mul(vg, size))));
+                let el = sub(e, mul(vg, size));
+                // (CHASE: the same ground point a frame ago, e - vg, not on the ground in N's stash: under a still
+                // caster (a chase camera's own car) its light is the caster's. Then the caster's frame instead: a
+                // shadow moving with its caster has at e - vo a frame ago the light it has at e now (lit past its
+                // trailing edge, dark inside its leading one); a shadow still on the ground had there its other side,
+                // up to |d| away. e - vo is never under the caster (e is the ground). The two lights are of other
+                // ground points, so the ground's own texture tells them apart too: alike within SHADOW_MOVED.)
+                let hidden = chase && !same(v2(stash.load(el[0].floor() as i32, el[1].floor() as i32)), vg, size);
+                if same(v2(te), vg, size) && hidden {
+                    let (n, l) = (at(now, e), at(prev, sub(e, mul(vo, size))));
+                    if n.min(l) >= SHADOW_MOVED * n.max(l) {
+                        moved += 1;
+                    } else {
+                        still += 1;
+                    }
+                } else if same(v2(te), vg, size) {
+                    let (n, l) = (at(now, e), at(prev, el));
                     let (lighter, darker) = if side == 0 { (n, l) } else { (l, n) };
                     if darker < SHADOW_MOVED * lighter {
                         moved += 1;
@@ -427,6 +453,13 @@ pub(crate) mod twin {
     const HOLE_MOTION: f32 = 1.0;
     const HOLE_DEPTH: f32 = 0.1;
     const DILATE_NEARER: f32 = 0.02;
+    /// `MV_CHASE_MOVER`: a motion more than this many stash texels from none is a mover's (`mv_mover` against a
+    /// still one).
+    const CHASE_MOVER: f32 = 2.0;
+    /// `MV_CHASE_STILL`: under this many stash texels a frame, still on the picture.
+    const CHASE_STILL: f32 = 1.0;
+    /// `MV_CHASE_MOST`: the chase walk's most texels.
+    const CHASE_MOST: i32 = 64;
 
     fn len(v: [f32; 2]) -> f32 {
         (v[0] * v[0] + v[1] * v[1]).sqrt()
@@ -450,6 +483,14 @@ pub(crate) mod twin {
     /// The `mend` pass over the whole stash (`holes`: bit 1, `dilate`: bit 2).
     /// The dilation keeps the chosen texel's mended motion (a texel taking a glass texel moves with the glass's car).
     pub(crate) fn mend(stash: &Img, holes: bool, dilate: bool) -> Img {
+        mend_by(stash, holes, dilate, false)
+    }
+
+    /// [`mend`]; `chase` (bit 4): the dilation never takes a surface still on the picture (under a texel a frame)
+    /// over a texel whose own motion is a mover's distance from it (a chase camera's subject over its streaming
+    /// ground: one more texel of that ground would stand still with it).
+    pub(crate) fn mend_by(stash: &Img, holes: bool, dilate: bool, chase: bool) -> Img {
+        let size = [stash.w as f32, stash.h as f32];
         Img::new(stash.w, stash.h, |x, y| {
             let mut c = stash.load(x as i32, y as i32);
             let nc = c[2];
@@ -462,7 +503,7 @@ pub(crate) mod twin {
                     for i in -1..=1 {
                         let q = ((x as i32 + i).clamp(0, stash.w as i32 - 1), (y as i32 + j).clamp(0, stash.h as i32 - 1));
                         let t = stash.load(q.0, q.1);
-                        if t[2] > nb {
+                        if t[2] > nb && !(chase && chase_still_over(t, c, size)) {
                             nb = t[2];
                             best = t;
                             bq = q;
@@ -476,6 +517,12 @@ pub(crate) mod twin {
             }
             c
         })
+    }
+
+    /// `mv_chase_still_over`: t still on the picture (under `CHASE_STILL` texels a frame) and c's motion more than a
+    /// mover's distance from it.
+    fn chase_still_over(t: [f32; 4], c: [f32; 4], size: [f32; 2]) -> bool {
+        len(mul([t[0], t[1]], size)) < CHASE_STILL && len(mul(sub([c[0], c[1]], [t[0], t[1]]), size)) > CHASE_MOVER
     }
 
     /// `mv_mend_xy`: the holes walk at texel (x, y), whose stash value is c (c's own motion without `holes`).
@@ -664,6 +711,27 @@ pub(crate) mod twin {
                     }
                 }
                 bp = pick;
+                // (CHASE: the farthest surface's motion of x's tile a mover's: its source x - s vb lies under the
+                // occluder; stepped along vb a texel at a time, out of it, the first farther texel: the background
+                // stretched over the band, never x itself unmoved (the background frozen behind a still subject).)
+                let vb = back[4];
+                let vt = mul(vb, rs);
+                let lv = len(vt);
+                if parts.chase && lv > CHASE_MOVER {
+                    let q0 = sub(x, xs(vb, s));
+                    let stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
+                    let most = ((s * lv).ceil() as i32 + 2).min(CHASE_MOST);
+                    for k in 0..=most {
+                        let q = [q0[0] + k as f32 * stp[0], q0[1] + k as f32 * stp[1]];
+                        if !inside(q) {
+                            break;
+                        }
+                        if at_b(q)[2] < nb {
+                            bp = q;
+                            break;
+                        }
+                    }
+                }
             }
             if let Some(f) = field.filter(|_| parts.shadow) {
                 let fa = |uv: [f32; 2]| f.point(sat(uv));
@@ -692,7 +760,7 @@ pub(crate) mod twin {
     /// [`slide`] with N's follow field (the shadows' step, with `parts.shadow`).
     pub(crate) fn slide_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
         if parts.holes || parts.dilate {
-            ahead_with(&mend(stash, parts.holes, parts.dilate), pic, s, parts, field)
+            ahead_with(&mend_by(stash, parts.holes, parts.dilate, parts.chase), pic, s, parts, field)
         } else {
             ahead_with(stash, pic, s, parts, field)
         }
@@ -988,6 +1056,8 @@ mod tests {
         parked: bool,
         patch: bool,
         line: bool,
+        /// The box's light (0.85; a dark car 0.1).
+        body: f32,
     }
 
     impl ShadowScene {
@@ -1009,6 +1079,7 @@ mod tests {
                 parked: false,
                 patch: false,
                 line: false,
+                body: 0.85,
             }
         }
 
@@ -1033,6 +1104,14 @@ mod tests {
         fn van() -> ShadowScene {
             let large = ShadowScene::large();
             ShadowScene { car: [0.0, -24.0 / large.out[1] as f32], core: 0.45, band: 12.0, ramp: 24.0, ..large }
+        }
+
+        /// [`ShadowScene::large`] under a chase camera (the player's own car): the box still on the picture, the road
+        /// streaming down `speed` pixels a frame under it, its shadow `len` long (still on the picture with it), the
+        /// box `body` light.
+        fn chase(len: f32, body: f32, speed: f32) -> ShadowScene {
+            let large = ShadowScene::large();
+            ShadowScene { bg: [0.0, speed / large.out[1] as f32], car: [0.0, 0.0], shadow_len: len, body, ..large }
         }
 
         fn px(&self) -> [f32; 2] {
@@ -1061,7 +1140,7 @@ mod tests {
             let (b, sh) = self.rects(t);
             let inr = |r: [f32; 4], q: [f32; 2]| q[0] >= r[0] && q[0] < r[1] && q[1] >= r[2] && q[1] < r[3];
             if inr(b, px) {
-                return 0.85;
+                return self.body;
             }
             // (The road's own point: where it was at time 0.)
             let g = [px[0] - t * self.bg[0] * self.px()[0], px[1] - t * self.bg[1] * self.px()[1]];
@@ -1404,6 +1483,237 @@ mod tests {
                 let none = twin::follow_field_by(&stash, &pic, None, 1.0, true);
                 assert!(bits(&none) == bits(&twin::follow_field_by(&stash, &pic, None, 1.0, false)));
             }
+        }
+    }
+
+    // ---- CHASE (the user's 2026-12-30 drive: (words left out) and (words left out)
+    // when the camera follows them, never with the view still): the subject still on the picture, the
+    // ground streaming past it.
+
+    /// A chase camera's made scene: the subject (nearness 0.5, a bright body) still on the picture inside `body`
+    /// (pixels, x0 x1 y0 y1), the ground (0.2, textured) streaming past it with `flow` (pixels a frame at picture
+    /// point p, from the last frame to this one). The picture 4 x 4 samples a pixel, the stash at the render texel's
+    /// centre, the nearest of 3 x 3 (the stash pass).
+    struct Chase {
+        out: [usize; 2],
+        render: [usize; 2],
+        body: [f32; 4],
+        /// A disc instead of the box: centre and radius (pixels).
+        disc: Option<([f32; 2], f32)>,
+        /// The ground's motion: translation (pixels a frame) and a turn (radians a frame) about `body`'s centre.
+        flow: [f32; 2],
+        turn: f32,
+    }
+
+    impl Chase {
+        fn road() -> Chase {
+            Chase { out: [128, 24], render: [64, 12], body: [40.0, 56.0, -1.0, 99.0], disc: None, flow: [8.0, 0.0], turn: 0.0 }
+        }
+        fn orbit() -> Chase {
+            Chase { out: [160, 160], render: [80, 80], body: [0.0; 4], disc: Some(([80.0, 80.0], 14.0)), flow: [8.0, 0.0], turn: 0.12 }
+        }
+        fn subject(&self, p: [f32; 2]) -> bool {
+            match self.disc {
+                Some((c, r)) => (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) < r * r,
+                None => p[0] >= self.body[0] && p[0] < self.body[1] && p[1] >= self.body[2] && p[1] < self.body[3],
+            }
+        }
+        fn centre(&self) -> [f32; 2] {
+            self.disc.map_or([0.5 * (self.body[0] + self.body[1]), 0.5 * (self.body[2] + self.body[3])], |d| d.0)
+        }
+        /// The ground's motion at p, pixels a frame.
+        fn motion(&self, p: [f32; 2]) -> [f32; 2] {
+            let c = self.centre();
+            let (sn, cs) = self.turn.sin_cos();
+            let d = [p[0] - c[0], p[1] - c[1]];
+            [cs * d[0] - sn * d[1] - d[0] + self.flow[0], sn * d[0] + cs * d[1] - d[1] + self.flow[1]]
+        }
+        /// The ground point (where it is at time 0) seen at p at time t: g + t v(g) = p.
+        fn ground_at(&self, p: [f32; 2], t: f32) -> [f32; 2] {
+            let mut g = p;
+            for _ in 0..12 {
+                let v = self.motion(g);
+                g = [p[0] - t * v[0], p[1] - t * v[1]];
+            }
+            g
+        }
+        fn ground(&self, g: [f32; 2]) -> f32 {
+            0.45 + 0.15 * (g[0] * 0.9).sin() * (g[1] * 0.31 + 0.4).cos() + 0.1 * (g[0] * 0.37 + g[1] * 0.53 + 1.0).sin()
+        }
+        fn colour(&self, p: [f32; 2], t: f32) -> f32 {
+            if self.subject(p) { 0.95 } else { self.ground(self.ground_at(p, t)) }
+        }
+        fn picture(&self, t: f32) -> Img {
+            let [w, h] = self.out;
+            Img::new(w, h, |x, y| {
+                let mut c = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        c += self.colour([x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0], t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        }
+        fn stash(&self) -> Img {
+            let [w, h] = self.render;
+            let k = [self.out[0] as f32 / w as f32, self.out[1] as f32 / h as f32];
+            let raw = Img::new(w, h, |x, y| {
+                let p = [(x as f32 + 0.5) * k[0], (y as f32 + 0.5) * k[1]];
+                if self.subject(p) {
+                    [0.0, 0.0, 0.5, 1.0]
+                } else {
+                    let v = self.motion(p);
+                    [v[0] / self.out[0] as f32, v[1] / self.out[1] as f32, 0.2, 1.0]
+                }
+            });
+            Img::new(w, h, |x, y| {
+                let mut best = raw.load(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw.load(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// Of the ground's pixels at s within `near` pixels of the subject (`near` .. `far`): (frozen: N's own
+        /// pixel kept where the truth moved off it; wrong: off the truth by more than 0.06 where N showed that
+        /// ground point; counted wrong of).
+        fn measure(&self, got: &Img, s: f32, near: f32, far: f32) -> (usize, usize, usize) {
+            let (n, truth) = (self.picture(0.0), self.picture(s));
+            let w = self.out[0];
+            let (mut frozen, mut wrong, mut seen) = (0, 0, 0);
+            for y in 0..self.out[1] {
+                for x in 0..w {
+                    let p = [x as f32 + 0.5, y as f32 + 0.5];
+                    let d = self.gap(p);
+                    if self.subject(p) || !(near..far).contains(&d) {
+                        continue;
+                    }
+                    let (g, t, o) = (got.px[y * w + x][0], truth.px[y * w + x][0], n.px[y * w + x][0]);
+                    if (g - o).abs() < 0.02 && (t - o).abs() > 0.06 {
+                        frozen += 1;
+                    }
+                    // (Seen: the truth's ground point at time 0 clear of the subject by 2 pixels.)
+                    let g0 = self.ground_at(p, s);
+                    if self.gap(g0) >= 2.0 && !self.subject(g0) {
+                        seen += 1;
+                        if (g - t).abs() > 0.06 {
+                            wrong += 1;
+                        }
+                    }
+                }
+            }
+            (frozen, wrong, seen)
+        }
+        /// How far p is outside the subject (pixels; 0 inside).
+        fn gap(&self, p: [f32; 2]) -> f32 {
+            match self.disc {
+                Some((c, r)) => (((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt() - r).max(0.0),
+                None => (self.body[0] - p[0]).max(p[0] - self.body[1]).max(self.body[2] - p[1]).max(p[1] - self.body[3]).max(0.0),
+            }
+        }
+    }
+
+    /// T1, the gap path: the player's car still on the picture, the road streaming right 8 pixels a frame. Behind
+    /// its rear (the right side) the road comes out from under it; the reveal took x itself, unmoved (the road
+    /// frozen in a band s x 8 pixels wide behind the rear), and the 3 x 3 rings (the stash's and the mending
+    /// pass's dilation) carried the car's motion, none, onto the road beside it. With CHASE the band is the road
+    /// stretched out of the car, and the mending pass's ring of road moves with the road.
+    #[test]
+    fn a_chased_cars_rear_leaves_no_frozen_road() {
+        let scene = Chase::road();
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        for s in [0.25f32, 0.5, 0.75] {
+            let before = twin::slide(&stash, &pic, s, Parts { chase: false, ..twin::ALL });
+            let after = twin::slide(&stash, &pic, s, twin::ALL);
+            let (rb, ra) = (scene.measure(&before, s, 0.0, 12.0), scene.measure(&after, s, 0.0, 12.0));
+            let (fb, fa) = (scene.measure(&before, s, 12.0, 60.0), scene.measure(&after, s, 12.0, 60.0));
+            eprintln!("chased car s {s}: near (frozen, wrong seen, seen) before {rb:?} after {ra:?}; farther before {fb:?} after {fa:?}");
+            assert!(ra.0 * 3 <= rb.0 * 2, "s {s}: the road frozen beside the car: after {ra:?} against before {rb:?}");
+            assert!(ra.1 * 2 <= rb.1, "s {s}: wrong seen road beside the car: after {ra:?} against before {rb:?}");
+            assert!(fa.1 <= fb.1, "s {s}: the road farther off: after {fa:?} against before {fb:?}");
+            // (The car itself as it was.)
+            let w = scene.out[0];
+            assert!((0..scene.out[1]).all(|y| (42..54).all(|x| after.px[y * w + x][0] > 0.9)), "s {s}: the car");
+        }
+    }
+
+    /// T3, the gap path: the player running in a circle, the camera orbiting them: the ground turns about them and
+    /// slides (walking: 3 pixels and 0.06 radians a frame; running: 8 and 0.12), the player a still disc in the
+    /// middle. The ring of ground around them stood still with them before (the dilation's ring of their motion);
+    /// with CHASE it moves with the ground where the ground moves a mover's distance (running).
+    #[test]
+    fn a_player_orbited_leaves_no_frozen_ring() {
+        for (flow, turn) in [(3.0f32, 0.06f32), (8.0, 0.12)] {
+            let scene = Chase { flow: [flow, 0.0], turn, ..Chase::orbit() };
+            let (stash, pic) = (scene.stash(), scene.picture(0.0));
+            for s in [0.25f32, 0.5, 0.75] {
+                let before = twin::slide(&stash, &pic, s, Parts { chase: false, ..twin::ALL });
+                let after = twin::slide(&stash, &pic, s, twin::ALL);
+                let (rb, ra) = (scene.measure(&before, s, 0.0, 8.0), scene.measure(&after, s, 0.0, 8.0));
+                let (fb, fa) = (scene.measure(&before, s, 8.0, 60.0), scene.measure(&after, s, 8.0, 60.0));
+                eprintln!("orbit {flow} {turn} s {s}: ring (frozen, wrong seen, seen) before {rb:?} after {ra:?}; farther before {fb:?} after {fa:?}");
+                assert!(ra.0 <= rb.0 && ra.1 <= rb.1, "s {s}: the ring: after {ra:?} against before {rb:?}");
+                assert!(fa.1 <= fb.1, "s {s}: farther off: after {fa:?} against before {fb:?}");
+            }
+        }
+    }
+
+    /// CHASE leaves the still view's movers as they were: the flight-like car (the camera nearly still) and the
+    /// shadow scenes, byte for byte, where no tile's background moves by a mover's distance; and a still subject
+    /// over still ground is no chase.
+    #[test]
+    fn chase_leaves_the_still_views_movers() {
+        let bits = |f: &Img| f.px.iter().flat_map(|t| t.map(f32::to_bits)).collect::<Vec<u32>>();
+        for shrink in [0.0f32, 1.0, 2.0] {
+            let scene = Scene { shrink, ..Scene::flight_like() };
+            for a in [0.25f32, 0.5, 0.75] {
+                let on = run(&scene, a, twin::ALL).1;
+                let off = run(&scene, a, Parts { chase: false, ..twin::ALL }).1;
+                assert!(bits(&on) == bits(&off), "shrink {shrink} a {a}");
+            }
+        }
+        let still = Chase { flow: [0.0, 0.0], ..Chase::road() };
+        let (stash, pic) = (still.stash(), still.picture(0.0));
+        let on = twin::slide(&stash, &pic, 0.5, twin::ALL);
+        assert!(bits(&on) == bits(&twin::slide(&stash, &pic, 0.5, Parts { chase: false, ..twin::ALL })));
+    }
+
+    /// T2: the player's car's shadow under a chase camera ("the shadow flicks back and forward"): the box and its
+    /// shadow still on the picture, the road streaming under them 6 to 12 pixels a frame. The leading edge's evidence
+    /// point (the last dark point, under the box) looked up the last frame at e - vg, the same road point a frame
+    /// ago: on the box there (the box is still), so the box's light voted (a dark car's "still"), and by speed the
+    /// shadow went from marked to unmarked. The evidence counts only where N's stash at e - vg is the ground. Marked
+    /// must hold at every speed and body light.
+    #[test]
+    fn a_chased_cars_shadow_is_marked_at_every_speed() {
+        for len in [6.0f32, 140.0] {
+            let mut row = Vec::new();
+            for body in [0.85f32, 0.1] {
+                for speed in [6.0f32, 8.0, 10.0, 12.0] {
+                    let scene = ShadowScene::chase(len, body, speed);
+                    let (stash, pic) = (scene.stash(), scene.picture(0.0));
+                    let last = scene.picture(-1.0);
+                    let field = twin::follow_field(&stash, &pic, Some(&last), 1.0);
+                    let old = twin::follow_field_with(&stash, &pic, Some(&last), 1.0, true, false);
+                    let (_, sh) = scene.rects(0.0);
+                    let inset = if len > 20.0 { 4.0 } else { 0.0 };
+                    let r = [sh[0] + inset, sh[1] - inset, sh[2] + inset, sh[3] - inset];
+                    let s = [scene.render[0] as f32 / scene.px()[0], scene.render[1] as f32 / scene.px()[1]];
+                    let span = |a: f32, b: f32, s: f32| ((b * s) as i32 - (a * s).ceil() as i32).max(0) as usize;
+                    row.push((body, speed, scene.marked(&field, r), span(r[0], r[1], s[0]) * span(r[2], r[3], s[1]), scene.marked(&old, r)));
+                }
+            }
+            eprintln!("chased shadow {len}: (body, speed, marked, of, marked without CHASE) {row:?}");
+            let (lo, hi) = (row.iter().map(|t| t.2).min().unwrap_or(0), row.iter().map(|t| t.2).max().unwrap_or(0));
+            assert!(lo * 10 >= hi * 9, "len {len}: marked from {lo} to {hi} by speed and light: {row:?}");
+            // (Its rows whose texel is not yet half dark, at the rectangle's ends, are never marked.)
+            assert!(row.iter().all(|t| t.2 * 10 >= t.3 * 6), "len {len}: the shadow marked: {row:?}");
         }
     }
 

@@ -821,6 +821,11 @@ const EDGE_EDITS: [(&str, &str); 4] = [
 #define MV_HOLE_MOTION 1.0
 #define MV_HOLE_DEPTH 0.1
 #define MV_DILATE_NEARER 0.02
+// (STEADY's CHASE: a motion more than MV_CHASE_MOVER stash texels from none is a mover's; under MV_CHASE_STILL a
+// frame is still on the picture; the reveal's walk takes at most MV_CHASE_MOST texels.)
+#define MV_CHASE_MOVER 2.0
+#define MV_CHASE_STILL 1.0
+#define MV_CHASE_MOST 64
 float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1.0 - z); }
 
 // Mud-Vision's shadows (ext.w bit 2): the follow field of this frame in T4 (`follow_field`, its size the
@@ -904,6 +909,22 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
             if (all(q >= 0.0) && all(q <= 1.0) && dq < pd && mv_nearness(at_b(q).z) < nb) { pd = dq; pick = q; }
         }
         bp = pick;
+        // (STEADY's CHASE, ext.w bit 8: the farthest surface's motion of x's tile a mover's: its source x - s vb lies
+        // under the occluder; stepped along vb a texel at a time, out of it, the first farther texel: the background
+        // stretched over the band, never x itself unmoved (the background frozen behind a still subject).)
+        float2 vb = back[4];
+        float2 vt = vb * rs;
+        float lv = length(vt);
+        if ((mv_bits & 8u) != 0u && lv > MV_CHASE_MOVER) {
+            float2 q0 = x - s * vb;
+            float2 stp = vt / lv / rs;
+            int most = min((int)ceil(s * lv) + 2, MV_CHASE_MOST);
+            [loop] for (int k = 0; k <= most; k++) {
+                float2 q = q0 + float(k) * stp;
+                if (any(q < 0.0) || any(q > 1.0)) break;
+                if (mv_nearness(at_b(q).z) < nb) { bp = q; break; }
+            }
+        }
     }
 "#,
     ),
@@ -976,7 +997,10 @@ void mend(uint3 di : SV_DispatchThreadID) {
                 int2 q = clamp(p + int2(i, j), int2(0, 0), m);
                 float4 t = T0.Load(int3(q, 0));
                 float nt = mv_nearness(t.z);
-                if (nt > nb) { nb = nt; best = t; bq = q; }
+                // (STEADY's CHASE, bit 4: never a surface still on the picture over a texel whose motion is a
+                // mover's distance from it: a chase camera's subject over its streaming ground.)
+                bool still_over = (bits & 4u) != 0u && length(t.xy * sz.xy) < MV_CHASE_STILL && length((c.xy - t.xy) * sz.xy) > MV_CHASE_MOVER;
+                if (nt > nb && !still_over) { nb = nt; best = t; bq = q; }
             }
         if (any(bq != p)) best.xy = mv_mend_xy(bq, best);
         c = best;
@@ -1233,9 +1257,22 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
             float off = clamp(0.5 * length(d * sz.xy), 0.75, 0.25 * float(r1));
             float2 e = pc + sg * u * (side == 0 ? hi + off : max(lo - off, -back));
             float4 te = T0.Load(int3(clamp(int2(floor(e)), int2(0, 0), m), 0));
-            if (mv_same(te.xy, vg, sz.xy)) {
+            float2 el = e - vg * sz.xy;
+            // (STEADY's CHASE, prm.x 1: the same ground point a frame ago, e - vg, not on the ground in N's stash:
+            // under a still caster (a chase camera's own car) its light is the caster's. Then the caster's frame
+            // instead: a shadow moving with its caster has at e - vo a frame ago the light it has at e now (lit past
+            // its trailing edge, dark inside its leading one); a shadow still on the ground had there its other side,
+            // up to |d| away. e - vo is never under the caster (e is the ground). The two lights are of other ground
+            // points, so the ground's own texture tells them apart too: alike within MV_SHADOW_MOVED.)
+            bool hidden = prm.x > 0.5 && !mv_same(T0.Load(int3(clamp(int2(floor(el)), int2(0, 0), m), 0)).xy, vg, sz.xy);
+            if (mv_same(te.xy, vg, sz.xy) && hidden) {
                 float now = mv_light_now(e);
-                float last = mv_light_last(e - vg * sz.xy);
+                float then = mv_light_last(e - vo * sz.xy);
+                if (min(now, then) >= MV_SHADOW_MOVED * max(now, then)) moved++;
+                else still++;
+            } else if (mv_same(te.xy, vg, sz.xy)) {
+                float now = mv_light_now(e);
+                float last = mv_light_last(el);
                 float lighter = side == 0 ? now : last;
                 float darker = side == 0 ? last : now;
                 if (darker < MV_SHADOW_MOVED * lighter) moved++;
@@ -1521,7 +1558,9 @@ impl Follow {
         stamp(list, 2);
         let table = p.table([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), Some((&last, LIGHT_FORMAT)), Some((&grown, F32X4)), None], (&out, FIELD_FORMAT));
         let had = if had_last { 1.0 } else { 0.0 };
-        p.dispatch_with(list, &field, table, used, [0.0, 0.0, had, scale], ext, None);
+        // (prm.x: STEADY's CHASE, the evidence under a still caster in its frame.)
+        let chase = if crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0 { 1.0 } else { 0.0 };
+        p.dispatch_with(list, &field, table, used, [chase, 0.0, had, scale], ext, None);
         // SAFETY: an open list; the field written before the spread reads and writes it in place.
         unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
         stamp(list, 3);
@@ -1563,15 +1602,16 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
     fill_outside(slot, || build_edges(device, camera))
 }
 
-/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp
-/// (`CMAC_AMD_MUDVISION_STEADY`'s part).
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool) -> f32 {
-    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp))
+/// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp,
+/// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal).
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool) -> f32 {
+    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp) + 8 * u8::from(chase && edges.reveal))
 }
 
-/// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate; 0: no mending pass.
-fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges) -> f32 {
-    f32::from(u8::from(edges.holes) + 2 * u8::from(edges.dilate))
+/// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate, 4 chase (only with dilate); 0: no mending
+/// pass.
+fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges, chase: bool) -> f32 {
+    f32::from(u8::from(edges.holes) + 2 * u8::from(edges.dilate) + 4 * u8::from(chase && edges.dilate))
 }
 
 /// Mud-Vision's slide 1 with the edge parts `edges` (at least one on): [`record_with_camera`]'s gap frame of
@@ -1614,7 +1654,8 @@ pub(crate) fn record_edges(
     let tr = crate::host::transition;
     let words = camera.map(CameraOverride::words);
     let sharp = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::SHARP != 0;
-    let mend_bits = edge_mend_bits(edges);
+    let chase = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0;
+    let mend_bits = edge_mend_bits(edges, chase);
     super::with_stash(list, r.game, |stash| {
         let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
         let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
@@ -1656,7 +1697,7 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp);
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase);
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.

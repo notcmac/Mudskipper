@@ -69,8 +69,13 @@ pub(crate) mod flag {
     /// surface's nearness) moving with it there: not revealed (a leaf's or a car roof's edge texel jittered onto the sky
     /// in N+1 only; the reveal search took the sky: bright dots on slide 2). Bit 18, the free bit below STEP.
     pub const STAY: u32 = 1 << 18;
+    /// A chase camera's subject still on the picture over a streaming background (the user's 2026-12-30 drive: the
+    /// back of the car ghosty, a ring round the player running in a circle): mode 0's covered landing takes the first N
+    /// point at its depth along its own motion line, and the gap slides' reveal and dilation (`gapframe.rs` ext.w bit 8,
+    /// the mending pass's bit 4) leave the background moving. Bit 17, the free bit below STAY.
+    pub const CHASE: u32 = 1 << 17;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -80,8 +85,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 24] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay"];
-    const BITS: [u32; 24] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY];
+    const WORDS: [&str; 25] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase"];
+    const BITS: [u32; 25] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -196,6 +201,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::STEP, 0, "step on by default");
         assert_eq!(parse(Some("stay"), true), flag::STAY);
         assert_ne!(flag::ALL & flag::STAY, 0, "stay on by default");
+        assert_eq!(parse(Some("chase"), true), flag::CHASE);
+        assert_ne!(flag::ALL & flag::CHASE, 0, "chase on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -237,7 +244,11 @@ mod tests {
         // (Every steady bit its own, and none among the lanes' bits 0-10.)
         assert!(src.contains("#define MV_FLAG_STEADY_STAY (1u << 18)"));
         assert_eq!(flag::STAY, 1 << 18);
-        let bits = [flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        assert!(src.contains("#define MV_FLAG_STEADY_CHASE (1u << 17)"));
+        assert_eq!(flag::CHASE, 1 << 17);
+        // (follow.hlsl comes before steady.hlsl: its CHASE and STEP bits are written out.)
+        assert!(include_str!("follow.hlsl").contains("((1u << 17) | (1u << 19))") && flag::CHASE == 1 << 17 && flag::STEP == 1 << 19);
+        let bits = [flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -1115,11 +1126,14 @@ mod tests {
         let t = treetop();
         let unheld = treetop().unheld();
         for a in [0.25f32, 0.5, 0.75] {
-            let (before, k) = sky_wrong(&t.slide(a, BASE | (flag::ALL & !flag::HALO)), a);
+            // (CHASE takes some of the halo away by itself where N's own depth is held: the before is without it.)
+            let (before, k) = sky_wrong(&t.slide(a, BASE | (flag::ALL & !flag::HALO & !flag::CHASE)), a);
             let all = t.slide(a, BASE | flag::ALL);
             let (after, _) = sky_wrong(&all, a);
             let (alone, _) = sky_wrong(&t.slide(a, BASE | flag::HALO), a);
-            let (none, _) = sky_wrong(&unheld.slide(a, BASE | flag::ALL), a);
+            // (CHASE reads N's own depth too: the not-held compare is made without it on both sides.)
+            let (none, _) = sky_wrong(&unheld.slide(a, BASE | (flag::ALL & !flag::CHASE)), a);
+            eprintln!("treetop a {a}: held without HALO, with CHASE {}", sky_wrong(&t.slide(a, BASE | (flag::ALL & !flag::HALO)), a).0);
             eprintln!("treetop a {a}: sky wrong without HALO {before}, with it {after} (HALO alone {alone}), not held {none}; of {k}");
             assert!(before >= 10, "a {a}: the scene shows the halo ({before})");
             assert_eq!(after, 0, "a {a}");
@@ -1179,10 +1193,14 @@ mod tests {
         let s = leaves();
         let unheld = leaves().unheld();
         for a in [0.25f32, 0.5, 0.75] {
-            let (before, k) = gap_wrong(&s.slide(a, BASE | (flag::ALL & !flag::GAPS)), a);
+            // (CHASE takes the road along its motion line by itself where N's own depth is held: the before is
+            // without it.)
+            let (before, k) = gap_wrong(&s.slide(a, BASE | (flag::ALL & !flag::GAPS & !flag::CHASE)), a);
             let all = s.slide(a, BASE | flag::ALL);
             let (after, _) = gap_wrong(&all, a);
-            let (none, _) = gap_wrong(&unheld.slide(a, BASE | flag::ALL), a);
+            // (CHASE reads N's own depth too: the not-held compare is made without it on both sides.)
+            let (none, _) = gap_wrong(&unheld.slide(a, BASE | (flag::ALL & !flag::CHASE)), a);
+            eprintln!("leaf gaps a {a}: held without GAPS, with CHASE {}", gap_wrong(&s.slide(a, BASE | (flag::ALL & !flag::GAPS)), a).0);
             eprintln!("leaf gaps a {a}: road wrong without GAPS {before}, with it {after}, not held {none}; of {k}");
             assert!(k >= 6, "a {a}: {k}");
             assert!(after <= 2, "a {a}: {after}");
@@ -1933,5 +1951,134 @@ mod tests {
         let (t, _) = jittered(0.3, 0.0, (24.0, 104.0));
         let t = t.unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::STAY)));
+    }
+
+    // ---- CHASE (the user's 2026-12-30 drive: the back of the followed car ghosty, never with the view still).
+
+    /// A layered scene on the wider picture (as [`layered`]), N's own depth held, `class` written to the stash's
+    /// .w of every layer nearer than the first (8: class 1).
+    fn layered_wide(layers: &[Layer], class: bool) -> Wide {
+        let c = |x: u32| x as f32 + 0.5;
+        let n = Img::new(TW, H, |x, _| {
+            let v = top(layers, c(x), 0.0).map_or(0.0, |t| t.1);
+            [v, v, v, 1.0]
+        });
+        let raw = |tx: i32, t: f32| top(layers, (tx.clamp(0, TRW as i32 - 1) * 2 + 1) as f32, t).map(|(k, _)| k).unwrap_or(0);
+        let stash = Img::new(TRW, RH, |tx, _| {
+            let mut k = raw(tx as i32, 0.0);
+            for d in [-1, 1] {
+                let j = raw(tx as i32 + d, 0.0);
+                if layers[j].near > layers[k].near {
+                    k = j;
+                }
+            }
+            [layers[k].vel / TRW as f32, 0.0, layers[k].near, if class && k > 0 { 8.0 } else { 0.0 }]
+        });
+        let motion = Img::new(TRW, RH, |tx, _| [-layers[raw(tx as i32, 1.0)].vel, 0.0, 0.0, 0.0]);
+        let depth = Img::new(TRW, RH, |tx, _| [layers[raw(tx as i32, 1.0)].near, 0.0, 0.0, 0.0]);
+        let own = Img::new(TRW, RH, |tx, _| [layers[raw(tx as i32, 0.0)].near, 0.0, 0.0, 0.0]);
+        Wide(Scene { n, stash, motion, depth, n_depth: Some(own) })
+    }
+
+    /// A ramp along the road (0.05 at its point 0, 0.004 more a pixel): a slide's value names the road point it
+    /// took, so how far it moved shows.
+    fn ramp(u: f32) -> f32 {
+        0.05 + 0.004 * u
+    }
+
+    /// Revealed road pixels in `cols` at a (the truth road, its point at N under the car) that ran back: the road
+    /// point taken (by the ramp) more than half a pixel ahead of x along the motion, against the road around it (a
+    /// copy from the search's points ahead). Of the band: (ran back, band).
+    fn ran_back(layers: &[Layer], s: &Img, a: f32, cols: std::ops::Range<u32>) -> (usize, usize) {
+        let (mut n, mut k) = (0, 0);
+        for x in cols {
+            let xc = x as f32 + 0.5;
+            if top(layers, xc, a).map(|t| t.0) != Some(0) || top(layers, xc - 2.0 * layers[0].vel * a, 0.0).map(|t| t.0) == Some(0) {
+                continue;
+            }
+            k += 1;
+            let u = (s.at(x, 12)[0] - 0.05) / 0.004;
+            if xc - u < -0.5 {
+                n += 1;
+            }
+        }
+        (n, k)
+    }
+
+    /// T1, slide 2: the player's car still on the picture (pixels 40-56), the road streaming right 4 texels a frame
+    /// under a chase camera. Behind its rear the road lands, N had the car there: covered (or BEHIND's other mover for
+    /// a car only 3 % nearer); GLASS, HALO, STILL, REVEAL and STAY all ask the car's motion to be the road's, so the
+    /// reveal search's 4 directions copied the road from 4 or 8 pixels on: the road behind the rear ran back against
+    /// the road around it. With CHASE the road is taken along its own motion line from the car's own edge (N's own
+    /// depth): stretched out from under the car, never running back.
+    #[test]
+    fn a_chased_cars_rear_road_never_runs_back_in_slide_2() {
+        for (car_near, class) in [(0.3f32, false), (0.3, true), (0.103, false), (0.103, true)] {
+            let layers = [Layer { near: 0.1, vel: 4.0, span: None, tex: ramp }, Layer { near: car_near, vel: 0.0, span: Some((40.0, 56.0)), tex: car }];
+            let w = layered_wide(&layers, class);
+            for a in [0.25f32, 0.5, 0.75] {
+                let all = w.slide(a, BASE | flag::ALL);
+                let off = w.slide(a, BASE | (flag::ALL & !flag::CHASE));
+                let ((sb, k), (sa, _)) = (ran_back(&layers, &off, a, 50..80), ran_back(&layers, &all, a, 50..80));
+                let ((rb, rk), (ra, _)) = (wrong_seen(&layers, &off, a, 50..TW - 6), wrong_seen(&layers, &all, a, 50..TW - 6));
+                eprintln!("chased car near {car_near} class {class} a {a}: band running back {sb} -> {sa} of {k}; seen road wrong {rb} -> {ra} of {rk}");
+                assert!(sb * 2 >= k, "near {car_near} class {class} a {a}: the band runs back without CHASE ({sb} of {k})");
+                assert_eq!(sa, 0, "near {car_near} class {class} a {a}: the band runs back with CHASE ({sa} of {k})");
+                assert!(ra <= rb, "near {car_near} class {class} a {a}");
+                assert!((42..54).all(|x| all.at(x, 12)[0] > 0.95), "near {car_near} class {class} a {a}: the car");
+            }
+        }
+    }
+
+    /// CHASE's guard: the still view's movers (a car driving off over a still road, classed or not, its tyre band)
+    /// never walk (the road's landing does not move), byte for byte as without it.
+    #[test]
+    fn chase_leaves_the_still_views_movers_in_slide_2() {
+        for near in [0.3f32, 0.102] {
+            let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near, vel: -4.0, span: Some((40.0, 56.0)), tex: car }];
+            for class in [false, true] {
+                let w = layered_wide(&layers, class);
+                for a in [0.25f32, 0.5, 0.75] {
+                    assert_eq!(w.slide(a, BASE | flag::ALL), w.slide(a, BASE | (flag::ALL & !flag::CHASE)), "near {near} class {class} a {a}");
+                }
+            }
+        }
+    }
+
+
+    /// CHASE's foliage guard (the other helper's needles, 2026-12-30): thin needles (2 pixels, near, moving bm) over
+    /// far ground (0.6 bm), 2 to 5 texels a frame, classed or not. CHASE must not paste more ground into the needles
+    /// (far pixels) nor more needle onto the ground than without it.
+    #[test]
+    fn chase_pastes_no_more_ground_between_needles() {
+        for v in [2.0f32, 3.0, 4.0, 5.0] {
+            let mut layers = vec![Layer { near: 0.1, vel: 0.6 * v, span: None, tex: road }];
+            for k in 0..10 {
+                let x0 = 30.0 + 7.0 * k as f32;
+                layers.push(Layer { near: 0.4, vel: v, span: Some((x0, x0 + 2.0)), tex: car });
+            }
+            for class in [false, true] {
+                let w = layered_wide(&layers, class);
+                for a in [0.25f32, 0.5, 0.75] {
+                    let count = |img: &Img| {
+                        let (mut far, mut ghost) = (0, 0);
+                        for x in 6..TW - 6 {
+                            let Some((j, _)) = top(&layers, x as f32 + 0.5, a) else { continue };
+                            let c = img.at(x, 12)[0];
+                            if j > 0 && c < 0.8 {
+                                far += 1;
+                            }
+                            if j == 0 && c > 0.8 {
+                                ghost += 1;
+                            }
+                        }
+                        (far, ghost)
+                    };
+                    let (on, off) = (count(&w.slide(a, BASE | flag::ALL)), count(&w.slide(a, BASE | (flag::ALL & !flag::CHASE))));
+                    eprintln!("needles v {v} class {class} a {a}: (far, needle on the ground) without CHASE {off:?}, with {on:?}");
+                    assert!(on.0 <= off.0 && on.1 <= off.1, "v {v} class {class} a {a}: {on:?} against {off:?}");
+                }
+            }
+        }
     }
 }

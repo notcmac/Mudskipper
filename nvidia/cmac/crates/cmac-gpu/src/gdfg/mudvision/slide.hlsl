@@ -161,6 +161,17 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                 }
             }
             bool searched = false;
+            // (STEADY's CHASE: first along the landing's own motion line, out from under what covered it.)
+            if (!near_found && mv_has(MV_FLAG_STEADY_CHASE)) {
+                float2 g;
+                // (N's own depth is bound whenever a part that reads it is on: slide.rs drops them all otherwise.)
+                bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY);
+                if (mv_steady_chase(was, bm, bn, bn * (1.0 + MV_DEPTH_TOL) + 1e-6, behind, own, g)) {
+                    src = g;
+                    near_found = true;
+                    searched = true;
+                }
+            }
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
