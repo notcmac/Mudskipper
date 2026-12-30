@@ -55,6 +55,8 @@ pub(crate) mod flag {
 const STEADY_NEARER: f32 = 1.02;
 /// `steady.hlsl`'s `MV_STEADY_STILL_TEXELS`: relative motion over a frame below which nothing was revealed.
 const STEADY_STILL_TEXELS: f32 = 1.0;
+/// `steady.hlsl`'s `MV_STEADY_SAME_TOL`: REVEAL's same mover, N's nearness at most this much over the landing's.
+const STEADY_SAME_TOL: f32 = 0.3;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
@@ -485,16 +487,19 @@ impl Inputs<'_> {
             }
         }
     }
+    /// `mv_steady_same_mover`: N's nearer surface at `was` classed, moved with the landed one (within a texel), and
+    /// its nearness within STEADY_SAME_TOL of the landing's (bn).
+    fn steady_same_mover(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        let (r, st) = (self.c.render_size, self.stash_at(was));
+        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
+        class_of(st[3]) & self.c.stencil_mask != 0
+            && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
+            && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
+    }
+
     /// `mv_steady_still`: N's nearer surface at `was` (and 8 output pixels to each side of it) moved with the landed
     /// one (bm, N+1's backward motion) to within a render texel over the frame, and is of no class: nothing can
     /// have been revealed there.
-    /// `mv_steady_same_mover`: N's nearer surface at `was` classed and moved with the landed one (within a texel).
-    fn steady_same_mover(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
-        let (r, st) = (self.c.render_size, self.stash_at(was));
-        let d = [(st[0] + bm[0]) * r[0], (st[1] + bm[1]) * r[1]];
-        class_of(st[3]) & self.c.stencil_mask != 0 && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
-    }
-
     fn steady_still(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
         let r = self.c.render_size;
         let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
@@ -619,7 +624,7 @@ impl Inputs<'_> {
                 covered = false;
             }
             // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
-            if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm) {
+            if covered && self.c.has(flag::STEADY_REVEAL) && self.steady_same_mover(src, bm, bn) {
                 covered = false;
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit;

@@ -919,4 +919,30 @@ mod tests {
             assert_eq!((from..24).filter(|&x| all.at(x, 12)[0] > 0.8).count(), 0, "a {a}: a copy of its rear");
         }
     }
+
+    /// (Review 2 of C1) The classed car starts off: still from N-1 to N (its stash motion 0, as the road's), 4 texels
+    /// left from N to N+1. The road it uncovers is the road, not N's car left where it was: the stash motion is
+    /// another frame's, so it matching the road's says nothing about this one.
+    #[test]
+    fn a_classed_car_starting_off_leaves_no_copy_of_its_rear() {
+        let car_near = 0.3f32;
+        let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: car_near, vel: -4.0, span: Some((16.0, 24.0)), tex: car }];
+        let mut s = layered(&layers);
+        s.stash = Img::new(RW, RH, |x, y| {
+            let mut v = s.stash.at(x, y);
+            if v[2] == car_near {
+                v[0] = 0.0;
+                v[3] = 8.0;
+            }
+            v
+        });
+        for a in [0.5f32, 0.75] {
+            let from = (24.0 - 8.0 * a).ceil() as u32;
+            let all = s.slide(a, BASE | flag::ALL);
+            let ghost = (from..24).filter(|&x| all.at(x, 12)[0] > 0.8).count();
+            eprintln!("starting car a {a}: car pixels behind the car {ghost} of {}", 24 - from);
+            assert_eq!(ghost, 0, "a {a}");
+            assert!(((16.0 - 8.0 * a) as u32 + 1..from - 1).all(|x| all.at(x, 12)[0] > 0.95), "a {a}");
+        }
+    }
 }

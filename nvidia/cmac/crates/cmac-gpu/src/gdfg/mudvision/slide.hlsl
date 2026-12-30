@@ -133,7 +133,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         // (STEADY's MASKS: what the game's masks call reactive or transparent is never revealed.)
         if (covered && mv_has(MV_FLAG_STEADY_MASKS) && mv_level_of(mv_stash_at(was).w) >= MV_STEADY_MASK_LEVEL - 1e-4) covered = false;
         // (STEADY's REVEAL: a classed nearer surface that moved with the landed one is that mover, receded.)
-        if (covered && mv_has(MV_FLAG_STEADY_REVEAL) && mv_steady_same_mover(was, bm)) covered = false;
+        if (covered && mv_has(MV_FLAG_STEADY_REVEAL) && mv_steady_same_mover(was, bm, bn)) covered = false;
         if (!covered) {
             src = was;
             seen = true;
