@@ -101,6 +101,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::View;
 
+// Placed textures refused for want of memory, asked for again.
+mod owed;
+
 const BUFFER: u32 = 1;
 /// The most upload bytes that wait for a submission; past it an event's
 /// bytes are read and detiled at the drain instead.
@@ -471,6 +474,8 @@ pub(crate) struct Hosted {
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
     made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    /// Not made for want of memory: one like it is asked for again ([`lose`]).
+    short: AtomicBool,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -565,6 +570,7 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            short: AtomicBool::new(false),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -586,6 +592,7 @@ impl Hosted {
             desc: Default::default(),
             title: [0; 14],
             made: OnceLock::new(),
+            short: AtomicBool::new(false),
             kind: MIP_HANDLE,
             ready: AtomicBool::new(settled),
             sent: AtomicU64::new(settled.into()),
@@ -627,6 +634,7 @@ impl Hosted {
             desc: self.desc,
             title: self.title,
             made: OnceLock::from(Some((texture, bytes))),
+            short: AtomicBool::new(false),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -701,7 +709,10 @@ impl Hosted {
             .get_or_init(|| {
                 let _zone = cmac_tracy::zone!("texture events: a host texture for the placement");
                 let host = crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                let (made, short) =
+                    crate::cardmem::commit::short_of(|| crate::resource::placed_host_texture(&self.title));
+                let Some(texture) = made else {
+                    self.short.store(short, Relaxed);
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
@@ -753,7 +764,8 @@ impl Hosted {
         self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
     }
 
-    /// The host had no memory for it (it never will).
+    /// The host had no memory for it (this one is never made: [`lose`] asks for
+    /// another in its place).
     pub(crate) fn unmade(&self) -> bool {
         matches!(self.made.get(), Some(None))
     }
@@ -884,6 +896,8 @@ struct Registry {
     /// the handle's entry until a drain has sent their texture's copies
     /// ([`handle_shows`], [`handle_sent`]).
     waiting: BTreeMap<u64, Vec<Entry>>,
+    /// Those refused for want of memory, asked for again later.
+    owed: owed::Owed,
     /// Where the check goes on.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     cursor: u64,
@@ -925,6 +939,7 @@ impl Registry {
     /// views written there before it end (`crate::descriptor::stage::left`).
     fn unplace(&mut self, address: u64) {
         self.remove_entry(address);
+        self.owed.placed(address);
         crate::descriptor::stage::left(address, address + 1);
     }
 
@@ -1363,20 +1378,12 @@ fn read_bytes(late: &Late, by_drain: bool, charge: &mut Option<UploadCharge>) ->
     let began = std::time::Instant::now();
     // The host texture, if no slot needed it yet: here, on the texture
     // thread, for nearly every one. One the host has no memory for has no
-    // copy, and its entry leaves: its views read null.
+    // copy, and its entry leaves: its views read null until it is asked for
+    // again ([`owed`]).
     if late.hosted.texture(if by_drain { Maker::Drain } else { Maker::Thread }).is_none() {
         if matches!(*late.state(), Bytes::Reading) {
             add(REFUSED, 1);
-            let gone = with_registry(|r| {
-                let its = r.entries.get(&late.address).is_some_and(|e| Arc::ptr_eq(&e.hosted, &late.hosted));
-                if its {
-                    r.unplace(late.address);
-                }
-                its
-            });
-            if gone {
-                told(late.address);
-            }
+            owed::lose(late, late.hosted.short.load(Relaxed));
         }
         return Bytes::Read(None, 0);
     }
@@ -1399,8 +1406,16 @@ fn read_bytes(late: &Late, by_drain: bool, charge: &mut Option<UploadCharge>) ->
         )
     });
     let (Some(f), Some((buffer, offset, at))) = (footprints, memory) else {
-        // No upload memory: the drain's turn, which goes without the copy.
-        return if by_drain { Bytes::Read(None, 0) } else { Bytes::Waiting };
+        // No upload memory: the drain's turn, which goes without the copy. One
+        // with no bytes yet must not be shown then: asked for again as well.
+        if !by_drain {
+            return Bytes::Waiting;
+        }
+        if footprints.is_some() && matches!(*late.state(), Bytes::Reading) {
+            add(REFUSED, 1);
+            owed::lose(late, true);
+        }
+        return Bytes::Read(None, 0);
     };
     let mut hash = None;
     let reader = if by_drain { Reader::Drain } else { Reader::Thread };
@@ -1679,6 +1694,10 @@ type Cut = (ID3D12Resource, u64, *mut u8);
 /// The upload memory `want` asks for. Called with no lock held: a creation
 /// is a driver call.
 fn make_upload(want: Want) -> Option<Made> {
+    #[cfg(test)]
+    if crate::cardmem::commit::refusing() {
+        return None;
+    }
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
@@ -2498,7 +2517,8 @@ pub(crate) fn placed(view: &View) {
     let hold = crate::amd_speed::texture_upload::overlap_hold_begin();
     let (kind, refill, others) = with_registry(|r| {
         let found = match r.entries.get(&address) {
-            Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),
+            // (Not one the host had no memory for: this event asks anew.)
+            Some(e) if e.key == key && e.first == first && !e.hosted.unmade() => (AGAIN, Some(e.hosted.clone())),
             Some(e) if e.key == key => (LEVELS, None),
             Some(_) => (OTHER, None),
             None => (NEW, None),
@@ -2588,7 +2608,11 @@ pub(crate) fn placed(view: &View) {
         let late = Late::new(hosted, shape, address, ReadBy::Either);
         let _zone = cmac_tracy::zone!("texture events: the placement handed to the reader");
         let shards = texture_shards();
-        with_queue(|q| q.enqueue(late, frame, shards));
+        let null = r.owed.placed(address);
+        with_queue(|q| {
+            q.enqueue(late, frame, shards);
+            q.mirrors.extend(null);
+        });
     });
     #[cfg(not(feature = "diagnostics"))]
     let _ = others;
@@ -2837,7 +2861,11 @@ fn from_level(w: &mut [u32; 10], base: u32, held: u32, levels: u32) -> bool {
 /// does not fit it): it reads null and shows no texture of the registry.
 pub(crate) fn unshown(handle: u64) {
     if SHOWN.may_have(handle) {
-        with_registry(|r| r.forget_slot(handle));
+        with_registry(|r| {
+            if !r.asked_in_vain(handle) {
+                r.forget_slot(handle);
+            }
+        });
     }
 }
 
@@ -3169,6 +3197,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
         };
         let Some(new) = r.entries.get(&address).filter(|e| e.key == new_key).map(|e| e.hosted.clone()) else {
             let released = released && showing.is_some();
+            r.owed.null_slot(address, &new_key, handle);
             // (Kept on the released texture; else made null.)
             if !released {
                 r.show(handle, view, &texture);
@@ -3926,6 +3955,7 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
             r.remove_entry(*a);
             told(*a);
         }
+        r.owed.released(start, end);
         add(REMOVED, gone.len() as u64);
         if r.entries.range(..start).next_back().is_some_and(|(a, e)| e.shape.meets(*a, start, end)) {
             add(OVERLAP_LEFT, 1);
@@ -4118,6 +4148,8 @@ struct Objects {
     open: crate::host::FastMap<usize, Open>,
     /// Each video player's `(set, last_frame)` at its last write-back.
     last_set: crate::host::FastMap<usize, (u32, u64)>,
+    /// Those whose last event found no upload memory, sent later.
+    owed: owed::Objects,
     /// With diagnostics: what is known of each title texture, by resource.
     #[cfg(feature = "diagnostics")]
     seen: crate::host::FastMap<usize, Seen>,
@@ -4253,6 +4285,7 @@ fn object_released_with(resource: crate::object::This, memory: Option<u64>, stil
         let key = resource as usize;
         o.fed.remove(&key);
         o.open.remove(&key);
+        o.owed.released(key);
         #[cfg(feature = "diagnostics")]
         o.seen.remove(&key);
         if let Some(address) = memory
@@ -4276,6 +4309,7 @@ pub(crate) fn remapped(at: usize, len: usize) {
         return;
     }
     with_objects(|o| {
+        o.owed.remapped(start, end);
         if o.filled.range(start..end).next().is_some() {
             o.filled.retain(|&addr, _| addr < start || addr >= end);
             o.sync_filled_bounds();
@@ -4654,6 +4688,7 @@ fn feed_made(
         // The layout and the footprints in one look, the layout shared: its levels were
         // copied with the objects locked.
         let known = with_objects(|o| {
+            o.owed.event(key);
             let fed = o.fed.get(&key)?;
             if !std::ptr::eq(fed.host.as_ptr(), Arc::as_ptr(&host)) {
                 return None;
@@ -4731,28 +4766,25 @@ fn feed_made(
         }
         for (resource, kind, host, layout, f) in jobs {
             // A host copy fed already that misses an event keeps the last
-            // one's contents: counted apart.
-            let Some((buffer, offset, data)) = upload_then(f.total, |_| true, |_, cut| cut) else {
-                add(if host.fed() { EVENT_LOST } else { counts.left + kind }, 1);
-                continue;
-            };
-            if !crate::texture::detile_into(&layout, &tiled[..layout.size as usize], data, &f.parts) {
-                add(NOT_DETILED, 1);
-                if host.fed() {
-                    add(EVENT_LOST, 1);
+            // one's contents: counted apart, and sent later ([`owed`]).
+            let upload = match object_upload(&host, &layout, tiled, &f) {
+                Ok(upload) => upload,
+                Err(NotUp::Memory) => {
+                    add(if host.fed() { EVENT_LOST } else { counts.left + kind }, 1);
+                    if !counts.host_wrote && !matches!(fill, Fill::Video { .. }) {
+                        let one = owed::Object::new(address, &host, &layout, &f, &runs);
+                        with_objects(|o| o.owed.lose(resource as usize, one));
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let copies = f
-                .parts
-                .iter()
-                .zip(&f.subresources)
-                .map(|(p, &sub)| {
-                    let mut footprint = p.footprint;
-                    footprint.Offset += offset;
-                    (sub, footprint)
-                })
-                .collect();
+                Err(NotUp::Detile) => {
+                    add(NOT_DETILED, 1);
+                    if host.fed() {
+                        add(EVENT_LOST, 1);
+                    }
+                    continue;
+                }
+            };
             add(counts.textures + kind, 1);
             add(counts.bytes + kind, f.total);
             // (The AMD speed plan's sc-barriers-01 step 0: nothing unless CMAC_AMD_W0_COUNTERS on an AMD card.)
@@ -4761,8 +4793,8 @@ fn feed_made(
             crate::amd_speed::texture_upload::object_cut(f.total);
             // Queued before the host copy is said fed: a list that finds it
             // fed is submitted after this upload's drain.
-            with_queue(|q| q.objects.push(ObjectUpload { host: host.clone(), buffer, copies }));
-            fed.push((resource, host));
+            with_queue(|q| q.objects.push(upload));
+            fed.push((resource, host, f.total));
         }
     });
     let uploaded = fed.len();
@@ -4770,7 +4802,7 @@ fn feed_made(
         stated(address, fill, from);
         return 0;
     }
-    for (_resource, host) in fed {
+    for &(_resource, ref host, _) in &fed {
         if !host.feed() {
             ANY_FED.store(true, Relaxed);
         }
@@ -4788,6 +4820,9 @@ fn feed_made(
     }
     let frame = crate::frame::current();
     with_objects(|o| {
+        for &(resource, _, bytes) in &fed {
+            o.owed.sent(resource as usize, bytes);
+        }
         let inserted = !o.filled.contains_key(&address);
         let p = o.filled.entry(address).or_default();
         p.fill = fill;
@@ -4804,6 +4839,39 @@ fn feed_made(
         }
     });
     uploaded
+}
+
+/// Why the bytes of a texture object are not on their way up.
+enum NotUp {
+    /// No upload memory.
+    Memory,
+    /// They could not be detiled.
+    Detile,
+}
+
+/// The upload of a texture object's bytes, `tiled` (all of `layout`'s, of
+/// which `f`'s are read), into its host copy.
+fn object_upload(
+    host: &Arc<crate::resource::HostTexture>,
+    layout: &cmac_formats::texture::Layout,
+    tiled: &[u8],
+    f: &Footprints,
+) -> Result<ObjectUpload, NotUp> {
+    let (buffer, offset, data) = upload_then(f.total, |_| true, |_, cut| cut).ok_or(NotUp::Memory)?;
+    if !crate::texture::detile_into(layout, &tiled[..layout.size as usize], data, &f.parts) {
+        return Err(NotUp::Detile);
+    }
+    let copies = f
+        .parts
+        .iter()
+        .zip(&f.subresources)
+        .map(|(p, &sub)| {
+            let mut footprint = p.footprint;
+            footprint.Offset += offset;
+            (sub, footprint)
+        })
+        .collect();
+    Ok(ObjectUpload { host: host.clone(), buffer, copies })
 }
 
 /// Whether an event of the title's has said the memory of texture object
@@ -5005,6 +5073,9 @@ fn fed_check(resource: crate::object::This) {
 /// texture from the layouts the lists submitted so far left it in and
 /// back).
 pub(crate) fn take_objects() -> Vec<ObjectUpload> {
+    // (What had no memory: first the host copies, whose making fills them.)
+    crate::resource::copies_again();
+    owed::ask_objects_again();
     with_queue(|q| std::mem::take(&mut q.objects))
 }
 
@@ -5073,6 +5144,7 @@ pub(crate) fn take() -> Option<Drained> {
     }
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
+    owed::ask_again();
     // Every upload that waits has its bytes before it leaves the queue, where a release
     // of its memory still finds it: the drain reads those the texture thread has not
     // reached, and waits for the one it is in.
