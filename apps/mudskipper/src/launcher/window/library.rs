@@ -608,12 +608,63 @@ pub(in crate::launcher) fn vise_ready() {
     }
 }
 
+/// The files of the `kit` put into `dir` where they are not there yet, the player's own left
+/// alone. Each is written beside its place first and the runtime comes last (2026-12-30): where
+/// the runtime is, all of it is. Not `new`: a kit that an earlier launcher put there only in part.
+/// It wrote the files in the kit's order, so what comes after the last one there was never
+/// written; one that is missing before it was taken out by the player and stays out.
+fn put_kit(dir: &Path, kit: &[(String, Vec<u8>)], new: bool) -> Result<()> {
+    // Parked plugins stay parked.
+    let parked = |name: &str| name.strip_prefix("plugins/").is_some_and(|n| dir.join("plugins").join(".disabled").join(n).is_file());
+    let there = |name: &str| under(dir, name).exists() || parked(name);
+    let last = kit.iter().rposition(|(name, _)| there(name));
+    let from = if new { 0 } else { last.map_or(0, |n| if is_cut(dir, &kit[n]) { n } else { n + 1 }) };
+    let mut files: Vec<_> = kit[from..].iter().filter(|file| !there(&file.0) || (!new && is_cut(dir, file))).collect();
+    files.sort_by_key(|(name, _)| name == VISE_CORE.0);
+    files.into_iter().try_for_each(|(name, bytes)| put_whole(&under(dir, name), bytes))
+}
+
+/// Whether the kit's file is in `dir` with its first part alone.
+fn is_cut(dir: &Path, (name, bytes): &(String, Vec<u8>)) -> bool {
+    fs::read(under(dir, name)).is_ok_and(|have| have.len() < bytes.len() && bytes.starts_with(&have))
+}
+
+/// Writes the file `to`, all of it or nothing.
+fn put_whole(to: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let done = fs::File::create(&part)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&part, to));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    Ok(done?)
+}
+
 fn vise_kit(dir: &Path) -> Result<()> {
+    // (Asked for by the launcher's start, by Play and by an install: one after the other.)
+    static KIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = KIT.lock().unwrap_or_else(|e| e.into_inner());
     let new = !dir.join(VISE_CORE.0).is_file();
     // (2026-12-28: the version an earlier launcher put there goes on to this one's by itself.)
     if !new && super::super::cmac::pack::carries_vise() && vise_swap::ours_before(dir) {
         vise_swap::update(dir, &local_stamp(SystemTime::now()), &super::super::cmac::pack::vise_files()?, &vise_swap::stock())?;
         tracing::info!(dir = %dir.display(), "VISE: updated to the version this launcher comes with");
+    }
+    // (Its notices are the last files of the kit: a quick look, for the kit has to be unpacked.)
+    if !new && !dir.join("notices").join("VISE.txt").is_file() && super::super::cmac::pack::carries_vise() {
+        let kit = super::super::cmac::pack::vise_files()?;
+        if digest_is(&dir.join(VISE_CORE.0), VISE_CORE.1) || kit.iter().any(|file| file.0 == VISE_CORE.0 && is_cut(dir, file)) {
+            put_kit(dir, &kit, false)?;
+        }
     }
     if !new && lacks_library(dir) && super::super::cmac::pack::carries_vise() {
         let lib = lib_dir(dir);
@@ -622,22 +673,12 @@ fn vise_kit(dir: &Path) -> Result<()> {
             if let Some(to) = name.strip_prefix("scripts/lib/").map(|file| lib.join(file))
                 && !to.exists()
             {
-                fs::write(&to, bytes)?;
+                put_whole(&to, &bytes)?;
             }
         }
     }
     if new && super::super::cmac::pack::carries_vise() {
-        for (name, bytes) in super::super::cmac::pack::vise_files()? {
-            // Parked plugins stay parked.
-            let parked = name.strip_prefix("plugins/").is_some_and(|n| dir.join("plugins").join(".disabled").join(n).is_file());
-            let to = name.split('/').fold(dir.to_path_buf(), |p, s| p.join(s));
-            if !to.exists() && !parked {
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&to, bytes)?;
-            }
-        }
+        put_kit(dir, &super::super::cmac::pack::vise_files()?, true)?;
         fs::create_dir_all(dir.join("scripts"))?;
     }
     no_reminder(dir)?;
@@ -653,7 +694,7 @@ fn no_reminder(dir: &Path) -> Result<()> {
     let said = ini.lines().filter_map(|l| l.split_once('=')).any(|(k, _)| ["update_reminder", "check_updates"].iter().any(|key| k.trim().eq_ignore_ascii_case(key)));
     let Some(head) = ini.lines().find(|l| l.trim().eq_ignore_ascii_case("[vise]")).filter(|_| !said && digest_is(&dir.join(VISE_CORE.0), VISE_CORE.1)) else { return Ok(()) };
     let end = if ini.contains("\r\n") { "\r\n" } else { "\n" };
-    fs::write(&file, ini.replacen(head, &format!("{head}{end}update_reminder = false"), 1))?;
+    put_whole(&file, ini.replacen(head, &format!("{head}{end}update_reminder = false"), 1).as_bytes())?;
     Ok(())
 }
 
@@ -1670,6 +1711,48 @@ mod tests {
         assert_eq!(fs::read(dir.join("plugins/vise-menu-settings.json")).unwrap(), b"{}");
         fs::write(dir.join("disabled"), b"").unwrap();
         assert!(!vise_state(Some(dir), false).on);
+    }
+
+    /// A kit put in place only in part is made whole, and what the player took out or changed
+    /// stays so.
+    #[test]
+    fn a_half_written_vise_kit_is_made_whole() {
+        let kit: Vec<(String, Vec<u8>)> = [VISE_CORE.0, "plugins/vise-menu.asi", "plugins/vise-luau.asi", "vise.ini", "scripts/lib/shop.luau", "notices/VISE.txt"]
+            .iter()
+            .map(|name| ((*name).to_owned(), format!("all of {name}").into_bytes()))
+            .collect();
+        let held = |dir: &Path| kit.iter().map(|(name, bytes)| fs::read(under(dir, name)).is_ok_and(|have| have == *bytes)).collect::<Vec<_>>();
+        let root = temp();
+        // New, with a fault on the way: no runtime, so the next start does the rest.
+        let dir = root.path().join("new");
+        fs::create_dir_all(dir.join("notices/VISE.txt.part")).unwrap();
+        assert!(put_kit(&dir, &kit, true).is_err());
+        assert!(!dir.join(VISE_CORE.0).exists() && dir.join("vise.ini").is_file());
+        fs::remove_dir(dir.join("notices/VISE.txt.part")).unwrap();
+        put_kit(&dir, &kit, true).unwrap();
+        assert_eq!(held(&dir), [true; 6]);
+
+        // An earlier launcher's, stopped in the middle of the third file; and of the first.
+        for (n, whole) in [(2, "plugins/vise-luau.asi"), (0, VISE_CORE.0)] {
+            let dir = root.path().join(format!("cut {n}"));
+            fs::create_dir_all(dir.join("plugins")).unwrap();
+            for (name, bytes) in &kit[..n] {
+                fs::write(under(&dir, name), bytes).unwrap();
+            }
+            fs::write(under(&dir, whole), b"all").unwrap();
+            put_kit(&dir, &kit, false).unwrap();
+            assert_eq!(held(&dir), [true; 6], "{whole}");
+        }
+
+        // The player's own doing: a plugin gone, one off, a file changed.
+        fs::remove_file(dir.join("plugins/vise-menu.asi")).unwrap();
+        fs::create_dir_all(dir.join("plugins/.disabled")).unwrap();
+        fs::rename(dir.join("plugins/vise-luau.asi"), dir.join("plugins/.disabled/vise-luau.asi")).unwrap();
+        fs::write(dir.join("vise.ini"), b"mine").unwrap();
+        fs::remove_file(dir.join("notices/VISE.txt")).unwrap();
+        put_kit(&dir, &kit, false).unwrap();
+        assert_eq!(held(&dir), [true, false, false, false, true, true]);
+        assert_eq!(fs::read(dir.join("vise.ini")).unwrap(), b"mine");
     }
 
     /// A new install (2026-12-23, 2.2.1's had no mod menu): no VISE folder

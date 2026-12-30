@@ -81,7 +81,7 @@ impl Redactor {
         )
     }
 
-    fn new(roots: Vec<(String, &'static str)>, names: Vec<(String, &'static str)>) -> Self {
+    pub(super) fn new(roots: Vec<(String, &'static str)>, names: Vec<(String, &'static str)>) -> Self {
         let mut roots: Vec<_> = roots
             .into_iter()
             .map(|(path, token)| (path.trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']).to_owned(), token))

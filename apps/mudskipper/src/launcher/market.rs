@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
 
-use super::addons;
+use super::{addons, settings_file};
 use super::window::library::shop::{self, Place};
 pub(super) use page::Lead;
 pub(super) use read::{Listed, newer};
@@ -242,15 +242,6 @@ fn kept_text(kept: &[Kept]) -> String {
     kept.iter().map(|k| line(k) + "\n").collect()
 }
 
-/// Writes `text` through a file beside it, so that a cut never leaves half.
-fn write(name: &str, text: &str) -> Result<()> {
-    let Some(home) = home() else { return Ok(()) };
-    std::fs::create_dir_all(&home)?;
-    let (to, new) = (home.join(name), home.join(format!("{name}.new")));
-    std::fs::write(&new, text).with_context(|| format!("writing {}", new.display()))?;
-    std::fs::rename(&new, &to).with_context(|| format!("writing {}", to.display()))
-}
-
 impl Market {
     /// A mod's newest listing.
     pub(super) fn listed(&self, key: &Key) -> Option<&Listed> {
@@ -279,6 +270,28 @@ impl Market {
     }
 
     fn save(&mut self) {
+        if let Some(home) = home() {
+            self.save_in(&home);
+        }
+    }
+
+    /// Reads the lists kept in `home`, with the `given` sources where they never had them; whether
+    /// that made them others. Where one cannot be opened neither is taken: what is not known must
+    /// not be written over (2026-12-30: it was taken for an empty one).
+    fn read_in(&mut self, home: &Path, given: Vec<Source>) -> Result<bool> {
+        let read = |name: &str| settings_file::to_change(&home.join(name)).with_context(|| format!("opening {name}"));
+        let (sources, kept) = (read(SOURCES)?, read(KEPT)?);
+        let (sources, new) = with_given(&sources, given);
+        (self.sources, self.kept, self.loaded) = (sources, kept_of(&kept), true);
+        Ok(new)
+    }
+
+    fn save_in(&mut self, home: &Path) {
+        let write = |name: &str, text: &str| -> Result<()> {
+            ensure!(self.loaded, "{name} could not be opened before, so it is left as it is");
+            std::fs::create_dir_all(home)?;
+            settings_file::write(&home.join(name), text).with_context(|| format!("writing {name}"))
+        };
         let done = write(SOURCES, &sources_text(&self.sources)).and_then(|()| write(KEPT, &kept_text(&self.kept)));
         if let Err(e) = done {
             tracing::warn!(error = %e, "the Marketplace's list could not be written");
@@ -296,21 +309,29 @@ impl Market {
 /// asked in this session is.
 pub(super) fn opened(tell: &Tell) {
     let mut m = market();
+    let mut unread = false;
     if !m.loaded
         && let Some(home) = home()
     {
-        let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap_or_default();
-        let (sources, new) = with_given(&read(SOURCES), built_in(option_env!("MUD_MARKET_SOURCES")));
-        m.sources = sources;
-        m.kept = kept_of(&read(KEPT));
-        m.loaded = true;
-        if new {
-            m.save();
+        match m.read_in(&home, built_in(option_env!("MUD_MARKET_SOURCES"))) {
+            Ok(new) => {
+                if new {
+                    m.save();
+                }
+                clear_coming(&home, alive);
+            }
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "the Marketplace's list could not be read");
+                m.said.push(Said::Bad(format!("{e:#}")));
+                unread = true;
+            }
         }
-        let _ = std::fs::remove_dir_all(home.join("market").join("coming"));
     }
-    // (Taken out on the Mods page, or by hand: not ours any more.)
-    if home().is_some() {
+    // (Taken out on the Mods page, or by hand: not ours any more. Not asked while a mod is put in
+    // or taken out: an update's old one is away for a moment.)
+    if home().is_some()
+        && let Some(_turn) = shop::idle()
+    {
         let before = m.kept.len();
         m.kept.retain(|k| shop::there(k.place, &k.name).is_some());
         if m.kept.len() != before {
@@ -319,6 +340,9 @@ pub(super) fn opened(tell: &Tell) {
     }
     let todo: Vec<String> = m.sources.iter().map(|s| s.address.clone()).filter(|a| !m.shelves.get(a).is_some_and(|s| s.asked || s.reading)).collect();
     drop(m);
+    if unread {
+        tell();
+    }
     ask(todo, tell);
 }
 
@@ -618,9 +642,43 @@ pub(super) fn take(key: &Key) -> Result<()> {
 
 /// Where files on their way are kept, each install in a folder of its own.
 fn coming(number: u64) -> Result<PathBuf> {
-    let dir = home().context("the launcher's folder is not known")?.join("market").join("coming").join(number.to_string());
+    let dir = coming_in(&home().context("the launcher's folder is not known")?, number);
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
     Ok(dir)
+}
+
+/// (With this process in its name, 2026-12-30: a second launcher counts its installs from 1 too.)
+fn coming_in(home: &Path, number: u64) -> PathBuf {
+    home.join("market").join("coming").join(format!("{}-{number}", std::process::id()))
+}
+
+/// Removes what installs that were cut off left on their way; not what another launcher that is
+/// running (`alive`) has there.
+fn clear_coming(home: &Path, alive: impl Fn(u32) -> bool) {
+    for entry in std::fs::read_dir(home.join("market").join("coming")).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let of = name.split_once('-').and_then(|(pid, _)| pid.parse().ok());
+        if !of.is_some_and(|pid| pid != std::process::id() && alive(pid)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Whether the process `pid` is running, as far as Windows says.
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: a process asked for by its number, only to see whether it has ended; the handle is
+    // closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        runs
+    }
 }
 
 /// What a file is, by how it begins.
@@ -819,11 +877,96 @@ fn unpack(run: &Run, from: &Path, to: &Path) -> Result<()> {
 /// How long a file is waited for.
 const PATIENCE: Duration = Duration::from_secs(20 * 60);
 
+/// An install that waits for its file from the browser.
+struct Waiter {
+    /// Its run's.
+    number: u64,
+    page: String,
+    title: String,
+}
+
+/// The installs that wait, and the files that were taken, each with when: a file is one mod's.
+#[derive(Default)]
+struct Waiting {
+    now: Vec<Waiter>,
+    taken: Vec<(PathBuf, SystemTime)>,
+}
+
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting { now: Vec::new(), taken: Vec::new() });
+
+fn waiting() -> MutexGuard<'static, Waiting> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Waiting {
+    /// Lets the install `number` wait, where none does for a file of the same site.
+    fn enter(&mut self, number: u64, page: &str, title: &str) -> bool {
+        let free = self.now.iter().all(|w| site(&w.page) != site(page));
+        if free {
+            self.now.push(Waiter { number, page: page.to_owned(), title: title.to_owned() });
+        }
+        free
+    }
+
+    /// Whether the file `name` with the browser's `mark` is the one `number` waits for: it is from
+    /// its site, or from no other waiting install's and has more words of its title in its name
+    /// than of another's. (A site may give its files from one that is not its own.)
+    fn theirs(&self, number: u64, mark: &str, name: &str) -> bool {
+        let Some(own) = self.now.iter().find(|w| w.number == number) else { return false };
+        let from: Vec<String> = mark.lines().filter_map(|l| l.strip_prefix("ReferrerUrl=").or_else(|| l.strip_prefix("HostUrl="))).filter(|u| u.starts_with("http")).map(site).collect();
+        if from.contains(&site(&own.page)) {
+            return true;
+        }
+        let mut others = self.now.iter().filter(|w| w.number != number);
+        let words = words_in(&own.title, name);
+        words > 0 && others.all(|w| !from.contains(&site(&w.page)) && words_in(&w.title, name) < words)
+    }
+
+    /// Whether `file` went to an install since `since`.
+    fn is_taken(&self, file: &Path, since: SystemTime) -> bool {
+        self.taken.iter().any(|(taken, at)| taken == file && *at >= since)
+    }
+}
+
+/// How many of the longer words of `title` are in the file's `name` (in small letters).
+fn words_in(title: &str, name: &str) -> usize {
+    title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() >= 4 && name.contains(word)).count()
+}
+
+/// The site of `url` without its `www.` and the like: files stand on a host beside it.
+fn site(url: &str) -> String {
+    let host = host_of(url).to_ascii_lowercase();
+    let parts: Vec<&str> = host.split('.').collect();
+    let keep = if parts.len() > 2 && parts[parts.len() - 2].len() <= 3 { 3 } else { 2 };
+    parts[parts.len().saturating_sub(keep)..].join(".")
+}
+
+/// A place among the [`Waiting`], given back when it is dropped.
+struct InLine(u64);
+
+impl Drop for InLine {
+    fn drop(&mut self) {
+        waiting().now.retain(|w| w.number != self.0);
+    }
+}
+
+fn wait_for(number: u64, page: &str, title: &str) -> Option<InLine> {
+    waiting().enter(number, page, title).then_some(InLine(number))
+}
+
 /// Opens the page `at` (the mod's, or the one its file is behind) in the
 /// browser and gives the file once it is in the Downloads folder.
 fn from_browser(run: &Run, listed: &Listed, at: Option<String>) -> Result<PathBuf> {
     let Some(page) = &at else { bail!("{}", t("launcher.market.no_file")) };
     let downloads = downloads().with_context(|| t("launcher.market.no_downloads"))?;
+    // (One of a site at a time: whose file it is could not be told.)
+    let _place = loop {
+        if let Some(place) = wait_for(run.number, page, &listed.title) {
+            break place;
+        }
+        run.at(Step::Asking)?;
+        std::thread::sleep(Duration::from_millis(400));
+    };
     let since = SystemTime::now();
     run.at(Step::Waiting)?;
     market().said.push(Said::Open(page.clone()));
@@ -832,9 +975,11 @@ fn from_browser(run: &Run, listed: &Listed, at: Option<String>) -> Result<PathBu
     while began.elapsed() < PATIENCE {
         std::thread::sleep(Duration::from_millis(800));
         run.at(Step::Waiting)?;
-        let now = come(&downloads, since, page, &listed.title);
+        let mut waiting = waiting();
+        let now = come(&downloads, since, &waiting, run.number);
         // (Whole: as large as at the last look.)
         if let Some((file, _)) = now.iter().find(|(file, size)| last.get(*file) == Some(*size)) {
+            waiting.taken.push((file.clone(), SystemTime::now()));
             return Ok(file.clone());
         }
         last = now;
@@ -842,10 +987,9 @@ fn from_browser(run: &Run, listed: &Listed, at: Option<String>) -> Result<PathBu
     bail!("{}", t("launcher.market.waited"))
 }
 
-/// The files that came into `downloads` since `since` and are the mod's: from
-/// the site of `page` by what the browser wrote beside them, or, where it wrote
-/// nothing of the kind, with a word of `title` in their name.
-fn come(downloads: &Path, since: SystemTime, page: &str, title: &str) -> HashMap<PathBuf, u64> {
+/// The files that came into `downloads` since `since`, are the mod's the install `number` waits for
+/// ([`Waiting::theirs`]) and no other install's.
+fn come(downloads: &Path, since: SystemTime, waiting: &Waiting, number: u64) -> HashMap<PathBuf, u64> {
     let entries = std::fs::read_dir(downloads).into_iter().flatten().flatten();
     let mut found = HashMap::new();
     for entry in entries {
@@ -857,26 +1001,11 @@ fn come(downloads: &Path, since: SystemTime, page: &str, title: &str) -> HashMap
         }
         // (The mark Windows' browsers leave: where the file is from.)
         let mark = std::fs::read(format!("{}:Zone.Identifier", path.display())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        if theirs(&mark, &name, page, title) {
+        if !waiting.is_taken(&path, since) && waiting.theirs(number, &mark, &name) {
             found.insert(path, meta.len());
         }
     }
     found
-}
-
-fn theirs(mark: &str, name: &str, page: &str, title: &str) -> bool {
-    // (The site without its `www.` and the like: files stand on a host beside it.)
-    let site = |url: &str| -> String {
-        let host = host_of(url).to_ascii_lowercase();
-        let parts: Vec<&str> = host.split('.').collect();
-        let keep = if parts.len() > 2 && parts[parts.len() - 2].len() <= 3 { 3 } else { 2 };
-        parts[parts.len().saturating_sub(keep)..].join(".")
-    };
-    let from: Vec<String> = mark.lines().filter_map(|l| l.strip_prefix("ReferrerUrl=").or_else(|| l.strip_prefix("HostUrl="))).filter(|u| u.starts_with("http")).map(site).collect();
-    if from.contains(&site(page)) {
-        return true;
-    }
-    title.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| word.chars().count() >= 4 && name.contains(word))
 }
 
 fn downloads() -> Option<PathBuf> {
@@ -1108,16 +1237,140 @@ mod tests {
     #[test]
     fn only_the_mods_own_file_is_taken_from_the_downloads() {
         let page = "https://www.mods.example.com/camp";
-        assert!(theirs("[ZoneTransfer]\nZoneId=3\nReferrerUrl=https://mods.example.com/camp\nHostUrl=https://cdn.other.net/x", "x.zip", page, "Camp"));
-        assert!(theirs("", "beach-camp-1.2.zip", page, "Beach Camp"));
-        assert!(!theirs("[ZoneTransfer]\nHostUrl=https://bank.net/a", "statement.zip", page, "Beach Camp"));
-        assert!(!theirs("", "a.zip", page, "A B"));
+        let one = |title: &str| {
+            let mut waiting = Waiting::default();
+            assert!(waiting.enter(1, page, title));
+            waiting
+        };
+        let theirs = |mark: &str, name: &str, title: &str| one(title).theirs(1, mark, name);
+        assert!(theirs("[ZoneTransfer]\nZoneId=3\nReferrerUrl=https://mods.example.com/camp\nHostUrl=https://cdn.other.net/x", "x.zip", "Camp"));
+        assert!(theirs("", "beach-camp-1.2.zip", "Beach Camp"));
+        assert!(!theirs("[ZoneTransfer]\nHostUrl=https://bank.net/a", "statement.zip", "Beach Camp"));
+        assert!(!theirs("", "a.zip", "A B"));
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("beach-camp.zip"), b"x").unwrap();
         std::fs::write(dir.path().join("beach-camp.zip.crdownload"), b"x").unwrap();
         std::fs::write(dir.path().join("beach-camp.txt"), b"x").unwrap();
         let since = SystemTime::now() - Duration::from_secs(60);
-        assert_eq!(come(dir.path(), since, page, "Beach Camp").len(), 1);
-        assert!(come(dir.path(), SystemTime::now() + Duration::from_secs(60), page, "Beach Camp").is_empty());
+        assert_eq!(come(dir.path(), since, &one("Beach Camp"), 1).len(), 1);
+        assert!(come(dir.path(), SystemTime::now() + Duration::from_secs(60), &one("Beach Camp"), 1).is_empty());
+    }
+
+    /// Several installs that wait: each file goes to one of them, and to the right one.
+    #[test]
+    fn a_download_is_one_mods_and_the_right_ones() {
+        let mut waiting = Waiting::default();
+        assert!(waiting.enter(1, "https://mods.example.com/1", "Beach Camp"));
+        assert!(waiting.enter(2, "https://other.example.org/2", "Camp Fire"));
+        // A second one of a site waits until the first has its file.
+        assert!(!waiting.enter(3, "https://www.mods.example.com/3", "Neon Motels"));
+        let of = |mark: &str, name: &str| [1, 2, 3].into_iter().filter(|&n| waiting.theirs(n, mark, name)).collect::<Vec<_>>();
+        // By its site, whatever its name says.
+        assert_eq!(of("ReferrerUrl=https://other.example.org/2", "beach-camp.zip"), [2]);
+        assert_eq!(of("HostUrl=https://files.mods.example.com/x", "x.zip"), [1]);
+        // From neither site: the one whose title fits better, and none where that is not clear.
+        for mark in ["", "ReferrerUrl=https://files.example.net/x"] {
+            assert_eq!(of(mark, "beach-camp.zip"), [1]);
+            assert_eq!(of(mark, "camp-fire.zip"), [2]);
+            assert_eq!(of(mark, "camp.zip"), [0; 0]);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("beach-camp.zip");
+        std::fs::write(&file, b"x").unwrap();
+        let since = SystemTime::now() - Duration::from_secs(60);
+        assert_eq!(come(dir.path(), since, &waiting, 1).len(), 1);
+        waiting.taken.push((file, SystemTime::now()));
+        assert!(come(dir.path(), since, &waiting, 1).is_empty(), "taken once");
+        waiting.now.retain(|w| w.number != 1);
+        assert!(come(dir.path(), since, &waiting, 2).is_empty(), "taken by another");
+        assert!(waiting.enter(3, "https://www.mods.example.com/3", "Neon Motels"));
+    }
+
+    /// A list that cannot be opened is neither emptied nor written over, and is read at the next
+    /// look; a damaged one is kept beside it.
+    #[test]
+    fn the_lists_of_the_marketplace_are_never_lost() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut first = Market { loaded: true, ..Market::default() };
+        first.sources = vec![Source { address: "https://example.com/a".into(), name: "A".into() }];
+        first.kept = vec![Kept {
+            key: ("https://example.com/a".into(), "camp".into()),
+            title: "Camp".into(),
+            version: "1".into(),
+            updated: String::new(),
+            picture: None,
+            page: None,
+            place: Place::Vise,
+            name: "Camp".into(),
+        }];
+        first.save_in(home);
+        assert!(first.take_said().is_empty());
+        let list = std::fs::read(home.join(KEPT)).unwrap();
+
+        let held = std::fs::File::options().read(true).share_mode(2 | 4).open(home.join(KEPT)).unwrap();
+        let mut m = Market::default();
+        assert!(m.read_in(home, Vec::new()).is_err() && !m.loaded);
+        drop(held);
+        m.save_in(home);
+        assert!(matches!(m.take_said()[..], [Said::Bad(_)]));
+        assert_eq!(std::fs::read(home.join(KEPT)).unwrap(), list);
+        assert!(!m.read_in(home, Vec::new()).unwrap() && m.loaded);
+        assert_eq!((&m.sources, &m.kept), (&first.sources, &first.kept));
+
+        let bad = [&list[..], b"\xFF\tcut"].concat();
+        std::fs::write(home.join(KEPT), &bad).unwrap();
+        m.read_in(home, Vec::new()).unwrap();
+        assert_eq!(m.kept, first.kept, "its whole lines");
+        assert_eq!(std::fs::read(home.join(format!("{KEPT}.bak"))).unwrap(), bad);
+    }
+
+    /// What is on its way in another launcher that runs stays; what was cut off goes.
+    #[test]
+    fn two_launchers_do_not_share_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |name: &str| dir.path().join("market").join("coming").join(name);
+        let own = coming_in(dir.path(), 1);
+        assert_eq!(own, of(&format!("{}-1", std::process::id())));
+        for folder in [&own, &of("1"), &of("7-1"), &of("8-1")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        clear_coming(dir.path(), |pid| pid == 7);
+        assert_eq!(std::fs::read_dir(of("")).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>(), [of("7-1")]);
+        assert!(alive(std::process::id()) && !alive(u32::MAX - 3));
+    }
+
+    /// While a mod is put in or taken out nothing else is, and the list is not asked what is there.
+    #[test]
+    fn mods_are_put_in_one_at_a_time() {
+        let until = Instant::now() + Duration::from_secs(20);
+        let turn = loop {
+            if let Some(turn) = shop::idle() {
+                break turn;
+            }
+            assert!(Instant::now() < until);
+        };
+        let dir = tempfile::tempdir().unwrap();
+        *TRIAL.lock().unwrap() = Some(dir.path().to_owned());
+        let mut dll = vec![0u8; 256];
+        dll[..2].copy_from_slice(b"MZ");
+        dll[0x3c] = 0x80;
+        dll[0x80..0x86].copy_from_slice(b"PE\0\0\x64\x86");
+        let into = std::thread::spawn(move || shop::put("Lamps", vec![("lamps.asi".to_owned(), dll)], None).map(|put| put.place));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!into.is_finished() && !dir.path().join("mods").exists(), "put in beside another");
+        drop(turn);
+        assert_eq!(into.join().unwrap().unwrap(), Place::Mods);
+
+        let turn = shop::idle().expect("nothing is put in any more");
+        let out = std::thread::spawn(|| shop::take(Place::Mods, "Lamps"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!out.is_finished() && shop::there(Place::Mods, "Lamps").is_some(), "taken out beside another");
+        drop(turn);
+        out.join().unwrap().unwrap();
+        assert!(shop::there(Place::Mods, "Lamps").is_none());
+        *TRIAL.lock().unwrap() = None;
     }
 }
