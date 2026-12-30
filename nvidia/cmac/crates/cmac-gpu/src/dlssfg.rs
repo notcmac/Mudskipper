@@ -3479,6 +3479,14 @@ impl Presenting {
         }
         let kept = matches!(shown, Shown::Kept);
         if !ran {
+            // (Mud-Vision's slide recorder, AMD only: a copy recorded in this list is kept as the panel is, never
+            // dropped while the list may still run. None unless it holds one: one atomic load.)
+            if let Some(copy) = mudvision::slidecap::unsent() {
+                match own.as_deref() {
+                    Some(queue) if queue.keeps_any() => queue.keeps_read(copy),
+                    _ => self.retire(copy),
+                }
+            }
             if kept {
                 UNDELIVERED.fetch_add(1, Relaxed);
                 self.pair_open = false;

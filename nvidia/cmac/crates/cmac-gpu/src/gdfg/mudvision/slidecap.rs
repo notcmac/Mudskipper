@@ -16,6 +16,11 @@
 //! `presented.csv` (pictures.csv's columns, then the tags) and `presented-flipbook.html` (the flipbook of
 //! F2's pictures, stepping at the pace the presents were made).
 //!
+//! A read-back buffer is never let go while the card may still write it: copies still out when F2 stops (or
+//! stuck past [`GIVE_UP`]) retire, each let go once its own list's fence is reached (polled at the next
+//! presents, never waited for); a copy whose show list did not run with a fence value is handed to `dlssfg`
+//! ([`unsent`]) to keep with that list.
+//!
 //! Rate (so the copies do not wreck the frame rate), the switch's value:
 //! - `1`, `on`, `burst`: every present for 2 s in every 10 s of the recording;
 //! - `burst:<ms on>/<ms period>`: every present for that long in every period;
@@ -193,6 +198,9 @@ static SEEN: AtomicU64 = AtomicU64::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
+/// Some copy is still held here (recorded, flying or retiring): the hooks keep running after F2 stops until
+/// every one of them has been let go behind its own fence.
+static HELD: AtomicBool = AtomicBool::new(false);
 
 /// A copy recorded and on its way back.
 struct Copy {
@@ -218,14 +226,78 @@ struct State {
     recorded: Option<Copy>,
     /// Presented, waiting for the card.
     flying: Vec<Copy>,
+    /// Let go (F2 stopped, or stuck past [`GIVE_UP`]) while the card may still write them: each kept until its
+    /// own fence says its list ran, never waited for (2026-12-30: F2's stop dropped them at once, a device
+    /// removal).
+    retiring: Vec<Copy>,
+    /// Recorded in a list that never got a fence value (none known when it ran): never let go (counted).
+    lost: Vec<Copy>,
+    /// Of the copies held at the last stop, those still retiring (said when the last is let go).
+    stop_held: u64,
     free: Vec<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+}
+
+impl State {
+    fn held(&self) -> bool {
+        self.recorded.is_some() || !self.flying.is_empty() || !self.retiring.is_empty()
+    }
+}
+
+/// The copies of `from` whose list's fence is reached (`ran`) come out (pure); the rest stay in order.
+pub(crate) fn take_ran<C>(from: &mut Vec<C>, ran: impl Fn(&C) -> bool) -> Vec<C> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < from.len() {
+        if ran(&from[i]) {
+            out.push(from.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// What F2's stop did with the copies out (for its line and event).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AtStop {
+    /// Their lists had run: read and saved.
+    pub read: usize,
+    /// Still on the card: held until their own fence, then let go (missed).
+    pub held: usize,
+    /// Recorded in a show list not yet presented: held until the fence it gets (missed).
+    pub unpresented: usize,
+}
+
+impl AtStop {
+    pub(crate) fn pending(self) -> usize {
+        self.read + self.held + self.unpresented
+    }
+}
+
+/// F2's stop over the copies (pure): those whose fence is reached are returned to be read; every other one moves
+/// to `retiring`, never let go before its own fence; the one recorded and not yet presented stays where it is
+/// (its fence comes with [`presented`]).
+pub(crate) fn stop_copies<C>(flying: &mut Vec<C>, retiring: &mut Vec<C>, recorded: bool, ran: impl Fn(&C) -> bool) -> (Vec<C>, AtStop) {
+    let ready = take_ran(flying, ran);
+    let at = AtStop { read: ready.len(), held: flying.len(), unpresented: usize::from(recorded) };
+    retiring.append(flying);
+    (ready, at)
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g: MutexGuard<'_, Option<State>> = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(State::default))
+    let s = g.get_or_insert_with(State::default);
+    let r = f(s);
+    HELD.store(s.held(), Relaxed);
+    r
+}
+
+/// Whether the list that copied `c` has run (its own fence reached; a removed device reads as run).
+fn copy_ran(c: &Copy) -> bool {
+    // SAFETY: a live fence's completed value.
+    c.done.as_ref().is_some_and(|(f, v, _)| unsafe { f.GetCompletedValue() } >= *v)
 }
 
 /// Whether presents are being taken (one atomic load).
@@ -243,8 +315,10 @@ pub(crate) fn begin(log: &Path, began: Instant) -> Option<String> {
     }
     with(|s| {
         s.log = Some((log.to_path_buf(), began));
-        s.recorded = None;
-        s.flying.clear();
+        // (Anything still out from before is never dropped here: it retires behind its own fence. The one
+        // recorded and not yet presented gets its fence from [`presented`].)
+        let left = std::mem::take(&mut s.flying);
+        s.retiring.extend(left);
         s.planned = Planned::default();
     });
     for c in [&SEEN, &TAKEN, &MISSED, &KEPT] {
@@ -274,21 +348,59 @@ pub(crate) fn end() -> Option<String> {
         return None;
     }
     ACTIVE.store(false, Relaxed);
-    // (What has run by now is read; the rest is let go.)
-    poll(Instant::now());
-    let lost = with(|s| {
-        let n = s.flying.len() + usize::from(s.recorded.is_some());
-        s.flying.clear();
-        s.recorded = None;
-        n
+    // What has run by now is read. The rest is NOT dropped: a read-back buffer let go while its copy is still
+    // queued on the card is a page fault and a device removal (2026-12-30, F2's second press with 3 copies
+    // out). Each retires behind its own fence, polled, never waited for ([`poll`] at the next presents).
+    let (ready, at) = with(|s| {
+        let recorded = s.recorded.is_some();
+        let (ready, at) = stop_copies(&mut s.flying, &mut s.retiring, recorded, copy_ran);
+        s.stop_held += (at.held + at.unpresented) as u64;
+        (ready, at)
     });
-    MISSED.fetch_add(lost as u64, Relaxed);
+    for c in ready {
+        if !tell(Told::Ran(Box::new(c))) {
+            MISSED.fetch_add(1, Relaxed);
+        }
+    }
+    MISSED.fetch_add((at.held + at.unpresented) as u64, Relaxed);
+    tracing::info!(
+        pending = at.pending(),
+        read = at.read,
+        held = at.held,
+        unpresented = at.unpresented,
+        "Mud-Vision slide recorder: F2 stopped with copies out; those not yet run are held until their own fence, then let go"
+    );
+    super::events::emit_note(
+        super::events::CAPTURE,
+        1,
+        [at.pending() as u64, at.read as u64, at.held as u64, at.unpresented as u64],
+        "slide recorder at F2's stop: copies out, read, held until their fence, recorded not yet presented",
+    );
     Some(format!(
-        "PRESENTED PICTURES {} Mud-Vision presents seen, {} taken, {} missed (copies on their way back, the card behind)",
+        "PRESENTED PICTURES {} Mud-Vision presents seen, {} taken, {} missed (copies on their way back, the card behind); at the stop {} copies were out: {} read, {} held until their own fence and then let go, {} recorded and not yet presented (held until its fence)",
         SEEN.load(Relaxed),
         TAKEN.load(Relaxed),
-        MISSED.load(Relaxed)
+        MISSED.load(Relaxed),
+        at.pending(),
+        at.read,
+        at.held,
+        at.unpresented
     ))
+}
+
+/// The show list that recorded this present's copy did not run with a fence value behind it (`dlssfg` `show`,
+/// not sent or sent with no signal): its copy, for the caller to keep as long as that list (as the panel's
+/// buffer is). None with nothing recorded (one atomic load while nothing is held).
+pub(crate) fn unsent() -> Option<Box<dyn std::any::Any + Send>> {
+    if !HELD.load(Relaxed) {
+        return None;
+    }
+    let c = with(|s| s.recorded.take())?;
+    if active() {
+        // (After the stop it was counted there.)
+        MISSED.fetch_add(1, Relaxed);
+    }
+    Some(Box::new(c))
 }
 
 /// After the recording's last line is on disk: the pictures kept go to the recording's pictures folder.
@@ -325,12 +437,15 @@ pub(crate) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, ba
     }
     let now = Instant::now();
     let (planned, began, stale) = with(|s| {
-        let stale = s.recorded.take().is_some();
+        // (A copy whose list never got a fence value and was not handed over by [`unsent`]: the card may still
+        // run that list, so it is never let go; [`unsent`] makes this rare.)
+        let stale = s.recorded.take().map(|c| s.lost.push(c)).is_some();
         (std::mem::take(&mut s.planned), s.log.as_ref().map(|(_, b)| *b), stale)
     });
     if stale {
-        // (A list recorded and never sent.)
         MISSED.fetch_add(1, Relaxed);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("Mud-Vision slide recorder: a copy recorded in a list with no fence value behind it; its buffer is kept for the run (said once)"));
     }
     let Some(began) = began else { return };
     let count = SEEN.fetch_add(1, Relaxed);
@@ -412,17 +527,36 @@ fn buffer_for(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D
 /// After the show's Present (`entered`, its CPU time; `hr`, its result): the list that copied it is behind
 /// `fence`'s `value`. Copies whose lists have run go to be read.
 pub(crate) fn presented(fence: &ID3D12Fence, value: u64, entered: Instant, hr: i32) {
-    if !active() {
+    // (After F2's stop, still called while copies are held: the one recorded gets its fence, and those retiring
+    // are let go as their fences are reached. Off: one atomic load more.)
+    if !active() && !HELD.load(Relaxed) {
         return;
     }
     with(|s| {
         let Some(mut c) = s.recorded.take() else { return };
+        if !active() {
+            // (Recorded before F2 stopped, presented after: counted missed at the stop; retires behind its fence.)
+            let tags = tags_of(c.kind, c.planned, entered, entered, hr, 0, clock(), 0);
+            c.done = Some((fence.clone(), value, tags));
+            s.retiring.push(c);
+            return;
+        }
         let began = s.log.as_ref().map_or(entered, |(_, b)| *b);
         let tags = tags_of(c.kind, c.planned, began, entered, hr, crate::overlay::pictures::FRAMES.load(Relaxed) + 1, clock(), TAKEN.fetch_add(1, Relaxed));
         c.done = Some((fence.clone(), value, tags));
         s.flying.push(c);
     });
     poll(Instant::now());
+}
+
+/// The copies `flying` whose fence is reached come out to be read (pure); those out past [`GIVE_UP`] (`stuck`)
+/// move to `retiring` (still never let go before their fence). The number given up.
+pub(crate) fn sort_flying<C>(flying: &mut Vec<C>, retiring: &mut Vec<C>, ran: impl Fn(&C) -> bool, stuck: impl Fn(&C) -> bool) -> (Vec<C>, usize) {
+    let ready = take_ran(flying, ran);
+    let given_up = take_ran(flying, stuck);
+    let n = given_up.len();
+    retiring.extend(given_up);
+    (ready, n)
 }
 
 /// A picture's tags from what the pacer planned and the Present (pure).
@@ -442,26 +576,25 @@ pub(crate) fn tags_of(kind: Kind, planned: Planned, began: Instant, entered: Ins
     }
 }
 
-/// Copies whose lists have run go to the reading thread; those stuck past [`GIVE_UP`] are let go.
+/// Copies whose lists have run go to the reading thread; those stuck past [`GIVE_UP`] retire (missed). Those
+/// retiring whose fence is reached are let go (their buffers kept for use again). Polled: nothing waits.
 fn poll(now: Instant) {
-    let ready = with(|s| {
-        let mut ready = Vec::new();
-        let mut i = 0;
-        while i < s.flying.len() {
-            let c = &s.flying[i];
-            // SAFETY: a live fence's completed value.
-            let ran = c.done.as_ref().is_some_and(|(f, v, _)| unsafe { f.GetCompletedValue() } >= *v);
-            if ran {
-                ready.push(s.flying.swap_remove(i));
-            } else if now.saturating_duration_since(c.since) > GIVE_UP {
-                s.flying.swap_remove(i);
-                MISSED.fetch_add(1, Relaxed);
-            } else {
-                i += 1;
+    let (ready, let_go) = with(|s| {
+        let (ready, given_up) = sort_flying(&mut s.flying, &mut s.retiring, copy_ran, |c| now.saturating_duration_since(c.since) > GIVE_UP);
+        MISSED.fetch_add(given_up as u64, Relaxed);
+        for c in take_ran(&mut s.retiring, copy_ran) {
+            s.free.push((c.buffer, c.footprint));
+            if s.free.len() > FREE_AT_MOST {
+                s.free.remove(0);
             }
         }
-        ready
+        let let_go = (s.retiring.is_empty() && s.recorded.is_none()).then(|| std::mem::take(&mut s.stop_held)).filter(|&n| n > 0);
+        (ready, let_go)
     });
+    if let Some(n) = let_go {
+        tracing::info!(copies = n, "Mud-Vision slide recorder: the copies held at F2's stop were let go, each after its own fence");
+        super::events::emit_note(super::events::CAPTURE, 2, [n, 0, 0, 0], "slide recorder: copies held at F2's stop let go after their fences");
+    }
     for c in ready {
         if !tell(Told::Ran(Box::new(c))) {
             MISSED.fetch_add(1, Relaxed);
@@ -836,6 +969,63 @@ mod tests {
         assert!(end().is_none());
         save();
         assert_eq!(SEEN.load(Relaxed) + TAKEN.load(Relaxed), 0);
+    }
+
+    /// A copy in the book: its list's fence value, and whether it is past [`GIVE_UP`].
+    #[derive(Debug, PartialEq)]
+    struct Out {
+        fence: u64,
+        stuck: bool,
+    }
+
+    fn out(fence: u64) -> Out {
+        Out { fence, stuck: false }
+    }
+
+    fn fences(v: &[Out]) -> Vec<u64> {
+        v.iter().map(|c| c.fence).collect()
+    }
+
+    /// 2026-12-30: F2's second press with 3 copies on the card dropped their read-back buffers at once (a device
+    /// removal). At the stop only those whose fence is reached are read; the rest retire, each let go only once
+    /// its own fence is reached, and the one recorded and not yet presented is left for its fence.
+    #[test]
+    fn stop_with_copies_pending_lets_none_go_before_its_fence() {
+        let mut flying = vec![out(10), out(11), out(12), out(9)];
+        let mut retiring = Vec::new();
+        let (ready, at) = stop_copies(&mut flying, &mut retiring, true, |c| c.fence <= 10);
+        assert_eq!(fences(&ready), [10, 9]);
+        assert_eq!(at, AtStop { read: 2, held: 2, unpresented: 1 });
+        assert_eq!(at.pending(), 5);
+        assert!(flying.is_empty());
+        assert_eq!(fences(&retiring), [11, 12]);
+        // The card is no further: nothing is let go, however often it is polled.
+        for _ in 0..3 {
+            assert!(take_ran(&mut retiring, |c| c.fence <= 10).is_empty());
+        }
+        assert_eq!(fences(&take_ran(&mut retiring, |c| c.fence <= 11)), [11]);
+        assert_eq!(fences(&retiring), [12]);
+        assert_eq!(fences(&take_ran(&mut retiring, |c| c.fence <= 12)), [12]);
+        assert!(retiring.is_empty());
+        // Nothing out: nothing to say.
+        let (ready, at) = stop_copies(&mut Vec::<Out>::new(), &mut retiring, false, |_| true);
+        assert!(ready.is_empty());
+        assert_eq!(at.pending(), 0);
+    }
+
+    #[test]
+    fn stuck_copies_retire_and_are_never_dropped() {
+        let mut flying = vec![out(5), Out { fence: 8, stuck: true }, out(7)];
+        let mut retiring = vec![out(3)];
+        let (ready, given_up) = sort_flying(&mut flying, &mut retiring, |c| c.fence <= 5, |c| c.stuck);
+        assert_eq!(fences(&ready), [5]);
+        assert_eq!(given_up, 1);
+        assert_eq!(fences(&flying), [7]);
+        assert_eq!(fences(&retiring), [3, 8]);
+        // A stuck one whose fence is reached is read, not retired.
+        let mut flying = vec![Out { fence: 4, stuck: true }];
+        let (ready, given_up) = sort_flying(&mut flying, &mut retiring, |c| c.fence <= 4, |c| c.stuck);
+        assert_eq!((fences(&ready), given_up), (vec![4], 0));
     }
 
     #[test]
