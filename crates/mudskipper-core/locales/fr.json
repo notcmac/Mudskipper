@@ -2867,6 +2867,7 @@
     "launcher.info.plus.learning": "Adaptive Engine garde sur votre disque les données chargées et charge à l'avance : Paramètres, tout en haut.",
     "launcher.custom.quality": "Qualité graphique",
     "launcher.pop.renew.go": "Utiliser les nouveaux",
+    "launcher.pop.renew.best": "L'image est maintenant un cran au-dessus de Qualité : lumière, brouillard, eau, cheveux et miroirs plus fins. Cela demande plus à votre carte, et la génération d'images est désactivée. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
     "launcher.pop.renew.faster": "Il demande maintenant un peu moins à votre carte, ce qui est plus rapide. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
     "launcher.pop.renew.finer": "L'image est maintenant plus nette et les cartes RTX rapides ont de meilleurs reflets. Cela demande un peu plus à votre carte. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
     "launcher.pop.renew.sharper": "L'image est maintenant plus nette. Cela demande un peu plus à votre carte. Voulez-vous les nouveaux réglages ou garder les vôtres ?",
@@ -2905,7 +2906,7 @@
     "launcher.preset.meter.picture": "Image",
     "launcher.preset.potato.for": "Pour les PC modestes et les cartes de 4 Go",
     "launcher.preset.ultra": "Meilleure image",
-    "launcher.preset.ultra.for": "Pour les cartes les plus rapides",
+    "launcher.preset.ultra.for": "Lumière, eau et détails plus fins",
     "launcher.settings.advanced": "Tout afficher",
     "launcher.cost.memory": "Utilise la mémoire vidéo",
     "launcher.cost.little": "Ne change presque pas vos FPS",
@@ -2920,6 +2921,6 @@
     "launcher.preset.potato.about": "Tout désactivé ou au minimum, génération d’images jusqu’à 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
     "launcher.setup.preset.potato": "Tout désactivé ou au minimum, avec la génération d’images jusqu’à 4x (2x sur les cartes RTX 40 avec la génération d’images DLSS) : le plus d’images possible sur un PC modeste.",
-    "launcher.setup.preset.ultra": "Les niveaux de la PS5 Pro, et plus encore. Nécessite une carte graphique puissante."
+    "launcher.setup.preset.ultra": "Qualité avec lumière, brouillard, eau, cheveux et miroirs plus fins, et plus de détails au loin sur les cartes de plus de 10 Go. Nécessite une carte graphique puissante."
   }
 }

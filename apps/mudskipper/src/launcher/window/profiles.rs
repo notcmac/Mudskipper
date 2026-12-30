@@ -232,7 +232,8 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // - Medium: the Series X console mode, the game's own, Balanced, rays at Medium;
 // - High: the PS5 Pro console mode ([`PRO`]'s levels on the Series X), Quality;
 // - Ultra: another port's "PS5 Pro" preset (`mudskipper_menu::lmb_presets`,
-//   `more_better::choose`), with Quality. (2026-12-26: the upscaler's mode goes
+//   `more_better::choose`), with Quality, and since 2026-12-30 a step above the preset High in
+//   every level, without frame generation ([`best_picture`]). (2026-12-26: the upscaler's mode goes
 //   by the preset's name, and Balanced, Quality and Best
 //   picture have Beer RR and Crisp: [`fine_reflections`].) The output, the window and the game's place are never a
 //   preset's.
@@ -493,6 +494,75 @@ fn fine_sun_shadows(c: &mut Choices) {
     }
 }
 
+/// Best picture's levels on every card (2026-12-30), over its console's: a step above Quality. It
+/// was hard to tell from it, and below it in the last four. Each is a level that F1's own High,
+/// another port's High-End PC or the launcher's Detail distance has too, none above them, and none
+/// of `lmb_presets::LEFT_OUT`. They cost time on the card, little of its memory. Not here, with why:
+/// the levels held back for squares in the sun's shadows, coloured noise, flicker or triangles on
+/// cars; and local shadows at ultra, which beside the sun's and the textures' stopped the game on
+/// 2026-12-06 (`choices`).
+const BEST: [(&str, &str); 31] = [
+    ("lighting_quality", "ultra"),
+    ("reflection_quality", "ultra"),
+    ("mirror_quality", "ultra"),
+    ("volumetrics_quality", "ultra"),
+    ("volumetrics_lighting_quality", "high"),
+    ("scattering_volume_quality", "high"),
+    ("ambient_lighting_quality", "high"),
+    ("timecycle_quality", "high"),
+    ("ssro_sample_count", "4"),
+    ("particle_quality", "ultra"),
+    ("particle_lighting_quality", "ultra"),
+    ("subsurface_scatter_quality", "ultra"),
+    ("hair_quality", "ultra"),
+    ("hair_simulation_quality", "ultra"),
+    ("fur_display_quality", "ultra"),
+    ("tessellation", "ultra"),
+    ("pom_quality", "ultra"),
+    ("decal_quality", "ultra"),
+    ("terrain_quality", "high"),
+    ("terrain_shadow_quality", "high"),
+    ("shadow_grass_shadows", "ultra"),
+    ("water_lighting_quality", "ultra"),
+    ("water_simulation_quality", "ultra"),
+    ("water_surface_wave_sim_quality", "ultra"),
+    ("water_tessellation_quality", "ultra"),
+    ("water_reflection_quality", "high"),
+    ("water_refraction_quality", "high"),
+    // (Quality's own, and no more: the preset's table is a level lower, or on an NVIDIA card
+    // `cmac::SUN_SHADOW_FIX` is.)
+    ("local_shadow_quality", "high"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+    ("async_compute_enabled", "on"),
+];
+/// Best picture's levels that fill the card's memory, from 16 GB up ([`large_card`]): sharper
+/// textures and weapons, more of the hair. Under it they stay at the preset's own, a level lower
+/// and no lower than Quality's.
+const BEST_LARGE: [(&str, &str); 3] = [("texture_streaming_quality", "ultra"), ("weapon_texture_limit", "ultra"), ("hair_gpu_memory_budget", "ultra")];
+
+/// Best picture's own levels on this card ([`BEST`], [`BEST_LARGE`]). A card under 10.5 GB has no
+/// room for more detail in the distance: Detail distance High (its row says so) and the vehicles'
+/// are for the others.
+fn best_picture(c: &mut Choices) {
+    let mut levels = BEST.to_vec();
+    if !small_card() {
+        c.draw = 1;
+        levels.push(("vehicle_lod_bias", "-0.5"));
+        // (Quality's, which has the ray tracing level's own. An NVIDIA card keeps low in both.)
+        if c.maker != Maker::NvidiaRtx {
+            levels.push(("rt_directional_shadows", "medium"));
+        }
+    }
+    if large_card() {
+        levels.extend(BEST_LARGE);
+    }
+    for (key, value) in levels {
+        set(c, &pro_key(key), value);
+    }
+    fine_sun_shadows(c);
+}
+
 /// The console's own picture on this card: what every preset starts from.
 fn console_base(c: &mut Choices) {
     more_better::leave(c);
@@ -669,8 +739,11 @@ pub(super) fn preset(c: &mut Choices, index: usize) {
         ULTRA => {
             more_better::choose(c, ultra_graphics());
             c.fsr = QUALITY;
+            // (Frame generation off and Reflex on, as in Quality, 2026-12-30: that preset has 2x
+            // and Boost.)
+            (c.framegen, c.reflex) = (false, 1);
             // (A level of the launcher's goes before the preset's own: `cmac::hand_preset`.)
-            fine_sun_shadows(c);
+            best_picture(c);
         }
         // (No other: Custom is the settings as they are, [`put`].)
         _ => debug_assert!(false, "no preset {index}"),
@@ -1099,7 +1172,7 @@ const OLD_IDS: [&str; 5] = ["cmac", "max_fps", "performance", "balanced", "quali
 const BASE_FILE: &str = "profile-in-use.txt";
 /// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
 /// a preset kept there without it was picked in an earlier launcher.
-const PRESETS_OF: &str = "2026-12-29";
+const PRESETS_OF: &str = "2026-12-30";
 /// The day from which a row of [`START_LAYERED`] set beside a preset is a change of it
 /// ([`same_layers`]).
 const LAYERS_OF: &str = "2026-12-29";
@@ -1110,13 +1183,14 @@ const LAYERS_OF: &str = "2026-12-29";
 /// Best picture's upscaler mode, on every card. On 2026-12-29 Performance, on every card, and
 /// Balanced's rays from High to Medium: no change on an RTX card, where the two are the same
 /// ([`rt_level_on`]), nor on a small card, which has none; and Potato on an AMD card
-/// ([`AMD_POTATO_LEFT`]).
+/// ([`AMD_POTATO_LEFT`]). On 2026-12-30 Best picture, on every card ([`best_picture`]).
 fn renewed(index: usize, maker: Maker, small: bool) -> Option<&'static str> {
     match index {
         POTATO if maker == Maker::Amd => Some("2026-12-29"),
         LOW => Some("2026-12-29"),
         MEDIUM if maker != Maker::NvidiaRtx && !small => Some("2026-12-29"),
-        MEDIUM | HIGH | ULTRA => Some("2026-12-26"),
+        MEDIUM | HIGH => Some("2026-12-26"),
+        ULTRA => Some("2026-12-30"),
         _ => None,
     }
 }
@@ -1862,6 +1936,7 @@ pub(super) fn replace_box(name: &str) -> ask::Popup {
 fn renew_text(index: usize, maker: Maker) -> &'static str {
     match index {
         LOW | MEDIUM => "launcher.pop.renew.faster",
+        ULTRA => "launcher.pop.renew.best",
         _ if maker == Maker::NvidiaRtx => "launcher.pop.renew.finer",
         _ => "launcher.pop.renew.sharper",
     }
@@ -2385,7 +2460,7 @@ pub(super) fn act(window: HWND, a: Action) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::choices::{CONSOLE_GRAPHICS, GRAPHICS, REFLEX};
+    use super::super::super::choices::{CONSOLE_GRAPHICS, GRAPHICS};
     use super::*;
     #[test]
     fn profiles_only_carry_graphics_fields() {
@@ -2499,7 +2574,9 @@ mod tests {
             preset(&mut c, ULTRA);
             assert_eq!(more_better::of(&c).map(|p| p.key), Some("ps5_pro"), "{maker:?}");
             assert_eq!(GRAPHICS[c.graphics].0, "ps5_pro");
-            assert_eq!((c.series_s, c.fsr, c.framegen, c.framegen_times, REFLEX[c.reflex].0), (false, QUALITY, true, 2, "boost"), "{maker:?}");
+            // (Without its frame generation and Boost, and the detail in the distance at High: 2026-12-30.)
+            assert_eq!((c.series_s, c.fsr, c.framegen, c.reflex, c.draw), (false, QUALITY, false, 1, 1), "{maker:?}");
+            assert!(!pro_active(&c), "{maker:?}: not Quality's console beside it");
             assert_eq!(more_better::beer_on(&c), rtx, "{maker:?}: raw reflections and Crisp with it");
             assert_eq!(more_better::ray_reconstruction_on(&c), rtx, "{maker:?}: Ray Reconstruction where the card has it");
             assert!(c.ray_tracing, "{maker:?}");
@@ -2694,8 +2771,8 @@ mod tests {
         assert_eq!(in_use(&list, &c), (CUSTOM, false));
     }
 
-    /// A preset picked before its own settings changed (Quality and Best picture 2026-12-26,
-    /// Performance and Balanced 2026-12-29) is asked about once; one picked since, another
+    /// A preset picked before its own settings changed (Quality 2026-12-26, Performance and Balanced
+    /// 2026-12-29, Best picture 2026-12-30) is asked about once; one picked since, another
     /// preset, Custom and a saved profile never.
     #[test]
     fn a_preset_picked_before_it_changed_is_asked_about_once() {
@@ -2718,8 +2795,10 @@ mod tests {
                     // its rays went from High to Medium, so on no RTX card and on none under 10.5 GB.
                     // And Potato on an AMD card (2026-12-30: it was never asked about).
                     let amd_potato = n == POTATO && maker == Maker::Amd;
-                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small || amd_potato;
+                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small || amd_potato || n == ULTRA;
                     assert_eq!(asked(maker, small, &format!("{}\n2026-12-26\n", IDS[n])), new.then_some(n), "{maker:?} small={small}");
+                    // Picked in one of 2026-12-29: Best picture alone.
+                    assert_eq!(asked(maker, small, &format!("{}\n2026-12-29\n", IDS[n])), (n == ULTRA).then_some(n), "{maker:?} small={small}");
                     // Picked before that: every one but another card's Potato.
                     for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
                         assert_eq!(asked(maker, small, &kept), (n != POTATO || amd_potato).then_some(n), "{maker:?} small={small} {kept:?}");
@@ -3118,11 +3197,11 @@ mod tests {
     fn an_update_calls_no_untouched_preset_changed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for n in [POTATO, MEDIUM, HIGH, ULTRA] {
+        // (Not Best picture: its own settings changed since, so its player is asked.)
+        for n in [POTATO, MEDIUM, HIGH] {
             let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
             preset(&mut c, n);
-            // (Best picture has the rain fix on: here it is as F1 has it.)
-            for (key, value) in [("ini.vignette", "off"), ("start.aniso16", "0"), ("ini.rain_fix", "")] {
+            for (key, value) in [("ini.vignette", "off"), ("start.aniso16", "0")] {
                 set(&mut c, key, value);
             }
             let kept = c.clone();
@@ -3177,6 +3256,48 @@ mod tests {
             assert_eq!(in_use(&l, &c), (POTATO, false), "{day}");
             assert_eq!(looked_at(dir.path(), &mut l, &c, POTATO, day).as_deref(), Some(t(CHOICES[POTATO])), "{day}");
         }
+    }
+
+    /// 2026-12-30: Best picture as it was before its levels went up is asked about once, on every
+    /// card and whenever it was picked: the new ones are the preset, unchanged; the old ones kept
+    /// are Custom, as they were.
+    #[test]
+    fn an_older_best_picture_is_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for (small, large) in SIZES {
+                SMALL_FOR_TEST.set(small);
+                LARGE_FOR_TEST.set(large);
+                let mut old = Choices { maker, ..Choices::default() };
+                preset(&mut old, ULTRA);
+                (old.draw, old.framegen, old.reflex) = (0, true, 2);
+                for f in carried() {
+                    set(&mut old, &pro_key(f.key), "");
+                }
+                fine_sun_shadows(&mut old);
+                for day in ["", "2026-12-26", "2026-12-29"] {
+                    let what = format!("{maker:?} small={small} large={large} {day:?}");
+                    let mut l = List { base: key_at(&List::default(), ULTRA), renew: Some((ULTRA, day.into())), ..List::default() };
+                    assert_eq!(in_use(&l, &old), (ULTRA, false), "{what}: not looked at yet");
+                    assert_eq!(looked_at(root, &mut l, &old, ULTRA, day).as_deref(), Some(t(CHOICES[ULTRA])), "{what}");
+                    for (index, kept) in [(ULTRA, false), (CUSTOM, true)] {
+                        LIST.with_borrow_mut(|l| *l = List { base: key_at(&List::default(), ULTRA), ..List::default() });
+                        let mut c = old.clone();
+                        picked(root, &mut c, Action::Use(index), index);
+                        LIST.with_borrow(|l| assert_eq!(in_use(l, &c), (index, false), "{what}"));
+                        assert_eq!(c == old, kept, "{what}");
+                        // Not asked again.
+                        assert_eq!(picked_before(&fs::read_to_string(root.join(BASE_FILE)).unwrap()), None, "{what}");
+                        // Undo brings the old ones back.
+                        assert!(kept || undone(root, &mut c) && Picture::capture(&c) == Picture::capture(&old), "{what}");
+                    }
+                }
+            }
+        }
+        SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
+        LIST.with_borrow_mut(|l| *l = List::default());
     }
 
     /// 2026-12-30: with the preset the first setup marks for a card in use, the card's advice
@@ -3248,13 +3369,14 @@ mod tests {
     }
 
     /// 2026-12-30: the question about a preset's new settings speaks of RTX cards to their
-    /// players alone (Potato's asks AMD cards only).
+    /// players alone (Potato's asks AMD cards only); Best picture's has words of its own.
     #[test]
     fn the_new_settings_question_names_no_other_makers_cards() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
             for index in 0..CUSTOM {
                 let says = t(renew_text(index, maker)).contains("RTX");
-                assert_eq!(says, maker == Maker::NvidiaRtx && index != LOW && index != MEDIUM, "{maker:?} {index}");
+                assert_eq!(says, maker == Maker::NvidiaRtx && ![LOW, MEDIUM, ULTRA].contains(&index), "{maker:?} {index}");
+                assert_eq!(renew_text(index, maker) == "launcher.pop.renew.best", index == ULTRA, "{maker:?} {index}");
             }
         }
     }
@@ -3477,12 +3599,20 @@ mod tests {
             assert!(!c.series_s, "{card:?}");
             assert_eq!(row(&h, &["CMAC_CONSOLE_PROFILE"]), None, "{card:?}: not vodka's PS5 Pro on top");
             assert_eq!(row(&h, &["CMAC_GRAPHICS_PRESET", "graphics_preset"]), Some("ps5_pro"), "{card:?}");
-            for (k, v) in mb.all_levels() {
+            // (Its own levels first, 2026-12-30, and the detail in the distance; frame generation
+            // off and Reflex as Quality has them.)
+            // (Ray Reconstruction goes by the files beside it, and is asked for below.)
+            let own: Vec<_> = cmac::experimental::chosen(&c.extra).into_iter().filter(|(k, _)| *k != "ray_reconstruction").collect();
+            let far = cmac::draw_settings(c.draw);
+            assert!(own.len() > 30, "{card:?}: {own:?}");
+            for (k, v) in own.iter().map(|(k, v)| (*k, v.as_str())).chain(far) {
                 assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
             }
-            assert_eq!(generation(&h), Some("2x"), "{card:?}");
-            assert_eq!(generator(&h), Some(if card.dlss_g() { "dlss" } else if card.maker() == Maker::Amd { "default" } else { "gdfg" }), "{card:?}");
-            assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(if card.rtx() { "boost" } else { "off" }), "{card:?}");
+            for (k, v) in mb.all_levels().into_iter().filter(|(k, _)| own.iter().all(|o| o.0 != *k) && far.iter().all(|f| f.0 != *k)) {
+                assert_eq!(row(&h, &[k]), Some(v), "{card:?}: {k}");
+            }
+            assert_eq!(generation(&h), Some("off"), "{card:?}");
+            assert_eq!(row(&h, &["CMAC_REFLEX", "reflex"]), Some(reflex), "{card:?}");
             assert_eq!(more_better::ray_reconstruction_on(&c), card.rtx(), "{card:?}");
             if !card.rtx() {
                 assert_ne!(row(&h, &["ray_reconstruction"]), Some("on"), "{card:?}");
@@ -3545,6 +3675,145 @@ mod tests {
                 println!("PRESET {}\t{p}", IDS[n]);
             }
         }
+    }
+
+    /// Cards of 8, 12 and 16 GB ([`small_card`], [`large_card`]).
+    const SIZES: [(bool, bool); 3] = [(true, false), (false, false), (false, true)];
+
+    /// Everything the preset `n` sets, on a card of each maker (RTX, Radeon, another) at each of
+    /// [`SIZES`]: the launcher's own choices, its Extra settings, and each row a pick writes into
+    /// F1's two files. A line a setting; the nine values where they are not all the same.
+    fn whole(n: usize) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let mut all: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        for (at, (card, (small, large))) in [Card::Rtx4050WithDll, Card::Radeon, Card::Other].into_iter().flat_map(|c| SIZES.map(|s| (c, s))).enumerate() {
+            SMALL_FOR_TEST.set(small);
+            LARGE_FOR_TEST.set(large);
+            let mut c = on(card, dir.path(), n);
+            c.preset = IDS[n];
+            let (home, title) = played_home("");
+            cmac::started(&c, home.path());
+            let mut rows = rows_of(&title);
+            rows.retain(|key, _| cmac::presets_row(key.split_once(':').unwrap().1));
+            rows.extend(layers().map(|key| (format!("extra:{key}"), extra(&c, key).unwrap_or("not set").to_owned())));
+            let picture = Picture::capture(&c);
+            rows.insert("launcher: series_s, fsr, fsr4, dlss, framegen and the rest".into(), format!("{:?}", picture.fields));
+            rows.insert("launcher: draw".into(), format!("{:?}", picture.draw));
+            rows.insert("launcher: neural, xess, int8".into(), format!("{} {:?} {} {} {}", c.neural, c.neural_more, c.xess_sr, c.xess_fg, c.int8));
+            for (key, value) in rows {
+                all.entry(key).or_insert_with(|| vec!["-".to_owned(); at]).push(value);
+            }
+            for values in all.values_mut() {
+                values.resize(at + 1, "-".to_owned());
+            }
+        }
+        SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
+        let line = |(key, values): (&String, &Vec<String>)| {
+            let one = values.iter().all(|v| *v == values[0]);
+            format!("{key} = {}\n", if one { values[0].clone() } else { values.join(" | ") })
+        };
+        all.iter().map(line).collect()
+    }
+
+    /// 2026-12-30: Quality is what the published frame rates are measured with, so nothing it sets
+    /// changes unseen: all of it, on every maker's card at every size, is what `tests/quality.txt`
+    /// says. (Changed on purpose, the test prints the new text; then those frame rates go too.)
+    #[test]
+    fn quality_is_whole_what_it_was() {
+        let (now, was) = (whole(HIGH), include_str!("tests/quality.txt").replace('\r', ""));
+        if now != was {
+            println!("{now}");
+        }
+        let news: Vec<_> = now.lines().filter(|l| !was.lines().any(|w| w == *l)).collect();
+        let gone: Vec<_> = was.lines().filter(|l| !now.lines().any(|n| n == *l)).collect();
+        assert!(now == was, "new {news:#?}, gone {gone:#?}");
+    }
+
+    /// 2026-12-30: Best picture is a step above Quality. In the files a start writes for the engine
+    /// no level is below Quality's, on each card at each of [`SIZES`]; many are above it, and the
+    /// larger the card the more. What is held back for faults in the picture stays at Quality's, the
+    /// rest beside the levels is as in Quality, and another preset takes all of it away.
+    #[test]
+    fn best_picture_is_a_step_above_quality() {
+        /// The rows where less is the better picture.
+        const LESS: [&str; 6] = ["decoration_texture_shift", "lens_flares_screen_res_div_exponent", "small_cull_threshold", "texture_level_bias", "vehicle_lod_bias", "vrs_enabled"];
+        /// Above Quality's: squares in the sun's shadows, a full heap, triangles on cars, noise on
+        /// faces, flicker, blocky bands in lamp light.
+        const HELD: [&str; 8] = [
+            "shadow_soft_shadows",
+            "directional_screen_space_shadow_quality",
+            "local_shadow_quality",
+            "texture_quality",
+            "global_illumination_quality",
+            "alpha_transmission",
+            "tree_tessellation_enabled",
+            mudskipper_menu::lmb_presets::LEFT_OUT,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let shadows = cmac::experimental::field("rt_directional_shadows").unwrap().values;
+        for card in CARDS {
+            let mut counts = Vec::new();
+            for (small, large) in SIZES {
+                SMALL_FOR_TEST.set(small);
+                LARGE_FOR_TEST.set(large);
+                let what = format!("{card:?} small={small} large={large}");
+                let [(quality, was), (best, now)] = [HIGH, ULTRA].map(|n| {
+                    let mut c = on(card, dir.path(), n);
+                    c.preset = IDS[n];
+                    let (home, title) = played_home("");
+                    cmac::started(&c, home.path());
+                    (c, rows_of(&title))
+                });
+                let mut above = Vec::new();
+                for (key, values) in cmac::experimental::ALL.iter().map(|f| (f.key, f.values)).chain([("rt_local_shadows", shadows)]) {
+                    let row = format!("settings.ini:{key}");
+                    let [a, b] = [&was, &now].map(|rows| in_effect(&row, rows.get(&row)));
+                    if HELD.contains(&key) {
+                        assert_eq!(b, a, "{what}: {key} is held at Quality's");
+                    }
+                    if a == b {
+                        continue;
+                    }
+                    let place = |v: &Option<String>| {
+                        let at = values.iter().position(|x| Some(*x) == v.as_deref()).unwrap_or_else(|| panic!("{what}: {key} at {v:?}")) as i32;
+                        if LESS.contains(&key) { -at } else { at }
+                    };
+                    assert!(place(&b) > place(&a), "{what}: {key} is {b:?}, below Quality's {a:?}");
+                    above.push(key);
+                }
+                println!("{what}: {} above Quality: {above:?}", above.len());
+                assert!(above.len() >= 8, "{what}: {above:?}");
+                // What fills the memory: the detail in the distance not on a small card, the
+                // sharpest textures on 16 GB alone.
+                assert_eq!(above.contains(&"object_detail_distance"), !small, "{what}");
+                for (key, value) in BEST_LARGE {
+                    assert_eq!(now[&format!("settings.ini:{key}")] == value, large, "{what}: {key}");
+                }
+                if card.rtx() {
+                    for key in ["rt_directional_shadows", "rt_local_shadows"] {
+                        assert_eq!(now[&format!("settings.ini:{key}")], "low", "{what}: {key}");
+                    }
+                }
+                counts.push(above.len());
+                // Beside the levels.
+                let same = |c: &Choices| (c.series_s, c.fsr, c.dlss, c.fsr4, c.framegen, c.reflex, c.antilag, c.sharpen, c.neural);
+                assert_eq!(same(&best), same(&quality), "{what}");
+                assert!(best.ray_tracing >= quality.ray_tracing && best.rt_level >= quality.rt_level, "{what}: rays");
+                assert!(more_better::ray_reconstruction_on(&best) >= more_better::ray_reconstruction_on(&quality), "{what}");
+                assert!(more_better::beer_on(&best) >= more_better::beer_on(&quality), "{what}");
+                assert!(!pro_active(&best), "{what}");
+                for n in 0..CUSTOM {
+                    let mut after = best.clone();
+                    preset(&mut after, n);
+                    let alone = on(card, dir.path(), n);
+                    assert_eq!((Picture::capture(&after), handed(&after)), (Picture::capture(&alone), handed(&alone)), "{what}: then {n}");
+                }
+            }
+            assert!(counts[0] < counts[1] && counts[1] < counts[2], "{card:?}: {counts:?}");
+        }
+        SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
     }
 
     /// Check 5: Custom picked right after a preset hands the engine what the preset handed it.
@@ -4643,7 +4912,7 @@ mod tests {
             ("zh-CN", include_str!("../../../../../crates/mudskipper-core/locales/zh-CN.json")),
             ("zh-TW", include_str!("../../../../../crates/mudskipper-core/locales/zh-TW.json")),
         ] {
-            for key in ["\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
+            for key in ["\"launcher.pop.renew.best\"", "\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
                 let line = text.lines().find_map(|l| l.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{language}: no {key}"));
                 let letters: Vec<char> = line.chars().collect();
                 assert!(!letters.windows(2).any(|w| w[0] == '.' && (w[1].is_alphabetic() || w[1] == '¿')), "{language}: {line}");

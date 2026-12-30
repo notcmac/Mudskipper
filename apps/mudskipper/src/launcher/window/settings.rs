@@ -32,6 +32,7 @@ use super::canvas::Face;
 use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
 use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
+use super::super::cmac::experimental;
 use super::super::{BUSY, CacheHealth, fmt_num};
 use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, controls, dlss_files, drop_down, edit_hint, help_text, hub, kit_tables, lang, passes, play_menu, set_text, switch_of, switch_page, usable, with};
 #[cfg(test)]
@@ -506,13 +507,28 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     // graphics preset was picked, which moved it, it goes back with that one.)
     let upscaler = Id::Row(What::Fsr);
     let beside = group.is_some_and(|g| rest.is_some() && !all.iter().any(|e| e.id == upscaler && e.group == g));
-    let stood = beside.then(|| if changed(Id::Row(What::MediumGraphics), c, &d, rest.as_ref()) { rest_at(upscaler, &d, rest.as_ref()) } else { catalog::options(upscaler, c).1 });
+    let graphics = Id::Row(What::MediumGraphics);
+    let moved = changed(graphics, c, &d, rest.as_ref());
+    let stood = beside.then(|| if moved { rest_at(upscaler, &d, rest.as_ref()) } else { catalog::options(upscaler, c).1 });
     let resets = |id: Id| all.iter().any(|e| e.id == id && group.is_none_or(|g| e.group == g));
+    // (Best picture has levels, frame generation and Reflex of its own over its graphics preset,
+    // which takes them off as it is put back: those of the other groups stay as they stood,
+    // 2026-12-30; as they were before another graphics preset was picked, where one was.)
+    let hold = |c: &Choices| {
+        let name = |key: &str| format!("{}{key}", experimental::PREFIX);
+        let levels = experimental::ALL.iter().filter(|f| !resets(Id::Ini(f.key))).map(|f| name(f.key));
+        let levels: Vec<_> = levels.map(|key| (profiles::extra(c, &key).unwrap_or("").to_owned(), key)).collect();
+        (levels, c.framegen, c.framegen_times, c.reflex)
+    };
+    let mut held = (group.is_some() && rest.is_some() && resets(graphics)).then(|| hold(c));
     if resets(Id::Mine(Mine::BeerRr)) {
         super::super::more_better::beer(c, false);
     }
-    if resets(Id::Row(What::MediumGraphics)) {
+    if resets(graphics) {
         super::super::more_better::leave(c);
+        if moved {
+            held = held.map(|_| hold(c));
+        }
     }
     for e in all.iter().filter(|e| group.is_none_or(|g| e.group == g)) {
         match e.id {
@@ -529,6 +545,13 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     }
     if let Some(n) = stood {
         catalog::set(upscaler, n, c);
+        d.extra.clone_from(&c.extra);
+    }
+    if let Some((levels, framegen, times, reflex)) = held {
+        for (value, key) in levels {
+            profiles::set(c, &key, &value);
+        }
+        (c.framegen, c.framegen_times, c.reflex) = (framegen, times, reflex);
         d.extra.clone_from(&c.extra);
     }
     // (The preset or profile in use whole, with what no row of the page shows: at Reset all, and
@@ -2011,6 +2034,39 @@ mod tests {
         profiles::use_for_test(Some(profiles::CUSTOM), None);
         let c = Choices { maker: Maker::Amd, ..Choices::default() };
         assert!(profiles::rest(&c, &catalog::own_defaults(&c)).is_none());
+        profiles::use_for_test(None, None);
+    }
+
+    /// 2026-12-30: Best picture's levels stand over a graphics preset that takes them off as it is
+    /// picked. A Reset of that row's group puts the row back and leaves the levels of the other
+    /// groups, the player's own there too, whether another graphics preset was picked or none.
+    #[test]
+    fn a_groups_reset_leaves_best_pictures_other_levels() {
+        LOOK.with_borrow_mut(|l| *l = Look::default());
+        profiles::use_for_test(Some(profiles::ULTRA), None);
+        let (row, own) = (Id::Row(What::MediumGraphics), Id::Ini("terrain_quality"));
+        for maker in [Maker::NvidiaRtx, Maker::Amd] {
+            let mut c = catalog::own_defaults(&Choices { maker, ..Choices::default() });
+            profiles::preset(&mut c, profiles::ULTRA);
+            let (names, at) = catalog::options(row, &c);
+            for other in 0..names.len() {
+                for mine in [false, true] {
+                    let what = format!("{maker:?} {} own={mine}", names[other]);
+                    let mut now = c.clone();
+                    if mine {
+                        catalog::set(own, 0, &mut now);
+                    }
+                    if other != at {
+                        catalog::set(row, other, &mut now);
+                    }
+                    reset(&mut now, Some(Group::Quality)).unwrap();
+                    let (d, rest) = (catalog::defaults(&now), profiles::rest(&now, &catalog::own_defaults(&now)));
+                    let still: Vec<Id> = catalog::entries(&now, true).iter().map(|e| e.id).filter(|&id| changed(id, &now, &d, rest.as_ref())).collect();
+                    assert_eq!(still, if mine { vec![own] } else { vec![] }, "{what}");
+                    assert_eq!(profiles::in_use_now(&now).1, mine, "{what}");
+                }
+            }
+        }
         profiles::use_for_test(None, None);
     }
 
