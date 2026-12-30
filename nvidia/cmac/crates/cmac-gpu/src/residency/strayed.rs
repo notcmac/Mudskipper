@@ -1,5 +1,5 @@
-//! What Windows moved off a full card is brought back (`CMAC_CARD_RECLAIM`, on unless `0`, `off`,
-//! `false` or `no`).
+//! What Windows moved off a full card is brought back (`CMAC_CARD_RECLAIM=1`; off until it has run on a
+//! card that was really full).
 //!
 //! When the programs of a PC want more of the card than it has, Windows moves some of it to the PC's
 //! memory, where the card reads it over the bus, and leaves it there when there is room again: the
@@ -78,7 +78,7 @@ const WIDE: u64 = 640;
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = super::flag_on(std::env::var_os("CMAC_CARD_RECLAIM").as_deref());
+        let on = std::env::var_os("CMAC_CARD_RECLAIM").is_some_and(|asked| super::flag_on(Some(&asked)));
         tracing::info!(on, "residency: what Windows moves off a full card is brought back (CMAC_CARD_RECLAIM)");
         on
     })
