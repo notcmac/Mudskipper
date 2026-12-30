@@ -120,6 +120,9 @@ pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
         0x887A_0005..=0x887A_0007 => Some(device_lost()),
         // A Rust panic ends with either code.
         101 | 0xC000_0409 if has("panicked at") || has("internal error") => Some(PANIC),
+        // The driver stopped itself, and the record says where (2026-12-30): a file's name
+        // somewhere in the log is not enough here.
+        0xC000_0409 if fault.as_ref().is_some_and(|fault| fault.within(&NVIDIA_FILES)) => Some(NVIDIA_DRIVER),
         0xC000_0409 => Some(OUT_OF_MEMORY),
         0x8000_0003 if fault.as_ref().is_some_and(|fault| evidence::archive_unreadable(fault, text)) => Some(ARCHIVE),
         0x8000_0003 => Some(STOPPED),
@@ -231,6 +234,28 @@ mod tests {
         let text = fault(0xC000_0005, "nvwgf2umx.dll+0x460be7", "read 0x444: nothing mapped there");
         assert_eq!(cause_of(0xC000_0409, &text, nv), Some(NVIDIA_DRIVER));
         assert_eq!(cause_of(1, &text, nv), None);
+    }
+
+    /// 2026-12-30. The driver ends the game by itself with the code that was always told as "out
+    /// of memory": it is the driver's where the record of the end lies in one of its files, and
+    /// nowhere else.
+    #[test]
+    fn a_driver_that_stops_itself_is_not_out_of_memory() {
+        let nv = Maker::NvidiaRtx;
+        let of = |at: &str| cause_of(0xC000_0409, &fault(0xC000_0409, at, "code"), nv);
+        assert_eq!(of("nvwgf2umx.dll+0xed57ec"), Some(NVIDIA_DRIVER));
+        assert_eq!(of("NVGPUCOMP64.dll+0x1234"), Some(NVIDIA_DRIVER));
+        assert_eq!(of("cmac.exe+0xd38bef"), Some(OUT_OF_MEMORY));
+        assert_eq!(of("other.dll+0x1234"), Some(OUT_OF_MEMORY));
+        // The file named, but no record of an end in it.
+        for text in ["", "INFO driver file nvwgf2umx.dll", "nvwgf2umx.dll+0xed57ec", "  title said: unhandled exception 0xc0000409 at nvwgf2umx.dll+0x1"] {
+            assert_eq!(cause_of(0xC000_0409, text, nv), Some(OUT_OF_MEMORY), "{text:?}");
+        }
+        // Called from the driver, stopped elsewhere.
+        let called = fault(0xC000_0409, "other.dll+0x1", "code").replace("cmac.exe+0xd38bef", "nvwgf2umx.dll+0x2");
+        assert_eq!(cause_of(0xC000_0409, &called, nv), Some(OUT_OF_MEMORY));
+        let said = mudskipper_core::i18n::english(NVIDIA_DRIVER.issue).expect("its words").to_ascii_lowercase();
+        assert!(said.contains("driver") && !said.contains("memory"), "{said}");
     }
 
     #[test]
