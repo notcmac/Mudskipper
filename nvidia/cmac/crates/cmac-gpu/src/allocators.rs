@@ -30,20 +30,27 @@ use std::sync::{Arc, Mutex, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// The kinds of allocator: for direct lists (both host queues run them,
-/// `crate::queues::COMPUTE_TYPE`) and for the copy queue's.
+/// The kinds of allocator: for direct lists, for the copy queue's, and for
+/// compute lists (`crate::queues::compute_lists`; none are made without them).
 pub(crate) const DIRECT: usize = 0;
 pub(crate) const COPY: usize = 1;
-const KINDS: [D3D12_COMMAND_LIST_TYPE; 2] = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY];
+pub(crate) const COMPUTE: usize = 2;
+const KINDS: [D3D12_COMMAND_LIST_TYPE; 3] =
+    [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_COMPUTE];
+
+/// The kind of a direct list, or of a compute list.
+pub(crate) const fn kind(compute: bool) -> usize {
+    if compute { COMPUTE } else { DIRECT }
+}
 
 /// One thread's reset-and-free allocators, by kind (LIFO for hot reuse).
 struct Home<T> {
-    by_kind: Mutex<[Vec<T>; 2]>,
+    by_kind: Mutex<[Vec<T>; 3]>,
 }
 
 impl<T> Home<T> {
     fn new() -> Self {
-        Self { by_kind: Mutex::new([Vec::new(), Vec::new()]) }
+        Self { by_kind: Mutex::new([Vec::new(), Vec::new(), Vec::new()]) }
     }
 
     fn push(&self, kind: usize, item: T, free_count: &AtomicUsize) {
@@ -61,7 +68,7 @@ impl<T> Home<T> {
 
     fn drain_all(&self, free_count: &AtomicUsize) -> Vec<T> {
         let mut by_kind = self.by_kind.lock().unwrap_or_else(|e| e.into_inner());
-        let mut drained = Vec::with_capacity(by_kind[DIRECT].len() + by_kind[COPY].len());
+        let mut drained = Vec::with_capacity(by_kind.iter().map(Vec::len).sum());
         for q in &mut *by_kind {
             free_count.fetch_sub(q.len(), Relaxed);
             drained.append(q);
@@ -194,7 +201,7 @@ fn free(pooled: Arc<Pooled>) {
 /// A thread's allocators for the frame, by kind, and its affine free pool.
 struct Taken {
     frame: u64,
-    by_kind: [Vec<Arc<Pooled>>; 2],
+    by_kind: [Vec<Arc<Pooled>>; 3],
     home: Option<Arc<Home<Arc<Pooled>>>>,
 }
 
@@ -209,7 +216,32 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    use super::{COPY, DIRECT, Home, drain_preserving_capacity};
+    use super::{COMPUTE, COPY, DIRECT, Home, KINDS, drain_preserving_capacity, kind};
+    use windows::Win32::Graphics::Direct3D12 as d3d;
+
+    /// An allocator of another type than its list's removes nothing by itself, but the list does not open: each
+    /// place is the type its name says.
+    #[test]
+    fn each_kind_is_the_type_its_name_says() {
+        assert_eq!(KINDS[DIRECT], d3d::D3D12_COMMAND_LIST_TYPE_DIRECT);
+        assert_eq!(KINDS[COPY], d3d::D3D12_COMMAND_LIST_TYPE_COPY);
+        assert_eq!(KINDS[COMPUTE], d3d::D3D12_COMMAND_LIST_TYPE_COMPUTE);
+        assert_eq!([kind(false), kind(true)], [DIRECT, COMPUTE]);
+    }
+
+    /// A compute list never gets a direct list's allocator, nor the other way round.
+    #[test]
+    fn home_keeps_the_kinds_apart() {
+        let free_count = AtomicUsize::new(0);
+        let home = Home::new();
+        home.push(DIRECT, "direct", &free_count);
+        assert_eq!(home.pop(COMPUTE, &free_count), None);
+        home.push(COMPUTE, "compute", &free_count);
+        assert_eq!(home.pop(DIRECT, &free_count), Some("direct"));
+        assert_eq!(home.pop(DIRECT, &free_count), None);
+        assert_eq!(home.drain_all(&free_count), ["compute"]);
+        assert_eq!(free_count.load(Relaxed), 0);
+    }
 
     #[test]
     fn draining_allocators_keeps_the_per_kind_vector_allocation() {
@@ -294,7 +326,7 @@ impl Drop for Taken {
 
 thread_local! {
     static TAKEN: RefCell<Taken> = const {
-        RefCell::new(Taken { frame: 0, by_kind: [Vec::new(), Vec::new()], home: None })
+        RefCell::new(Taken { frame: 0, by_kind: [Vec::new(), Vec::new(), Vec::new()], home: None })
     };
 }
 
@@ -372,7 +404,7 @@ fn take(kind: usize, taken: bool, home: Option<&Arc<Home<Arc<Pooled>>>>) -> wind
             let Some(host) = crate::host::host() else {
                 return Err(windows::core::Error::empty());
             };
-            crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
+            crate::made::at(["command allocator", "copy command allocator", "compute command allocator"][kind], 0);
             // SAFETY: plain object creation. Tried again while the host is short of memory.
             let allocator: ID3D12CommandAllocator =
                 crate::host::again_on_oom(|| unsafe { host.device.CreateCommandAllocator(KINDS[kind]) })?;

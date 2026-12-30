@@ -37,31 +37,21 @@ use std::sync::{Mutex, OnceLock};
 /// The title's list kind for a compute list (`D3D12_COMMAND_LIST_TYPE_COMPUTE`).
 const COMPUTE_KIND: u32 = 2;
 
-/// What `CMAC_ASYNC_COMPUTE` asks for: `(report, asked for more)`. Only `report` does
-/// anything in this build; `1`, `on` and `true` are said once and left off.
-fn asked(value: Option<&str>) -> (bool, bool) {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("report") => (true, false),
-        Some("1" | "on" | "true" | "yes") => (false, true),
-        _ => (false, false),
-    }
+/// Whether `CMAC_ASYNC_COMPUTE` asks for the count (`1` and the other values are
+/// `crate::asynccompute`'s).
+fn asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("report"))
 }
 
 /// Whether the count is on (`CMAC_ASYNC_COMPUTE=report`).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let (report, more) = asked(std::env::var("CMAC_ASYNC_COMPUTE").ok().as_deref());
+        let report = asked(std::env::var("CMAC_ASYNC_COMPUTE").ok().as_deref());
         if report {
             tracing::info!(
                 "async compute check: counting what the title's compute lists hold that a compute queue could not run \
                  (CMAC_ASYNC_COMPUTE=report); nothing is changed"
-            );
-        }
-        if more {
-            tracing::warn!(
-                "CMAC_ASYNC_COMPUTE: a true compute queue is not in this build (only `report`, which counts what it \
-                 could not run); the title's compute lists stay on a direct queue"
             );
         }
         report
@@ -120,12 +110,12 @@ pub(crate) fn layout(layout: u32) -> Layout {
 /// The `D3D12_BARRIER_ACCESS` bits a compute list may name: constant buffer,
 /// unordered access, shader resource, indirect argument, copy destination
 /// and source, acceleration structure read and write, and no access.
-const ACCESS_FITS: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x8000 | 0x8000_0000;
+pub(crate) const ACCESS_FITS: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x8000 | 0x8000_0000;
 
 /// The `D3D12_BARRIER_SYNC` bits of the graphics stages and of video, which
 /// a compute list may not name: draw, index input, vertex and pixel shading,
 /// depth stencil, render target, resolve, video decode, process and encode.
-const SYNC_GRAPHICS: u32 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400 | 0x10_0000 | 0x20_0000 | 0x40_0000;
+pub(crate) const SYNC_GRAPHICS: u32 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400 | 0x10_0000 | 0x20_0000 | 0x40_0000;
 
 /// Whether access bits `access` hold one a compute list may not name.
 pub(crate) fn access_graphics(access: u32) -> bool {
@@ -282,14 +272,10 @@ mod tests {
 
     #[test]
     fn only_report_turns_the_count_on() {
-        for off in [None, Some(""), Some("0"), Some("off"), Some("no")] {
-            assert_eq!(asked(off), (false, false), "{off:?}");
+        for off in [None, Some(""), Some("0"), Some("off"), Some("no"), Some("1"), Some("0x3")] {
+            assert!(!asked(off), "{off:?}");
         }
-        assert_eq!(asked(Some(" Report ")), (true, false));
-        // Values for the queue itself: said, and left off.
-        for more in ["1", "on", "true", "yes"] {
-            assert_eq!(asked(Some(more)), (false, true), "{more:?}");
-        }
+        assert!(asked(Some(" Report ")));
     }
 
     /// The layouts by D3D12's own numbers: the direct queue's are 18 to 23 and the

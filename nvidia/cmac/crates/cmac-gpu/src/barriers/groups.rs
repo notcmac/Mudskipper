@@ -37,6 +37,9 @@ pub(crate) fn copyback(list: &ID3D12GraphicsCommandList) -> Option<ID3D12Graphic
 /// One `Barrier` call with the buffer barriers `buffers` and the texture barriers `textures`; no
 /// call where both are empty. The barriers of one call have no order among themselves.
 pub(crate) fn record_buffers_and_textures(list7: &ID3D12GraphicsCommandList7, buffers: &[Buffer], textures: &[Texture]) {
+    // (The buffers' sides here name copies and everything: a compute list takes them as they are.)
+    let fitting = compute::call(list7, &[], textures);
+    let textures = fitting.as_ref().map_or(textures, |(_, t)| t);
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
     if !buffers.is_empty() {

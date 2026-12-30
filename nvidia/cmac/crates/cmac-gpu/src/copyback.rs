@@ -240,7 +240,19 @@ pub(crate) fn behind(
     let last = runs.last()?;
     let mut scope = Vec::new();
     // The textures read through a buffer that the runs' lists wrote.
-    let kept = buffers::written(runs);
+    let mut kept = buffers::written(runs);
+    if last.compute() {
+        // (`CMAC_ASYNC_COMPUTE=1`: a compute list may not name a layout of the graphics
+        // queue's alone. A texture in one is copied behind the next submission.)
+        let on_compute = |l| crate::computecheck::layout(l) == crate::computecheck::Layout::Fits;
+        let (here, later): (Vec<_>, Vec<_>) =
+            kept.into_iter().partition(|(_, copy)| copy.layouts().into_iter().all(|(_, l)| on_compute(l)));
+        kept = here;
+        if !later.is_empty() {
+            crate::asynccompute::skipped("the copy back of a texture in a layout of the graphics queue's");
+            buffers::not_recorded(&later);
+        }
+    }
     // The readback objects the runs' lists wrote, and the check's compares.
     let buffer_copies = readbacks::copies(host, runs, number);
     if kept.is_empty() && buffer_copies.is_empty() {

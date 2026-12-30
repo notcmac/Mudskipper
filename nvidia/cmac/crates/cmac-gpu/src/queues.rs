@@ -64,7 +64,9 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -72,14 +74,29 @@ pub(crate) const GRAPHICS: usize = 0;
 /// The host queue of the title's compute queues.
 pub(crate) const COMPUTE: usize = 1;
 
-/// The type of host queue [`COMPUTE`]. A second direct queue takes the
-/// host lists as they are made (all direct) and every resource state the
-/// layer moves textures to. A compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`)
-/// would need the compute queues' host lists and their preludes made of
-/// that type, and no move to or from a state of the graphics stages
+/// Whether host queue `queue` takes compute lists: [`COMPUTE`] with
+/// `CMAC_ASYNC_COMPUTE=1` (`crate::asynccompute`). Else it is a second direct
+/// queue, which takes the host lists as they are made (all direct) and every
+/// resource state the layer moves textures to. With it the host lists of the
+/// title's compute lists, their preludes and the lists behind them are
+/// compute lists, with no move to or from a state of the graphics stages
 /// (targets, depth, pixel-shader reads) on them. The waits between the
 /// queues are fence waits, which a compute queue takes as they are.
-pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+pub(crate) fn compute_lists(queue: usize) -> bool {
+    queue == COMPUTE && crate::asynccompute::on()
+}
+
+/// Whether the host lists of a title list of kind `kind`
+/// (`D3D12_COMMAND_LIST_TYPE`: 2 compute) are compute lists. (Not with one
+/// queue: `crate::asynccompute` is off then.)
+pub(crate) fn compute_kind(kind: u32) -> bool {
+    kind == 2 && crate::asynccompute::on()
+}
+
+/// The type of host queue [`COMPUTE`] ([`compute_lists`]).
+pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
+    if compute_lists(COMPUTE) { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.

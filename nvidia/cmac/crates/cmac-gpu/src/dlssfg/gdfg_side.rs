@@ -28,8 +28,8 @@
 //!   drawn, and signals a fence of its own, which the pictures wait for ([`Gate`]); the next list of ours on
 //!   the graphics queue waits for it on the card and puts the pictures back to their states of rest
 //!   ([`LaneBack`]). A real compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`), new to cmac: its "compute"
-//!   host queue is a second direct queue (`crate::queues::COMPUTE_TYPE`). Where the card gives none, the
-//!   graphics queue as before (said, and in the black box).
+//!   host queue is a second direct queue but with `CMAC_ASYNC_COMPUTE=1` (`crate::queues::compute_type`).
+//!   Where the card gives none, the graphics queue as before (said, and in the black box).
 //! - Anti-Lag 2's frame generation marks ([`crate::antilag::gdfg_marks`]).
 //! - The debug shots' key ([`poll_shot_key`]: Ctrl+F12, `CMAC_GDFG_SHOT_KEY`).
 

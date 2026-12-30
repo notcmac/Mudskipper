@@ -78,6 +78,8 @@ pub mod blackbox;
 mod testtools;
 /// What the title's compute lists hold that a true compute queue could not run, counted.
 mod computecheck;
+/// The title's compute lists on a true compute queue (`CMAC_ASYNC_COMPUTE=1`, 2026-12-30).
+pub mod asynccompute;
 mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`CMAC_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).

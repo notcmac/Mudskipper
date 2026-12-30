@@ -5585,6 +5585,10 @@ impl State {
 
     fn set_again(&mut self, list: &HostList) {
         self.forget_binds();
+        if list.compute() {
+            // A compute list has no state of the draws, and takes no call that sets one.
+            return;
+        }
         if self.targets_set {
             self.targets_viewed(list);
         } else {
