@@ -11519,6 +11519,16 @@ impl State {
                 clamp_ahead::bound(list, &mut self.clamp_ahead, here).map(|(buffer, at)| (Some(buffer), at))
             } else if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset)).map(|(buffer, at)| (Some(buffer), at))
+            } else if let Some((buffer, at)) = crate::indirect::unfilled::blanked(
+                list,
+                (&args.buffer, offset),
+                counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at))),
+                (kind, stride, max),
+            ) {
+                // (2026-12-30, `CMAC_BLANK_UNFILLED`, off unless set: a copy of the title's records
+                // in which those it has not filled in are blank.)
+                unclamped = false;
+                Some((Some(buffer), at))
             } else {
                 Some((None, offset))
             };

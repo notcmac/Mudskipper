@@ -96,6 +96,7 @@ const COMPUTE_PASS_HEAP: u32 = COMPUTE_PASS | HEAPS;
 pub(super) const PASSES: &[Pass] = &[
     Pass { name: "indirect clamp", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
     Pass { name: "indirect record check (diagnostics)", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
+    Pass { name: "unfilled commands blanked (CMAC_BLANK_UNFILLED)", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
     Pass { name: "p12-g2 empty-count dispatch", file: "indirect.rs", sets: COMPUTE_PASS, restore: Restore::OwnCompute, restore_in: "draw.rs", restored_at: "draw.rs dispatch preparing (own_compute_set)" },
     Pass { name: "ray-tracing build passes", file: "rt.rs", sets: COMPUTE_PASS, restore: Restore::ComputeLost, restore_in: "rt.rs", restored_at: "rt.rs record / copy (host_compute_lost)" },
     Pass { name: "depth-plane twin pass", file: "host.rs", sets: ROOT_GRAPHICS | PIPELINE | HEAPS | ARGS | FIXED, restore: Restore::Full, restore_in: "draw.rs", restored_at: "HostList::twin_out pass_state -> bind set_again" },
