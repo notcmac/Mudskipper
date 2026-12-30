@@ -65,6 +65,8 @@ mod ask;
 /// The fish's glow on Home, which breathes and follows the game's music
 /// (2026-12-12).
 mod glow;
+/// The logo in the theme's colours.
+mod fish;
 /// The achievements' card on Home: what the NVIDIA engine has recorded, read
 /// only (2026-12-22).
 mod achievements;
@@ -88,6 +90,8 @@ mod controls;
 mod skin;
 /// Play settings, the list under PLAY: how the next start goes (2026-12-18).
 mod play_menu;
+/// A setting's values as a list over the page.
+mod drop_down;
 /// The last session's card on Home, from the engines' own log (2026-12-18).
 mod session;
 /// The guided first setup, in the window's place until it is done (2026-12-22).
@@ -134,8 +138,8 @@ const WIDTH: i32 = 1260;
 const HEIGHT: i32 = 760;
 const TOP_H: i32 = 52;
 /// The left panel: as wide as its buttons need in the longest language
-/// (2026-12-30; 240 and sliding out of the way before, `shell::left_panel`).
-const SIDE_W: i32 = 236;
+/// (Spanish; it slid out of the way until 2026-12-30, `shell::left_panel`).
+const SIDE_W: i32 = 240;
 /// The open page's area at the window's own size, for the tests and the
 /// pictures ([`page_area`] is the layout's as it is now).
 #[cfg(test)]
@@ -348,6 +352,10 @@ enum Own {
     PlaySettings,
     /// One of the Play settings menu's choices (`play_menu`).
     PlayChoice(u8),
+    /// A setting's box that opens as a list, and a line of the open list
+    /// (`drop_down`).
+    Drop(settings::Id),
+    DropRow(u16),
     /// A readiness check that is not good, under PLAY, by its place ([`shell::readiness`]).
     Chip(u8),
     /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
@@ -1720,6 +1728,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     if setup::open() {
         setup::draw(ui, s);
         toasts_over(ui, s);
+        drop_down::draw(ui, s);
         return over_all(ui, s);
     }
     // The open page slides up 12 units and fades in as it opens. Text has
@@ -1779,6 +1788,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
             None => close_play_menu(),
         }
     }
+    drop_down::draw(ui, s);
     over_all(ui, s);
 }
 
@@ -2100,11 +2110,12 @@ impl Drop for Layer {
 /// glows, `shell::backdrop`), which never changes and was drawn anew at
 /// every paint. Both are made again when the size or the scale changes.
 struct Frames {
-    /// The size, the scale and the skin it was made for (the skin since
-    /// 2026-12-18: a new one is made at once when another is chosen).
-    size: (i32, i32, u32, usize),
+    /// The size and the scale it was made for.
+    size: (i32, i32, u32),
     frame: Layer,
-    ground: Layer,
+    /// The ground in the skin in use (`skin::look`, 2026-12-18); in every
+    /// skin tried on while the list of them is open, each made once.
+    grounds: Vec<(usize, Layer)>,
 }
 
 thread_local! {
@@ -2125,22 +2136,36 @@ unsafe fn render(target: HDC, w: i32, h: i32, tables: &mut Tables, now: u64, wha
     // (Its time is kept, an eighth of each new one in it, for the frame
     // clock's pace: `frame_period`.)
     let began = std::time::Instant::now();
-    let size = (w, h, DPI.load(Ordering::Relaxed), skin::look());
+    let (size, look) = ((w, h, DPI.load(Ordering::Relaxed)), skin::look());
     let mut made = false;
     FRAMES.with_borrow_mut(|frames| {
         if frames.as_ref().is_none_or(|f| f.size != size) {
-            made = true;
             *frames = None;
-            let made = Layer::new(w, h).zip(Layer::new(w, h));
-            *frames = made.map(|(frame, ground)| {
-                ground.draw(&mut Tables::default(), 0, shell::backdrop);
-                Frames { size, frame, ground }
-            });
+            *frames = Layer::new(w, h).map(|frame| Frames { size, frame, grounds: Vec::new() });
         }
-        let Some(f) = frames.as_ref() else { return };
+        let Some(f) = frames.as_mut() else { return };
+        if !drop_down::is_open() {
+            f.grounds.retain(|(of, _)| *of == look);
+        }
+        if !f.grounds.iter().any(|(of, _)| *of == look) {
+            made = true;
+            // (Six at most, the oldest goes: one is 33 MB on a full 4K window.)
+            if f.grounds.len() >= 6 {
+                f.grounds.remove(0);
+            }
+            // (No memory for one more: those of the skins tried on go.)
+            let ground = Layer::new(w, h).or_else(|| {
+                f.grounds.clear();
+                Layer::new(w, h)
+            });
+            let Some(ground) = ground else { return };
+            ground.draw(&mut Tables::default(), 0, shell::backdrop);
+            f.grounds.push((look, ground));
+        }
+        let Some((_, ground)) = f.grounds.iter().find(|(of, _)| *of == look) else { return };
         // SAFETY: our own live layers, and `target` as the caller promises.
         unsafe {
-            BitBlt(f.frame.dc, 0, 0, w, h, f.ground.dc, 0, 0, SRCCOPY);
+            BitBlt(f.frame.dc, 0, 0, w, h, ground.dc, 0, 0, SRCCOPY);
             f.frame.draw(tables, now, what);
             GdiFlush();
             BitBlt(target, 0, 0, w, h, f.frame.dc, 0, 0, SRCCOPY);
@@ -2155,6 +2180,7 @@ unsafe fn render(target: HDC, w: i32, h: i32, tables: &mut Tables, now: u64, wha
 }
 
 fn paint(window: HWND) {
+    drop_down::follow(window);
     let mut p = PAINTSTRUCT::default();
     // SAFETY: one off-screen painting of our window, blitted once to prevent flicker.
     unsafe {
@@ -2312,6 +2338,9 @@ fn switch_page(window: HWND, page: Page) {
 /// then what the page itself has open, then the page. It never closes the
 /// window.
 fn go_back(window: HWND) {
+    if drop_down::give_back(window) {
+        return;
+    }
     if play_menu::is_open() {
         close_play_menu();
         return again(window);
@@ -2337,7 +2366,7 @@ fn go_back(window: HWND) {
 
 /// The page a step back was taken from, again: the mouse's forward button.
 fn go_forward(window: HWND) {
-    if play_menu::is_open() || setup::open() {
+    if play_menu::is_open() || drop_down::is_open() || setup::open() {
         return;
     }
     if let Some(to) = with(|s| s.trail.forward(s.page)).flatten() {
@@ -2349,6 +2378,8 @@ fn go_forward(window: HWND) {
 /// goes behind it ([`Trail::leave`]); not where a step along the trail
 /// opened it.
 fn show_page(window: HWND, page: Page, kept: bool) {
+    // (A list open on the page that goes is left as by Escape.)
+    drop_down::give_back(window);
     // 2026-12-18: the Components page folds into Ready Check; opening it
     // (a bottom chip) opens Ready Check at its components.
     let page = if page == Page::Runtimes {
@@ -2522,6 +2553,12 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             }
         }
         Own::PlayChoice(n) => play_choice(window, n),
+        Own::Drop(id) => {
+            if let Some(c) = with(|s| s.choices.clone()) {
+                drop_down::open(id, &c);
+            }
+        }
+        Own::DropRow(n) => drop_down::choose(window, usize::from(n)),
         // PLAY NOW while the pipelines are compiled before play (2026-12-06,
         // the plan's S2.2): the compile is ended, the game starts.
         Own::PlayNow => {
@@ -3805,6 +3842,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_TIMER if w == hub::WELCOME => { hub::welcome(window); 0 }
         // (Bit 30: the key was down already, so it repeats.)
         WM_KEYDOWN | WM_CHAR | WM_CLOSE if ask::modal() => { ask::key(window, message, w, l & (1 << 30) != 0); 0 }
+        // (An open list's: no key reaches the page or the setup under it.)
+        WM_KEYDOWN if drop_down::keys(window, w, l) => 0,
         // (The first setup's, 2026-12-22: no key reaches the page behind it.)
         WM_TIMER if w == setup::LOOK => { setup::tick(window); 0 }
         WM_KEYDOWN if setup::keys(window, w, l) => 0,
@@ -3863,6 +3902,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             if kit_tables().moved(Some((x, y))) {
                 again(window);
             }
+            drop_down::mouse_at(window, (x, y));
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -3888,6 +3928,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             if play_menu::is_open() && !matches!(hit, Some(Hit::Own(Own::PlayChoice(_)))) {
                 close_play_menu();
                 again(window);
+                return 0;
+            }
+            // (An open list the same; a press on its edge does nothing.)
+            if drop_down::is_open() && !ask::modal() {
+                match hit.filter(|_| drop_down::holds(hit, x, y)) {
+                    Some(hit) => clicked(window, hit, y, message == WM_RBUTTONDOWN),
+                    None if drop_down::holds(hit, x, y) => {}
+                    None => {
+                        drop_down::give_back(window);
+                    }
+                }
                 return 0;
             }
             match hit {
@@ -3940,6 +3991,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             if ask::modal() {
                 kit_tables().scroll_by(ask::VIEW, by, now_ms());
                 again(window);
+                return 0;
+            }
+            if drop_down::wheel(window, by) {
                 return 0;
             }
             if setup::open() {
@@ -4538,6 +4592,8 @@ mod tests {
     mod quick_setup;
     /// PLAY and the left panel in every window, state and language.
     mod frame;
+    /// The theme's list: how it opens, is gone through, and is left.
+    mod drop_down;
 
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening).
@@ -5073,7 +5129,7 @@ mod tests {
     /// `cargo test -p mudskipper paint_times -- --ignored --nocapture`
     /// (with `--release` for the shipped program's times).
     /// GDI+ for the timing tests (2026-12-11), started once.
-    fn gdiplus() {
+    pub(super) fn gdiplus() {
         static GDIPLUS: std::sync::Once = std::sync::Once::new();
         GDIPLUS.call_once(|| {
             let mut token = 0;

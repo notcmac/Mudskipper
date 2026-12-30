@@ -1,18 +1,18 @@
-//! The queue start probe, M0 (interfaces §1.5, L04): how soon a HIGH-priority queue starts work that waits
+//! The queue start probe: how soon a HIGH-priority queue starts work that waits
 //! for the end of the title's G-buffer (phase 82) while the title fills the card.
 //!
 //! `CMAC_AMD_MUDVISION_PROBE=present|compute` (off by default; AMD only, as every Mud-Vision switch).
 //! `compute` runs with or without the master (its own queue: nothing of the title's or GDFG's waits on it).
 //! `present` runs only under the master: its GPU wait for N+1's G-buffer end sits on the present queue, so
 //! every present sent after it (GDFG's pictures of N, which have nothing to do with N+1) would wait too,
-//! skewing the pacing it measures (review 2026-12-29). Under the master the slides wait on that same value
-//! anyway. Without the master `present` is not run: said once (log and event 1004 with a note); measure-only
-//! flights use `compute`. At each frame's G-buffer end the host hands [`at_gbuf_end`] the group's
+//! skewing the pacing it measures. Under the master the slides wait on that same value
+//! anyway. Without the master `present` is not run: said once (log and event 1004 with a note); to
+//! measure without the master use `compute`. At each frame's G-buffer end the host hands [`at_gbuf_end`] the group's
 //! sent fence value; the probe queue `Wait`s on it on the card and runs a tiny 4K-sized copy (compute: a
 //! buffer copy on [`super::queue`]'s queue; present: `PresentQueue::probe`) bracketed by two timestamps.
 //!
 //! The start delay is the probe's first timestamp less the graphics queue's GbufEnd stamp of the same
-//! frame, both on the processor's clock (`GetClockCalibration`); the stamps lane hands the latter to
+//! frame, both on the processor's clock (`GetClockCalibration`); `stamps.rs` hands the latter to
 //! [`gbuf_end_seen`]. Every 5 s event 1004 `mudvision_probe` (aux 1 present, 2 compute; start_p50_us,
 //! start_p99_us, run_us (p50), frames).
 //!
@@ -162,13 +162,13 @@ fn refused_present() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
         tracing::warn!(
-            "Mud-Vision probe: PROBE=present runs only under the master (its wait would hold back the presents              of plain GDFG); not run. Use CMAC_AMD_MUDVISION_PROBE=compute to measure beside GDFG"
+            "Mud-Vision probe: PROBE=present runs only under the master (its wait would hold back the presents of plain GDFG); not run. Use CMAC_AMD_MUDVISION_PROBE=compute to measure beside GDFG"
         );
         events::emit_note(events::PROBE, aux_of(ProbeOn::Present), [0; 4], "present probe not run: needs the master; use PROBE=compute");
     });
 }
 
-// ---- what other lanes call ----
+// ---- called from elsewhere ----
 
 /// At the frame's GbufEnd submit point (host.rs calls it with the group's sent value): queue a tiny
 /// dispatch (compute) or a copy (present queue, through `present_queue::PresentQueue::probe`) behind a
@@ -186,7 +186,7 @@ pub(crate) fn at_gbuf_end(host: &crate::host::Host, gbuf_end: Sent) {
     }
 }
 
-/// The graphics queue's GbufEnd stamp of a frame, on the processor's clock (QPC), as the stamps lane
+/// The graphics queue's GbufEnd stamp of a frame, on the processor's clock (QPC), as `stamps.rs`
 /// resolves it. Nothing while the probe is off.
 pub(crate) fn gbuf_end_seen(counter: i64) {
     if kind() == ProbeOn::Off {
@@ -210,14 +210,14 @@ pub(crate) fn use_present_queue(queue: &Arc<crate::present_queue::PresentQueue>)
 static REFERENCE: Mutex<VecDeque<i64>> = Mutex::new(VecDeque::new());
 static PRESENT: Mutex<Option<Weak<crate::present_queue::PresentQueue>>> = Mutex::new(None);
 
-// ---- merge seams (see "L04 interface note" in interfaces.md) ----
+// ---- what the probe takes from the host and the present queue ----
 
-/// Host queue `queue`'s fence (`Host::queue_fence`, §1.8).
+/// Host queue `queue`'s fence (`Host::queue_fence`).
 fn host_fence(host: &crate::host::Host, queue: usize) -> Option<ID3D12Fence> {
     Some(host.queue_fence(queue).clone())
 }
 
-/// The present-queue probe list (`PresentQueue::probe`, §1.5), with the two timestamps at `at`, `at + 1`
+/// The present-queue probe list (`PresentQueue::probe`), with the two timestamps at `at`, `at + 1`
 /// resolved into `readback` at byte `at * 8` in the same list.
 fn present_probe(
     queue: &crate::present_queue::PresentQueue,
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn off_by_default_takes_nothing() {
-        // The skeleton/default config: the probe is off, so references are not kept.
+        // The default config: the probe is off, so references are not kept.
         if kind() == ProbeOn::Off {
             gbuf_end_seen(123);
             assert!(held(&REFERENCE).is_empty());

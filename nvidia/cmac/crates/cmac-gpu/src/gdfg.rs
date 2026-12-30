@@ -31,8 +31,8 @@
 //! > for the frame (the game's menus), or with no last frame (the first frame,
 //! > after a reset), this frame as it is.
 //! >
-//! > The method before it, ported from the user's capture viewer (words left out)
-//! (`MUD_FRAMEGEN_MOTION`: block matching over a brightness pyramid,
+//! > An earlier method of ours
+//! > (`MUD_FRAMEGEN_MOTION`: block matching over a brightness pyramid,
 //! > then each pixel's motion chosen on the pictures; `MUD_FRAMEGEN_GAME_MOTION`:
 //! > the game's motion in place of the search, still chosen on the pictures),
 //! > was removed on 2026-12-12: off and out of the menu since 2026-12-04, when
@@ -2268,7 +2268,9 @@ pub(crate) fn last_stashed() -> u64 {
 }
 
 /// The `cuts` pass's verdict for prepare pass `game` (a camera cut the game does not flag), for
-/// Mud-Vision's gates (`mudvision::gates`); `None`: not known. The skeleton knows none.
+/// Mud-Vision's gates (`mudvision::gates`); `None`: not known, which is always the
+/// answer for now: nothing reports the verdict here yet, so that half of the gates' cut never holds
+/// (they still have the camera's jump).
 pub(crate) fn last_cut(game: u64) -> Option<bool> {
     let _ = game;
     None

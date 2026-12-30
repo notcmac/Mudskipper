@@ -70,6 +70,11 @@ fn band(choice: AtSpeed, new: u8, speed: f32, least: f32, title: u8, refusing: b
     }
 }
 
+/// `band` for a texture that has `old`: with the detail `raised` never less than it has.
+fn kept(band: u8, old: u8, raised: bool) -> u8 {
+    if raised { band.max(old) } else { band }
+}
+
 /// Since the last line in the log: textures asked for finer at speed, those
 /// of them the title's rule would have held back, at the coarsest, and those
 /// held back here; and the fastest, in tenths of a metre a second.
@@ -77,9 +82,14 @@ static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Frames left in which the title's rule holds.
 static REFUSED: AtomicU32 = AtomicU32::new(0);
 
-/// [`band`] for the title's own question, counted.
-pub fn band_at_speed(new: u8, speed: f32, least: f32, title: u8) -> u8 {
+/// [`band`] for the title's own question, counted. `old`: the band the texture has.
+///
+/// While the texture detail is above the title's (`crate::cardmem::ask_texture_raise`) a texture is
+/// asked for finer that is as fine as its distance asks already: the title's rule for it would
+/// take levels away that it keeps without the raise. So it keeps what it has then.
+pub fn band_at_speed(new: u8, old: u8, speed: f32, least: f32, title: u8) -> u8 {
     let band = band(*AT_SPEED, new, speed, least, title, REFUSED.load(Relaxed) > 0);
+    let band = kept(band, old, crate::cardmem::texture_raise() > 0);
     let [asked, held, coarsest, ours, fastest] = &COUNTS;
     asked.fetch_add(1, Relaxed);
     held.fetch_add(u64::from(title < new), Relaxed);
@@ -163,6 +173,25 @@ mod tests {
         // While the pool refuses loads: the title's.
         assert_eq!(band(AtSpeed::Full, 3, 33.0, least, 0, true), 0);
         assert_eq!(band(AtSpeed::Less, 3, 33.0, least, 2, true), 2);
+    }
+
+    /// 2026-12-30: a raise never costs a texture levels at speed, and nothing goes up and down.
+    #[test]
+    fn a_raised_texture_keeps_what_it_has_at_speed() {
+        let least = 28.0;
+        for refusing in [false, true] {
+            for (old, new) in [(0, 2), (1, 2), (1, 3), (2, 3)] {
+                for (speed, title) in [(33.0, 0), (33.0, 1), (61.0, 0), (61.0, new.min(2))] {
+                    let first = kept(band(AtSpeed::Full, new, speed, least, title, refusing), old, true);
+                    assert!((old..=new).contains(&first), "{old} to {new} at {speed}: {first}");
+                    // Asked again with what it got, it stays there.
+                    let again = if new <= first { new } else { kept(band(AtSpeed::Full, new, speed, least, title, refusing), first, true) };
+                    assert_eq!(again, first, "{old} to {new} at {speed}");
+                }
+            }
+        }
+        // Without a raise the title's rule holds as it did.
+        assert_eq!(kept(band(AtSpeed::Full, 2, 33.0, least, 0, true), 1, false), 0);
     }
 
     #[test]

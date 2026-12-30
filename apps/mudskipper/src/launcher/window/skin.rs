@@ -8,8 +8,9 @@
 //! bars ...) and paints with Dusk's values; the canvas puts each through
 //! [`paint`] as it draws, which gives the chosen skin's colour for each of
 //! Dusk's that it knows and keeps the alpha. Status colours (teal, amber,
-//! red), white ink and the logo stay as they are on every skin, so what a
-//! colour means does not change with the look.
+//! red) and white ink stay as they are on every skin, so what a
+//! colour means does not change with the look. The logo wears the skin's
+//! colours too ([`fish`], `fish.rs`).
 //! (In place of the four-accent `hub::tint` of 2026-12-17, which changed the
 //! accent alone and left the plum ground under it.)
 //!
@@ -92,11 +93,23 @@ pub(super) fn look() -> usize {
     CURRENT.get() + (own << 8)
 }
 
+/// The logo's back, middle and belly in what is painted with now; none where it stays as it is
+/// painted (Dusk without an accent of the player's own).
+pub(super) fn fish() -> Option<[u32; 3]> {
+    mudskipper_menu::skins::fish(current(), own())
+}
+
 /// Paints with skin `n` from now on (on this thread), without keeping it.
 /// An accent of the player's own stays, fitted to the new skin's grounds.
 pub(super) fn set(n: usize) {
     CURRENT.set(n.min(ALL.len() - 1));
     set_own(own());
+}
+
+/// The colours that show what skin `n` looks like: its night, and PLAY's two, its own whatever
+/// accent the player typed.
+pub(super) fn swatch(n: usize) -> [u32; 3] {
+    [kit::NIGHT, kit::ROSE_BRIGHT, kit::ORANGE].map(|dusk| DUSK.iter().position(|&c| c == dusk).zip(ALL.get(n)).map_or(dusk, |(slot, skin)| skin.colours[slot]))
 }
 
 /// The accent of the player's own, as it was typed; none: the skin's.

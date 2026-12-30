@@ -1,4 +1,4 @@
-//! Per-frame phase timestamps, M0 (interfaces §1.5, L03).
+//! Per-frame phase timestamps.
 //!
 //! The card timer (`crate::cardzones`) only sums per window; this keeps eight timestamps of each of the
 //! title's frames ([`Mark`]) in a query heap of our own (8 marks × [`FRAMES`] frames), so the spread of
@@ -490,7 +490,7 @@ pub(crate) fn take_gbuf_ends() -> Vec<u64> {
 }
 
 /// The latest read frame's End on the graphics queue's timestamp clock (ticks), with that frame's number
-/// as [`at_present`] counts them (L03 interface note: for camera.rs's lead).
+/// as [`at_present`] counts them (for camera.rs's lead).
 pub(crate) fn last_end() -> Option<(u64, u64)> {
     let ticks = LAST_END_TICKS.load(Relaxed);
     (ticks != 0).then(|| (LAST_END_FRAME.load(Relaxed), ticks))
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn off_nothing_is_kept() {
-        // The skeleton's switches read off: nothing runs and nothing is known.
+        // The switches read off by default: nothing runs and nothing is known.
         assert!(!active());
         assert_eq!(last_gbuf_end_us(), None);
         assert_eq!(last_end(), None);

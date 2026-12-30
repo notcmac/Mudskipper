@@ -86,7 +86,7 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
         ),
         // (Intel's own frame generation would stand in its place.)
         FRAME_GENERATION => of("CMAC_XESS_FG=0;CMAC_FRAME_GENERATION", &[(t("launcher.value.off"), "off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")]),
-        4 => of("CMAC_TEXTURE_DETAIL", &[(t("launcher.value.full"), "full"), ("-1", "1 level down"), ("-2", "2 levels down")]),
+        4 => of("CMAC_TEXTURE_DETAIL", &[("\u{2212}2", "2"), ("\u{2212}1", "1"), (t("menu.value.default"), "0"), ("+1", "up1"), ("+2", "up2")]),
         PROFILE => vec![("Series X", String::new()), ("Series S", String::new())],
         LEARNING => vec![(t("launcher.value.off"), LEARNING_OFF.to_owned()), (t("launcher.value.on"), LEARNING_ON.to_owned())],
         ENGINE => vec![(cmac::native::STANDARD, String::new()), (cmac::native::NAME, String::new())],

@@ -79,7 +79,8 @@ fn panel_fits(tag: &str, wrong: &mut Vec<String>) {
         for label in [t(Page::Console.name()), t("launcher.bug_report.label"), t("launcher.nav.discord")] {
             let (needs, room) = (ui.c.text_width(label, 13, 600) + 24, SIDE_W - 24);
             println!("{tag}: {label:?} takes {needs} of {room}");
-            if needs + 16 > room {
+            // (`Ui::button` keeps 10 free at each end.)
+            if needs + 20 > room {
                 wrong.push(format!("{tag}: {label:?} takes {needs} of {room}"));
             }
         }

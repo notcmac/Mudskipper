@@ -193,11 +193,10 @@ pub(crate) struct Tags {
 
 /// F2 records with the switch on: presents are taken.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Presents on the Mud-Vision path while recording, taken, missed, kept.
+/// Presents on the Mud-Vision path while recording, taken, missed.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
-static KEPT: AtomicU64 = AtomicU64::new(0);
 /// Some copy is still held here (recorded, flying or retiring): the hooks keep running after F2 stops until
 /// every one of them has been let go behind its own fence.
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -227,8 +226,7 @@ struct State {
     /// Presented, waiting for the card.
     flying: Vec<Copy>,
     /// Let go (F2 stopped, or stuck past [`GIVE_UP`]) while the card may still write them: each kept until its
-    /// own fence says its list ran, never waited for (2026-12-30: F2's stop dropped them at once, a device
-    /// removal).
+    /// own fence says its list ran, never waited for (dropping them at once removes the device).
     retiring: Vec<Copy>,
     /// Recorded in a list that never got a fence value (none known when it ran): never let go (counted).
     lost: Vec<Copy>,
@@ -321,7 +319,7 @@ pub(crate) fn begin(log: &Path, began: Instant) -> Option<String> {
         s.retiring.extend(left);
         s.planned = Planned::default();
     });
-    for c in [&SEEN, &TAKEN, &MISSED, &KEPT] {
+    for c in [&SEEN, &TAKEN, &MISSED] {
         c.store(0, Relaxed);
     }
     ACTIVE.store(true, Relaxed);
@@ -349,8 +347,8 @@ pub(crate) fn end() -> Option<String> {
     }
     ACTIVE.store(false, Relaxed);
     // What has run by now is read. The rest is NOT dropped: a read-back buffer let go while its copy is still
-    // queued on the card is a page fault and a device removal (2026-12-30, F2's second press with 3 copies
-    // out). Each retires behind its own fence, polled, never waited for ([`poll`] at the next presents).
+    // queued on the card is a page fault and a device removal.
+    // Each retires behind its own fence, polled, never waited for ([`poll`] at the next presents).
     let (ready, at) = with(|s| {
         let recorded = s.recorded.is_some();
         let (ready, at) = stop_copies(&mut s.flying, &mut s.retiring, recorded, copy_ran);
@@ -408,11 +406,11 @@ pub(crate) fn save() {
     if rate() == Rate::Off {
         return;
     }
-    let Some((log, began)) = with(|s| s.log.take()) else { return };
+    let Some((log, _)) = with(|s| s.log.take()) else { return };
     if TAKEN.load(Relaxed) == 0 {
         return;
     }
-    let _ = tell(Told::Save(log, began));
+    let _ = tell(Told::Save(log));
 }
 
 /// The pacer's word, before it shows N (`slide` None, `at` the time N was held to) or slide `slide` of N
@@ -613,7 +611,7 @@ fn clock() -> [u16; 7] {
 
 enum Told {
     Ran(Box<Copy>),
-    Save(PathBuf, Instant),
+    Save(PathBuf),
 }
 
 fn tell(what: Told) -> bool {
@@ -660,12 +658,10 @@ fn keep(from: &mpsc::Receiver<Told>) {
                 };
                 kept.push_back(p);
                 make_room(&mut kept, room);
-                KEPT.store(kept.len() as u64, Relaxed);
             }
-            Told::Save(log, _began) => {
+            Told::Save(log) => {
                 with(|s| s.free.clear());
                 let all = std::mem::take(&mut kept);
-                KEPT.store(0, Relaxed);
                 save_all(all, &log);
             }
         }
@@ -986,9 +982,9 @@ mod tests {
         v.iter().map(|c| c.fence).collect()
     }
 
-    /// 2026-12-30: F2's second press with 3 copies on the card dropped their read-back buffers at once (a device
-    /// removal). At the stop only those whose fence is reached are read; the rest retire, each let go only once
-    /// its own fence is reached, and the one recorded and not yet presented is left for its fence.
+    /// F2 stopping with copies on the card must not drop their read-back buffers (a device removal). At the
+    /// stop only those whose fence is reached are read; the rest retire, each let go only once its own
+    /// fence is reached, and the one recorded and not yet presented is left for its fence.
     #[test]
     fn stop_with_copies_pending_lets_none_go_before_its_fence() {
         let mut flying = vec![out(10), out(11), out(12), out(9)];

@@ -1,4 +1,4 @@
-// Steady slides (`CMAC_AMD_MUDVISION_STEADY`, steady.rs; research flicker-ghosting-2026-12-30.md). Mode 0 only.
+// Steady slides (`CMAC_AMD_MUDVISION_STEADY`, steady.rs). Mode 0 only.
 //
 // N's GDFG stash holds for each texel the nearest surface of its 3 x 3 (motion and depth), N+1's copies are raw.
 // A wire under one render texel wide is in only some of N+1's texels (the jitter moves it), so a slide pixel on
@@ -7,27 +7,27 @@
 // - DIL (bit 20): after the landing, N+1's nearest of 3 x 3 around it; when that is nearer (by 2 %), THIN (both
 //   texels beside it farther, across or down) and its own motion lands x again (as the starts land), that surface is
 //   taken: a wire missed by N+1's raw texels is landed on again, and then N's stash agrees with it. Thick edges and
-//   points that found no surface are left as they were (review: dilating every edge dragged a band of background
+//   points that found no surface are left as they were (dilating every edge dragged a band of background
 //   with poles under parallax, and tore the road ahead of fast movers). The re-landing must lie ON the wire: in its
 //   texel, or in a one-texel gap of it (the texel past the gap, the other way, as near): a wire's jitter dash. The
 //   background beside a wire lands on a texel beside it, with the background past it, and keeps its own landing
-//   (review 2 2026-12-30: it was carried at the wire's motion, a halo of up to 2 pixels under parallax that snapped
+//   (it was carried at the wire's motion, a halo of up to 2 pixels under parallax that snapped
 //   back on the real frames). A texel past the grid's side is farther (a wire on the first or last row or column is
 //   thin) and no gap's other side.
 // (Bit 21 was first tried for landings judged within a render texel: that took a mover's inside for the pixel just
-// past its leading edge at a = 0.75; research note. It is SURFACE's now.)
+// past its leading edge at a = 0.75. It is SURFACE's now.)
 // - SURFACE (bit 21; t5 as GLASS, and only with REVEAL): a classed covered landing that GLASS, HALO, STILL, MASKS,
 //   REVEAL's same mover and GAPS let through takes the reveal search's N point (4 to 32 pixels) only where N's own
 //   phase-82 depth there is the landed surface's within MV_STEADY_GLASS_TOL; else that point counts as none at its
 //   depth (kept_far) and the classed point keeps N's own, as before REVEAL. In foliage the search lands past the
 //   leaves on another surface (the far hills past a bush's edge, the billboard behind a lit canopy, the water past
-//   the pond's canopy): one bright or dark pixel of it in the leaves (the slide-2 leaf speckles of the 12-30 build,
+//   the pond's canopy): one bright or dark pixel of it in the leaves (leaf speckles on slide 2,
 //   most where BEHIND calls a back leaf under a swaying front leaf covered). The road the search finds behind a car,
 //   a pole or a tyre is at the landed road's depth and still taken. Unclassed points are as before (src the point).
 // - STEP (bit 19, the first free bit below DIL; bits 11-19 are not used by common.hlsl or follow.hlsl): the stash
 //   motion is N-1 to N, bm N+1 to N: motions over two different frames. At an uneven pace
 //   (the title's step N-1 -> N near nothing and N -> N+1 doubled, or the
-//   reverse: the flip books' repeat/jump quads) they disagree on every surface, so BEHIND called a receding car's
+//   reverse) they disagree on every surface, so BEHIND called a receding car's
 //   own pixels another mover (covered: the reveal search pasted road into it in bands) and GLASS, HALO, STILL and
 //   REVEAL never matched (a guardrail torn). With this bit the stash motion is scaled by the camera's step N -> N+1
 //   over N-1 -> N (steady.rs `step_ratio`, sent in cam_override's first word, unused in mode 0) before every motion
@@ -41,8 +41,8 @@
 //   (and N 8 pixels to each side of it) moved with the landed one to within a render texel over the frame, and is
 //   of no class, revealed nothing: N there is taken. (A classed mover, or one beside a moving body, is revealed
 //   as before.)
-// - SHARP (bit 24): the slides were softer than the real frames (water detail -18 to -40 %, the road -16 to -27 %:
-//   evidence-water-pics), a crisp-soft-soft-soft beat at the real-frame rate. The resample's softening is given back:
+// - SHARP (bit 24): the slides were softer than the real frames (water detail -18 to -40 %, the road -16 to -27 %),
+//   a crisp-soft-soft-soft beat at the real-frame rate. The resample's softening is given back:
 //   what the Catmull-Rom sample has over the bilinear one at the same point, once more, held within the 2 x 2 texels
 //   around it (no ringing). At a texel's centre both are the texel, so an unmoved picture is unchanged. The gap
 //   slides do the same (gapframe.rs EDGE_EDITS, ext.w bit 4), and only there: with CMAC_AMD_MUDVISION_EDGES=off
@@ -56,13 +56,13 @@
 //   its trailing band) also kept N's unmoved pixel, the thing drawn twice (a doubled crossarm, a copy of a car's
 //   rear, stair steps at the render texel). With this bit a landed, revealed point takes the reveal search's N
 //   point, as an unclassed one does; one whose search found nothing within 32 pixels (a big window, a big truck)
-//   still keeps N's own point, never the background start (research fix-plan-slide2-2026-12-30.md C1). A covered
+//   still keeps N's own point, never the background start. A covered
 //   landing whose nearer N surface is classed and moved with the landed one (within a render texel, as STILL) is
 //   that surface with its depth changed (a car pulling away, the view backing off a parked car): not revealed, the
-//   landing taken (review of C1: the car's rim had road pasted over it). Only within MV_STEADY_SAME_TOL in nearness:
+//   landing taken (else the car's rim had road pasted over it). Only within MV_STEADY_SAME_TOL in nearness:
 //   the stash motion is N-1 to N and bm N+1 to N, so the motion alone took a car starting off (still N-1 to N, its
 //   road still too) for the road it uncovered; one surface's nearness changes little over a frame, the road
-//   behind a near thing is farther (review 2 of C1).
+//   behind a near thing is farther.
 // - GLASS (bit 27; t5 bound, else slide.rs drops the bit): the covered test compared N's stash, written after the
 //   glass is drawn, with N+1's phase-82 depth, copied before it: a car's window looked covered and took the reveal
 //   search (road pasted from 4 to 32 pixels away, or N's unmoved pixel: black, ragged blocks on moving cars' glass).
@@ -70,7 +70,7 @@
 //   slide's list has run, and done on the card; present.rs record_next) is like for like: a landing the stash calls covered that N's own depth does not, whose
 //   stash surface moved with the landed one (within a render texel), revealed nothing. The stash's 3 x 3 over a mover's
 //   trailing soft edge (another motion) stays covered, so no ghost of that edge (twin: comparing the raw depths alone
-//   left a 12 pixel ghost of a fast box's edge). (Fix plan slide 2, C5.)
+//   left a 12 pixel ghost of a fast box's edge).
 // - HALO (bit 28; t5 as GLASS): leaves against the sky (the foliage regression of slide 2). A landing covered only
 //   by the stash's 3 x 3 (N's own phase-82 depth at `was` saw the landed surface, within MV_STEADY_GLASS_TOL) whose
 //   stash surface moved with the landed one within max(1 texel, 0.15 of the landing's motion) revealed nothing: a
@@ -96,7 +96,7 @@
 //   put a texel centre on it, while N's 4K picture of it is the soft footprint of every jitter, wider than those
 //   texels. Without it that footprint landed on the ground beside the wire: near drop wires and their shadows beaded
 //   and dashed on the slides made with N+1's motion, whole on the real frames. A surface whole along its run (a pole,
-//   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (review 2's halo).
+//   a resolved wire) is resolved: the texel beside it is the wall and keeps its own landing (the halo above).
 // - STAY (bit 18; t5 as GLASS): a covered landing whose N surface (N's own phase-82 depth at `was`) is still beside
 //   it in N+1 (N+1's nearest of the 3 x 3 around the landing that near within MV_STEADY_GLASS_TOL, nearer than the
 //   landing) and moves there with the landed one (N+1's motions, within HALO's tolerance) uncovered nothing: N there is taken. A leaf's or a car
@@ -106,8 +106,8 @@
 //   it on a classed point (bright dots along treetops and car roofs on slide 2, even with the view still). A car
 //   starting off (N's stash motion still the road's) moves in N+1 unlike the road it uncovers: still revealed.
 
-// - CHASE (bit 17): a chase camera's subject still on the picture, the ground streaming past it (the user's 12-30
-//   drive: the back of the car ghosty, a ring round the player running in a circle; never with the view still). The
+// - CHASE (bit 17): a chase camera's subject still on the picture, the ground streaming past it (ghosting
+//   behind the car and a ring round the player, only while the camera follows). The
 //   ground behind the subject's rear lands, and N had the subject there (covered, or BEHIND); GLASS, HALO, STILL,
 //   REVEAL's same mover and STAY all ask the stash motion to be the landing's, so none lets it through, and the
 //   reveal search's 4 directions at 4 to 32 pixels copied the ground from stepped offsets: about N's own pixel at x,
@@ -116,8 +116,8 @@
 //   render texel at a time up to a |bm| + 2, and takes the first N point at its depth (not BEHIND): the ground
 //   stretched out from under the subject, as the gap slides do. None found, the search as before. A still ground
 //   (the view still, a car driving off) never walks.
-// - NEEDLE (bit 16; t5 as GLASS): thin pine needles over far sand under a pan's parallax (slide 2 of the 13:56 book,
-//   quads 598/602: far copies 3.5x the morning's, sand dots between the needles). N+1's raw texel missed a needle
+// - NEEDLE (bit 16; t5 as GLASS): thin pine needles over far sand under a pan's parallax (sand dots between the
+//   needles). N+1's raw texel missed a needle
 //   (a jitter puncture: N+1 has the needle on both sides of it), so the landing is the sand under it, covered in N
 //   (the needle), and since REVEAL a classed point takes the reveal search's sand 4 to 32 pixels away (SURFACE lets it
 //   through: the sand is at the landed depth). With this bit, after DIL: a landing whose N+1 texel lies in a hole of
@@ -126,8 +126,8 @@
 //   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
 //   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
 //   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
-// - FILL (bit 15, the free bit below NEEDLE; with CHASE): the player running in a circle under a turning camera (the
-//   user's 12-30 clip 16:37:35, quads 316/364/384): where a limb swung away, every pixel of a row of the revealed band
+// - FILL (bit 15, the free bit below NEEDLE; with CHASE): the player running in a circle under a turning camera:
+//   where a limb swung away, every pixel of a row of the revealed band
 //   walked to the same first free texel and took it, one texel stretched along the motion line (horizontal stripes, the
 //   texel at the limb's edge, often the shirt's or the skin's colour: a second copy of the arm, up to 150 pixels wide on
 //   slide 2 at 4K). With this bit, where the band is wide (a |bm| over MV_STEADY_FILL_NARROW render texels; a
@@ -138,11 +138,11 @@
 //   shifted copy past both exits jumps there by the occluder's width). The mirrored point and one texel to each side
 //   of it along the line must pass the walk's own test (the landed depth, not the subject, not BEHIND); else the edge
 //   point MV_STEADY_FILL_MARGIN out (clear of the subject's soft edge in N's picture), else the walk's point as before.
-//   And a band longer than MV_STEADY_CHASE_MOST texels (the road under a chased pickup in the user's 16:47:27 drive,
-//   quad 355, moving about 135 render texels a frame) is walked whole in MV_STEADY_CHASE_MOST longer steps: cut short
+//   And a band longer than MV_STEADY_CHASE_MOST texels (the road under a chased pickup,
+//   about 135 render texels a frame) is walked whole in MV_STEADY_CHASE_MOST longer steps: cut short
 //   at 64, the band's far end found no ground, the 4 to 32 pixel search none either, and took `was` carried on, under
 //   the car: a copy of the tailgate below it on slide 2 (it matches N shifted down 202 pixels at 4K).
-// - HELD (bit 14, the free bit below FILL; t5 as GLASS; with CHASE): the 16:47:27 drive's quad 358, an enlarged copy of
+// - HELD (bit 14, the free bit below FILL; t5 as GLASS; with CHASE): an enlarged copy of
 //   the chased pickup's tailgate below it on slide 2 (it matches N at x + a bm exactly). The road just below the
 //   bumper lands in N+1, and `was` lies on the tailgate in N; the covered test compares the tailgate's nearness in N
 //   with the road's in N+1, but under a chase camera that road came as near as the tailgate or nearer, so neither it nor
@@ -155,14 +155,14 @@
 //   background by motion, not by "not nearer than the landing" (the road just below the bumper is at the bumper's
 //   depth): its stash motion off the held subject's (the stash at `was`) by BEHIND's limit. SURFACE is not asked of it:
 //   the road's nearness changed over the frame, so the landed surface's depth in N is not bn.
-// - RUN (bit 13; with CHASE): the running clip's quads 364/367, a second arm of the shirt's and the skin's colour beside
+// - RUN (bit 13; with CHASE): a second arm of the shirt's and the skin's colour beside
 //   the player on slide 2. The walk took the first ground texel, which may be a hole in the hair or a gap between
 //   fingers, one or two texels wide, and the band mirrored (or stretched) the subject's colour about it. With this bit
 //   an exit counts only with MV_STEADY_CHASE_RUN ground texels in a row (the exit and the next two, a texel apart), in
 //   the bands FILL mirrors (over MV_STEADY_FILL_NARROW texels; a narrow band's run past the first exit put a point
 //   beside another thin thing, a needle's colour by it); none with the run, the first exit as before. LIMB's walk is
 //   mirrored at any width where its exit lies past the plain walk's reach (one exit stretched over its band is a stripe).
-// - LIMB (bit 12; with CHASE): the running clip's quad 387, N's own thigh pasted unmoved over the leg on slide 2. A
+// - LIMB (bit 12; with CHASE): N's own thigh pasted unmoved over the leg on slide 2. A
 //   classed point whose fast landing N had covered, with no ground along the walk (to x and 2 texels on) or in the
 //   search, kept N's own point (REVEAL's `!landed || kept_far`). With this bit such a point's walk (a classed x, the
 //   landing over MV_STEADY_CHASE_MOVER texels) goes on up to MV_STEADY_LIMB_MOST texels from `was`: the ground past
@@ -306,8 +306,8 @@ bool mv_steady_on(float2 q, int2 t, float n) {
 
 // DIL: the landing (q, m, nearness n; found or not) moved onto a THIN surface of N+1 within its 3 x 3 (nearer by 2 %)
 // where that one lands x too, and on it (`mv_steady_on`). Any other edge keeps its landing, and a point that found
-// none keeps the background path (review 2026-12-30: a background band dragged along thick edges, tears ahead of fast
-// movers; review 2: the background beside a wire carried at the wire's motion).
+// none keeps the background path (else a background band dragged along thick edges, tears ahead of fast
+// movers, and the background beside a wire carried at the wire's motion).
 void mv_steady_land(float2 x, float s, inout bool found, inout float2 q, inout float2 m, inout float n) {
     float2 dm;
     int2 dt;
@@ -458,12 +458,6 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
     return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
 }
-// CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
-// first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
-// MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
-// own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
-// covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
-// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
 // HELD and the walk's: BEHIND's limit for a landing moving bm (max(a render texel, MV_STEADY_BEHIND_SHARE of bm)).
 float mv_steady_lim(float2 bm) {
     return max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
@@ -501,6 +495,12 @@ bool mv_steady_chase_at(float2 t, float2 bm, float bn, float limit, bool behind,
     else at_depth = mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
     return in_pic && at_depth;
 }
+// CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
+// first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
+// MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
+// own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
+// covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
+// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
 // (LIMB: `limb`, a classed x: the walk goes on to MV_STEADY_LIMB_MOST texels. RUN: an exit only with
 // MV_STEADY_CHASE_RUN ground texels in a row.)
 bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, bool held, bool limb, out float2 src) {

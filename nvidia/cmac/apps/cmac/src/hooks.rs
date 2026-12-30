@@ -3130,8 +3130,8 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 /// the title's band (`cmac_game::hooks` `Hooks::stream_band` has its
-/// rule), less the levels the texture detail or the streaming pressure asks
-/// for (`cmac_hle::cardmem::band_drop`), at least 0.
+/// rule), with the levels the texture detail adds, or less those it or the
+/// streaming pressure takes off (`cmac_hle::cardmem::band_for`), 0 to 3.
 ///
 /// The title asks for a texture's levels by band, one mip level a band, 3
 /// the finest, from its distance against thresholds four times apart (two
@@ -3155,10 +3155,9 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         let thresholds = unsafe { std::slice::from_raw_parts(thresholds, n as usize) };
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
-    let band = 3u32.saturating_sub(i as u32);
     // The player's texture detail, or the streaming pressure's thinning by
-    // distance where that asks for more (`cmac_hle::cardmem::band_drop`).
-    band.saturating_sub(cmac_hle::cardmem::band_drop(band))
+    // distance where that asks for less.
+    cmac_hle::cardmem::band_for(3u32.saturating_sub(i as u32))
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -3212,7 +3211,7 @@ extern "system" fn band_at_speed(new: u8, old: u8, entity: *const u8) -> u32 {
             new.min(2)
         }
     };
-    u32::from(cmac_hle::finer::band_at_speed(new, speed, least, title))
+    u32::from(cmac_hle::finer::band_at_speed(new, old, speed, least, title))
 }
 
 /// Replaces the title's rule for streamed textures at speed in the image at

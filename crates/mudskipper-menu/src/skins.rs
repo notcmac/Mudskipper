@@ -27,7 +27,7 @@ pub struct Skin {
 
 /// All of them, Dusk first (the default). A new one goes to the end: the themes kept as a number
 /// ([`of_text`]) and the tests name some by their place.
-pub const ALL: [Skin; 19] = [
+pub const ALL: [Skin; 20] = [
     Skin {
         id: "dusk",
         name: "launcher.skin.dusk",
@@ -255,7 +255,59 @@ pub const ALL: [Skin; 19] = [
             0x162518, 0x18291b, 0x111d13, 0x121f15, 0x0c140d, 0x050906, 0x040604, 0x060a07, 0x34603b,
         ],
     },
+    // Cyberpunk: wet asphalt at night, hot pink running into acid yellow, a cyan sign below.
+    Skin {
+        id: "cyberpunk",
+        name: "launcher.skin.cyberpunk",
+        colours: [
+            0xff6f9c, 0xff3b76, 0xff8fb2, 0xfcee21, 0xfff56b, // accent
+            0x0c161d, 0x13232f, 0x091116, 0x070d11, 0x080f15, // grounds, dark ink
+            0xc8d8e0, 0x97b5c4, 0x719aaf, // inks
+            0x142e41, 0xbc184e, 0x0a86a0, // haze, glows
+            0x172a38, 0x1a3040, 0x13232e, 0x142531, 0x0d171f, 0x050a0d, 0x04080a, 0x060c10, 0x26506e,
+        ],
+    },
 ];
+
+/// The launcher's mudskipper in each theme, in [`ALL`]'s order: the colours of its back, its middle
+/// and its belly, chosen by eye. (Dusk's are for an accent of the player's own alone: without one
+/// the picture stays as it is painted.)
+const FISH: [[u32; 3]; ALL.len()] = [
+    [0x3f35c8, 0xff3f98, 0xff9e5c], // dusk
+    [0x2340b0, 0x2fa4ff, 0x4fe6cf], // ocean
+    [0x4a1fb8, 0xff3fa8, 0x4fd8ff], // neon
+    [0x3a3f4b, 0x979eac, 0xf0f1f4], // graphite
+    [0x14614a, 0x43c07c, 0xd3e06a], // mangrove
+    [0x8a2410, 0xf97316, 0xffc04d], // ember
+    [0x8a2a72, 0xff5f95, 0xffb27f], // sunset
+    [0x1b4fa0, 0x22c8e8, 0xffe81f], // overdrive
+    [0x4436c0, 0x4fd6ee, 0xff8fe2], // vaporwave
+    [0x6236c4, 0x1fc4ae, 0x98f6c4], // aurora
+    [0x8a2a5e, 0xff7a60, 0xffd58e], // reef
+    [0x1f6b3a, 0xa2f01c, 0xf2f04a], // toxic
+    [0x6a1410, 0xf03a1e, 0xffc9b5], // redline
+    [0x6e4a12, 0xdca838, 0xfaeac0], // gold
+    [0x2f28b0, 0x9468ff, 0x74b4ff], // ultraviolet
+    [0x245382, 0x7dbcf8, 0xe4f5ff], // glacier
+    [0x8a4468, 0xff9dbd, 0xffe6cc], // sakura
+    [0x5c3519, 0xc98d55, 0xf4e0c6], // espresso
+    [0x0f5c28, 0x38d85a, 0xc8ff9a], // terminal
+    [0x1c3fa8, 0xff2e78, 0xfcee21], // cyberpunk
+];
+
+/// The mudskipper's back, middle and belly on skin `skin`; an accent of the player's own takes the
+/// middle's place and its lighter one the belly's. Nothing where the picture stays as it is
+/// painted: on Dusk without such an accent.
+pub fn fish(skin: usize, own: Option<[u8; 3]>) -> Option<[u32; 3]> {
+    let skin = skin.min(ALL.len() - 1);
+    match own {
+        Some(own) => {
+            let own = own_colours(own, skin);
+            Some([FISH[skin][0], own[ACCENT], own[SECOND]])
+        }
+        None => (skin != 0).then_some(FISH[skin]),
+    }
+}
 
 /// The files the launcher keeps the choice in, in its own folder: the skin's id, and an accent of
 /// the player's own (`#rrggbb`; no file where there is none).

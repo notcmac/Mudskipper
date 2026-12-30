@@ -1,9 +1,9 @@
 //! Moving things' edges in the slides along N's own motion (`CMAC_AMD_MUDVISION_EDGES`, AMD only, under the
 //! master; all parts on by default, `off` for GDFG's gap passes as they are). The passes are
 //! `gapframe::record_edges` (its `EDGE_EDITS` and `MEND_SOURCE`); this file holds their CPU twin and the tests
-//! that measure them on a made scene (research `car-edges-2026-12-29.md`).
+//! that measure them on a made scene.
 //!
-//! What the 2026-12-29 22:15 slide pictures showed around moving cars, and the part for each:
+//! What slide pictures showed around moving cars, and the part for each:
 //! - **holes**: a car's glass kept still while the car moved (its top edge in place in every slide, the roof
 //!   sliding over it in strips: the white tears). Glass is drawn after the motion pass, at the car's depth, with
 //!   the camera's motion only. A stash-mending pass gives a texel the motion of the surfaces at its own depth on
@@ -853,7 +853,7 @@ pub(crate) mod twin {
 mod tests {
     use super::twin::{self, Img, Parts};
 
-    /// A made scene like the 22:15 flight's sedan: a road (far, nearness 0.2, textured) under a camera that
+    /// A made scene with a sedan: a road (far, nearness 0.2, textured) under a camera that
     /// moves it `bg` a frame, and a car (near, 0.5) moving `car` a frame: a body (0.30), a bright roof (0.85)
     /// on its top quarter, and a dark glass band (0.08) below the roof drawn at the car's depth with the
     /// camera's motion only (as the title's glass). Output `out` pixels; the stash at the render size `render`,
@@ -993,7 +993,7 @@ mod tests {
 
     /// The default (every part) against the plain gap frame on the made car, its motion edge 0, 1 and 2 stash
     /// texels inside its visible edge, at a quarter, half and three quarters of a frame: at most a third of the
-    /// wrong pixels everywhere (the counts per part are printed; the research note has them).
+    /// wrong pixels everywhere (the counts per part are printed).
     #[test]
     fn the_edges_make_the_car_slides_right() {
         for shrink in [0.0f32, 1.0, 2.0] {
@@ -1040,7 +1040,7 @@ mod tests {
 
     /// Glass 4 % nearer than its car (drawn after the motion pass, the camera's motion only): the dilation's
     /// body texels beside it take the glass (nearer by more than 2 %), and with it the glass's mended motion, the
-    /// car's, not the camera's (the 2026-12-30 flight's glass and dash blocks on moving cars).
+    /// car's, not the camera's (glass and dash blocks on moving cars).
     #[test]
     fn glass_nearer_than_its_car_moves_with_it() {
         let scene = Scene::flight_like();
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(m.load(31, 2)[0], road[0]);
     }
 
-    /// A made scene like the 2026-12-30 flight's pickup: a box (bright, nearness 0.5) moving up `car` a frame over
+    /// A made scene like a pickup: a box (bright, nearness 0.5) moving up `car` a frame over
     /// a road (textured, nearness 0.2, a plane) that the camera moves down `bg`, its shadow on the road right below
     /// it (`shadow_len` pixels, 0.3 of the road's light) moving with it. The stash has the road's motion at the
     /// shadow (as the title's: a shadow is lighting, not a surface). Extras, all still on the road: `tree`, a long
@@ -1180,7 +1180,7 @@ mod tests {
             }
         }
 
-        /// [`ShadowScene::large`] as the 2026-12-30 flight's van: 24 pixels a frame (16 render texels), its
+        /// [`ShadowScene::large`] as a van: 24 pixels a frame (16 render texels), its
         /// shadow 0.45 of the road's light, a band 0.6 of it 12 pixels tall under the box, and a soft 24-pixel
         /// trailing end.
         fn van() -> ShadowScene {
@@ -1342,7 +1342,7 @@ mod tests {
         }
     }
 
-    /// The shadows follow their caster (the flight's "shadows at a lower fps"): without the step the slide keeps
+    /// The shadows follow their caster: without the step the slide keeps
     /// the shadow on the road where N had it (wrong pixels at its ends, growing with a, past 1 too: a late
     /// slide); with it the shadow moves with the box.
     #[test]
@@ -1383,11 +1383,11 @@ mod tests {
         assert!(m * 10 >= area * 9, "the middle is marked: {m} of about {area}");
     }
 
-    /// The flight's van (2026-12-30): its long shadow's far half and tip are marked and move with it. Without the
+    /// The van: its long shadow's far half and tip are marked and move with it. Without the
     /// edge search, the mover search's first hit lay deep inside the box (radius 64 or 128), so the half-way
     /// texel landed in the light band under the bumper and whole strips were left on the road (down to 16 % marked);
     /// with the trailing evidence point only 2 texels past the soft end, the last frame there was neither darker
-    /// nor as light. Left as it is (the veto and penumbra change, deferred): the soft end itself, lighter than
+    /// nor as light. Left as it is: the soft end itself, lighter than
     /// half the road (never marked), and single texels where the road's texture lifts the half-way texel or the
     /// shadow over that line.
     #[test]
@@ -1426,7 +1426,7 @@ mod tests {
     }
 
     /// A car's shadow with a soft trailing end (6 render texels, from the core to the road's light) moving 5
-    /// texels a frame over its ground (the 2026-12-30 flip books' lagging penumbra): the soft end is lighter than
+    /// texels a frame over its ground (a lagging penumbra): the soft end is lighter than
     /// half the road, so `follow_field` never marks it; without the trail walk (`follow_spread`) it held where N
     /// had it and then jumped. With it the soft end is marked (as the trail, code 3) and moves with the shadow.
     #[test]
@@ -1453,11 +1453,10 @@ mod tests {
         }
     }
 
-    /// The 2026-12-30 flight's oncoming van (book 102539, 00535-00537 and every third real frame after): its short
-    /// shadow ahead of it, moving with it 3 pixels a frame over a road the camera moves 2, and its bottom (the
-    /// wheels) carrying 8 times that motion over the road in the stash (the flight's dark rectangles stood 20-30
-    /// pixels a frame ahead against the shadow's 3-4, measured in the book). The mover search's nearest hit from
-    /// the shadow's back rows is that bottom, so their d is 8 times the shadow's step. Those rows lay nearer the
+    /// An oncoming van: its short shadow ahead of it, moving with it 3 pixels a frame over a road the camera
+    /// moves 2, and its bottom (the wheels) carrying 8 times that motion over the road in the
+    /// stash (dark rectangles stood 20-30 pixels a frame ahead against the shadow's 3-4). The mover search's nearest
+    /// hit from the shadow's back rows is that bottom, so their d is 8 times the shadow's step. Those rows lay nearer the
     /// leading edge than the evidence point's offset (half of d), which was clamped onto the texel itself: lit in
     /// the last frame, it voted moved, and the slide laid dark copies of them far ahead on the lit road. Now the
     /// point stays half of d behind the edge, within the dark run: dark in the last frame too, so those rows are
@@ -1568,9 +1567,8 @@ mod tests {
         }
     }
 
-    // ---- CHASE (the user's 2026-12-30 drive: (words left out) and (words left out)
-    // when the camera follows them, never with the view still): the subject still on the picture, the
-    // ground streaming past it.
+    // ---- CHASE (ghosting behind the car and around the player when the camera follows them, never with the view
+    // still): the subject still on the picture, the ground streaming past it.
 
     /// A chase camera's made scene: the subject (nearness 0.5, a bright body) still on the picture inside `body`
     /// (pixels, x0 x1 y0 y1), the ground (0.2, textured) streaming past it with `flow` (pixels a frame at picture
@@ -1701,7 +1699,7 @@ mod tests {
         }
     }
 
-    /// T1, the gap path: the player's car still on the picture, the road streaming right 8 pixels a frame. Behind
+    /// The gap path: the player's car still on the picture, the road streaming right 8 pixels a frame. Behind
     /// its rear (the right side) the road comes out from under it; the reveal took x itself, unmoved (the road
     /// frozen in a band s x 8 pixels wide behind the rear), and the 3 x 3 rings (the stash's and the mending
     /// pass's dilation) carried the car's motion, none, onto the road beside it. With CHASE the band is the road
@@ -1725,7 +1723,7 @@ mod tests {
         }
     }
 
-    /// T3, the gap path: the player running in a circle, the camera orbiting them: the ground turns about them and
+    /// The gap path: the player running in a circle, the camera orbiting them: the ground turns about them and
     /// slides (walking: 3 pixels and 0.06 radians a frame; running: 8 and 0.12), the player a still disc in the
     /// middle. The ring of ground around them stood still with them before (the dilation's ring of their motion);
     /// with CHASE it moves with the ground where the ground moves a mover's distance (running).
@@ -1766,7 +1764,7 @@ mod tests {
         assert!(bits(&on) == bits(&twin::slide(&stash, &pic, 0.5, Parts { chase: false, ..twin::ALL })));
     }
 
-    /// T2: the player's car's shadow under a chase camera ("the shadow flicks back and forward"): the box and its
+    /// The player's car's shadow under a chase camera: the box and its
     /// shadow still on the picture, the road streaming under them 6 to 12 pixels a frame. The leading edge's evidence
     /// point (the last dark point, under the box) looked up the last frame at e - vg, the same road point a frame
     /// ago: on the box there (the box is still), so the box's light voted (a dark car's "still"), and by speed the
@@ -1799,8 +1797,8 @@ mod tests {
         }
     }
 
-    // ---- The gap path's chase faults (the 2026-12-30 clips' slides 0-1): white specks in the player's hair, the
-    // subject's soft edge colour carried into the reveal band, the driving clip's long bands below the car.
+    // ---- The gap path's chase faults (slides 0-1): white specks in the player's hair, the subject's soft edge
+    // colour carried into the reveal band, long bands below a driven car.
 
     /// A still subject over streaming ground, in render texels: `boxes` the subject (colour `k`, nearness 0.5),
     /// `holes` texel boxes inside it where its depth is the ground's (alpha-tested hair: the picture still shows the
@@ -1932,7 +1930,7 @@ mod tests {
         Held { render: h.render, boxes: h.boxes.clone(), holes: h.holes.clone(), flow: h.flow, soft: h.soft, k: h.k }
     }
 
-    /// The white specks in the hair (the running clip, slides 0-1): alpha-tested hair, still on the picture, with
+    /// The white specks in the hair (slides 0-1): alpha-tested hair, still on the picture, with
     /// depth holes 3 and 4 texels wide (1 and 2 after the stash pass's 3 x 3, as 1 x 1, 2 x 2 and 1 x 4, 2 x 4
     /// slivers), over the road streaming right 8 to 15 texels a frame. At a hole x the stash keeps the road, and the
     /// landing x - s v on the road beside the hair took the road's colour into the hair; CHASE's still guard kept the
@@ -1972,8 +1970,8 @@ mod tests {
         }
     }
 
-    /// The subject's soft edge colour in the reveal band (the running and driving clips' stripes, slides 0-1): a still
-    /// subject over the road streaming right (or down) 12 to 90 texels a frame (the driving clip's 150-180 pixels a
+    /// The subject's soft edge colour in the reveal band (stripes on slides 0-1): a still
+    /// subject over the road streaming right (or down) 12 to 90 texels a frame (up to 150-180 pixels a
     /// frame at 4K: bands of 45-127 pixels), its colour 50/50 with the road's 2 and 4 pixels round it (the upscaler's
     /// soft, jittered edge: as wide as the stash pass's ring of its depth, and twice that); and a torso and arm with a
     /// 3 texel gap between them (1 in the stash). The fill carries none of the subject's colour into the band, and a

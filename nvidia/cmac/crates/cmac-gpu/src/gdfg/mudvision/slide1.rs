@@ -1,4 +1,4 @@
-//! Slide 1 (gap or camera mode) through `gapframe` (interfaces §1.10, L13).
+//! Slide 1 (gap or camera mode) through `gapframe`.
 //!
 //! Slide 1 of real frame N is due before N+1's own motion is ready, so it is N carried on along N's own
 //! motion: GDFG's gap frame (`crate::gdfg::gapframe`), `a` of a frame ahead.
@@ -8,7 +8,7 @@
 //!   of N's camera motion carried on. What remains of N's motion once N's own camera move (N−1 → N) is taken off
 //!   is the surface's own motion, carried on as before. Without N+1's, N's or N−1's camera (or a projection
 //!   that makes no matrix) it falls back to the gap frame.
-//! - **Even mode** (`=even`, opt-in until flown): the gap frame on steady frames, camera mode's passes on
+//! - **Even mode** (`=even`, opt-in): the gap frame on steady frames, camera mode's passes on
 //!   uneven ones ([`pick`]): where the camera's step N−1 → N and the step N → N+1 differ by more than
 //!   [`UNEVEN_RATIO`] (the title's camera held still for one real frame, or caught up two at once). Slides 0-1
 //!   then move along N+1's camera, the span slide 2 (`slide.hlsl` mode 0) already uses, instead of standing still

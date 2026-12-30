@@ -1,4 +1,4 @@
-// M3 reflections (L24). Joined after common.hlsl. Off (flags bit 4 clear, the default): c unchanged.
+// Reflections. Joined after common.hlsl. Off (flags bit 4 clear, the default): c unchanged.
 // t13 = N+1's ray-traced reflection layer (render size, read in shares of the picture), bound only when
 // `reflect::usable` found it stamped final in time for this slide (slide.rs `reflect_layer`; at most slide 3:
 // the layer is final late in phase 11, see reflect.rs). No hit distance is known, so no virtual-depth motion: the
