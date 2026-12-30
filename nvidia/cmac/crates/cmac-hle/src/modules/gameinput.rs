@@ -25,7 +25,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
-use mouse::hotkeys::Hotkey;
+use mouse::hotkeys::{Hotkey, PadAction};
 mod situations;
 
 /// Whether the keys follow where the player is (`CMAC_KBM_SITUATIONS`).
@@ -48,7 +48,7 @@ mod switches;
 pub(crate) mod sticks;
 #[cfg(any(windows, test))]
 mod touchpad;
-// First person from a controller: View and the right stick's click (2026-12-25).
+// First person from a controller: View and the right stick's click (2026-12-25), or the chord set.
 mod viewchord;
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
@@ -813,12 +813,9 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
-        const CHORD_VIEW_MENU: u32 = VIEW | MENU;
-        const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-            || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
-        {
+        // View + Menu (Back+Start / Create+Options) or LB + RB + View, unless
+        // `controls.ini` has others (`pad_menu`).
+        if mouse::hotkeys::pad_pressed(PadAction::Menu, pad.buttons) {
             held |= menu::TOGGLE;
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
@@ -1378,7 +1375,7 @@ impl Hub {
         // [`start_presses`].)
         // (The menu reads the pads as they are; the title's lose what `viewchord` keeps back.)
         let read = pads;
-        let first_person = lock(&VIEW_CHORD).read(&mut pads, Instant::now(), crate::mapmouse::is_map_active());
+        let first_person = lock(&VIEW_CHORD).with(mouse::hotkeys::chords()).read(&mut pads, Instant::now(), crate::mapmouse::is_map_active());
         let menu = menu_input(&read, &keys, first_person);
         // (A key the player gave to a hotkey is no longer the title's.)
         let keys: Vec<KeyState> = keys.into_iter().filter(|k| !mouse::hotkeys::own(k.virtual_key)).collect();

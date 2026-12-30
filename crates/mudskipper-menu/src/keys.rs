@@ -11,6 +11,10 @@
 //! had them on F7 and F8, which first person and the crease shading take);
 //! `[` and `]` the timed test, behind its switch.
 
+/// The keys and controller chords a player can change (`controls.ini`), for the engine and the
+/// launcher (2026-12-30).
+pub mod bind;
+
 /// Windows' virtual-key codes the table uses.
 pub mod vk {
     pub const SHIFT: u8 = 0x10;
