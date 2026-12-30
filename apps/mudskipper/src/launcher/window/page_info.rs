@@ -150,8 +150,8 @@ const BODY: Style = style(14, 400, SUBTEXT);
 const NOTE: Style = style(13, 400, SUBTEXT);
 const LABEL: Style = style(12, 600, DIM);
 
-/// Draws the page in `area` (layout units: everything right of the left
-/// panel, under the top bar and above the bottom bar) for the choices `c`.
+/// Draws the page in `area` (layout units, under the top bar) for the
+/// choices `c`.
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));

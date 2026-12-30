@@ -263,7 +263,7 @@ pub(super) fn key(window: HWND, key: usize) -> bool {
             }
         }
         0x21 | 0x22 => {
-            let (x, y) = centre(page_area());
+            let (x, y) = centre(page_area(with(|s| s.page).unwrap_or(Page::Home)));
             kit_tables().wheel(x, y, if key == 0x21 { -180 } else { 180 }, now_ms());
             clear();
         }

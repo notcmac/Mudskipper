@@ -74,7 +74,7 @@ cargo test --workspace --locked
 
 ## Reporting a problem
 
-Use the bug report form. The most useful thing you can attach is the launcher's bug report zip ("Report a problem", on the left of the launcher; it is saved to your Desktop): it holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. Say what happened and after how long.
+Use the bug report form. The most useful thing you can attach is the launcher's bug report zip ("Report a problem", on the launcher's Play page; it is saved to your Desktop): it holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. Say what happened and after how long.
 
 ## Security problems
 

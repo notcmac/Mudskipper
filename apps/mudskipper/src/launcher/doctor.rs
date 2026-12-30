@@ -766,7 +766,7 @@ mod tests {
         }
         assert!(fixes[0].contains("Ready Check") && fixes[2].contains("Ready Check"));
         assert!(fixes[1].contains("that folder on the Play page"), "{}", fixes[1]);
-        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Report a problem, on the left"), "{}", fixes[3]);
+        assert!(fixes[3].contains("Settings > Reset all") && fixes[3].contains("Report a problem, on the Play page"), "{}", fixes[3]);
     }
 
     #[test]

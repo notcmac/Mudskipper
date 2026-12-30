@@ -75,7 +75,7 @@ On 8 GB, play at 1080p with ray tracing off. Every other card is in [best settin
 
 ## Stuck?
 
-Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the left of the launcher, packs the logs and takes your Windows name and PC name out of them.
+Try **Ready Check** first, it's right more often than we are. Then [the usual problems](docs/help.md), then the [Discord](https://discord.com/invite/UjhwgXUuue), where people are awake at odd hours. **Report a problem**, on the launcher's **Play** page, packs the logs and takes your Windows name and PC name out of them.
 
 ## The rest
 

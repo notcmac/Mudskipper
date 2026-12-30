@@ -36,7 +36,8 @@ const TILE: u32 = 100;
 
 /// The list's scroll view.
 const LIST: &str = "achievements.list";
-const COLS: usize = 2;
+/// The least a tile is wide where there are more than two beside each other.
+const TILE_W: i32 = 480;
 const TILE_H: i32 = 76;
 const TILE_GAP: i32 = 10;
 const SUMMARY_H: i32 = 68;
@@ -60,12 +61,19 @@ struct Stand {
     picked: Option<u32>,
     /// Secret ones whose words the player asked to see.
     revealed: BTreeSet<u32>,
-    /// The list's height in sight at the last paint, for the keys.
+    /// The list's height in sight and its tiles beside each other at the last
+    /// paint, for the keys.
     seen_h: i32,
+    cols: usize,
 }
 
 static STAND: Mutex<Stand> =
-    Mutex::new(Stand { filter: Filter::All, order: Order::Game, open: None, picked: None, revealed: BTreeSet::new(), seen_h: 400 });
+    Mutex::new(Stand { filter: Filter::All, order: Order::Game, open: None, picked: None, revealed: BTreeSet::new(), seen_h: 400, cols: 2 });
+
+/// How many tiles stand beside each other in a list `w` wide.
+fn columns(w: i32) -> usize {
+    ((w - 14 + TILE_GAP) / (TILE_W + TILE_GAP)).max(2) as usize
+}
 
 fn stand() -> MutexGuard<'static, Stand> {
     STAND.lock().unwrap_or_else(|e| e.into_inner())
@@ -208,7 +216,8 @@ pub(super) fn badge(ui: &Ui, kind: Kind, at: Rect) {
 pub(super) fn draw(ui: &mut Ui, area: Rect) {
     let v = View::now();
     let seen_h = paint(ui, area, &v);
-    stand().seen_h = seen_h;
+    let mut s = stand();
+    (s.seen_h, s.cols) = (seen_h, columns(area[2] - 2 * kit::PAGE_PAD));
 }
 
 /// One line of text in `at`; the tests note each one that is cut.
@@ -249,14 +258,15 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) -> i32 {
         return view[3];
     }
     let from = ui.scroll_begin(LIST, view);
-    let tile_w = (w - 14 - TILE_GAP) / COLS as i32;
+    let cols = columns(w);
+    let tile_w = (w - 14 - TILE_GAP * (cols as i32 - 1)) / cols as i32;
     for (n, row) in rows.iter().enumerate() {
-        let at = [x + (n % COLS) as i32 * (tile_w + TILE_GAP), from + (n / COLS) as i32 * (TILE_H + TILE_GAP), tile_w, TILE_H];
+        let at = [x + (n % cols) as i32 * (tile_w + TILE_GAP), from + (n / cols) as i32 * (TILE_H + TILE_GAP), tile_w, TILE_H];
         if ui.visible(at[1], TILE_H) {
             tile(ui, at, row, v.stand.revealed.contains(&row.id), TILE + n as u32);
         }
     }
-    let lines = rows.len().div_ceil(COLS) as i32;
+    let lines = rows.len().div_ceil(cols) as i32;
     ui.scroll_end(lines * (TILE_H + TILE_GAP) - TILE_GAP);
     view[3]
 }
@@ -540,17 +550,18 @@ pub(super) fn back() -> bool {
     if s.open.is_none() {
         return false;
     }
-    let (at, seen_h) = (s.leave(&super::achievements::store()), s.seen_h);
+    let (at, seen) = (s.leave(&super::achievements::store()), (s.seen_h, s.cols));
     drop(s);
     if let Some(at) = at {
-        go_to(at, seen_h, super::controls::focused().is_some());
+        go_to(at, seen, super::controls::focused().is_some());
     }
     true
 }
 
-/// The list scrolled so that the one at `at` shows; the keys' focus on it where `focus`.
-fn go_to(at: usize, seen_h: i32, focus: bool) {
-    let y = (at / COLS) as i32 * (TILE_H + TILE_GAP);
+/// The list, `seen_h` of it in sight and `cols` beside each other, scrolled so that the one at
+/// `at` shows; the keys' focus on it where `focus`.
+fn go_to(at: usize, (seen_h, cols): (i32, usize), focus: bool) {
+    let y = (at / cols) as i32 * (TILE_H + TILE_GAP);
     kit::scroll_to(LIST, (y - (seen_h - TILE_H) / 2).max(0));
     if focus {
         super::controls::focus(Hit::Page(TILE + at as u32));
@@ -596,11 +607,11 @@ pub(super) fn key(key: usize) -> bool {
         return false;
     }
     let store = super::achievements::store();
-    let (rows, opened, picked, seen_h) = {
+    let (rows, opened, picked, seen) = {
         let s = stand();
         let rows = shared::list(&store, s.filter, s.order);
         let picked = s.picked.and_then(|id| rows.iter().position(|r| r.id == id));
-        (rows.len(), s.open.is_some(), picked, s.seen_h)
+        (rows.len(), s.open.is_some(), picked, (s.seen_h, s.cols))
     };
     if opened {
         let by = match key {
@@ -617,25 +628,26 @@ pub(super) fn key(key: usize) -> bool {
         Some(Hit::Page(id)) if id >= TILE => (id - TILE) as usize,
         // The keys used for the first time here: the one looked at last, or the first.
         None if rows > 0 => {
-            go_to(picked.unwrap_or(0), seen_h, true);
+            go_to(picked.unwrap_or(0), seen, true);
             return true;
         }
         _ => return false,
     };
-    let Some(to) = moved(at, key, rows) else { return false };
-    go_to(to, seen_h, true);
+    let Some(to) = moved(at, key, rows, seen.1) else { return false };
+    go_to(to, seen, true);
     true
 }
 
-/// The tile an arrow leads to from the one at `at` of `n`; `None` out of the list.
-fn moved(at: usize, key: usize, n: usize) -> Option<usize> {
+/// The tile an arrow leads to from the one at `at` of `n`, `cols` beside each other; `None` out
+/// of the list.
+fn moved(at: usize, key: usize, n: usize, cols: usize) -> Option<usize> {
     match key {
-        0x25 => (!at.is_multiple_of(COLS)).then(|| at - 1),
-        0x26 => at.checked_sub(COLS),
-        0x27 => (at % COLS + 1 < COLS && at + 1 < n).then_some(at + 1),
+        0x25 => (!at.is_multiple_of(cols)).then(|| at - 1),
+        0x26 => at.checked_sub(cols),
+        0x27 => (at % cols + 1 < cols && at + 1 < n).then_some(at + 1),
         // (Down from the last whole line to a shorter one: its last.)
-        _ if at + COLS < n => Some(at + COLS),
-        _ if at / COLS < (n.max(1) - 1) / COLS => Some(n - 1),
+        _ if at + cols < n => Some(at + cols),
+        _ if at / cols < (n.max(1) - 1) / cols => Some(n - 1),
         // At the end it stays: the bars below are Tab's and the mouse's.
         _ => Some(at),
     }

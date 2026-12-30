@@ -41,7 +41,7 @@ fn check(name: &str, n: usize, state: &State) -> usize {
     for r in tables.regions() {
         assert!(matches!(r.hit, Hit::Own(Own::DropRow(_) | Own::Thumb(list::VIEW))), "{name}: under the list, {:?} answers the mouse", r.hit);
         let [x, y, w, h] = r.at;
-        assert!(x >= 0 && y >= TOP_H && w > 0 && h > 0 && x >= SIDE_W && x + w <= WIDTH && y + h <= HEIGHT, "{name}: {r:?} is not in the window beside the left panel");
+        assert!(x >= 0 && y >= TOP_H && w > 0 && h > 0 && x + w <= WIDTH && y + h <= HEIGHT, "{name}: {r:?} is not in the window under the top bar");
         assert!(kit::meet(r.at, anchor).is_none(), "{name}: {r:?} lies on the box");
         lines += usize::from(matches!(r.hit, Hit::Own(Own::DropRow(_))));
     }
@@ -187,8 +187,8 @@ fn by_mouse(stage: &Stage) {
     stage.mouse(WM_LBUTTONDOWN, stage.at(line(5)).unwrap());
     stage.closed(5, "a line pressed");
     // A press anywhere else gives back what was in use, and does not go through: on another
-    // page's tab, a place of the Settings, the Console, Discord, the box itself and the empty bottom.
-    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Console)), Hit::Own(Own::Discord), BOX];
+    // page's tab, a place of the Settings, the Play page's tab, the box itself and the empty bottom.
+    let nav = [Hit::Own(Own::Nav(Page::Mods)), Hit::Own(Own::SubTab(Tab::Display)), Hit::Own(Own::Nav(Page::Home)), BOX];
     for at in nav.map(|hit| stage.at(hit).unwrap_or_else(|| panic!("{hit:?}"))).into_iter().chain([(600, HEIGHT - 4)]) {
         for message in [WM_LBUTTONDOWN, WM_RBUTTONDOWN] {
             stage.open(5);
@@ -292,19 +292,18 @@ fn by_keys(stage: &Stage) {
     assert_eq!(skin::current(), 0);
     switch_page(stage.0, Page::Info);
     assert!(!list::is_open() && skin::current() == last);
-    // Enter with nothing chosen by the keys, and a press on how things stand,
-    // open the Play page and start nothing (2026-12-30: PLAY is there alone).
+    // Enter with nothing chosen by the keys, and a press on its tab, open the
+    // Play page and start nothing (2026-12-30: PLAY is there alone).
     stage.paint();
     assert_eq!(controls::focused(), None);
     stage.key(enter);
     assert_eq!(with(|s| s.page), Some(Page::Home), "Enter");
     assert!(!BUSY.load(Ordering::Acquire));
     switch_page(stage.0, Page::Settings);
-    if let Some(at) = stage.at(Hit::Own(Own::ToPlay)) {
-        stage.mouse(WM_LBUTTONDOWN, at);
-        assert_eq!(with(|s| s.page), Some(Page::Home), "how things stand");
-        switch_page(stage.0, Page::Settings);
-    }
+    let tab = stage.at(Hit::Own(Own::Nav(Page::Home))).unwrap();
+    stage.mouse(WM_LBUTTONDOWN, tab);
+    assert_eq!(with(|s| s.page), Some(Page::Home), "its tab");
+    switch_page(stage.0, Page::Settings);
 }
 
 /// The grounds of the last six themes tried on are kept while the list is open, each made once, and

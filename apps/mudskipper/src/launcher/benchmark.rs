@@ -954,7 +954,7 @@ mod tests {
         let (plain, three) = (entry(How::Track(7), None), entry(How::Track(7), Some(3)));
         assert_eq!((plain.how.as_str(), entry(How::Here, None).how.as_str(), entry(How::Long(0, 40), None).how.as_str()), ("jason-house", "here 60", "virage-reference-40-min"));
         assert!(three.said().contains("how=jason-house-with-3-mods\n") && Entry::read("", &three.said()).how == three.how);
-        assert!(three.how_text() == "Jason House With 3 Mods" && as_text(&[three.clone()]).contains("With 3 Mods"));
+        assert!(three.how_text() == "Jason House With 3 Mods" && as_text(std::slice::from_ref(&three)).contains("With 3 Mods"));
         assert!(!three.like(&plain) && !plain.like(&three) && !three.like(&entry(How::Track(7), Some(4))) && three.like(&three.clone()));
         assert_eq!(entry(How::Long(0, 40), Some(3)).how, "virage-reference-40-min-with-3-mods");
     }
