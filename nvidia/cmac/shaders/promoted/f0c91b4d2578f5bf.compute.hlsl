@@ -266,7 +266,7 @@ bool eval_rt_stochastic(
     float specRoughAdj, float roughCurve, float4 rtCurve)
 {
     float4 cb256 = asfloat(cb5504_d[16]);
-    // (The title's 8 frames, `& 7u`, show each place of the upscaler's jitter the same one or two patterns.)
+    // (The title takes 8 frames, `& 7u`: with a jitter count that is a multiple of 8, each place of it sees one pattern.)
     float ign = eval_ign(pCenter, (float)((frameIdx5504 + 4u) & 255u));
     float ndv = dot(V, specN);
     float2 sc = gbufBit3 ? rtCurve.xy : rtCurve.zw;

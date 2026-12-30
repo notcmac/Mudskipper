@@ -2011,10 +2011,18 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
     Ok(*hash.finalize().as_bytes())
 }
 
+/// Mud-Vision's master switch, and with `_` behind it the start of all its others.
+const MUD_VISION: &str = "CMAC_AMD_MUDVISION";
+
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("CMAC_") || key.starts_with("VKD3D_"))
+        // Mud-Vision's switches: frames between the title's own, no pipeline of the title. The
+        // settings set some of them in a play run and not in the preparation, so counting them
+        // would throw the prepared list away.
+        && key != MUD_VISION
+        && !key.strip_prefix(MUD_VISION).is_some_and(|rest| rest.starts_with('_'))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_VODKA_ROUND3.contains(&key.as_str())
         && !RUNTIME_ONLY_MINIXS_213.contains(&key.as_str())
@@ -2870,6 +2878,15 @@ mod tests {
         // manifest, and the preparation finds the pipelines to make.)
         assert!(affects_blobs(OsStr::new("CMAC_ANISO")));
         assert!(affects_blobs(OsStr::new("CMAC_MIP_BIAS")));
+    }
+
+    /// Choosing Mud-Vision in the menu keeps the prepared list.
+    #[test]
+    fn mud_visions_switches_keep_the_manifest() {
+        for key in ["CMAC_AMD_MUDVISION", "CMAC_AMD_MUDVISION_SLIDES", "CMAC_PRESENT_QUEUE"] {
+            assert!(!affects_blobs(OsStr::new(key)), "{key}");
+        }
+        assert!(affects_blobs(OsStr::new("CMAC_AMD_MUDVISIONS")), "another name");
     }
 
     /// A run with its data, captures and input script somewhere else (as a
