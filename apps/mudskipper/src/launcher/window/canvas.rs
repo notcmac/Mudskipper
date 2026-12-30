@@ -459,13 +459,11 @@ impl Canvas {
     }
 
     // (`image_breathing`, which drew the fish grown about its middle at
-    // fractions of a pixel for its breath, went on 2026-12-12 evening, the
-    // user: (words left out):
+    // fractions of a pixel for its breath, went on 2026-12-12 evening:
     // the fish is drawn by `image` alone now, in one place at one size.)
 
-    /// A progress bar's sheen (2026-12-12 afternoon, the user: (words left out)
-    /// 
-    ///): a band of light `band` wide (layout units) with its
+    /// A progress bar's sheen (2026-12-12 afternoon: smooth, and
+    /// inside the bar's length): a band of light `band` wide (layout units) with its
     /// middle at `middle` (layout units, fractions allowed), `peak` at its
     /// middle and clear at both its edges, painted only inside `fill`'s
     /// rounded shape (`radius`), with its edges smoothed as every shape's
@@ -615,8 +613,7 @@ impl Canvas {
 mod tests {
     use super::*;
 
-    /// A sheen's light stays inside the bar (2026-12-12 afternoon, the user:
-    /// (words left out)): its blend runs from 0 to 1 in order, clear
+    /// A sheen's light stays inside the bar (2026-12-12 afternoon): its blend runs from 0 to 1 in order, clear
     /// at both ends, lit once, and there is none where the band is off the
     /// filled part.
     #[test]

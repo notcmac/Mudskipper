@@ -34,7 +34,7 @@ pub(super) struct Session {
     /// Its play's frames over its play's time ([`of_log`]).
     pub(super) average: f64,
     /// The same with the frames frame generation added, where it ran for most of the
-    /// play (2026-12-21, the owner took the drawn rate for a wrong one).
+    /// play (2026-12-21: the drawn rate alone reads as a wrong one).
     pub(super) shown: Option<f64>,
     /// The 5th percentile of the play's five-second rates, where there are enough.
     pub(super) low: Option<f64>,
@@ -119,7 +119,7 @@ fn began_of(path: &Path) -> Option<String> {
 }
 
 /// Fewer draws a frame than this is a menu, a pause or a loading screen, not
-/// play: the owner's 2.1 run (2026-12-19) drew 1 to 14 a frame in menus at
+/// play: a 2.1 run (2026-12-19) drew 1 to 14 a frame in menus at
 /// 450 to 1,000 fps and about 600 loading, against 2,000 to 17,000 in play.
 const LEAST_PLAY_DRAWS: f64 = 2_000.0;
 /// More frames a second than this is not play either (a title that renders
@@ -153,8 +153,8 @@ fn shown_of(line: &str) -> Option<f64> {
 
 /// The session in a run's output `log`, begun at `began`. Only play counts
 /// ([`is_play`]): menus, pauses and loading screens ran at 300 to 1,000 fps
-/// and made a card of "122 fps average" from 30 to 50 fps of play (the
-/// owner, 2026-12-19). The average is the play's frames over its time, each
+/// and made a card of "122 fps average" from 30 to 50 fps of play
+/// (2026-12-19). The average is the play's frames over its time, each
 /// reading's frames its rate times the time since the reading before; the
 /// slowest 5% is of the play's readings alone.
 pub(super) fn of_log(log: &str, began: &str) -> Option<Session> {
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(began_of(Path::new("run-1765-play.txt")), None);
     }
 
-    /// A stats line as the owner's 2.1 run has it (2026-12-19), colour codes
+    /// A stats line as a real 2.1 run has it (2026-12-19), colour codes
     /// and all.
     fn owner_line(at: &str, fps: f64, draws: u32) -> String {
         format!(
@@ -244,7 +244,7 @@ mod tests {
     }
 
     /// Menus and loading screens are left out, and the average is frames
-    /// over time: the owner's card said 122 fps of a run played at 30 to 50.
+    /// over time: a real card said 122 fps of a run played at 30 to 50.
     #[test]
     fn the_card_counts_play_alone_and_frames_over_time() {
         let mut log = String::new();

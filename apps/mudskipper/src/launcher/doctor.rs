@@ -1,7 +1,7 @@
 //! What stands between a player and a game that runs, in plain words with
 //! its fix: found before play ([`before_play`], choices this card cannot
 //! carry, each with the choice that fixes it), and after a run that ended
-//! badly ([`explain`], what its output says went wrong). Friends who are
+//! badly ([`explain`], what its output says went wrong). Players who are
 //! given only `mudskipper.exe` read these, not the logs (an RTX 4060 at 4K
 //! played at 3 frames a second, an RX 9070 XT started a lone copy of the
 //! game's executable: 2026-12-06).
@@ -166,9 +166,9 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
 pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Vec<Finding> {
     const GB: u64 = 1 << 30;
     let mut found = Vec::new();
-    // A fixed size since 2026-12-13 (the PC Checks page's rule, the user's
-    // 28000 MB: `pcchecks::PAGE_FLOOR_MB`); before, (words left out)
-    //.
+    // A fixed size since 2026-12-13 (the PC Checks page's rule,
+    // 28000 MB: `pcchecks::PAGE_FLOOR_MB`); before, "let Windows manage it,
+    // or set it to 64 GB or more".
     let want = super::pcchecks::page_target_mb(ram);
     // (2026-12-22. The page by the name on its tab, Ready Check: there is no "PC Checks" to look for.)
     let page_fix = tf("launcher.doctor.page_file.fix", &[&want]);
@@ -193,7 +193,7 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
                 issue: t("launcher.doctor.page_file.none").to_owned(),
                 fix: page_fix.clone(),
             });
-        // (Under the user's 28000 MB since 2026-12-13, as the PC Checks page;
+        // (Under 28000 MB since 2026-12-13, as the PC Checks page;
         // under 64 GB with the memory before.)
         } else if grows.is_empty() && set_mb < super::pcchecks::PAGE_FLOOR_MB {
             found.push(Finding {
@@ -238,7 +238,7 @@ pub(super) fn blocking(found: &[Finding]) -> bool {
 }
 
 // (`ram_output`, 4K on 16 GB of memory told before play with the RAM tier
-// asked for: gone 2026-12-08 with the tier system, at the user's word.)
+// asked for: gone 2026-12-08 with the tier system.)
 
 /// [`system`] for this PC (S3.6, 2026-12-06): its memory, the page file
 /// setting from the registry, and the free space of the drive of the
@@ -402,11 +402,11 @@ const STOPS: [(&[&str], &str, &str, &str); 7] = [
 
 /// The fix for a card the driver stopped (`explain`'s "driver"), by the
 /// card's maker: the shader-heap advice is NVIDIA's alone (an AMD card's
-/// driver has no such setting; the user saw it on an RX 7900 XTX,
+/// driver has no such setting; seen on an RX 7900 XTX,
 /// 2026-12-07), and host ray tracing on AMD is still a test.
 ///
 /// None of them says to turn frame generation off, or to lower the picture
-/// (2026-12-22, the owner: frame generation stays on, and a lower quality is
+/// (2026-12-22: frame generation stays on, and a lower quality is
 /// no fix; all three said both until then). Each ends with where the run's
 /// logs are. (The words are the review's of that day.)
 fn driver_fix(maker: crate::launcher::choices::Maker) -> &'static str {
@@ -613,8 +613,8 @@ mod tests {
         assert_eq!(keys(small.clone()), ["page_file"]);
         assert!(small[0].issue.contains("at most 16 GB, with 16 GB of memory: 32 GB in all"), "{}", small[0].issue);
         // A fixed size since 2026-12-13: 40960 MB with 16 GB of memory, and
-        // the user's 28000 MB is enough whatever the memory.
-        assert!(small[0].fix.contains((words left out)) && small[0].fix.contains("sysdm.cpl"), "{}", small[0].fix);
+        // 28000 MB is enough whatever the memory.
+        assert!(small[0].fix.contains("fixed 40960 MB") && small[0].fix.contains("sysdm.cpl"), "{}", small[0].fix);
         assert!(system(32 * GB, Some("C:\\pagefile.sys 28000 28000"), &[('C', 400 * GB)]).is_empty());
         assert_eq!(keys(system(32 * GB, Some("C:\\pagefile.sys 16384 27000"), &[])), ["page_file"]);
         // Unreadable: nothing said of it.
@@ -702,7 +702,7 @@ mod tests {
         assert!(driver_fix(Maker::NvidiaRtx).contains("when Windows asks for permission"));
         assert!(!driver_fix(Maker::Amd).contains("NVIDIA") && !driver_fix(Maker::Amd).contains("when Windows asks"));
         assert!(!driver_fix(Maker::Other).contains("NVIDIA"));
-        // (2026-12-22, the owner: frame generation stays on, and a lower quality is
+        // (2026-12-22: frame generation stays on, and a lower quality is
         // no fix. None says to turn it off or to lower the picture, and each says
         // where the run's logs are.)
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {

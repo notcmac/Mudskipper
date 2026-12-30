@@ -1,6 +1,5 @@
-//! Every pop-up of the launcher, in one family (2026-12-22, the owner: (words left out)
-//! 
-//!). There were 36 boxes, each a block of text under the launcher's
+//! Every pop-up of the launcher, in one family (2026-12-22).
+//! There were 36 boxes, each a block of text under the launcher's
 //! name with Yes, No or OK under it, and as many messages in a status line
 //! that nobody sees while a job's bar stands in its place. Now:
 //!

@@ -1,6 +1,5 @@
-//! The guided first setup (2026-12-22, the owner: (words left out)
-//! 
-//!): nine full-window steps in the
+//! The guided first setup (2026-12-22), shown when the launcher is
+//! opened for the first time ever: nine full-window steps in the
 //! launcher's own look, in the window itself, before Home is ever shown.
 //!
 //! The steps, the drawing and the code here are our own.

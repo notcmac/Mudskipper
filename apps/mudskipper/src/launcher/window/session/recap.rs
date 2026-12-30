@@ -1,5 +1,5 @@
-//! What the last session's card says under its figures (2026-12-22, the
-//! owner: the launcher is to say how the last session went and what held it
+//! What the last session's card says under its figures (2026-12-22:
+//! how the last session went and what held it
 //! back, in plain words): how many hitches the play had, the one thing that
 //! limited the frame rate where the run's output can say, and a bad end.
 //! Read from the same play log as the card's figures, by the same reading of
@@ -413,14 +413,14 @@ mod tests {
         let r = of_log(STEADY).expect("a card");
         assert_eq!(r, Recap { readings: 35, hitches: Some(6), busy_known: 35, card: 0, memory: Some((63, false)), ended: End::Closed });
         assert_eq!(told(&r), ["Hitches: 6"]);
-        // Six readings in ten. The counts of four more of the owner's runs
+        // Six readings in ten. The counts of four more real runs
         // (readings of play, those with the card at its limit), then the edge.
         let limited = |readings, card| Recap { readings, card, busy_known: readings, ..r.clone() }.card_limited();
         assert!(!limited(116, 62) && !limited(299, 170) && limited(29, 18) && limited(86, 60));
         assert!(limited(25, 15) && !limited(25, 14));
     }
 
-    /// (No log of the owner's went past its budget, 82% at the most: the
+    /// (No real log at hand went past its budget, 82% at the most: the
     /// budget in a real one is made smaller here.)
     #[test]
     fn past_its_memory_budget_no_limit_is_named() {
@@ -434,14 +434,14 @@ mod tests {
     #[test]
     fn hitches_are_not_counted_where_the_output_cannot_say() {
         // A threshold of one's own: the launcher's header names each switch
-        // of a run so (no log of the owner's has this one).
+        // of a run so (no real log at hand has this one).
         let traced = format!("cmac switch    CMAC_HITCH_MS=35 (NVIDIA benchmark trial)\n{CLOSED}");
         let r = of_log(&traced).expect("a card");
         assert_eq!(r, Recap { hitches: None, ..of_log(CLOSED).expect("a card") });
         assert_eq!(told(&r), [CARD]);
         // The other engine says no hitch line and not how busy the card was.
         // (Its frame-rate line as its `host.rs` writes it: no play log of it
-        // on the owner's PC has a reading.)
+        // at hand has a reading.)
         let other = "2026-12-20T22:50:00.000000Z  INFO mudskipper_gpu::host: 48.0 fps, 20.8 ms/frame (1.2 preparing: copies 0.1 ms 0.2 MB, textures 0.0 ms 0.0 MB; 9.0 on the GPU; 0.0 copying back 0.0 MB), 6500 draws/frame, dropped 0 without a host pipeline (0 being made, 0 left out so far) and 0 indirect; heap buffers 1.0 passes 0.1 ms\n".repeat(30);
         let r = of_log(&other).expect("a card");
         assert_eq!(r, Recap { readings: 30, hitches: None, busy_known: 0, card: 0, memory: None, ended: End::Unknown });

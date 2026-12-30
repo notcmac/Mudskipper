@@ -1,6 +1,5 @@
-//! The Marketplace page (2026-12-28, the owner: (words left out), with
-//! a picture of such a page, and "when you install a mod etc from that it
-//! should do it automatically like the components"): the mods of the sources
+//! The Marketplace page (2026-12-28; a mod installs by itself, as the
+//! components do): the mods of the sources
 //! the player added, as cards with a picture, a name and one button; those
 //! installed; those with a newer version; one opened with all that is known of
 //! it; and the sources themselves.

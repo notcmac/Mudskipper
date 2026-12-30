@@ -36,7 +36,7 @@ const BASE: Set = &[
     // RX 7900 XTX) and streamed textures kept decoded across runs (the second
     // start found 98 % of them; up to 32 GB on disk, `MUD_DSTORAGE_STORE_GB`):
     // Mudskipper(1)'s, out from the 2026-12-06 evening merge (plan rule 1),
-    // back by the user's word, 2026-12-07: keep the previous build's switch settings on both engines. `=0` in the box turns either off.
+    // back 2026-12-07: both engines keep the previous build's switch settings. `=0` in the box turns either off.
     ("MUD_LEGACY_MUL", "data"),
     ("MUD_DSTORAGE_STORE", "1"),
 
@@ -65,11 +65,11 @@ const FAST: Set = &[
     ("MUD_UP_QUEUE", "0"),
     ("MUD_JOIN_BARRIERS", "1"),
     ("MUD_WIDE_SPIN", "200"),
-    // 16 translator threads (were 12; 2026-11-30 on an i9-14900KF the user
-    // chose 16: GPU busy 94 -> 100%, though as many lists came late).
+    // 16 translator threads (were 12; 2026-11-30 on an i9-14900KF:
+    // GPU busy 94 -> 100%, though as many lists came late).
     // Mudskipper(1)'s `auto`: half the logical processors, 4 to 16 (the same
     // 16 on a 32-thread CPU). At 16 from the 2026-12-06 evening merge, `auto`
-    // again by the user's word, 2026-12-07: keep the previous build's switch settings on both engines.
+    // again 2026-12-07: both engines keep the previous build's switch settings.
     ("MUD_THIN_THREADS", "auto"),
     ("MUD_PLACED_ORDER", "1"),
     ("MUD_GPU_ONLY", "1"),
@@ -105,7 +105,7 @@ const FAST: Set = &[
     // off.
     ("MUD_MESH_REAL_COUNTS", "1"),
     // Mudskipper(1)'s four, out from the 2026-12-06 evening merge (plan rule
-    // 1), back by the user's word, 2026-12-07: keep the previous build's switch settings on both engines. Each measured on an RX 7900 XTX; `=0` in the box
+    // 1), back 2026-12-07: both engines keep the previous build's switch settings. Each measured on an RX 7900 XTX; `=0` in the box
     // turns one off:
     // - `MUD_TABLE_FILL=1` (needs `MUD_PORT_DESCRIPTORS` above) and
     //   `MUD_READBACK_EVENTS=1`: 34.0 against 32.9 fps, 1% low 22.9 against
@@ -143,15 +143,15 @@ fn nv_fast() -> bool {
 
 /// Buffers' copies in the card's memory from 256 KiB at most: a 24 GB
 /// card's 64 KiB stays (`mudskipper-gpu`'s `card_min_bytes`). (The faster
-/// shader math is in [`BASE`] again, as in Mudskipper(1), by the user's word, 2026-12-07: keep the previous build's switch settings on both engines.)
+/// shader math is in [`BASE`] again, as in Mudskipper(1), since 2026-12-07: both engines keep the previous build's switch settings.)
 const GPU_OPT: Set = &[("MUD_CARD_BUFFERS_MIN_KB_AT_MOST", "256")];
 /// The title's threads on the slow cores where the processor has two kinds,
 /// its main, render and submission threads as it named them
 /// (`mudskipper-gpu`'s `cores::title_slow`).
 const SLOW_CORES: Set = &[("MUD_TITLE_SLOW_CORES", "2")];
 /// The game's own graphics levels at medium where the console build has them
-/// higher: those at 2, and volumetrics and water at 4, to 1 (the user's
-/// choice, 2026-11-30: volumetrics weigh on an RX 7900 XTX); those at 0 and 1
+/// higher: those at 2, and volumetrics and water at 4, to 1
+/// (2026-11-30: volumetrics weigh on an RX 7900 XTX); those at 0 and 1
 /// as they are (`mudskipper-loader`'s `title_quality`, for this build of the game
 /// only). They start there; the in-game menu (F1) can change them while the
 /// game runs.
@@ -204,8 +204,8 @@ const DEFAULTS_OF: &str = "2026-12-12";
 /// Whether a saved file's graphics move to the game's own levels (the
 /// Series X ones) on reading: held at the old default, medium, and saved
 /// under the defaults before the game's own became the default. Where cmac
-/// plays that was 2026-12-10; where Mudskipper plays 2026-12-12 (the user:
-/// (words left out); Mud's change, merged 2026-12-12).
+/// plays that was 2026-12-10; where Mudskipper plays 2026-12-12
+/// (Mud's change, merged 2026-12-12).
 fn graphics_moved_once(saved: Option<&str>, defaults: Option<&str>) -> bool {
     let since = "2026-12-10";
     saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
@@ -294,8 +294,8 @@ pub(super) const INT8: [(&str, &str); 7] = [
 /// Sharpening of the upscaled picture where the NVIDIA engine (cmac) plays
 /// (its `upscaler_sharpening`, kept in the launcher's own file as
 /// `nv_sharpen`): the value, then its name. Off by default, as the game.
-/// (Mudskipper's own engine has none: `MUD_SHARPEN` was removed at the
-/// user's word, 2026-12-13; a line of it an earlier launcher left in the
+/// (Mudskipper's own engine has none: `MUD_SHARPEN` was removed
+/// 2026-12-13; a line of it an earlier launcher left in the
 /// menu's file is ignored.)
 pub(super) const SHARPEN: [(&str, &str); 11] = [
     ("0", "Off"),
@@ -334,8 +334,7 @@ pub(super) struct Choices {
     /// upscalers are offered.
     pub maker: Maker,
     // (No Engine choice on an AMD card since 2026-12-11: CMAC for AMD is
-    // removed, the user: (words left out)
-    //. An AMD card plays
+    // removed. An AMD card plays
     // Mudskipper's engine alone; an `amd_engine` saved before is ignored.)
     /// The maker of the PC's processor (`mudskipper_gpu::maker::this_cpu`;
     /// not saved): on an AMD processor the game's threads are never put on
@@ -345,7 +344,7 @@ pub(super) struct Choices {
     /// vectors (`MUD_FRAMEGEN_VECTORS`, with its depth, motion and edge light
     /// checks as they default), paced by FSR's swap chain. FSR's own
     /// in-between frames and the Playstation Window's motion search are no
-    /// longer offered (the user, 2026-12-04: ours is better).
+    /// longer offered (2026-12-04: ours is better).
     pub framegen: bool,
     /// With frame generation: the frames shown for each of the game's, 2 to
     /// 4 where Mudskipper's engine plays (`MUD_FRAMEGEN_TIMES`), 2 to 6 where
@@ -402,8 +401,7 @@ pub(super) struct Choices {
     /// The game's threads on the E-cores ([`SLOW_CORES`]); off by default since
     /// 2026-12-14 (two drives, the same heavy route: left where the game puts
     /// them, 50 ms frames 39 -> 12, 1% lows 17.8 -> 18.7, the game's processor
-    /// time 206 -> 161 ms a frame, the same mean fps; the user: (words left out)
-    ///, the recommendation taken). It changes nothing where all cores
+    /// time 206 -> 161 ms a frame, the same mean fps). It changes nothing where all cores
     /// are of one kind. Saved as `title_e_cores` since then, so a saved
     /// `slow_cores=1` of before falls back to the new default once.
     pub slow_cores: bool,
@@ -429,9 +427,7 @@ pub(super) struct Choices {
     /// The engine that plays: CMAC, or CMAC Native, the same program with its native
     /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered.
     pub native_engine: bool,
-    /// The saves the next Play starts with (2026-12-12, the to-do list: "have
-    /// an option to pick your save in settings before you play - make it a
-    /// check that you click (one for fresh game) or one for (import game)";
+    /// The saves the next Play starts with (2026-12-12,
     /// `super::saves`): a fresh game (the saves moved out first), or the saves
     /// in `import_from` copied in. One at a time, each for the next Play only:
     /// the launcher turns them off as that Play starts. Off by default.
@@ -441,8 +437,7 @@ pub(super) struct Choices {
     pub import_from: String,
     /// NVIDIA Reflex where cmac plays: an index of [`REFLEX`] (Off, On, On +
     /// Boost). On by default, as the launcher always set it on an RTX card;
-    /// a row of its own since 2026-12-08 (the user: (words left out)
-    ///).
+    /// a row of its own since 2026-12-08.
     pub reflex: usize,
     /// AMD Anti-Lag 2 on an AMD card (2026-12-10), in Reflex's place: cmac's
     /// `CMAC_ANTILAG2` where cmac plays, Mudskipper's `MUD_ANTILAG` where it
@@ -522,14 +517,13 @@ impl Maker {
 /// The upscalers: saved name and label (shown with the render size for the
 /// chosen output: [`fsr_label`]). (Saved by name; the last added last.)
 /// (FSR Ultra Quality, 3/4 a side, 1620p at 4K, crashed the game on the
-/// AMD engine: taken out on 2026-12-07, the user's word. Back the same
-/// evening where cmac plays, the last of the list ([`profiles_for`]), at the
-/// user's word: (words left out). On an AMD card a
+/// AMD engine: taken out on 2026-12-07. Back the same
+/// evening where cmac plays, the last of the list ([`profiles_for`]): it
+/// does not crash there. On an AMD card a
 /// saved one reads as the game's own.)
 /// (Native AA and Ultra Performance since 2026-12-08, where cmac plays
-/// alone: its own `upscaler_mode` has them, and the user asked for the
-/// upscaler's list to read from native down, (words left out)
-///; [`NV_LADDER`].)
+/// alone: its own `upscaler_mode` has them, and the
+/// upscaler's list reads from native down; [`NV_LADDER`].)
 pub(super) const PROFILES: [(&str, &str); 7] = [
     ("off", "Game's own upscaler"),
     ("quality", "FSR Quality"),
@@ -547,15 +541,14 @@ pub(super) const PROFILE_SCALES: [f64; 7] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.7
 
 /// The profiles where cmac plays, in the order its row goes through them:
 /// from native down to the most performance, then the game's own
-/// (2026-12-08, the user's (words left out)
-///). Indexes of [`PROFILES`]; an AMD card keeps their saved order.
+/// (2026-12-08). Indexes of [`PROFILES`]; an AMD card keeps their saved order.
 pub(super) const NV_LADDER: [usize; 7] = [5, 4, 1, 2, 3, 6, 0];
 
 /// How many of [`PROFILES`] the choices `c` are offered: all where cmac
 /// plays (an AMD card that chose cmac too, 2026-12-10); where Mudskipper's
 /// engine plays on an AMD card the first four, the game's own to
-/// Performance: not Ultra Quality, which crashed the game there (2026-12-07,
-/// the user's word), nor cmac's Native AA and Ultra Performance
+/// Performance: not Ultra Quality, which crashed the game there
+/// (2026-12-07), nor cmac's Native AA and Ultra Performance
 /// (2026-12-08).
 pub(super) fn profiles_for(_c: &Choices) -> usize {
     PROFILES.len()
@@ -564,8 +557,8 @@ pub(super) fn profiles_for(_c: &Choices) -> usize {
 
 /// The label of profile `at` with the size it renders at for output `output`
 /// (an index of [`OUTPUTS`]; the game's own is 4K): "FSR Quality (1440p to
-/// 4K)"; "DLSS Quality ..." where DLSS upscales (`dlss`, [`Choices::uses_dlss`]:
-/// the user, 2026-12-07, (words left out)).
+/// 4K)"; "DLSS Quality ..." where DLSS upscales (`dlss`, [`Choices::uses_dlss`];
+/// 2026-12-07: it said FSR there too).
 pub(super) fn fsr_label(at: usize, output: usize, dlss: bool) -> String {
     let (key, name) = PROFILES[at.min(PROFILES.len() - 1)];
     if key == "off" {
@@ -622,16 +615,14 @@ pub(super) fn shown(name: &'static str) -> &'static str {
 }
 
 // (The card-memory tiers, T6 to T20, that FIT MY CARD set, 2026-12-07,
-// plan S3.1 / UI-11: taken out 2026-12-08 at the user's word, (words left out)
-// 
-//. Every card is given the same choices.)
+// plan S3.1 / UI-11: taken out 2026-12-08 with the card safety
+// feature: they could starve the game and ruin its textures. Every card is given the same choices.)
 
 /// Output sizes (`MUD_OUTPUT`; the first: the game's own, 4K on a
 /// Series X).
 /// (Saved by size; a saved size not listed here is the game default. Only
 /// the game's own modes: 3200x1800 left its picture black.)
-/// Ray tracing levels (saved name, shown name), 2026-12-06 (the user: (words left out)
-///). Cmac sets the game's own ray tracing
+/// Ray tracing levels (saved name, shown name), 2026-12-06. Cmac sets the game's own ray tracing
 /// settings by them (`cmac::rt_settings`); Mudskipper (an AMD card) has
 /// ray tracing on or off, any level above Off being on, as before.
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
@@ -641,7 +632,7 @@ pub(super) const RT_MEDIUM: usize = 2;
 
 /// The levels of [`RT_LEVELS`] a card of `maker` is offered: all four, but on an NVIDIA RTX card
 /// Off, Low and High. Medium and High are the same there (`cmac::NVIDIA_RT_SHADOWS` holds the only
-/// two settings they differ in at low), so one of them said nothing (2026-12-29, the owner).
+/// two settings they differ in at low), so one of them said nothing (2026-12-29).
 pub(super) fn rt_offered(maker: Maker) -> &'static [usize] {
     if maker == Maker::NvidiaRtx { &[0, 1, 3] } else { &[0, 1, 2, 3] }
 }
@@ -654,9 +645,8 @@ pub(super) fn rt_level_on(maker: Maker, level: usize) -> usize {
 }
 
 /// What sort of ray tracing Mudskipper's engine (an AMD card) does with
-/// Ray tracing on (2026-12-13, the user: (words left out)
-/// 
-///): the value kept, then the shown name.
+/// Ray tracing on (2026-12-13; reflections, shadows and reflections, or full
+/// ray tracing): the value kept, then the shown name.
 /// The value is the F1 menu's `rt_parts` (its Ray-traced effects row,
 /// `MUD_RT_PARTS` at the next start), kept in the menu's file, so the
 /// launcher and F1 hold one choice. F1 has a fourth, shadows alone, which
@@ -813,9 +803,8 @@ fn look_once(c: &mut Choices) {
     }
 }
 
-/// The levels that joined the CMAC profile on 2026-12-21 and left it on 2026-12-23 (the
-/// owner: (words left out)
-///): each one step down
+/// The levels that joined the CMAC profile on 2026-12-21 and left it on 2026-12-23
+/// (little change to the picture, some frame rate): each one step down
 /// from the game's own.
 const CUTS: [(&str, &str); 6] = [
     ("ini.water_simulation_quality", "medium"),
@@ -847,13 +836,13 @@ impl Default for Choices {
         Choices {
             exe: String::new(),
             // FSR Balanced with frame generation from the game's motion
-            // vectors and the console's own graphics levels: the user's
-            // choice as the defaults, 2026-12-04. Uncapped and the game's
+            // vectors and the console's own graphics levels:
+            // the defaults since 2026-12-04. Uncapped and the game's
             // graphics at medium, as Mudskipper(1) made them for every PC:
             // the 30 fps cap and the console's levels from the 2026-12-06
-            // evening merge (plan rule 1) are undone by the user's word,
-            // 2026-12-07: keep the previous build's switch settings on both
-            // engines. (HDR, on there too, is no choice since Round 5's R5-5,
+            // evening merge (plan rule 1) are undone since
+            // 2026-12-07: both engines keep the previous build's switch
+            // settings. (HDR, on there too, is no choice since Round 5's R5-5,
             // 2026-12-07.)
             fsr: 1,
             fsr4: true,
@@ -875,7 +864,7 @@ impl Default for Choices {
             mfg_unlocker: false,
             owned: [false; 2],
             int8: 0,
-            // 2026-12-20 (the owner: (words left out)):
+            // 2026-12-20: Reflex off, the graphics at the console's levels.
             draw: 0,
             // (By name since [`CAPS`] grew past four, 2026-12-08: it was
             // `CAPS[3]`, which is now 90 fps.)
@@ -901,8 +890,8 @@ impl Default for Choices {
             soft: true,
             gpu_opt: false,
             slow_cores: false,
-            // The game's own levels, the Series X ones (the user,
-            // 2026-12-12: (words left out)); medium until then.
+            // The game's own levels, the Series X ones
+            // (2026-12-12); medium until then.
             graphics: CONSOLE_GRAPHICS,
             log: true,
             prepare: false,
@@ -946,24 +935,24 @@ impl Choices {
     /// card of 20 GB or more, 48 GB of RAM or more:
     /// `mudskipper_gpu::pc_like_the_tuned_one`), that PC's own choices
     /// ([`Choices::tuned`], measured on an RX 7900 XTX alone; an NVIDIA card
-    /// of 20 GB or more gets them too, as the user asked on 2026-12-05); else
+    /// of 20 GB or more gets them too since 2026-12-05); else
     /// [`Choices::default`]. The upscaler follows the card's maker
     /// ([`Choices::for_maker`]).
     ///
     /// (A card of 10 GB or less had choices of its own until 2026-12-08: the
     /// game as on a Series S, its graphics low, its own upscaler, and on
     /// NVIDIA DLSS Quality with frame generation. Taken out with the tier
-    /// system at the user's word: (words left out)
-    ///.)
+    /// system and the card safety feature, which could starve the game and
+    /// ruin its textures.)
     pub(super) fn for_pc(like: bool, maker: Maker) -> Choices {
-        // Any maker's card, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+        // Any maker's card, as in Mudskipper(1) (2026-12-07: both engines keep the previous build's switch settings).
         let c = if like { Choices::tuned() } else { Choices::default() };
         c.for_maker(maker)
     }
 
     /// These choices on a card of `maker`: DLSS on an NVIDIA RTX card, FSR
     /// 3.1 on any but AMD's (FSR 4 runs on AMD's alone); no frame cap where
-    /// cmac plays (2026-12-06: the user's (words left out)).
+    /// cmac plays (2026-12-06).
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
         let c = Choices { maker, dlss: maker == Maker::NvidiaRtx, ..self };
         let c = Choices { fsr4: c.uses_fsr4(), ..c };
@@ -994,7 +983,7 @@ impl Choices {
 
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
     /// 64 GB of RAM), as saved there on 2026-12-05: FSR 3.1 Performance
-    /// with frame generation (the user's word, 2026-12-05), uncapped, borderless, the extra GPU
+    /// with frame generation, uncapped, borderless, the extra GPU
     /// optimizations; the game's graphics its own, the Series X levels
     /// (medium until 2026-12-12).
     pub(super) fn tuned() -> Choices {
@@ -1014,9 +1003,8 @@ impl Choices {
 }
 
 impl Choices {
-    /// Whether FSR 4 can be chosen: on an AMD card made for it ([`made_for_fsr4`]; 2026-12-26,
-    /// OnlyMud: "fsr 3.1 and fsr 4 upscaler auto toggle for rdna 3 cards so it doesnt let you
-    /// choose fsr 4 ... it costs me 4 fps"). On the others FSR 3.1 is taken by itself.
+    /// Whether FSR 4 can be chosen: on an AMD card made for it ([`made_for_fsr4`]; 2026-12-26:
+    /// on an RDNA 3 card FSR 4 cost 4 fps). On the others FSR 3.1 is taken by itself.
     pub(super) fn fsr4_offered(&self) -> bool {
         self.maker == Maker::Amd && made_for_fsr4(&card_name())
     }
@@ -1068,14 +1056,13 @@ fn small_card() -> bool {
 // the CPU writes, at most 512 MB of them on the card, four pipeline workers;
 // and the RAM tier, `MUD_RAM_TIER=1` on 16 GB of memory or less, a 4 GB
 // pool and four DirectStorage workers: taken out 2026-12-08 with the card
-// safety feature and the tier system, at the user's word. Typed in Extra,
+// safety feature and the tier system. Typed in Extra,
 // those settings still go.)
 
 /// Whether the game is sent straight to loading (`-skipToIIS`), its start
 /// screen and intro video left out: `MUD_SKIP_INTRO=1` in Extra settings or
-/// the environment, on both engines. Off (2026-12-07, the user's word: (words left out)
-/// 
-///): the game starts at its start
+/// the environment, on both engines. Off (2026-12-07, as the
+/// game is meant to start): the game starts at its start
 /// screen, X (PlayStation), A (Xbox) or Enter plays the intro video, then it
 /// loads. Read from Extra itself.
 pub(super) fn skip_intro(c: &Choices) -> bool {
@@ -1093,8 +1080,8 @@ fn full_card() -> bool {
 
 /// What a card of 20 GB or more runs with besides its choices
 /// ([`full_card`]): the title's memory outside buffers (the windows)
-/// placed on the card up to 85 % of its budget, not 80 (the user's word,
-/// 2026-12-05). At 80 runs at 1080p and 1440p render left 1.1 to 2.2 GB of
+/// placed on the card up to 85 % of its budget, not 80
+/// (2026-12-05). At 80 runs at 1080p and 1440p render left 1.1 to 2.2 GB of
 /// windows in the PC's memory, read across the bus by every draw, with no
 /// texture turned away for want of room (recordings 17:09, 17:12). Smaller
 /// cards keep 80. Settings named in Extra win.
@@ -1105,7 +1092,7 @@ const LIKE_THE_TUNED_PC: Set = &[("MUD_WINDOWS_ROOM_PERCENT", "85")];
 /// PC like the tuned one alone, when the others started at the console's own
 /// levels, textures 2 included): the game's texture
 /// level sets its streaming mip bias, and at 1 its surfaces read as blurred on
-/// a card with gigabytes to spare (the user, 2026-12-05). A level more takes
+/// a card with gigabytes to spare (2026-12-05). A level more takes
 /// more of the card's memory, little of its time. Low and High stand as they
 /// are; Textures in F1, or `MUD_TITLE_QUALITY` in Extra, still sets any level.
 fn console_textures(quality: &str) -> String {
@@ -1262,8 +1249,7 @@ impl Choices {
             c.cap = cap.clone();
         }
         // The in-game F1 menu's next-start rows where Mudskipper plays
-        // (2026-12-11, the user's request to bring cmac's F1 menu to the
-        // AMD build): the output, the graphics preset, ray tracing, Anti-Lag
+        // (2026-12-11, cmac's F1 menu in the AMD build): the output, the graphics preset, ray tracing, Anti-Lag
         // 2 and the frames per game frame it keeps under these names go
         // before this file's own. [`Choices::menu`] writes them back on every
         // save, so the two files agree unless F1 changed one since.
@@ -1292,9 +1278,8 @@ impl Choices {
         }
         // Every card but AMD's (cmac plays): its own frame cap, saved by the
         // launcher; none (Uncapped) until one is picked. The AMD engine's
-        // menu file keeps 30 fps from its runs, which cmac never read: the
-        // user asked for no frame cap on NVIDIA and then for it to be an
-        // option (2026-12-06). An AMD card that chose cmac: the same
+        // menu file keeps 30 fps from its runs, which cmac never read: on
+        // NVIDIA the cap is an option (2026-12-06). An AMD card that chose cmac: the same
         // (2026-12-10).
         // (Any cap of 1 ms to 1 s is kept too since 2026-12-11: the launcher
         // follows cmac's F1 frame cap, `cmac::follow_menu`, and its 20 fps
@@ -1417,13 +1402,13 @@ impl Choices {
             text = without_line(&text, gone);
         }
         // The F1 menu's next-start rows, as this launcher has them (2026-12-11,
-        // the user's request to bring cmac's F1 menu to the AMD build): F1
+        // cmac's F1 menu in the AMD build): F1
         // shows and changes these, [`Choices::read`] takes them back where
         // Mudskipper plays. Written on every save, so none is left stale.
         // Only where Mudskipper plays (2026-12-11, at the merge): cmac's own F1
         // keeps its next-start ray tracing under the same `ray_tracing` name in
-        // this file, and the user keeps both cmac builds as they are for v1.4
-        // ((words left out)), so the launcher leaves it alone.
+        // this file, and both cmac builds stay as they are for v1.4, so the
+        // launcher leaves it alone.
         with_line(&text, "frame_interval_ms", &self.cap)
     }
 
@@ -1448,7 +1433,7 @@ impl Choices {
     }
 
     /// The most frames for each drawn one Intel XeSS frame generation makes as the frame
-    /// generation row's other generator (2026-12-29, the user: XeSS frame generation as a
+    /// generation row's other generator (2026-12-29: XeSS frame generation as a
     /// choice on AMD and Intel cards, GDFG staying the default); 0 where it is not offered
     /// ([`xess_fg_most_for`]).
     pub(super) fn xess_fg_most(&self) -> u8 {
@@ -1553,10 +1538,8 @@ impl Choices {
         }
         // With frame generation, a target frame rate holds the game at a
         // half, a third or a quarter of it; otherwise the frame cap, which
-        // counts the frames shown since 2026-12-08, as cmac's does (the
-        // user: (words left out)
-        //): 60 with 2x holds
-        // the game at 30. Uncapped stays uncapped.
+        // counts the frames shown since 2026-12-08, as cmac's does: 60
+        // with 2x holds the game at 30, and 3x and 4x likewise. Uncapped stays uncapped.
         let cap = self
             .cap
             .parse::<f64>()
@@ -1572,8 +1555,8 @@ impl Choices {
             out.extend(LIKE_THE_TUNED_PC.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         }
         // The console's textures on every card since 2026-12-08 (a card of
-        // 10 GB or less kept the lower ones: the tier system, taken out at
-        // the user's word).
+        // 10 GB or less kept the lower ones: the tier system, taken
+        // out).
         if let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
             *quality = console_textures(quality);
         }
@@ -1607,8 +1590,8 @@ impl Choices {
     /// its twin in the card's memory (`mudskipper_gpu::maker::NVIDIA`), and
     /// with the Fast settings the twin's pictures were in shards on an RTX
     /// 5070 Ti; without them, whole and three times the frame rate of that
-    /// memory in place (2026-12-05, runs twin-fast-a1 against twin-nofast,
-    /// docs/nvidia-port-runlog.md). An AMD card and any other: as chosen, as
+    /// memory in place (2026-12-05, runs twin-fast-a1 against
+    /// twin-nofast). An AMD card and any other: as chosen, as
     /// before.
     pub(super) fn fast_in_effect(&self) -> bool {
         self.fast && self.maker != Maker::NvidiaRtx
@@ -1899,7 +1882,7 @@ mod tests {
         assert_eq!(c.settings(false)["MUD_FSR_4K"], "performance");
         // Ultra Quality (1620p at 4K crashed the game on the AMD engine) is
         // offered where cmac plays, on an AMD card too since 2026-12-22 (one
-        // engine for both makers; the user, 2026-12-07: (words left out)).
+        // engine for both makers); it does not crash there (2026-12-07).
         assert_eq!(PROFILES[4].0, "ultra_quality");
         let on = |maker| Choices { maker, ..Choices::default() };
         assert_eq!(profiles_for(&on(Maker::Amd)), 7);
@@ -2088,7 +2071,7 @@ mod tests {
         assert_eq!(typed.settings(false).get("MUD_TITLE_TEX_POOL_MB").map(String::as_str), Some("4096"));
     }
 
-    // Mudskipper(1)'s test again (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+    // Mudskipper(1)'s test again (2026-12-07: both engines keep the previous build's switch settings).
     #[test]
     fn every_makers_card_gets_the_tuned_pcs_choices() {
         let s = |c: Choices| c.settings(false);
@@ -2205,8 +2188,8 @@ mod tests {
         assert!(!c.own().contains("amd_engine="));
     }
 
-    /// The in-game F1 menu's next-start rows (2026-12-11, the user's request
-    /// to bring cmac's F1 menu to the AMD build) were written where
+    /// The in-game F1 menu's next-start rows (2026-12-11, cmac's F1 menu
+    /// in the AMD build) were written where
     /// Mudskipper played. 2026-12-22: an AMD card plays cmac, whose F1 keeps
     /// its own rows, so the launcher leaves them out of the menu's file and
     /// what is chosen is kept in its own file.
@@ -2229,7 +2212,7 @@ mod tests {
         // (2026-12-22: no card plays Mudskipper's engine now; one engine for both makers.)
     }
 
-    /// The sort of ray tracing (2026-12-13, the user: Ray-traced
+    /// The sort of ray tracing (2026-12-13: Ray-traced
     /// reflections, Ray-traced shadows and reflections, Full ray tracing):
     /// the F1 menu's `rt_parts` values, one value kept in the menu's file
     /// that both read and write; with nothing kept, the engine's default.
@@ -2274,9 +2257,8 @@ mod tests {
         assert!(!Choices { ray_tracing: true, rt_parts: "all".into(), ..Choices::default() }.settings(false).contains_key("MUD_RT_PARTS"));
     }
 
-    /// 2026-12-22. An AMD card plays cmac (one engine for both makers, the
-    /// user: (words left out)
-    ///); from 2026-12-11 it played Mudskipper's engine
+    /// 2026-12-22. An AMD card plays cmac (one engine for both makers);
+    /// from 2026-12-11 it played Mudskipper's engine
     /// alone. A file saved with the old Engine choice reads as cmac's, with
     /// cmac's own frame cap (none until one is picked), not Mudskipper's menu's.
     #[test]
@@ -2307,7 +2289,7 @@ mod tests {
         assert_eq!(s["MUD_JOIN_SEND"], "1");
         assert_eq!(s["MUD_CARD_BUFFERS_MIN_MB"], "1");
         assert!(!s.contains_key("MUD_CARD_BUFFERS_MIN_KB"));
-        // Mudskipper(1)'s defaults again (the user's word, 2026-12-07: keep the previous build's switch settings on both engines): faster shader math and the
+        // Mudskipper(1)'s defaults again (2026-12-07: both engines keep the previous build's switch settings): faster shader math and the
         // decoded-texture store on every run, the Fast choice's four, and
         // `auto` translator threads.
         assert_eq!(s["MUD_LEGACY_MUL"], "data");
@@ -2353,8 +2335,8 @@ mod tests {
         let up = Choices { extra: "MUD_UP_QUEUE=1".into(), ..Choices::default() }.settings(false);
         assert_eq!(up["MUD_UP_QUEUE"], "1");
         // The game's own levels (Series X) by default since 2026-12-12 (medium
-        // until then), so no levels held; uncapped, as in Mudskipper(1) (the
-        // user's word, 2026-12-07).
+        // until then), so no levels held; uncapped, as in Mudskipper(1)
+        // (2026-12-07).
         let d = Choices::default().settings(false);
         assert!(!d.contains_key("MUD_TITLE_QUALITY"));
         assert_eq!(Choices::default().cap, UNCAPPED);
@@ -2414,7 +2396,7 @@ mod tests {
     }
 
     /// The game starts at its start screen and plays its intro video unless
-    /// `MUD_SKIP_INTRO=1` is typed in Extra (2026-12-07, the user's word).
+    /// `MUD_SKIP_INTRO=1` is typed in Extra (2026-12-07).
     /// (The environment is not set by the tests, so only Extra is checked.)
     #[test]
     fn the_intro_is_skipped_only_when_asked() {

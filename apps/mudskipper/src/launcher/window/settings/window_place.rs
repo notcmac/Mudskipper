@@ -46,7 +46,7 @@ pub(in super::super) fn set_remember(on: bool) -> Result<()> {
 }
 
 /// What the file keeps of the window: its place, its size where kept
-/// (2026-12-18, the user: (words left out); a file
+/// (2026-12-18: a size set by hand was lost before; a file
 /// of before has none), and whether it was maximised.
 #[derive(Debug, PartialEq)]
 struct Place {
