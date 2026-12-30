@@ -1,7 +1,7 @@
 //! The window's frame with PLAY in it (2026-12-30): PLAY in the middle of
-//! the Play page and nowhere else, how things stand at the top of the left
-//! panel on every other page, and the left buttons at the same place on all,
-//! at the smallest window and at others, in every language, in every state.
+//! the Play page and the left buttons beside it, both there and nowhere else,
+//! and the other pages from the window's left edge to its right one, at the
+//! smallest window and at others, in every language, in every state.
 //!
 //! The pictures go where `MUD_LAUNCHER_SHOTS` says:
 //! `cargo test -p mudskipper frame_in_every_language -- --ignored`.
@@ -12,8 +12,21 @@ use crate::launcher::runtimes::Level;
 use crate::launcher::stop::Shown;
 use mudskipper_core::i18n;
 
-/// The layout's sizes: the smallest, a tall window, a wide low one, a screen.
-const SIZES: [(i32, i32); 4] = [(WIDTH, HEIGHT), (WIDTH, 1180), (1700, HEIGHT), (1920, 1080)];
+/// The layout's sizes: the smallest, a tall window, a wide low one, a window that fills a screen
+/// of 2560 x 1440, and one wider than the pages are laid out.
+const SIZES: [(i32, i32); 5] = [(WIDTH, HEIGHT), (WIDTH, 1180), (1700, HEIGHT), (1777, 1000), (2560, 1440)];
+
+/// The pages besides Play and Settings, and what fills each.
+const FULL: [(Page, fn(u32)); 8] = [
+    (Page::Benchmark, |_| {}),
+    (Page::Saves, library::sample),
+    (Page::Mods, library::sample),
+    (Page::Market, page_market::sample),
+    (Page::Achievements, page_achievements::sample),
+    (Page::Checks, page_checks::sample),
+    (Page::Console, page_console::sample),
+    (Page::Info, page_info::sample),
+];
 
 /// What PLAY and the line under it can have to say.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,8 +61,8 @@ fn state(page: Page, now: Now) -> State {
 }
 
 /// Everything there is to click inside the window and clear of all the rest,
-/// and what must be there, there. Returns the left buttons' places.
-fn check(name: &str, page: Page, now: Now, tables: &Tables) -> [Rect; 5] {
+/// and what must be there, there.
+fn check(name: &str, page: Page, now: Now, tables: &Tables) {
     let regions = tables.regions();
     for (n, r) in regions.iter().enumerate() {
         let [x, y, w, h] = r.at;
@@ -66,10 +79,9 @@ fn check(name: &str, page: Page, now: Now, tables: &Tables) -> [Rect; 5] {
     assert_eq!(at(Own::PlayNow).is_some(), home && now == Now::Shaders, "{name}: PLAY NOW");
     let chips = regions.iter().filter(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))).count();
     assert_eq!(chips, if home && now == Now::Wrong { 3 } else { 0 }, "{name}: the checks to look at");
-    // On the other pages the panel's top says what is worth saying, and only that.
-    let aside = at(Own::ToPlay);
-    assert_eq!(aside.is_some(), !home && now != Now::Ready, "{name}: how things stand");
-    assert!(aside.is_none_or(|a| a[0] + a[2] <= SIDE_W), "{name}: {aside:?}");
+    // The left buttons in their column there; the others have its room.
+    let left = [Own::Nav(Page::Console), Own::Problem, Own::Discord, Own::Do(What::Github), Own::Nav(Page::Info)].map(at);
+    assert!(left.iter().all(|at| at.is_some_and(|r| r[0] + r[2] <= SIDE_W) == home && at.is_some() == home), "{name}: {left:?}");
     // The middle of the Play page is the window's own, as long as the cards leave it that.
     if home && lw() >= 1700 {
         let left = at(Own::PlayNow).or(at(Own::Play)).unwrap();
@@ -77,10 +89,9 @@ fn check(name: &str, page: Page, now: Now, tables: &Tables) -> [Rect; 5] {
         let middle = (left[0] + right[0] + right[2]) / 2;
         assert!((middle - lw() / 2).abs() <= 1, "{name}: PLAY about {middle} of {}", lw());
     }
-    [Own::Nav(Page::Console), Own::Problem, Own::Discord, Own::Do(What::Github), Own::Nav(Page::Info)].map(|own| at(own).unwrap_or_else(|| panic!("{name}: {own:?}")))
 }
 
-/// The left panel's texts in the display language: each on its button with
+/// The left buttons' texts in the display language: each on its button with
 /// room at both ends.
 fn panel_fits(tag: &str, wrong: &mut Vec<String>) {
     picture("frame-measure", &mut Tables::default(), |ui| {
@@ -123,15 +134,12 @@ fn frame_in_every_language() {
         for (w, h) in SIZES {
             LAYOUT[0].store(w, Ordering::Relaxed);
             LAYOUT[1].store(h, Ordering::Relaxed);
-            let mut buttons = None;
             for page in [Page::Home, Page::Settings, Page::Mods] {
                 for now in [Now::Ready, Now::Wrong, Now::NoGame, Now::Shaders, Now::Playing] {
                     shell::playing_for_test((now == Now::Playing).then_some(Shown::Running));
                     let name = format!("frame-{tag}-{page:?}-{now:?}@{w}x{h}").to_ascii_lowercase();
                     let tables = shot(&name, &state(page, now));
-                    // (The left buttons do not move from page to page.)
-                    let left = check(&name, page, now, &tables);
-                    assert_eq!(*buttons.get_or_insert(left), left, "{name}: the left buttons");
+                    check(&name, page, now, &tables);
                     if page == Page::Home && now == Now::Shaders && (w, h) == SIZES[0] {
                         let of = |own: Own| tables.regions().iter().find(|r| r.hit == Hit::Own(own)).unwrap().at;
                         pair_fits(tag, [of(Own::PlayNow), of(Own::Play)], &mut wrong);
@@ -153,6 +161,14 @@ fn frame_in_every_language() {
                 for [x, y, cw, ch] in choices {
                     assert!(x >= 0 && x + cw <= w && y >= play[1] + play[3] && y + ch <= h, "{name}: {:?} under {play:?}", [x, y, cw, ch]);
                 }
+            }
+            // The others, with something on each.
+            for (page, sample) in FULL {
+                sample(1);
+                let name = format!("wide-{tag}-{page:?}@{w}x{h}").to_ascii_lowercase();
+                let tables = shot(&name, &state(page, Now::Ready));
+                check(&name, page, Now::Ready, &tables);
+                sample(0);
             }
         }
         LAYOUT[0].store(WIDTH, Ordering::Relaxed);

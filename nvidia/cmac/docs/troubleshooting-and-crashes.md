@@ -203,4 +203,4 @@ If you hit this breakpoint with another signature, attach the archive from `bin\
 
 ## 5. Reporting a problem
 
-Not to the project this engine came from: it is a different program by now. In the launcher, press **Report a problem**, on the left. It puts a zip on your Desktop with the logs and what your PC has, without your Windows name and PC name. Attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose) and say what you were doing.
+Not to the project this engine came from: it is a different program by now. In the launcher, press **Report a problem**, on the **Play** page. It puts a zip on your Desktop with the logs and what your PC has, without your Windows name and PC name. Attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose) and say what you were doing.

@@ -894,8 +894,8 @@ pub(super) fn offer(ui: &mut Ui, page: Page, area: Rect) {
 
 // ---- The window --------------------------------------------------------------
 
-/// The list of steps on the left (the window is dragged by its empty parts, as
-/// by the left panel), and the bar with Back and Next.
+/// The list of steps on the left (the window is dragged by its empty parts),
+/// and the bar with Back and Next.
 pub(super) const RAIL_W: i32 = 264;
 const FOOT_H: i32 = 76;
 /// A step's own room: from both sides, and the widest it gets.

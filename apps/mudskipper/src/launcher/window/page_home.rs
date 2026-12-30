@@ -6,8 +6,8 @@
 //!   there are two, the choice between them (2026-12-28,
 //!   Settings' row before), else its name with the version;
 //! - **PLAY**, large, under the updater, and under it how things stand
-//!   (2026-12-30; the console's button stood there, which is in the window's
-//!   left panel since). The page gives them their places; `shell::large_play`
+//!   (2026-12-30; the console's button stood there, which is one of the left
+//!   buttons since). The page gives them their places; `shell::large_play`
 //!   draws them;
 //! - **the game's row** at the bottom, under the hero: "Choose your game"
 //!   (numbered, one sentence on what to pick, Browse) until the game is
@@ -344,7 +344,7 @@ fn line(ui: &Ui, text: &str, at: Rect, size: i32, weight: i32, rgb: u32, format:
 }
 
 /// Draws the page in `area` (layout units: everything right of the left
-/// panel and under the top bar) for the choices `c`. Called at every paint.
+/// buttons and under the top bar) for the choices `c`. Called at every paint.
 /// Returns where PLAY stands, and what is under it (`shell::large_play`).
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) -> [Rect; 2] {
     #[cfg(test)]
@@ -826,7 +826,7 @@ mod tests {
     /// window's own sizes since it grew to 1260 x 760 (2026-12-11; 1160 x
     /// 700 and the page at `[200, 52, 960, 568]` before).
     const WINDOW: (i32, i32) = (super::super::WIDTH, super::super::HEIGHT);
-    const AREA: Rect = super::super::PAGE;
+    const AREA: Rect = super::super::PLAY_PAGE;
 
     thread_local! {
         /// PLAY's place and what is under it, as the last [`picture`] had them.

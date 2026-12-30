@@ -287,8 +287,8 @@ fn place(anchor: Rect, w: i32, count: usize, [wide, top, bottom]: [i32; 3]) -> (
     ([x, y.min(bottom - h).max(top), w, h], lines as usize)
 }
 
-/// The open list over everything drawn so far, which stops answering the mouse. The top bar and
-/// PLAY in the left panel stay in sight: they show the theme tried on best.
+/// The open list over everything drawn so far, which stops answering the mouse. The top bar
+/// stays in sight: it shows the theme tried on best.
 pub(super) fn draw(ui: &mut Ui, s: &State) {
     if ask::modal() {
         return;

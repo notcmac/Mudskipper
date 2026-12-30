@@ -76,7 +76,7 @@ mod page_achievements;
 mod page_benchmark;
 // The Marketplace page (2026-12-28).
 mod page_market;
-/// The window's frame: the top bar, the left panel, PLAY and what stands behind
+/// The window's frame: the top bar, the left buttons, PLAY and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
 // 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
@@ -134,18 +134,22 @@ const MARKET_SEARCH: i32 = 104;
 // smaller than that at its scale (1366 x 768 at 100%, 1920 x 1080 at 150%)
 // the whole window is drawn smaller to fit ([`fit_dpi`]). The top bar with
 // the pages' tabs across the whole width (the window is dragged by its
-// empty parts), a slim panel down the left, and the open page in the rest
-// (a bar along the bottom until 2026-12-30).
+// empty parts), and the open page in the rest, beside the left buttons on the
+// Play page (a bar along the bottom and a panel down the left of every page
+// until 2026-12-30).
 const WIDTH: i32 = 1260;
 const HEIGHT: i32 = 760;
 const TOP_H: i32 = 52;
-/// The left panel: as wide as its buttons need in the longest language
-/// (Spanish; it slid out of the way until 2026-12-30, `shell::left_panel`).
+/// The Play page's left buttons' column: as wide as they need in the longest
+/// language (Spanish; `shell::left_buttons`). The tabs begin over its edge on
+/// every page.
 const SIDE_W: i32 = 240;
 /// The open page's area at the window's own size, for the tests and the
-/// pictures ([`page_area`] is the layout's as it is now).
+/// pictures ([`page_area`] is the layout's as it is now), and the Play page's.
 #[cfg(test)]
-const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, HEIGHT - TOP_H];
+const PAGE: Rect = [0, TOP_H, WIDTH, HEIGHT - TOP_H];
+#[cfg(test)]
+const PLAY_PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, HEIGHT - TOP_H];
 
 // Where cmac plays (an NVIDIA card's, or any but AMD's), 2026-12-08: only
 // the settings its engine uses. Each engine and card has its own rows on the Settings page
@@ -211,9 +215,9 @@ enum Page {
     /// Every setting, by topic (`settings.rs`).
     Settings,
     /// What the game and the launcher print (`page_console.rs`): not a tab,
-    /// the left panel's button opens it (Home's from 2026-12-23 to 2026-12-30).
+    /// the Play page's button opens it.
     Console,
-    /// Info (`page_info.rs`): not a tab, the left panel's button opens it.
+    /// Info (`page_info.rs`): not a tab, the Play page's button opens it.
     Info,
 }
 
@@ -318,7 +322,7 @@ enum Own {
     /// 2026-12-17. Shared actions are kept distinct from page-local row ids.
     Hub(hub::Action),
     Answer(i32),
-    /// A page's tab in the top bar, or the left panel's Console and Info buttons.
+    /// A page's tab in the top bar, or the Play page's Console and Info buttons.
     Nav(Page),
     Minimize,
     /// The window's maximise button: fills the screen or comes back (2026-12-11).
@@ -338,12 +342,9 @@ enum Own {
     DropRow(u16),
     /// A readiness check that is not good, under PLAY, by its place ([`shell::readiness`]).
     Chip(u8),
-    /// The left panel's "Report a problem" (2026-12-26) and Discord buttons.
+    /// The Play page's "Report a problem" (2026-12-26) and Discord buttons.
     Problem,
     Discord,
-    /// How things stand, at the left panel's top on every page but the Play
-    /// page, which it opens ([`shell::state_aside`]).
-    ToPlay,
     /// The top bar's arrow: one step back (2026-12-23, [`go_back`]).
     Back,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
@@ -490,12 +491,12 @@ enum What {
     // and Bug report rows, went on 2026-12-11: both are buttons of the
     // Console tab's toolbar now, `page_console.rs`.)
     DlssFiles,
-    // The left panel and the Info page (2026-12-10)
+    // The Play page's left buttons and the Info page (2026-12-10)
     Discord,
     Github,
     /// "Check for updates".
     UpdateCheck,
-    // Under the fish, and in the left panel
+    // Under the fish
     Play,
 }
 
@@ -723,7 +724,7 @@ fn fit_size(window: HWND) {
 
 /// The layout's size now, in layout units (2026-12-11): [`WIDTH`] x [`HEIGHT`] at the window's
 /// own size; filling the screen, the whole screen at the scale
-/// [`fill_dpi`] picks, so the bars, the left panel and PLAY stand at the
+/// [`fill_dpi`] picks, so the top bar and the left buttons stand at the
 /// screen's edges and the open page takes the room between them (the
 /// whole launcher was drawn larger in the middle, with the night round it,
 /// before). Never smaller than the window's own.
@@ -738,11 +739,22 @@ fn lh() -> i32 {
     LAYOUT[1].load(Ordering::Relaxed)
 }
 
-/// The open page's area now: [`PAGE`] at the window's own size, the room
-/// under the top bar beside the left panel where the window fills the screen
-/// (2026-12-11).
-fn page_area() -> Rect {
-    [SIDE_W, TOP_H, lw() - SIDE_W, lh() - TOP_H]
+/// The area of `page` now: all the room under the top bar, on the Play page
+/// that beside its left buttons ([`PAGE`] and [`PLAY_PAGE`] at the window's
+/// own size).
+fn page_area(page: Page) -> Rect {
+    let left = if page == Page::Home { SIDE_W } else { 0 };
+    [left, TOP_H, lw() - left, lh() - TOP_H]
+}
+
+/// The widest a page but Play is laid out; wider windows have it in their
+/// middle, all pages between the same two edges.
+const PAGE_MOST: i32 = 1760 + 2 * kit::PAGE_PAD;
+
+/// The part of a page's `area` its content is laid out in ([`PAGE_MOST`]).
+fn laid_out(page: Page, area: Rect) -> Rect {
+    let w = if page == Page::Home { area[2] } else { area[2].min(PAGE_MOST) };
+    [area[0] + (area[2] - w) / 2, area[1], w, area[3]]
 }
 
 /// Whether the window is full screen (F11).
@@ -1693,8 +1705,8 @@ fn help_text(what: What, cmac: bool) -> String {
 }
 
 /// The whole window, through the kit (2026-12-10, the launcher rework):
-/// what stands behind, the open page, the top bar with the tabs, the left
-/// panel, the toasts, and a box over it all (`ask`).
+/// what stands behind, the open page, the top bar with the tabs, the Play
+/// page's left buttons, the toasts, and a box over it all (`ask`).
 // (The window itself draws all but the ground since 2026-12-11, `render`:
 // the whole is the pictures' and the tests'.)
 #[cfg(test)]
@@ -1720,9 +1732,9 @@ fn draw_over(ui: &mut Ui, s: &State) {
     let shown = ui.anim(page_key(), 1.0, kit::PAGE_MS);
     // (The page's area as large as the layout is now: 2026-12-11.)
     // (Less the first setup's quiet offer under Home, 2026-12-22.)
-    let whole_page = page_area();
+    let whole_page = page_area(s.page);
     let page = setup::offer_room(s.page, whole_page);
-    let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
+    let area = laid_out(s.page, [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]]);
     ui.bound(page);
     // The readiness checks, once for this paint: the line's under PLAY.
     let checks = shell::readiness(&shell::seen(s));
@@ -1759,7 +1771,12 @@ fn draw_over(ui: &mut Ui, s: &State) {
         s.edits.set(NO_EDITS);
     }
     shell::top_bar(ui, s);
-    shell::left_panel(ui, s, &checks);
+    if s.page == Page::Home {
+        shell::left_buttons(ui);
+    } else {
+        // (A new install's block ends as Ready Check is seen, which this notices.)
+        let _ = hub::required(s);
+    }
     toasts_over(ui, s);
     // The Play settings menu over it all while it is open (2026-12-18):
     // only its choices answer the mouse and the keys. (Gone with the arrow
@@ -2562,7 +2579,6 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 switch_page(window, page);
             }
         }
-        Own::ToPlay => switch_page(window, Page::Home),
         Own::Discord => act(window, What::Discord),
         Own::Problem => bug_report(window),
         // A scroll view's thumb is taken hold of: it follows the mouse until
@@ -3972,7 +3988,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             match hit {
                 Some(hit) => clicked(window, hit, y, message == WM_RBUTTONDOWN),
                 // The window is dragged by the empty parts of its top bar
-                // and of its left panel.
+                // and, on the Play page, of the left buttons' column.
                 // A double-click on the top bar's empty part maximises the
                 // window or brings it back (2026-12-11); the first press
                 // started the drag, so the second is told by its time here.
@@ -3981,8 +3997,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
                 // (Not in full screen, nor from the night around the launcher
                 // where it fills the screen, 2026-12-11.)
-                // (By the first setup's list too, which stands in the panel's place.)
-                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..lh()).contains(&y) && (y < TOP_H || x < if setup::open() { setup::RAIL_W } else { SIDE_W }) => {
+                // (By the first setup's list too, which stands in its place.)
+                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..lh()).contains(&y) && (y < TOP_H || x < if setup::open() { setup::RAIL_W } else { with(|s| page_area(s.page)[0]).unwrap_or(0) }) => {
                     // SAFETY: standard Win32 title-bar drag initiation for our window.
                     unsafe {
                         ReleaseCapture();
@@ -4033,7 +4049,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             if by == 0 {
                 return 0;
             }
-            let taken = kit::inside(page_area(), x, y)
+            let taken = kit::inside(page_area(page), x, y)
                 && match page {
                     Page::Home => page_home::wheel(by),
                     Page::Saves | Page::Mods | Page::Market | Page::Achievements | Page::Benchmark => false,
@@ -4625,7 +4641,7 @@ mod tests {
     mod popups;
     /// The Quick setup's cards and list, at every size and in every language.
     mod quick_setup;
-    /// PLAY and the left panel in every window, state and language.
+    /// PLAY, the left buttons and the pages' width in every window, state and language.
     mod frame;
     /// The theme's list: how it opens, is gone through, and is left.
     mod drop_down;
@@ -5554,29 +5570,28 @@ mod tests {
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             for page in Page::ALL {
                 let tables = shot(&format!("{prefix}-{page:?}").to_ascii_lowercase(), &state_of(c, page));
-                // The tabs, the window's three
-                // buttons (maximise since 2026-12-11), and the
-                // left panel's Console, Info and links are there to click on every
-                // page (Components has no tab since 2026-12-11), each once.
-                for page in Page::TABS.into_iter().chain([Page::Console, Page::Info]) {
-                    assert_eq!(tables.regions().iter().filter(|r| r.hit == Hit::Own(Own::Nav(page))).count(), 1, "{prefix} {page:?}");
+                // The tabs and the window's three buttons (maximise since
+                // 2026-12-11) are there to click on every page (Components has
+                // no tab since 2026-12-11), each once; Console, Info and the
+                // links on the Play page alone (2026-12-30).
+                let home = usize::from(page == Page::Home);
+                for (own, times) in Page::TABS.map(|to| (Own::Nav(to), 1)).into_iter().chain([Page::Console, Page::Info].map(|to| (Own::Nav(to), home))) {
+                    assert_eq!(tables.regions().iter().filter(|r| r.hit == Hit::Own(own)).count(), times, "{prefix} {page:?}: {own:?}");
                 }
                 assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Runtimes))), "{prefix} {page:?}: no Components tab");
                 // (The tabs end before the window's three buttons begin.)
                 for r in tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Nav(_))) && r.at[1] < TOP_H) {
                     assert!(r.at[0] + r.at[2] <= WIDTH - 46 * 3, "{prefix} {page:?}: {r:?}");
                 }
-                // (The GitHub link too since 2026-12-12 late evening, the
-                // repository public.)
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Problem, Own::Discord, Own::Do(What::Github)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // (PLAY with its arrow is on the Play page alone, 2026-12-30.)
-                for own in [Own::Play, Own::PlaySettings] {
+                for own in [Own::Play, Own::PlaySettings, Own::Problem, Own::Discord] {
                     assert_eq!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), page == Page::Home, "{prefix} {page:?}: {own:?}");
                 }
-                // (All is well: no check has a chip, and the left panel nothing to say.)
-                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_) | Own::ToPlay))), "{prefix} {page:?}");
+                // (All is well: no check has a chip.)
+                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "{prefix} {page:?}");
                 // Nothing clickable lies outside the window.
                 for r in tables.regions() {
                     let [x, y, w, h] = r.at;
@@ -5669,9 +5684,9 @@ mod tests {
             }
             page_market::sample(0);
 
-            // The left panel's foot, from the top down (2026-12-30): the Console,
-            // Report a problem, Discord, the GitHub link and Info, all inside the
-            // panel and clear of each other, at the window's bottom.
+            // The left buttons, from the top down (2026-12-30): the Console,
+            // Report a problem, Discord, the GitHub link and Info, all inside
+            // their column and clear of each other, at the window's bottom.
             let tables = shot(&format!("{prefix}-foot"), &state_of(c, Page::Home));
             let foot = [Own::Nav(Page::Console), Own::Problem, Own::Discord, Own::Do(What::Github), Own::Nav(Page::Info)].map(|own| tables.regions().iter().find(|r| r.hit == Hit::Own(own)).unwrap().at);
             assert!(foot.iter().all(|at| at[0] >= 0 && at[0] + at[2] <= SIDE_W), "{prefix}: {foot:?}");
@@ -5747,11 +5762,9 @@ mod tests {
                 status: "Logs: D:\\Games\\mudskipper\\logs".into(),
                 ..state_of(c, Page::Checks)
             };
-            // Under PLAY each has its chip, which opens its page; on the others
-            // the left panel has one line, the way to the Play page.
+            // Under PLAY each has its chip, which opens its page.
             let chips = |tables: &Tables| tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))).count();
-            let tables = shot(&format!("{prefix}-state-attention"), &attention);
-            assert_eq!((chips(&tables), tables.regions().iter().filter(|r| r.hit == Hit::Own(Own::ToPlay)).count()), (0, 1), "{prefix}");
+            assert_eq!(chips(&shot(&format!("{prefix}-state-attention"), &attention)), 0, "{prefix}");
             let wrong = shell::readiness(&shell::seen(&attention)).iter().filter(|c| matches!(c.tone, Tone::Bad | Tone::Warn)).count();
             assert!(wrong > 0, "{prefix}");
             let attention = State { page: Page::Home, ..attention };
@@ -5779,13 +5792,13 @@ mod tests {
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "CANCEL is PLAY's place");
         assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::Chip(_)))), "the progress stands where the checks were");
         // Compiling before play: PLAY NOW beside CANCEL (2026-12-06) on the Play
-        // page, and on the others the job in the left panel.
+        // page alone (the others have a line under its tab's name).
         for page in [Page::Home, Page::Settings] {
             let first = State { compile: CompileUi { first: true }, progress: Some(warming.clone()), ..state_of(&nv_sample, page) };
             let tables = shot(&format!("state-play-now-{page:?}").to_ascii_lowercase(), &first);
-            for own in [Own::PlayNow, Own::Play, Own::ToPlay] {
+            for own in [Own::PlayNow, Own::Play] {
                 let there = tables.regions().iter().any(|r| r.hit == Hit::Own(own));
-                assert_eq!(there, (page == Page::Home) == (own != Own::ToPlay), "{page:?}: {own:?}");
+                assert_eq!(there, page == Page::Home, "{page:?}: {own:?}");
             }
             assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{page:?}: no arrow while a job runs");
         }
@@ -5900,7 +5913,7 @@ mod tests {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: the tab {other:?}");
                 }
                 // (Its first control stands high on the page, right of the places.)
-                let first = tables.regions().iter().filter(|r| r.at[1] > TOP_H && r.at[0] > SIDE_W + 240).map(|r| r.at[1]).min();
+                let first = tables.regions().iter().filter(|r| r.at[1] > TOP_H && r.at[0] > 240).map(|r| r.at[1]).min();
                 assert!(first.is_some_and(|y| y < 160), "{name}: {first:?}");
                 kit::scroll_to(settings::ROWS, 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
@@ -5939,7 +5952,7 @@ mod tests {
             let name = format!("{prefix}-settings-goto");
             let tables = shot(&name, &state);
             controls_lie_clear(&tables, &name);
-            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Saves)) && r.at[1] > TOP_H && r.at[0] > 260), "{name}: the Saves page among what is found");
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Saves)) && r.at[1] > TOP_H && r.at[0] > 240), "{name}: the Saves page among what is found");
             // Some settings changed, and the filter on them.
             let mut changed = c.clone();
             changed.borderless = false;

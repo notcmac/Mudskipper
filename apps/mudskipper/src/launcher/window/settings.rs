@@ -576,10 +576,11 @@ fn changed(id: Id, c: &Choices, d: &Choices, rest: Option<&Choices>) -> bool {
 const TOP: i32 = 16;
 const FOOT: i32 = 14;
 const GAP: i32 = 26;
-/// The places' column, and the explanation's; where the page is narrower than this (at the
-/// window's own size) the explanation is a strip under the settings instead.
+/// The places' column, and the explanation's: the least and the most of it, a third of what the
+/// page is wider than at the window's own size being added. Where the page is narrower than
+/// `WIDE` the explanation is a strip under the settings instead.
 const NAV_W: i32 = 200;
-const SIDE_W: i32 = 290;
+const SIDE_W: [i32; 2] = [290, 460];
 const WIDE: i32 = 1080;
 const STRIP_H: i32 = 128;
 /// A setting's one line.
@@ -609,7 +610,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let filtering = changed_only || !terms.is_empty();
     let main = view_as == View::Main && !filtering;
 
-    nav(ui, s, [x, y, NAV_W, h], (!filtering).then_some(tab), view_as, &query, (n_changed, changed_only), enabled);
+    nav(ui, s, [x, y, NAV_W, h], (view_as, (!filtering).then_some(tab)), &query, (n_changed, changed_only), enabled);
 
     // Quick setup and My profiles: the whole width for them.
     if !filtering && groups_of(tab).is_empty() {
@@ -638,7 +639,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     // The settings, and what the one under the mouse or the keys does: beside them, or under
     // them where the page is narrow.
     let wide = w >= WIDE;
-    let left_w = if wide { list_w - SIDE_W - GAP } else { list_w };
+    let side_w = (SIDE_W[0] + (w - (super::WIDTH - 2 * kit::PAGE_PAD)) / 3).clamp(SIDE_W[0], SIDE_W[1]);
+    let left_w = if wide { list_w - side_w - GAP } else { list_w };
     let x = list_x;
     let view = [x - 12, y - 6, left_w + 28, if wide { h + 6 + FOOT } else { h - STRIP_H - 6 }];    let top = ui.scroll_begin(ROWS, view);
     let mut at = top + drop;
@@ -738,7 +740,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     }
 
     // What it does.
-    let [side_x, mut side_y, side_w, mut side_h] = if wide { [x + left_w + GAP, y, SIDE_W, h] } else { [x, y + h - STRIP_H, list_w, STRIP_H] };
+    let [side_x, mut side_y, side_w, mut side_h] = if wide { [x + left_w + GAP, y, side_w, h] } else { [x, y + h - STRIP_H, list_w, STRIP_H] };
     if wide {
         // (The video memory only once the settings ask for more than there is.)
         if card_mb(s).is_some_and(|card| !super::super::memory::plan(c, card, 0).fits) {
@@ -773,7 +775,7 @@ fn icon_of(tab: Tab) -> Icon {
 /// profiles, a line, then the topics; none is lit while a search or the filter looks through them
 /// all. At the foot the switch to every setting there is, and once something is changed how much
 /// it is (a press shows only that) and the way back for all of it.
-fn nav(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, open: Option<Tab>, view: View, query: &str, (n_changed, only): (usize, bool), enabled: bool) {
+fn nav(ui: &mut Ui, s: &State, [x, y, w, h]: Rect, (view, open): (View, Option<Tab>), query: &str, (n_changed, only): (usize, bool), enabled: bool) {
     const H: i32 = 38;
     search_box(ui, s, [x, y, w, 36], query);
     let mut at = y + 36 + 14;
@@ -834,10 +836,10 @@ pub(super) const QUICK: [Id; 12] = [
 /// How far under the page's top the Quick setup begins: as close as it looks right, so that its
 /// twelve rows fit the window at its own size.
 const QUICK_TOP: i32 = 6;
-/// A quick setting's row; how wide the list is at the most; a choice between arrows, and the most
-/// that choices side by side take.
+/// A quick setting's row; how wide the list is at the most (at the window's own size it is as wide
+/// as the presets over it); a choice between arrows, and the most that choices side by side take.
 pub(super) const QUICK_H: i32 = 40;
-pub(super) const QUICK_W: i32 = 820;
+pub(super) const QUICK_W: i32 = 980;
 pub(super) const QUICK_STEP_W: i32 = 220;
 pub(super) const QUICK_SIDE_W: i32 = 440;
 

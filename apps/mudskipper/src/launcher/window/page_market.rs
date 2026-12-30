@@ -516,7 +516,7 @@ fn detail(ui: &mut Ui, area: Rect, i: &Item) {
     let left = x + 18 + side_w + 26;
     let view = [left, card[1] + 14, x + w - 14 - left, card[3] - 28];
     let from = ui.scroll_begin(ABOUT, view);
-    let room = view[2] - 16;
+    let room = (view[2] - 16).min(kit::READ_W);
     let mut ty = from + 4;
     let title_h = ui.c.text_height(i.title, room, 24, 700);
     ui.c.text(i.title, [left, ty, room, title_h], 24, 700, INK, DT_WORDBREAK);
@@ -798,7 +798,7 @@ pub(super) fn sample(n: u32) {
 mod tests {
     use std::cell::RefCell;
 
-    use super::super::{PAGE, SIDE_W, WIDTH};
+    use super::super::PAGE;
     use super::*;
 
     thread_local! {
@@ -850,7 +850,6 @@ mod tests {
             }
         }
         sample(0);
-        assert!(WIDTH > SIDE_W);
     }
 
     #[test]

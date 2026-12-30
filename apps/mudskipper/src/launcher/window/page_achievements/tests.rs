@@ -25,7 +25,7 @@ pub(super) fn fits(text: &str, needs: i32, room: i32) {
 }
 
 fn plain() -> Stand {
-    Stand { filter: Filter::All, order: Order::Game, open: None, picked: None, revealed: BTreeSet::new(), seen_h: 400 }
+    Stand { filter: Filter::All, order: Order::Game, open: None, picked: None, revealed: BTreeSet::new(), seen_h: 400, cols: 2 }
 }
 
 /// The page painted off screen with everything at rest: its regions, and what did not fit.
@@ -206,11 +206,16 @@ fn one_is_opened_stepped_through_and_left() {
 fn the_arrows_go_over_the_tiles_and_stay_in_the_list() {
     let (left, up, right, down) = (0x25, 0x26, 0x27, 0x28);
     // Two beside each other, seven in all: the last line has one.
-    assert_eq!([left, up, right, down].map(|k| moved(0, k, 7)), [None, None, Some(1), Some(2)]);
-    assert_eq!([left, up, right, down].map(|k| moved(3, k, 7)), [Some(2), Some(1), None, Some(5)]);
-    assert_eq!([left, up, right, down].map(|k| moved(6, k, 7)), [None, Some(4), None, Some(6)]);
-    assert_eq!(moved(5, down, 7), Some(6), "down to the shorter line's last");
-    assert_eq!(moved(0, down, 1), Some(0));
+    assert_eq!([left, up, right, down].map(|k| moved(0, k, 7, 2)), [None, None, Some(1), Some(2)]);
+    assert_eq!([left, up, right, down].map(|k| moved(3, k, 7, 2)), [Some(2), Some(1), None, Some(5)]);
+    assert_eq!([left, up, right, down].map(|k| moved(6, k, 7, 2)), [None, Some(4), None, Some(6)]);
+    assert_eq!(moved(5, down, 7, 2), Some(6), "down to the shorter line's last");
+    assert_eq!(moved(0, down, 1, 2), Some(0));
+    // Three, in a wide window.
+    let inner = |w: i32| w - 2 * kit::PAGE_PAD;
+    assert_eq!([super::super::WIDTH, 1587, 1777].map(|w| columns(inner(w))), [2, 3, 3]);
+    assert_eq!([left, up, right, down].map(|k| moved(4, k, 7, 3)), [Some(3), Some(1), Some(5), Some(6)]);
+    assert_eq!([left, up, right, down].map(|k| moved(2, k, 7, 3)), [Some(1), None, None, Some(5)]);
 }
 
 /// The names have words, and one the table does not have says so.

@@ -85,6 +85,9 @@ pub(super) const CHOICE_H: i32 = 34;
 pub(super) const PAGE_PAD: i32 = 36;
 // (Compact since 2026-12-18: 108 before.)
 pub(super) const HEADER_H: i32 = 84;
+/// The longest a line of small text runs before it wraps, however wide its
+/// card: longer ones are hard to read.
+pub(super) const READ_W: i32 = 960;
 /// A card's corner, and a button's.
 pub(super) const RADIUS: i32 = 10;
 const BUTTON_RADIUS: i32 = 8;
@@ -271,7 +274,7 @@ impl Icon {
 pub(super) enum Hit {
     /// One of the open page's own: the page's `click` gets the number back.
     Page(u32),
-    /// The window's own (the top bar, the left panel, the Settings rows):
+    /// The window's own (the top bar, the left buttons, the Settings rows):
     /// pages never make these.
     Own(super::Own),
 }
@@ -1395,7 +1398,7 @@ impl<'a> Ui<'a> {
     pub(super) fn notice(&mut self, [x, y, w]: [i32; 3], tone: Tone, title: &str, text: &str) -> i32 {
         const PAD: i32 = 13;
         const TEXT_AT: i32 = 46;
-        let room = w - TEXT_AT - 18;
+        let room = (w - TEXT_AT - 18).min(READ_W);
         // (Alone, the text is what is said: as large as a title.)
         let (size, weight, ink) = if title.is_empty() { (14, 500, INK) } else { (13, 400, SUBTEXT) };
         let title_h = if title.is_empty() { 0 } else { self.c.text_height(title, room, 14, 600) + if text.is_empty() { 0 } else { 4 } };
@@ -1748,7 +1751,7 @@ impl<'a> Ui<'a> {
     fn row_sizes(&self, w: i32, row: &Row) -> (i32, i32, i32, i32) {
         let lead = if row.dot.is_some() { 22 } else { 0 };
         let text_w = (w - lead - row.right - if row.right > 0 { 24 } else { 0 }).max(80);
-        let text_h = self.c.text_height(row.text, text_w, 13, 400);
+        let text_h = self.c.text_height(row.text, text_w.min(READ_W), 13, 400);
         let note_h = if row.note.is_empty() { 0 } else { 20 };
         (text_w, text_h, note_h, (14 + 22 + if text_h > 0 { text_h + 2 } else { 0 } + note_h + 14).max(58))
     }
@@ -1785,7 +1788,7 @@ impl<'a> Ui<'a> {
             self.icon(if open { Icon::Up } else { Icon::Down }, [after - 2, top + 1, 16, 20], 9, DIM);
         }
         if text_h > 0 {
-            self.c.text(row.text, [x + lead, top + 24, text_w, text_h], 13, 400, text_ink, DT_WORDBREAK);
+            self.c.text(row.text, [x + lead, top + 24, text_w.min(READ_W), text_h], 13, 400, text_ink, DT_WORDBREAK);
         }
         if note_h > 0 {
             self.c.mono(row.note, [x + lead, top + 24 + if text_h > 0 { text_h + 2 } else { 0 }, text_w, 18], 12, DIM, LINE);

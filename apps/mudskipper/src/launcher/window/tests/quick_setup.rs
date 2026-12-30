@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow
 
 /// The page's areas: the window's own, one just high enough for the list, a full
 /// screen of 1920 x 1080 and of 3840 x 1600, and one too low for the list.
-const AREAS: [Rect; 5] = [PAGE, [SIDE_W, TOP_H, PAGE[2], 628], [SIDE_W, TOP_H, 1920 - SIDE_W, 1028], [SIDE_W, TOP_H, 3840 - SIDE_W, 1548], [SIDE_W, TOP_H, PAGE[2], 420]];
+const AREAS: [Rect; 5] = [PAGE, [0, TOP_H, PAGE[2], 628], [0, TOP_H, 1920, 1028], [0, TOP_H, 3840, 1548], [0, TOP_H, PAGE[2], 420]];
 
 fn choices(maker: Maker) -> Choices {
     let c = Choices { maker, fsr: 2, cap: "8.333".into(), ..timed_state(Page::Settings).choices };
@@ -136,13 +136,13 @@ fn check(tag: &str, maker: Maker, wrong: &mut Vec<String>) {
             controls_lie_clear(&tables, &name);
         }
         let mut middle = 0;
-        let list_w = (area[2] - 2 * kit::PAGE_PAD - 226).min(820);
+        let list_w = (area[2] - 2 * kit::PAGE_PAD - 226).min(settings::QUICK_W);
         let list_x = area[0] + kit::PAGE_PAD + 226 + (area[2] - 2 * kit::PAGE_PAD - 226 - list_w) / 2;
         // Every control ends 16 before the list does.
         let right = list_x + list_w - 16;
         if a == 2 {
-            // (1920 wide: 820 in the middle of what is right of the places.)
-            assert_eq!((list_x, right), (663 + SIDE_W / 2, 1467 + SIDE_W / 2), "{name}");
+            // (1920 wide: 980 in the middle of what is right of the places.)
+            assert_eq!((list_x, right), (583, 1547), "{name}");
         }
         let mut names = Tables::default();
         for (n, id) in settings::QUICK.into_iter().enumerate() {
