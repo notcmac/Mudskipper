@@ -1204,6 +1204,8 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
     float stp = 6.0 * float(r1) / 24.0;
     float2 pc = float2(p) + 0.5;
     int moved = 0, still = 0;
+    // (How far the dark run reaches behind p: the leading edge's evidence point stays within it.)
+    float back = 0.0;
     [unroll] for (int side = 0; side < 2; side++) {
         // (0: behind the shadow's own motion, its trailing edge; 1: ahead, its leading edge.)
         float sg = side == 0 ? -1.0 : 1.0;
@@ -1221,9 +1223,12 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
             // (A little off the edge, into the lit side behind and the dark side ahead: the same ground point in
             // the last frame is as light as now when the shadow is still, darker behind or lighter ahead when it
             // moved with its caster. Up to a quarter of the ring off, past a soft edge's penumbra, and at most half
-            // the motion: still inside the band the shadow moved over.)
+            // the motion: still inside the band the shadow moved over. Ahead, half the motion behind the leading
+            // edge even where p lies nearer it than that, within the dark run: never p itself in its stead, which
+            // was lit in the last frame wherever the shadow moved at all, so too large a d (a wheel's motion, not
+            // the caster's) would vote moved.)
             float off = clamp(0.5 * length(d * sz.xy), 0.75, 0.25 * float(r1));
-            float2 e = pc + sg * u * (side == 0 ? hi + off : max(lo - off, 0.0));
+            float2 e = pc + sg * u * (side == 0 ? hi + off : max(lo - off, -back));
             float4 te = T0.Load(int3(clamp(int2(floor(e)), int2(0, 0), m), 0));
             if (mv_same(te.xy, vg, sz.xy)) {
                 float now = mv_light_now(e);
@@ -1234,6 +1239,7 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
                 else if (darker > MV_SHADOW_STILL * lighter) still++;
             }
         }
+        if (side == 0) back = lo;
     }
     O[id] = moved > 0 && still == 0 ? float4(d, vg.x + 32.0, vg.y) : none;
 }
