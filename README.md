@@ -52,7 +52,7 @@ Same launcher, same menus, same saves on both.
 
 ## Get playing
 
-1. **[Download the setup](https://github.com/notcmac/Mudskipper/releases/latest)** and run it. Windows may show a blue box, because we haven't paid for a certificate. **More info**, then **Run anyway**.
+1. **[Download the setup](https://github.com/notcmac/Mudskipper/releases/latest)**, the file that ends in `-Setup.exe`, and run it. Windows may show a blue box, because we haven't paid for a certificate. **More info**, then **Run anyway**.
 2. Show it the folder your game is in: the one with `MicrosoftGame.config`.
 3. Pick a preset, or keep the one it marks for your card. Press **Play**.
 

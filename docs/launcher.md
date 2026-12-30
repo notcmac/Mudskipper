@@ -12,10 +12,16 @@
 - **Marketplace**: add the address of a website or a GitHub page with mods, and install, update and remove its mods from one list. Some sites give files only to a browser: then the mod's page opens, and the launcher takes the file from your Downloads folder.
 - **Console**, a button on Home: the game's live output.
 - **Report a problem**, in the panel on the left, makes a zip of the logs, your settings and what your PC has, with your Windows user and computer names taken out. It goes on your Desktop. Nothing is sent until you send it.
-- **Updates** are checked against the release's checksums before they are installed, and nothing downloads until you say yes. **Settings > Launcher > Earlier version** goes back to an older one.
+- **Updates** are checked against the release's checksums before they are installed, and nothing downloads until you say yes. **Settings > Launcher > Earlier version** goes back to an older one: it leaves the saves alone and first copies the launcher's settings files beside themselves, because an older launcher drops settings it doesn't know. Going back from 2.2.5 to 2.2.4 has not been tested, so keep a copy of your saves.
 - **Seven colour themes** or an accent colour of your own, nine languages, and a window that remembers its size and place. The menus in the game wear the same colours.
 
-Running the setup again updates or repairs your install. Your saves, settings and logs live in `%LOCALAPPDATA%\mudskipper`. The release also has a plain `mudskipper` exe, which runs on its own without the setup; the launcher uses it to update itself.
+Running the setup again updates or repairs your install. Your saves, settings and logs live in `%LOCALAPPDATA%\mudskipper`.
+
+A release holds three files:
+
+- `Mudskipper-2.2.5-Setup.exe` (with that release's number): the setup. This is the one you want.
+- `mudskipper.exe`: the bare program, which runs without the setup. The launcher updates itself with it.
+- `SHA256SUMS.txt`: the checksums the launcher checks an update against.
 
 ## The F1 menu
 
@@ -47,4 +53,4 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 - **The speed pack**, on by default: faster shader maths, tighter texture memory, fewer copies, smarter submission to the card.
 - **Memory work for every card size**, from 8 GB to 32 GB. The smaller sizes were tried by making a bigger card act small, not on every real card.
 
-**CMAC Native** (GeForce RTX) is the same engine with some of the game's drawing done in a way of its own, which takes work off the processor. In our tests it was 1 to 2 fps faster in some places and the same in others. If something looks wrong, go back to CMAC: menus, settings and saves are the same. How it works is in [native-path.md](../nvidia/cmac/docs/native-path.md).
+**CMAC Native** (GeForce RTX) is the same engine with some of the game's drawing done in a way of its own, which takes work off the processor. Don't expect more fps from it: in our flights the average was about the same as CMAC's. Where the processor is the limit, the slow frames were slightly shorter. If something looks wrong, go back to CMAC: menus, settings and saves are the same. How it works is in [native-path.md](../nvidia/cmac/docs/native-path.md).
