@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "Önce yukarıdan Ray Reconstruction'ı aç.",
     "launcher.beer_rr.off": "Oyun, yansımalarını DLSS'e ulaşmadan önce yumuşatır.",
     "launcher.beer_rr.on": "Yansımalar Ray Reconstruction'a izlendikleri gibi ulaşır.",
-    "launcher.beer_rr.once": "Beer RR (keskin yansımalar)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "En keskin yansımalar için tek tık: DLSS, ışın izleme, Ray Reconstruction, Keskin yansımalar ve Beer RR birlikte.",
     "launcher.beer_rr.once.off": "Yeniden kapatmak şu anki ayarlarını geri getirir.",
     "launcher.beer_rr.once.on": "Beşi de açık. Kapatmak önceki ayarlarını geri getirir.",

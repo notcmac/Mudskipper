@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "Activez d’abord Ray Reconstruction ci-dessus.",
     "launcher.beer_rr.off": "Le jeu lisse ses reflets avant que DLSS ne les reçoive.",
     "launcher.beer_rr.on": "Les reflets arrivent à Ray Reconstruction tels qu’ils sont tracés.",
-    "launcher.beer_rr.once": "Beer RR (reflets nets)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "Un clic pour les reflets les plus nets : DLSS, lancer de rayons, Ray Reconstruction, Reflets nets et Beer RR ensemble.",
     "launcher.beer_rr.once.off": "Le désactiver ensuite ramène ce que vous avez maintenant.",
     "launcher.beer_rr.once.on": "Les cinq sont activés. Le désactiver ramène ce que vous aviez avant.",

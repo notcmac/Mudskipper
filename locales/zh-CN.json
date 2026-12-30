@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "请先开启上面的光线重建。",
     "launcher.beer_rr.off": "游戏会先平滑反射，再交给 DLSS。",
     "launcher.beer_rr.on": "反射按追踪时的原样交给光线重建。",
-    "launcher.beer_rr.once": "Beer RR（锐利反射）",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "一键获得最锐利的反射：同时开启 DLSS、光线追踪、光线重建、锐利反射和 Beer RR。",
     "launcher.beer_rr.once.off": "再次关闭会恢复现在的设置。",
     "launcher.beer_rr.once.on": "五项均已开启。关闭会恢复之前的设置。",

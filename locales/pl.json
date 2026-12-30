@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "Najpierw włącz Ray Reconstruction powyżej.",
     "launcher.beer_rr.off": "Gra wygładza odbicia, zanim trafią do DLSS.",
     "launcher.beer_rr.on": "Odbicia trafiają do Ray Reconstruction tak, jak zostały prześledzone.",
-    "launcher.beer_rr.once": "Beer RR (ostre odbicia)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "Jedno kliknięcie dla najostrzejszych odbić: DLSS, śledzenie promieni, Ray Reconstruction, Ostre odbicia i Beer RR razem.",
     "launcher.beer_rr.once.off": "Ponowne wyłączenie przywróci to, co jest ustawione teraz.",
     "launcher.beer_rr.once.on": "Wszystkie pięć jest włączone. Wyłączenie przywraca to, co było wcześniej.",

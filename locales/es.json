@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "Primero activa Ray Reconstruction arriba.",
     "launcher.beer_rr.off": "El juego suaviza sus reflejos antes de que lleguen a DLSS.",
     "launcher.beer_rr.on": "Los reflejos llegan a Ray Reconstruction tal como se trazan.",
-    "launcher.beer_rr.once": "Beer RR (reflejos nítidos)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "Un clic para los reflejos más nítidos: DLSS, trazado de rayos, Ray Reconstruction, Reflejos nítidos y Beer RR juntos.",
     "launcher.beer_rr.once.off": "Al desactivarlo de nuevo vuelve lo que tienes ahora.",
     "launcher.beer_rr.once.on": "Los cinco están activados. Al desactivarlo vuelve lo que tenías antes.",

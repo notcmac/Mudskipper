@@ -474,7 +474,7 @@
     "launcher.beer_rr.needs_rr": "Zuerst oben Ray Reconstruction einschalten.",
     "launcher.beer_rr.off": "Das Spiel glättet seine Spiegelungen, bevor DLSS sie bekommt.",
     "launcher.beer_rr.on": "Spiegelungen erreichen Ray Reconstruction so, wie sie verfolgt wurden.",
-    "launcher.beer_rr.once": "Beer RR (scharfe Spiegelungen)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "Ein Klick für die schärfsten Spiegelungen: DLSS, Raytracing, Ray Reconstruction, Scharfe Spiegelungen und Beer RR zusammen.",
     "launcher.beer_rr.once.off": "Wieder ausschalten bringt zurück, was jetzt eingestellt ist.",
     "launcher.beer_rr.once.on": "Alle fünf sind an. Ausschalten bringt zurück, was vorher eingestellt war.",

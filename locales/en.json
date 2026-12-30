@@ -511,7 +511,7 @@
     "launcher.beer_rr.needs_rr": "Turn on Ray Reconstruction above first.",
     "launcher.beer_rr.off": "The game smooths its reflections before DLSS sees them.",
     "launcher.beer_rr.on": "Reflections reach Ray Reconstruction as they are traced.",
-    "launcher.beer_rr.once": "Beer RR (Crisp Reflections)",
+    "launcher.beer_rr.once": "Beer RR",
     "launcher.beer_rr.once.help": "One click for the sharpest reflections: DLSS, ray tracing, Ray Reconstruction, Crisp reflections and Beer RR together.",
     "launcher.beer_rr.once.off": "Turn it off again to get back what you have now.",
     "launcher.beer_rr.once.on": "All five are on. Turn it off to get back what you had before.",
