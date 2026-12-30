@@ -86,6 +86,17 @@ pub(crate) mod twin {
         len(mul(sub(a, b), size)) <= 1.0f32.max(0.2 * len(mul(a, size)).max(len(mul(b, size))))
     }
 
+    /// The three brightest so far (`a`, brightest first; 0 for none yet) with `l` taken in, as `follow_field`'s.
+    fn top3(a: &mut [f32; 3], l: f32) {
+        if l > a[0] {
+            *a = [l, a[0], a[1]];
+        } else if l > a[1] {
+            *a = [a[0], l, a[1]];
+        } else if l > a[2] {
+            a[2] = l;
+        }
+    }
+
     /// `mv_mover`: off the ground's motion by more than 2 texels and half the ground's.
     fn mover(v: [f32; 2], ground: [f32; 2], size: [f32; 2]) -> bool {
         len(mul(sub(v, ground), size)) > 2.0f32.max(0.5 * len(mul(ground, size)))
@@ -105,38 +116,93 @@ pub(crate) mod twin {
         })
     }
 
-    /// N's follow field (`gapframe.rs`'s `FOLLOW_HLSL`: `follow_lum`, `follow_field`, `follow_zone`), from N's
-    /// stash and picture and the last frame's picture (None: no evidence, nothing moves); `k` the scale (render
-    /// height / 1440 on the card).
+    /// N's follow field (`gapframe.rs`'s `FOLLOW_HLSL`: `follow_lum`, `follow_tiles`, `follow_grow`,
+    /// `follow_field`, `follow_spread`), from N's stash and picture and the last frame's picture (None: no
+    /// evidence, nothing moves); `k` the scale (render height / 1440 on the card).
     pub(crate) fn follow_field(stash: &Img, pic: &Img, last: Option<&Img>, k: f32) -> Img {
+        follow_field_by(stash, pic, last, k, true)
+    }
+
+    /// [`follow_field`]; `gates` false: without its cheap gates and early stops (the light of all 16 ring texels,
+    /// the motion bounds, and here the search's first hits too), as before they were added: the same field.
+    pub(crate) fn follow_field_by(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool) -> Img {
         let now = light(stash, pic);
         let prev = last.map(|l| light(stash, l));
-        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), k, [x as i32, y as i32]));
+        let grown = bounds(stash, k);
+        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates));
         zone(&raw, k)
+    }
+
+    /// `follow_tiles` then `follow_grow`: the least (0, 1) and most (2, 3) motion of each 32 x 32 tile's texels,
+    /// then of every tile within the search's reach of each.
+    fn bounds(stash: &Img, k: f32) -> Img {
+        const TILE: usize = 32;
+        let (tw, th) = (stash.w.div_ceil(TILE), stash.h.div_ceil(TILE));
+        let tiles = Img::new(tw, th, |tx, ty| {
+            let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            for y in ty * TILE..((ty + 1) * TILE).min(stash.h) {
+                for x in tx * TILE..((tx + 1) * TILE).min(stash.w) {
+                    let v = stash.load(x as i32, y as i32);
+                    b = [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])];
+                }
+            }
+            b
+        });
+        let g = (1.max((192.0 * k + 0.5) as i32) + 32) / 32;
+        // (`MV_GROW_MOST`: past it, every motion.)
+        if g > 16 {
+            return Img::new(tw, th, |_, _| [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]);
+        }
+        Img::new(tw, th, |tx, ty| {
+            let mut b = tiles.load(tx as i32, ty as i32);
+            for j in -g..=g {
+                for i in -g..=g {
+                    let n = tiles.load(tx as i32 + i, ty as i32 + j);
+                    b = [b[0].min(n[0]), b[1].min(n[1]), b[2].max(n[2]), b[3].max(n[3])];
+                }
+            }
+            b
+        })
     }
 
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, k: f32, p: [i32; 2]) -> [f32; 4] {
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
         let v2 = |t: [f32; 4]| [t[0], t[1]];
         let at = |img: &Img, t: [f32; 2]| img.linear([t[0] / size[0], t[1] / size[1]])[0];
         let none = [0.0f32; 4];
+        if gates && prev.is_none() {
+            return none;
+        }
         let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
         let lp = now.load(p[0], p[1])[0];
         let mut rq = [[0i32; 2]; 16];
         let mut rl = [0.0f32; 16];
         let mut lmax = 0.0f32;
+        let mut a = [0.0f32; 3];
         for j in 0..16 {
             let r = if j < 8 { r1 } else { 3 * r1 };
             rq[j] = clamp([p[0] + RING[j & 7][0] * r, p[1] + RING[j & 7][1] * r]);
             rl[j] = now.load(rq[j][0], rq[j][1])[0];
             lmax = lmax.max(rl[j]);
+            top3(&mut a, rl[j]);
         }
-        if !(lp < SHADOW_DARK * lmax) {
+        // (With the gates: below half the third brightest of all 16, as lp < lit needs.)
+        if !(lp < SHADOW_DARK * if gates { a[2] } else { lmax }) {
             return none;
+        }
+        if gates {
+            // (No two motions in reach a mover's distance apart, the ring within that reach: whatever the ground.)
+            let b = grown.load(p[0] / 32, p[1] / 32);
+            let reach = 32 * ((1.max((192.0 * k + 0.5) as i32) + 32) / 32) - 31;
+            let span = [(b[2] - b[0]) * size[0], (b[3] - b[1]) * size[1]];
+            let low = [b[0].max(-b[2]).max(0.0) * size[0], b[1].max(-b[3]).max(0.0) * size[1]];
+            if 3 * r1 <= reach && len(span) * 1.001 < 2.0f32.max(0.5 * len(low) * 0.999) {
+                return none;
+            }
         }
         let c = stash.load(p[0], p[1]);
         let rt: Vec<[f32; 4]> = rq.iter().map(|q| stash.load(q[0], q[1])).collect();
@@ -182,6 +248,14 @@ pub(crate) mod twin {
         if !(grounds >= 3 && plane && same(v2(c), vg, size) && lp < lit) {
             return none;
         }
+        if gates {
+            // (No motion within the search's reach can be a mover's.)
+            let b = grown.load(p[0] / 32, p[1] / 32);
+            let far = [(b[0] - vg[0]).abs().max((b[2] - vg[0]).abs()) * size[0], (b[1] - vg[1]).abs().max((b[3] - vg[1]).abs()) * size[1]];
+            if len(far) * 1.001 < 2.0f32.max(0.5 * len(mul(vg, size))) {
+                return none;
+            }
+        }
         let (mut bd, mut vo, mut bq) = (1e9f32, [0.0f32; 2], p);
         let (mut bdv, mut blo, mut bhi) = ([0i32; 2], 0i32, 0i32);
         for dir in RING {
@@ -192,6 +266,10 @@ pub(crate) mod twin {
                 let q = clamp([p[0] + dir[0] * rr, p[1] + dir[1] * rr]);
                 let t = stash.load(q[0], q[1]);
                 let dq = (((q[0] - p[0]).pow(2) + (q[1] - p[1]).pow(2)) as f32).sqrt();
+                // (With the gates: nothing nearer further out, nor after the first hit.)
+                if gates && (hit || !(dq < bd)) {
+                    break;
+                }
                 if !hit && mover(v2(t), vg, size) {
                     hit = true;
                     if dq < bd {
@@ -1153,6 +1231,41 @@ mod tests {
         let (b, a_) = (scene.wrong_in(&before, a, scene.around(a)), scene.wrong_in(&after, a, scene.around(a)));
         eprintln!("own shadow beside them: before {b}, after {a_}");
         assert!(a_ * 2 <= b, "the box's own shadow still moves: after {a_} against before {b}");
+    }
+
+    /// The follow field's cheap gates and early stops (`follow_field_by`; the card's order) change nothing: on
+    /// every shadow scene, still or with the road and the box panning 3 pixels a frame, at two scales, the field is
+    /// the one without them bit for bit (the shadows still marked), as is the field without a last frame.
+    #[test]
+    fn the_follow_gates_keep_the_field_bit_for_bit() {
+        let scenes = [
+            ShadowScene::new(),
+            ShadowScene::large(),
+            ShadowScene::van(),
+            ShadowScene { tree: true, parked: true, patch: true, line: true, ..ShadowScene::new() },
+            // (A bigger picture: most of the road beyond the mover search's reach, where the bounds stop it.)
+            ShadowScene { out: [960, 544], render: [640, 362], ..ShadowScene::new() },
+        ];
+        let bits = |f: &Img| f.px.iter().flat_map(|t| t.map(f32::to_bits)).collect::<Vec<u32>>();
+        for (i, base) in scenes.iter().enumerate() {
+            for pan in [0.0f32, 3.0] {
+                let px = base.out[0] as f32;
+                let scene = ShadowScene { bg: [pan / px, base.bg[1]], car: [base.car[0] + pan / px, base.car[1]], ..base.clone() };
+                let (stash, pic, last) = (scene.stash(), scene.picture(0.0), scene.picture(-1.0));
+                for k in [1.0f32, 0.75] {
+                    let gated = twin::follow_field_by(&stash, &pic, Some(&last), k, true);
+                    let plain = twin::follow_field_by(&stash, &pic, Some(&last), k, false);
+                    let marked = gated.px.iter().filter(|t| twin::code(t[2]) > 1.5).count();
+                    eprintln!("scene {i} pan {pan} scale {k}: {marked} marked");
+                    assert!(bits(&gated) == bits(&plain), "scene {i} pan {pan} scale {k}: the gates changed the field");
+                    if pan == 0.0 && k == 1.0 {
+                        assert!(marked > 100, "scene {i}: the shadow is marked ({marked})");
+                    }
+                }
+                let none = twin::follow_field_by(&stash, &pic, None, 1.0, true);
+                assert!(bits(&none) == bits(&twin::follow_field_by(&stash, &pic, None, 1.0, false)));
+            }
+        }
     }
 
     /// With every part off the twin is the plain gap frame: a still scene stays as it is.
