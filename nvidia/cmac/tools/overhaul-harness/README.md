@@ -1,7 +1,6 @@
 # overhaul-harness
 
-The whole-save off/on harness for a translator-wide change on AMD (the next plan's wave N1:
-scale-1 with scale-9, scale-5 and scale-8). Offline only. Each heavy step waits while the game
+The whole-save off/on harness for a translator-wide change on AMD. Offline only. Each heavy step waits while the game
 runs, holds the shared lock file given with `--lock` (never broken) and runs at Idle priority.
 
 ```
@@ -19,7 +18,7 @@ py -I overhaul_harness.py rung   --changed <C> --target <hash> --opdiff <opdiff.
   `--jobs 1`, byte for byte, tuned siblings included) and G2 (the changed set C).
 - A contract is JSON: `{"name": "...", "classes": "float,math,wave,mem,sync", "allow": ["WaveReadLaneFirst"],
   "verdicts": ["IDENTICAL"], "expect": ["<hash>", ...], "args": []}`.
-- G0 judges the stock outputs alone (plain and `pixel.quad`, the plan's 24,063): hand
+- G0 judges the stock outputs alone (plain and `pixel.quad`; 24,063 in the reference save it was made for): hand
   replacements, tuned siblings and lean forms are counted apart (`set_aside`), as are empty
   reference files (`empty_in_ref`); `stock_in_ref` is the count to set against 24,063.
 - `sweep` reads `cmac translate --pipelines --pipeline-report`: a refused pipeline, a start with no

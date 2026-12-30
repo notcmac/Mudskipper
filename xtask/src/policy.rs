@@ -278,7 +278,7 @@ mod tests {
         assert!(check(".gitignore", b"/target/\n").is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
         assert!(check(".github/CODEOWNERS", b"* @notcmac\n").is_empty());
-        assert!(check("CLAUDE.md", b"# Git and project guide\n").is_empty());
+        assert!(check("CONTRIBUTING.md", b"# Contributing\n").is_empty());
         assert!(check(
             ".github/pull_request_template.md",
             b"## Summary\n"

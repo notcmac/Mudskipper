@@ -16,19 +16,14 @@ The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine w
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | The parts of Mudskipper and how they fit |
-| [Frame generation](framegen-plan.md) | Frame generation from the game's own motion vectors |
+| [Frame generation](../nvidia/cmac/docs/frame-generation.md) | How Mudskipper's own frame generation makes its frames from the game's motion vectors |
+| [The native path](../nvidia/cmac/docs/native-path.md) | How the engine takes over single steps of the game's drawing |
 
 ## Working on it
 
 | Page | What it covers |
 |---|---|
 | [Contributing](../CONTRIBUTING.md) | Building, the checks, commit style |
+| [Working on the CMAC Engine](../nvidia/cmac/CONTRIBUTING.md) | The engine's parts, its rules for shaders and caches, tests, measuring |
 | [Asset policy](asset-policy.md) | Rule number one: nothing from the game is ever stored here |
-| [CMAC port notes](../nvidia/cmac-port-notes.md) | Every change brought into CMAC from LarpCity and from other forks: source, author, switch, and what was left out and why |
-
-## Records
-
-These pages are the project's working history: measurements and reviews from the time they are dated. They are kept because they explain why things are the way they are. Where one disagrees with the code, the code is right. (The AMD engine's plans, measurements and references went with that engine on 2026-12-22; they are in the history before that date.)
-
-- **Measurements:** [what was learned on the RX 7900 XTX](findings.md)
-- **Reviews:** [sources for the best-settings list](best-settings-sources.md)
+| [Where the code came from](where-the-code-came-from.md) | The changes brought into the CMAC Engine from other projects: project, author, commit, licence, and what was taken |

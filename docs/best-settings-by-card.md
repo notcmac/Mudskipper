@@ -46,5 +46,4 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 On a card under 10.5 GB ray tracing is Off in every preset but Best picture. No preset changes your
 frame cap, VSync, resolution or window.
 
-Where the numbers come from: [best-settings-sources.md](best-settings-sources.md), and the table itself
-in `apps/mudskipper/src/launcher/recommend.rs`.
+The table itself, with the reasons beside the numbers, is in `apps/mudskipper/src/launcher/recommend.rs`.
