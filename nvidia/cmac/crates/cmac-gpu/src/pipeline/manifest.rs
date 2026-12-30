@@ -287,7 +287,7 @@ const RUNTIME_ONLY_MORE_BETTER: [&str; 28] = [
 /// extra entries under keys of their own (`cmac_shader::emit::RrRaw`, whose key holds
 /// `CMAC_RR_RAW_KEEP`'s mask), made beside the stock ones, which stay as they are. Turning it on or off
 /// keeps the manifest of a warm cache. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
-const RUNTIME_ONLY_BEER_RR: [&str; 13] = [
+const RUNTIME_ONLY_BEER_RR: [&str; 14] = [
     "CMAC_RR_RAW",
     "CMAC_RR_RAW_TITLE",
     "CMAC_RR_RAW_PROBE",
@@ -304,6 +304,8 @@ const RUNTIME_ONLY_BEER_RR: [&str; 13] = [
     "CMAC_RR_RAW_WATER_HOLD",
     // (Ours, 2026-12-30: who reads what the title's reflection programs write.)
     "CMAC_RR_RAW_CENSUS",
+    // (Ours, 2026-12-30: the layout a barrier leaves a surface of its guides in. No program and no pipeline.)
+    "CMAC_RR_RAW_KEEP_LAYOUT",
 ];
 /// Neither touches a pipeline; kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
 const RUNTIME_ONLY_ROUND6: [&str; 2] = ["CMAC_SAFECOPY_SMALL", "CMAC_ACHIEVEMENTS"];
