@@ -4882,6 +4882,12 @@ pub(crate) fn object_told(resource: crate::object::This) -> bool {
         .is_some_and(|(memory, _)| with_objects(|o| o.filled.get(&(memory as u64)).is_some_and(|p| p.told)))
 }
 
+/// The title's Unmap said the memory at `address` written ([`stated`]).
+#[cfg(test)]
+pub(crate) fn state_written(address: u64) {
+    stated(address, Fill::Unmap, 0);
+}
+
 /// An event of the title's (`fill`, from level `from`) said the memory at
 /// `address` written and no texture there was uploaded (none has a host
 /// copy yet, or none could take it). The statement stands whoever heard it:

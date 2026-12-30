@@ -9,7 +9,8 @@
 //!   [`LONGEST_MS`]), so that nothing is asked for over and over near the
 //!   card's limit;
 //! - one thing sooner where memory was given back since ([`Room`]: the figures
-//!   the layer has anyway, nothing is counted here);
+//!   the layer has anyway, nothing is counted here), but not for what a refused
+//!   call gave back itself ([`SETTLE_MS`]);
 //! - once one was made, up to [`MOST`] a frame until all are there or one is
 //!   refused again.
 //!
@@ -28,6 +29,13 @@ const LONGEST_MS: u64 = 30_000;
 const SOONEST_MS: u64 = 250;
 /// This much given back is worth a try.
 const BACK: u64 = 64 << 20;
+/// What a refused call gives back itself ([`super::commit::gave_at`]) was not
+/// enough for it and is no reason to try sooner, or each try would be the reason
+/// for the next. The figures show it late: they may be older than it, the PC's is
+/// taken once a second, and idle copies go sooner for three seconds after it
+/// (`crate::host::relieve`). So room is measured from the figures as they are this
+/// long after it.
+const SETTLE_MS: u64 = 5_000;
 /// The most asked for in a frame while nothing is refused.
 const MOST: usize = 4;
 /// A gate says that something was refused at most this often.
@@ -36,16 +44,17 @@ const SAY_MS: u64 = 10_000;
 const NO_FRAME_MS: u64 = 50;
 
 /// The room there is, as last seen: the card's memory in use, and what the PC
-/// has left to commit.
+/// has left to commit; and when a refused call last gave memory back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Room {
     used: Option<u64>,
     left: Option<u64>,
+    gave: Option<u64>,
 }
 
 impl Room {
     fn now() -> Room {
-        Room { used: super::last_figures().map(|f| f.used), left: crate::commit::left() }
+        Room { used: super::last_figures().map(|f| f.used), left: crate::commit::left(), gave: super::commit::gave_at() }
     }
 
     /// Whether [`BACK`] or more was given back since `before`.
@@ -63,13 +72,15 @@ struct Pace {
     /// The last try let through, and the frame then.
     last: u64,
     frame: u64,
-    /// The room at the refusal that began or lengthened the pause.
+    /// The room at the refusal that began or lengthened the pause, or since, and
+    /// when it was taken ([`SETTLE_MS`]).
     room: Room,
+    taken: u64,
 }
 
 impl Pace {
     const fn new() -> Pace {
-        Pace { pause: 0, until: 0, last: 0, frame: u64::MAX, room: Room { used: None, left: None } }
+        Pace { pause: 0, until: 0, last: 0, frame: u64::MAX, room: Room { used: None, left: None, gave: None }, taken: 0 }
     }
 
     /// How many things may be asked for again at `now`.
@@ -80,6 +91,9 @@ impl Pace {
             }
             (self.frame, self.last) = (frame, now);
             return MOST;
+        }
+        if room.gave.is_some_and(|gave| self.taken < gave.saturating_add(SETTLE_MS)) {
+            (self.room, self.taken) = (room, now);
         }
         let back = room.more_than(self.room) && now >= self.last.saturating_add(SOONEST_MS.max(self.pause / 8));
         if now < self.until && !back {
@@ -97,7 +111,7 @@ impl Pace {
             return;
         }
         self.pause = if self.pause == 0 { FIRST_MS } else { self.pause.saturating_mul(2).min(LONGEST_MS) };
-        (self.last, self.until, self.room) = (now, now.saturating_add(self.pause), room);
+        (self.last, self.until, self.room, self.taken) = (now, now.saturating_add(self.pause), room, now);
     }
 
     fn made(&mut self) {
@@ -251,7 +265,7 @@ impl Gate {
 mod tests {
     use super::*;
 
-    const FULL: Room = Room { used: Some(8 << 30), left: Some(1 << 30) };
+    const FULL: Room = Room { used: Some(8 << 30), left: Some(1 << 30), gave: None };
 
     /// Asks every 16 ms (a frame each) from `from` to `to`, each try refused: when they were let through.
     fn refused_from(pace: &mut Pace, from: u64, to: u64, room: impl Fn(u64) -> Room) -> Vec<u64> {
@@ -299,7 +313,7 @@ mod tests {
             refused_from(&mut pace, 0, 100_000, |_| FULL);
             let last = pace.last;
             assert_eq!(pace.ask(last + 5_000, 1, FULL), 0, "a long pause by now");
-            let less = Room { used: Some((8 << 30) - BACK + 1), left: Some((1 << 30) + BACK - 1) };
+            let less = Room { used: Some((8 << 30) - BACK + 1), left: Some((1 << 30) + BACK - 1), gave: None };
             assert_eq!(pace.ask(last + 5_000, 1, less), 0, "too little given back");
             assert_eq!(pace.ask(last + 5_000, 1, back), 1, "at once");
             pace.made();
@@ -312,6 +326,37 @@ mod tests {
             pace.refused(last + 5_100, back, true);
             assert_eq!((pace.pause, pace.ask(last + 5_100 + FIRST_MS - 1, 4, back)), (FIRST_MS, 0));
         }
+    }
+
+    /// A try refused with a pause of 16 s gave 300 MB back. The figures taken then are from
+    /// before it; those of the next frames show it, 200 MB at once and the rest three seconds
+    /// later.
+    #[test]
+    fn what_a_try_gave_back_itself_is_no_reason_for_the_next() {
+        const MB: u64 = 1 << 20;
+        let mut pace = Pace::new();
+        for now in [0, 1_000, 3_000, 7_000, 15_000] {
+            pace.refused(now, FULL, true);
+        }
+        let last = 15_000;
+        assert_eq!((pace.pause, pace.until), (16_000, last + 16_000));
+        let shown = |mb: u64| Room { used: Some((8 << 30) - mb * MB), left: Some((1 << 30) + mb * MB), gave: Some(last) };
+        let shows = |now: u64| match now - last {
+            0..16 => shown(0),
+            16..3_000 => shown(200),
+            _ => shown(300),
+        };
+        for now in (last + 16..last + 12_000).step_by(16) {
+            assert_eq!(pace.ask(now, now / 16, shows(now)), 0, "{} ms after it", now - last);
+        }
+        // As much again as is worth a try, given back by something else.
+        assert_eq!(pace.ask(last + 12_000, 1, shown(363)), 0);
+        assert_eq!(pace.ask(last + 12_000, 1, shown(364)), 1);
+        // Nobody asked while the figures settled (a load): measured from the first look after.
+        pace.refused(last + 12_000, shown(364), true);
+        let late = Room { gave: Some(last + 12_000), ..shown(700) };
+        assert_eq!(pace.ask(last + 20_000, 2, late), 0);
+        assert_eq!(pace.ask(last + 20_016, 3, Room { gave: late.gave, ..shown(764) }), 1);
     }
 
     #[test]
