@@ -17,16 +17,18 @@
 //! those to 48%, the textures' from 1855 to 892 MB: coarser textures where a 12 GB card
 //! has the room. Measured on the rig as a 12 GB card, Series X at 1440p, DLSS Quality,
 //! rays Low and the detail distance High: 8.5 GB of the card in use, another port GB.)
-//! Only 8 GB cards and less keep Series S, with full textures and the detail distance at
-//! High. Textures go down only under 7 GB.
+//! Only 8 GB cards and less keep Series S. Those of 7 to 9 GB get what their preset
+//! ("Performance", [`profile_for`]) sets, line for line (2026-12-30): the first setup puts this
+//! table over the preset, and full textures, the detail distance at High, rays Low and a
+//! finer upscaler took back what the preset is for. Textures go down only under 10 GB.
 //!
 //! 2026-12-24, an RTX 5070 Ti taken for smaller cards (`CMAC_CARD_LIKE_MB`),
 //! Series S at 1080p, a city flight: as an RTX 4060 (7,188 MB for the game)
 //! 4,894 MB in use without rays and 5,124 MB with rays Low, 73.6 and 74.6
 //! fps; as a 6 GB card (5,187 MB) 4,760 MB without rays and with full
-//! textures. So an RTX card of 8 GB has rays Low like every larger one. No
-//! real card of that size has been measured, and no AMD one: those of 8 GB
-//! keep rays Off until one has.
+//! textures. So rays Low fit an RTX card of 8 GB, and the table gave them to it until
+//! 2026-12-30; its preset traces none. No real card of that size has been measured, and no
+//! AMD one.
 //!
 //! Since 2026-12-23 it agrees with the presets on a card of 10 GB or more: the console's
 //! detail distances and Ray Reconstruction where the card is quick enough for it
@@ -167,19 +169,17 @@ pub(super) fn table(card: Card, screen_h: Option<u32>) -> Vec<Set> {
             Set::Textures(1),
         ]),
         // 8 GB: Series S keeps the render targets small (Series X gave 2 to
-        // 12 fps in 10 reports); everything else at its best. Rays Low on an
-        // RTX card since 2026-12-24 (module comment). They were Off: the
-        // engine held 7.0 to 7.3 GB of a 7.2 GB budget without them, mostly
-        // the alias pool's copies, 1,392 MB then and 468 MB now.
+        // 12 fps in 10 reports); everything else as "Performance" has it on such a
+        // card, so that the first setup does not undo the preset (module comment).
         7..=9 => out.extend([
             Set::Console(true),
             Set::Output(1),
-            Set::Upscaler(if card.slow { 3 } else { 2 }),
-            Set::RayTracing(if card.rtx > 0 { 1 } else { 0 }),
-            Set::RayReconstruction(card.runs_ray_reconstruction()),
-            Set::Draw(1),
+            Set::Upscaler(3),
+            Set::RayTracing(0),
+            Set::RayReconstruction(false),
+            Set::Draw(0),
             Set::Stream(None),
-            Set::Textures(0),
+            Set::Textures(1),
         ]),
         // 10 to 13 GB: Series X with the game's own streaming budget (it fits: module
         // comment), rays at Low on every card, as another port always runs them: with Off
@@ -365,8 +365,7 @@ mod tests {
         assert!(card("AMD Radeon RX 6800 XT", 16 * GB).slow_rays && !card("AMD Radeon RX 9060 XT", 16 * GB).slow_rays);
     }
 
-    /// No card of 10 GB or more is sent to the Series S profile, and none of
-    /// 7 GB or more gets lower textures; an 8 GB one, with no rays, the longer distances.
+    /// No card of 10 GB or more is sent to the Series S profile or gets lower textures.
     #[test]
     fn mid_range_cards_keep_their_fidelity() {
         for (name, gb) in [("RTX 4070", 12), ("RTX 4070 Ti", 12), ("RTX 3080", 10), ("RTX 3060", 12), ("RTX 5070", 12), ("RTX 4080", 16)] {
@@ -376,8 +375,8 @@ mod tests {
         }
         for (name, gb) in [("RTX 3070", 8), ("RTX 4060", 8), ("RTX 3060 Ti", 8), ("RTX 4070", 12), ("RTX 4090", 24)] {
             let s = sets(name, gb);
-            assert!(s.contains(&Set::Textures(0)), "{name}");
-            assert_eq!(s.contains(&Set::Draw(1)), gb < 10, "{name}");
+            assert_eq!(s.contains(&Set::Textures(0)), gb >= 10, "{name}");
+            assert!(s.contains(&Set::Draw(0)), "{name}");
         }
         // 10 GB and more: the game's own streaming budget, as another port (a lower one
         // scales the title's texture budgets down).
@@ -430,9 +429,9 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(2)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.contains(&Set::RayTracing(3)), "{name}");
         }
-        // No RTX card of 8 GB or more is told to turn rays Off (every ray
+        // No RTX card of 10 GB or more is told to turn rays Off (every ray
         // misses then: no reflections in windows).
-        for (name, gb) in [("RTX 4060", 8), ("RTX 3070", 8), ("RTX 2080", 8), ("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
+        for (name, gb) in [("RTX 3080", 10), ("RTX 2080 Ti", 11), ("RTX 3060", 12), ("RTX 4070", 12), ("RTX 4060 Ti", 16), ("RTX 5060 Ti", 16)] {
             assert!(!sets(name, gb).contains(&Set::RayTracing(0)), "{name}");
         }
         assert!(sets("RTX 5070 Ti", 16).contains(&Set::Stream(None)));
@@ -443,8 +442,11 @@ mod tests {
             assert!(s.contains(&Set::RayTracing(rays)) && s.contains(&Set::Console(false)) && s.contains(&Set::Draw(0)), "{name}");
             assert!(!s.iter().any(|x| matches!(x, Set::RayReconstruction(_))), "{name}");
         }
-        // 8 GB: rays Low on RTX; not measured on AMD, so Off there (2026-12-24).
-        assert!(sets("RTX 4060", 8).contains(&Set::RayTracing(1)) && sets("RX 7600", 8).contains(&Set::RayTracing(0)));
+        // 8 GB: as "Performance" there, on a quick card and a slow one alike (2026-12-30).
+        for name in ["RTX 4060", "RTX 3070", "RTX 2080", "RX 7600"] {
+            let s = sets(name, 8);
+            assert!([Set::Console(true), Set::Upscaler(3), Set::RayTracing(0), Set::Textures(1)].iter().all(|x| s.contains(x)), "{name}");
+        }
         // Under 7 GB: textures down.
         assert!(sets("RTX 2060", 6).contains(&Set::Textures(1)) && sets("RTX 2060", 6).contains(&Set::RayTracing(0)));
     }

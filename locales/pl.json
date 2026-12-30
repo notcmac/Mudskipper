@@ -975,7 +975,7 @@
     "launcher.hub.prompts": "Ikony przycisków",
     "launcher.hub.stop": "ZATRZYMAJ",
     "launcher.hub.closing": "Zamykanie...",
-  "launcher.lowend.about": "Dobrane do generacji i pamięci twojej karty: najlepszy obraz, który płynnie obsłuży. Series S tylko na kartach z 8 GB lub mniej, tekstury obniżane tylko poniżej 7 GB. Nic się nie zmieni, dopóki nie naciśniesz Zastosuj.",
+  "launcher.lowend.about": "Dobrane do generacji i pamięci twojej karty: najlepszy obraz, który płynnie obsłuży. Series S tylko na kartach z 8 GB lub mniej, tekstury obniżane tylko poniżej 10 GB. Nic się nie zmieni, dopóki nie naciśniesz Zastosuj.",
   "launcher.lowend.card_matches": "Twoje ustawienia odpowiadają zaleceniom dla twojej {0} ({1} GB).",
   "launcher.lowend.for_card": "Zalecane dla twojej {0} ({1} GB):",
   "launcher.lowend.game_own": "Własny gry",

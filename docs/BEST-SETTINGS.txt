@@ -4,11 +4,12 @@ Mudskipper 2.2
 
 The launcher knows this list. The quickest way to use it:
 
-  First setup ....................... picks your card's preset for you (Potato, Low, Medium,
-                                      High or Ultra) and fits it to your card
+  First setup ....................... picks your card's preset for you (Potato, Performance,
+                                      Balanced, Quality or Best picture) and fits it to
+                                      your card
   Ready Check > Recommended settings  each setting for your card; nothing changes until you
                                       press Apply
-  Settings .......................... every preset, in the bar at the top
+  Settings .......................... every preset, at the top
 
 THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the size of your card's memory, its
 generation, about 170 player reports read on 2026-12-09, and play on an RTX 5070 Ti. Nobody has
@@ -53,33 +54,34 @@ xx60 card", an RX x600 counts too.
 
 6 GB (below the 8 GB the game needs: expect trouble)
 ----------------------------------------------------
-  Graphics preset ....... Low (Potato on 4 GB or less)
+  Graphics preset ....... Performance (Potato on 4 GB or less)
   Console ............... Xbox Series S
   Output resolution ..... 1920 x 1080
   Upscaler .............. Performance
   Ray tracing ........... Off
-  Texture detail ........ 2 levels down
+  Draw distance ......... High
+  Texture detail ........ 1 level down
 
 
 8 GB
 ----
-  Graphics preset ....... Low
+  Graphics preset ....... Performance
   Console ............... Xbox Series S
   Output resolution ..... 1920 x 1080
-  Upscaler .............. Balanced (Performance on an xx50 or xx60 card)
+  Upscaler .............. Performance
   Ray tracing ........... Off
-  Draw distance ......... High
-  Texture detail ........ Full
+  Draw distance ......... Console
+  Texture detail ........ 1 level down
   Why: as Xbox Series X, 8 GB cards gave 2 to 12 fps in 10 player reports. Series S keeps the
-  memory free, and the High draw distance puts back most of what Series S takes away.
+  memory free.
 
 
 10 TO 12 GB
 -----------
-  Graphics preset ....... Medium (Low on an xx50 or xx60 card)
+  Graphics preset ....... Balanced (Performance on an xx50 or xx60 card)
   Console ............... Xbox Series X
   Output resolution ..... 2560 x 1440 (1920 x 1080 on an xx50 or xx60 card or a 1080p screen)
-  Upscaler .............. Balanced (Quality on a 1080p screen)
+  Upscaler .............. Balanced (Quality on a 1080p screen, but not on an xx50 or xx60 card)
   Ray tracing ........... Low
   Ray Reconstruction .... On with an RTX 4070 or 5070 of any kind, otherwise Off
   Draw distance ......... Console
@@ -90,11 +92,12 @@ xx60 card", an RX x600 counts too.
 
 16 GB
 -----
-  Graphics preset ....... Medium (Low on an xx60 card)
+  Graphics preset ....... Balanced (Performance on an xx60 card)
   Console ............... Xbox Series X
   Output resolution ..... 2560 x 1440 (1920 x 1080 on a 1080p screen)
-  Upscaler .............. Balanced (Quality on a 1080p screen)
-  Ray tracing ........... Medium (Low on an xx60 card or an RX 6000)
+  Upscaler .............. Balanced (Quality on a 1080p screen, but not on an xx60 card)
+  Ray tracing ........... High on an RTX card, where Medium is the same; Medium on a Radeon
+                          (Low on an xx60 card or an RX 6000)
   Ray Reconstruction .... On with an RTX 4070 Ti Super, 4080, 5070 Ti or 5080, otherwise Off
   Draw distance ......... Console
   Texture detail ........ Full
@@ -102,11 +105,11 @@ xx60 card", an RX x600 counts too.
 
 24 GB AND MORE
 --------------
-  Graphics preset ....... High (Medium on an RTX 3090 or 3090 Ti)
+  Graphics preset ....... Quality (Balanced on an RTX 3090 or 3090 Ti)
   Console ............... Xbox Series X
-  Output resolution ..... 2560 x 1440 or your screen's
-  Upscaler .............. Quality (Balanced on an RTX 3090 or 3090 Ti)
-  Ray tracing ........... Medium
+  Output resolution ..... 2560 x 1440 (1920 x 1080 on a 1080p screen)
+  Upscaler .............. Quality (Balanced on an RTX 3090 or 3090 Ti, but on a 1080p screen)
+  Ray tracing ........... High on an RTX card, Medium on a Radeon
   Ray Reconstruction .... On with an RTX 4090 or 5090, otherwise Off
   Draw distance ......... Console
   Texture detail ........ Full
@@ -114,7 +117,7 @@ xx60 card", an RX x600 counts too.
 
 WANT MORE FRAMES?  In this order
 --------------------------------
-  1. Graphics preset one step faster: Ultra > High > Medium > Low > Potato.
+  1. Graphics preset one step faster: Best picture > Quality > Balanced > Performance > Potato.
   2. Upscaler one step lower (Quality > Balanced > Performance). Ultra Performance (Potato's) draws
      blue faults on shorelines: keep it for a PC that runs nothing else.
   3. Ray tracing one step lower.
@@ -123,7 +126,8 @@ WANT MORE FRAMES?  In this order
 
 WANT A BETTER PICTURE?
 ----------------------
-  - The High or Ultra preset (Ultra needs a strong card), or Custom at Upscaler Quality.
+  - The Quality or Best picture preset (Best picture needs a strong card), or your own at
+    Upscaler Quality.
   - Raw Reflections (Beer RR), RTX cards: Settings, one click. It works through Ray
     Reconstruction, so it costs an RTX 20 or 30 more than it does an RTX 40 or 50.
   - Texture sharpness: Sharp.

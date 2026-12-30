@@ -1011,7 +1011,7 @@
     "launcher.hub.prompts": "Controller button icons",
     "launcher.hub.stop": "STOP",
     "launcher.hub.closing": "Closing...",
-  "launcher.lowend.about": "Picked for your card's generation and memory: the best picture it runs smoothly. Series S only on 8 GB cards and less, textures lowered only under 7 GB. Nothing changes until you press Apply.",
+  "launcher.lowend.about": "Picked for your card's generation and memory: the best picture it runs smoothly. Series S only on 8 GB cards and less, textures lowered only under 10 GB. Nothing changes until you press Apply.",
   "launcher.lowend.card_matches": "Your settings match the recommendation for your {0} ({1} GB).",
   "launcher.lowend.for_card": "Recommended for your {0} ({1} GB):",
   "launcher.lowend.game_own": "Game's own",

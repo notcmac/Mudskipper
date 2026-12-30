@@ -975,7 +975,7 @@
     "launcher.hub.prompts": "手柄按键图标",
     "launcher.hub.stop": "停止",
     "launcher.hub.closing": "正在关闭...",
-  "launcher.lowend.about": "按显卡的代数和显存挑选：流畅运行下的最佳画面。仅 8 GB 及以下的显卡使用 Series S，仅低于 7 GB 时降低纹理。按\"应用\"之前不会更改任何设置。",
+  "launcher.lowend.about": "按显卡的代数和显存挑选：流畅运行下的最佳画面。仅 8 GB 及以下的显卡使用 Series S，仅低于 10 GB 时降低纹理。按\"应用\"之前不会更改任何设置。",
   "launcher.lowend.card_matches": "你的设置与 {0}（{1} GB）的推荐一致。",
   "launcher.lowend.for_card": "为你的 {0}（{1} GB）推荐：",
   "launcher.lowend.game_own": "游戏自带",
