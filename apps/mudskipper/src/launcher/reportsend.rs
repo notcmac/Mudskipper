@@ -4,9 +4,10 @@
 //! "Report a problem" makes one zip (`crate::ziplogs::bug_report`). Where this launcher knows an address to send it to, the box has "Send" and the zip
 //! goes there; nothing goes anywhere without that press. Without an address, or where sending fails, the zip is copied for the player to paste.
 //!
-//! **The address** is the team's report server, named at build time (`MUD_REPORT_URL`). This program is public, so a Discord webhook must never be built in:
-//! whoever reads it out could post past every check here. One named at build time is not used ([`built_in`]). The file `report-address.txt` in the
-//! launcher's folder names another address, a webhook too, for the PC it lies on alone (the team's own). It goes into no zip and no log.
+//! **The address**: the file `report-address.txt` in the launcher's folder, for the PC it lies on alone; else the team's report server, named at build
+//! time (`MUD_REPORT_URL`); else the team's own channel (`assets/report-link.txt`), so that testers can send without anything set up. A build that names
+//! the server does not hold the channel's link. Whoever has that link can post past every check here: make a new one in Discord when that happens.
+//! No address goes into a zip or a log.
 //!
 //! **What is checked** before anything goes: links are taken out of the player's words ([`clean`]), slurs are refused ([`rude`]), one report in ten minutes
 //! and three a day ([`due`]), the same words once ([`again`]). Nobody is called by it (`allowed_mentions`). The files are the launcher's own zip. The
@@ -50,7 +51,7 @@ fn is_discord(host: &str) -> bool {
     ["discord.com", "discordapp.com", "discord.gg"].iter().any(|d| host == *d || host.strip_suffix(d).is_some_and(|front| front.ends_with('.')))
 }
 
-/// The address this program was built with, if it may be used: a webhook of Discord's may not (it would be public).
+/// The server this program was built with, if it may be used: a webhook of Discord's is none.
 fn built_in(named: Option<&str>) -> Option<String> {
     let address = named?.trim();
     (!is_discord(parts(address)?.0)).then(|| address.to_owned())
@@ -58,7 +59,17 @@ fn built_in(named: Option<&str>) -> Option<String> {
 
 fn address() -> Option<String> {
     let own = home().and_then(|h| std::fs::read_to_string(h.join(ADDRESS_FILE)).ok()).map(|t| t.trim().to_owned()).filter(|a| parts(a).is_some());
-    own.or_else(|| built_in(option_env!("MUD_REPORT_URL")))
+    own.or_else(|| built_in(option_env!("MUD_REPORT_URL"))).or_else(|| channel(CHANNEL))
+}
+
+/// The link of the team's channel, in builds without a report server.
+const CHANNEL: Option<&str> = match option_env!("MUD_REPORT_URL") {
+    Some(_) => None,
+    None => Some(include_str!("../../assets/report-link.txt")),
+};
+
+fn channel(named: Option<&str>) -> Option<String> {
+    named.map(str::trim).filter(|a| parts(a).is_some()).map(str::to_owned)
 }
 
 /// Whether a report can go by itself from here.
@@ -429,6 +440,15 @@ mod tests {
         if let Some(named) = option_env!("MUD_REPORT_URL") {
             assert!(!named.contains("discord"), "this build names a Discord address");
         }
+    }
+
+    #[test]
+    fn without_a_server_reports_go_to_the_teams_channel() {
+        assert_eq!(channel(Some(" https://discord.com/api/webhooks/1/x\r\n")).as_deref(), Some("https://discord.com/api/webhooks/1/x"));
+        assert_eq!(channel(Some("http://discord.com/api/webhooks/1/x")), None);
+        assert_eq!((channel(Some("")), channel(None)), (None, None));
+        // (Said without the link: a test's output may be public.)
+        assert!(option_env!("MUD_REPORT_URL").is_none() || CHANNEL.is_none(), "a build with a server holds the channel's link");
     }
 
     #[test]

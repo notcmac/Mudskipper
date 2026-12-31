@@ -43,6 +43,10 @@ const EXAMPLE_USERS: &[&str] = &[
     "smith", "tést-user", "zoe", "zoë", "张伟",
 ];
 
+/// The one file that holds the link of the team's channel on purpose: the launcher sends problem
+/// reports there in builds without a report server.
+const REPORT_LINK_FILE: &str = "apps/mudskipper/assets/report-link.txt";
+
 /// A real report link's number is far longer; the tests use `1`.
 const LINK_NUMBER_DIGITS: usize = 6;
 
@@ -100,7 +104,7 @@ pub fn check(path: &str, content: &[u8], words: &[Word]) -> Vec<String> {
         if has_user_folder(&ascii_lower) {
             found.push(format!("{line_number}: a Windows user folder with a name"));
         }
-        if has_report_link(&ascii_lower) {
+        if path != REPORT_LINK_FILE && has_report_link(&ascii_lower) {
             found.push(format!("{line_number}: a link that accepts reports"));
         }
         if !words.is_empty() {
@@ -275,6 +279,7 @@ mod tests {
             findings(&link("123456789012345678/abc")),
             ["1: a link that accepts reports"]
         );
+        assert_eq!(check(super::REPORT_LINK_FILE, link("123456789012345678/abc").as_bytes(), &[]), [""; 0]);
         assert_eq!(findings(&link("1/x")), [""; 0]);
         assert_eq!(findings(&link("<id>/<token>")), [""; 0]);
     }

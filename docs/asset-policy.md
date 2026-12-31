@@ -102,7 +102,9 @@ The repository is public, so `cargo xtask policy` also stops:
   `Public` and the made-up names our tests use (the list is in
   `tools/xtask/src/private_data.rs`);
 * the local working files `.gitignore` names, should one be added by force;
-* links that accept reports (a webhook's address with its number).
+* links that accept reports (a webhook's address with its number), except the one
+  in `apps/mudskipper/assets/report-link.txt`, where the launcher sends problem
+  reports in builds without a report server.
 
 It names the file, the line and the kind, not the text it found.
 
