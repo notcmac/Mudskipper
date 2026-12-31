@@ -221,7 +221,14 @@ impl Redactor {
             let before = line[..at].chars().next_back().filter(|_| !after_file(&line[..at], rest));
             if let Some(len) = web_address(before, rest) {
                 let end = rest[..len].find('?').unwrap_or(len);
-                out.push_str(&line[kept..at + end]);
+                // (`https://name:password@host`: who signs in there, 2026-12-31.)
+                let host = rest.find("://").map_or(0, |colon| colon + 3).min(end);
+                let own = rest[host..end].split(['/', '#']).next().and_then(|server| server.rfind('@')).unwrap_or(0);
+                out.push_str(&line[kept..at + host]);
+                if own > 0 {
+                    out.push_str("<private>");
+                }
+                out.push_str(&rest[host + own..end]);
                 if end < len {
                     out.push_str("?<private>");
                 }
@@ -272,17 +279,27 @@ const LAUNCHER: &str = "<launcher>";
 /// `\u00eb` (a folder's name would seem to end there).
 fn from_json(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(at) = rest.find("\\u") {
-        let letter = rest.get(at + 2..at + 6).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32).filter(|c| !c.is_ascii() && c.is_alphabetic());
-        out.push_str(&rest[..at]);
-        match letter {
-            Some(c) => out.push(c),
-            None => out.push_str(rest.get(at..at + 2).unwrap_or("")),
+    let mut kept = 0;
+    for (at, _) in line.match_indices("\\u") {
+        // (A folder's name after its stroke, 2026-12-31: `D:\uface` was no path any more. In JSON
+        // the stroke is doubled, and nothing but one follows a drive.)
+        let before = line[..at].trim_end_matches('\\');
+        let folder = if before.len() == at { ends_in_drive(before) } else { (at - before.len()) % 2 == 1 };
+        let hex = line.get(at + 2..at + 6).filter(|_| !folder);
+        let letter = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32).filter(|c| !c.is_ascii() && c.is_alphabetic());
+        if let Some(c) = letter {
+            out.push_str(&line[kept..at]);
+            out.push(c);
+            kept = at + 6;
         }
-        rest = &rest[at + if letter.is_some() { 6 } else { 2 }..];
     }
-    out + rest
+    out + &line[kept..]
+}
+
+/// Whether `text` ends in a drive (`D:`).
+fn ends_in_drive(text: &str) -> bool {
+    let mut back = text.chars().rev();
+    back.next() == Some(':') && back.next().is_some_and(|c| c.is_ascii_alphabetic()) && !back.next().is_some_and(word)
 }
 
 /// `name` as it may stand in a text: as it is, and with its spaces or its
@@ -813,6 +830,35 @@ mod tests {
         }
         assert_eq!(r.line(r"copied D:\Old Games\a: error 5"), r"copied D:\<path with spaces>: error 5");
         assert_eq!(r.line("token = abc"), "token =<private>");
+    }
+
+    /// 2026-12-31: a folder that begins with `u` and four hex digits is no letter of JSON's, and
+    /// the letters JSON writes so are still read.
+    #[test]
+    fn a_folder_is_no_letter_of_json() {
+        let r = redactor();
+        for (input, expected) in [
+            (r"open D:\uface\Private\x.ini: error 5", r"open D:\<path>\x.ini: error 5"),
+            (r#"{"file":"D:\\uface\\Private\\x.ini"}"#, r#"{"file":"D:\\<path>\\x.ini"}"#),
+            (r#"{"file":"D:\\\u00eblan Private\\x.ini"}"#, r#"{"file":"D:\\<path with spaces and unusual letters>\\x.ini"}"#),
+            (r#"{"by":"Zo\u00eb Li"}"#, r#"{"by":"<user>"}"#),
+            (r"Zo\u00eb Li was here", "<user> was here"),
+        ] {
+            assert_eq!(r.line(input), expected);
+        }
+    }
+
+    /// 2026-12-31: who signs in at an address goes with the password; the address stays.
+    #[test]
+    fn an_address_says_nobodys_name() {
+        let r = redactor();
+        for (input, expected) in [
+            ("GET https://bob:hunter2@files.example.com/a/b.zip?key=1", "GET https://<private>@files.example.com/a/b.zip?<private>"),
+            ("GET https://bob@localhost:80, failed", "GET https://<private>@localhost:80, failed"),
+            ("https://example.com/@someone/page", "https://example.com/@someone/page"),
+        ] {
+            assert_eq!(r.line(input), expected);
+        }
     }
 
     /// `redact_ipv6_addresses_without_hiding_diagnostic_context`.

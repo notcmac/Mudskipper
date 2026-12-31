@@ -111,6 +111,8 @@ pub(super) enum Said {
 #[derive(Default)]
 pub(super) struct Market {
     loaded: bool,
+    /// What the two lists were when they were read or written last ([`together`]).
+    was: (Vec<Source>, Vec<Kept>),
     pub(super) sources: Vec<Source>,
     pub(super) shelves: HashMap<String, Shelf>,
     pub(super) kept: Vec<Kept>,
@@ -242,6 +244,15 @@ fn kept_text(kept: &[Kept]) -> String {
     kept.iter().map(|k| line(k) + "\n").collect()
 }
 
+/// `ours`, with what another launcher has done to the list since it `was` read or written here:
+/// what stands new in `theirs` comes in, and what we have left alone is as it is there, or gone.
+fn together<T: Clone + PartialEq>(was: &[T], ours: &[T], theirs: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+    let of = |list: &[T], one: &T| list.iter().find(|other| same(other, one)).cloned();
+    let left_alone = |one: &T| of(was, one).as_ref() == Some(one);
+    let kept = ours.iter().filter_map(|one| if left_alone(one) { of(theirs, one) } else { Some(one.clone()) });
+    kept.chain(theirs.iter().filter(|one| of(was, one).is_none() && of(ours, one).is_none()).cloned()).collect()
+}
+
 impl Market {
     /// A mod's newest listing.
     pub(super) fn listed(&self, key: &Key) -> Option<&Listed> {
@@ -281,19 +292,47 @@ impl Market {
     fn read_in(&mut self, home: &Path, given: Vec<Source>) -> Result<bool> {
         let read = |name: &str| settings_file::to_change(&home.join(name)).with_context(|| format!("opening {name}"));
         let (sources, kept) = (read(SOURCES)?, read(KEPT)?);
+        self.was = (sources_of(&sources), kept_of(&kept));
         let (sources, new) = with_given(&sources, given);
-        (self.sources, self.kept, self.loaded) = (sources, kept_of(&kept), true);
+        (self.sources, self.kept, self.loaded) = (sources, self.was.1.clone(), true);
         Ok(new)
     }
 
-    fn save_in(&mut self, home: &Path) {
-        let write = |name: &str, text: &str| -> Result<()> {
-            ensure!(self.loaded, "{name} could not be opened before, so it is left as it is");
-            std::fs::create_dir_all(home)?;
-            settings_file::write(&home.join(name), text).with_context(|| format!("writing {name}"))
+    /// Takes in what another launcher has written into the lists since (2026-12-31: the one that
+    /// wrote last put its own over it, and what the other had installed was in no list any more).
+    /// A list that is not there says nothing.
+    fn take_in(&mut self, home: &Path) -> Result<()> {
+        let read = |name: &str| -> Result<Option<String>> {
+            let file = home.join(name);
+            if !file.exists() {
+                return Ok(None);
+            }
+            settings_file::to_change(&file).map(Some).with_context(|| format!("opening {name}"))
         };
-        let done = write(SOURCES, &sources_text(&self.sources)).and_then(|()| write(KEPT, &kept_text(&self.kept)));
-        if let Err(e) = done {
+        if let Some(text) = read(SOURCES)? {
+            self.sources = together(&self.was.0, &self.sources, &sources_of(&text), |a, b| a.address == b.address);
+            self.sources.truncate(MOST_SOURCES);
+        }
+        if let Some(text) = read(KEPT)? {
+            self.kept = together(&self.was.1, &self.kept, &kept_of(&text), |a, b| a.key == b.key);
+        }
+        Ok(())
+    }
+
+    fn write_in(&mut self, home: &Path) -> Result<()> {
+        ensure!(self.loaded, "{KEPT} could not be opened before, so it is left as it is");
+        std::fs::create_dir_all(home)?;
+        self.take_in(home)?;
+        let write = |name: &str, text: &str| settings_file::write(&home.join(name), text).with_context(|| format!("writing {name}"));
+        write(SOURCES, &sources_text(&self.sources))?;
+        self.was.0.clone_from(&self.sources);
+        write(KEPT, &kept_text(&self.kept))?;
+        self.was.1.clone_from(&self.kept);
+        Ok(())
+    }
+
+    fn save_in(&mut self, home: &Path) {
+        if let Err(e) = self.write_in(home) {
             tracing::warn!(error = %e, "the Marketplace's list could not be written");
             self.said.push(Said::Bad(e.to_string()));
         }
@@ -476,11 +515,12 @@ pub(super) fn add(address: String, tell: &Tell) {
     });
 }
 
-/// Forgets a source; the mods from it stay.
+/// Forgets a source; the mods from it stay, and what an install from it failed at goes.
 pub(super) fn forget(address: &str) {
     let mut m = market();
     m.sources.retain(|s| s.address != address);
     m.shelves.remove(address);
+    m.busy.retain(|key, (_, step)| key.0 != address || step.busy());
     m.save();
 }
 
@@ -576,7 +616,14 @@ impl Run {
 /// where the player chose among several.
 pub(super) fn install(key: &Key, from: Option<Lead>, tell: &Tell) {
     let mut m = market();
-    let Some(listed) = m.listed(key).cloned() else { return };
+    let Some(listed) = m.listed(key).cloned() else {
+        // (Its source was taken out, or lists it no more, 2026-12-31: nothing was said.)
+        let title = m.kept(key).map_or(&key.1, |k| &k.title);
+        let said = tf("launcher.market.failed", &[title, &t("launcher.market.no_file")]);
+        m.said.push(Said::Bad(said));
+        drop(m);
+        return tell();
+    };
     if m.step(key).is_some_and(Step::busy) {
         return;
     }
@@ -633,11 +680,17 @@ pub(super) fn call_off(key: &Key) {
 /// Takes an installed mod out again.
 pub(super) fn take(key: &Key) -> Result<()> {
     let Some(kept) = market().kept(key).cloned() else { return Ok(()) };
-    shop::take(kept.place, &kept.name)?;
+    take_now(kept.place, &kept.name)?;
     let mut m = market();
     m.kept.retain(|k| k.key != *key);
     m.save();
     Ok(())
+}
+
+/// [`shop::take`], but not while a mod is put in: waited for, that held the window (2026-12-31).
+fn take_now(place: Place, name: &str) -> Result<()> {
+    ensure!(shop::idle().is_some(), "{}", t("launcher.mods.busy"));
+    shop::take(place, name)
 }
 
 /// Where files on their way are kept, each install in a folder of its own.
@@ -1359,6 +1412,59 @@ mod tests {
         assert_eq!(std::fs::read(home.join(format!("{KEPT}.bak"))).unwrap(), bad);
     }
 
+    /// Two launchers open at once: what one adds, changes or takes out stays so when the other
+    /// writes the lists, and a list that is gone takes nothing with it.
+    #[test]
+    fn two_launchers_keep_each_others_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let source = |name: &str| Source { address: format!("https://example.com/{name}"), name: name.to_owned() };
+        let kept = |name: &str, version: &str| Kept {
+            key: ("https://example.com/a".into(), name.into()),
+            title: name.into(),
+            version: version.into(),
+            updated: String::new(),
+            picture: None,
+            page: None,
+            place: Place::Vise,
+            name: name.into(),
+        };
+        let names = |m: &Market| {
+            let mut all: Vec<String> = m.kept.iter().map(|k| format!("{} {}", k.name, k.version)).chain(m.sources.iter().map(|s| s.name.clone())).collect();
+            all.sort();
+            all.join(", ")
+        };
+        let mut start = Market { loaded: true, ..Market::default() };
+        (start.sources, start.kept) = (vec![source("A"), source("B")], vec![kept("camp", "1"), kept("lamps", "1"), kept("tent", "1")]);
+        start.save_in(home);
+        let [mut one, mut two] = std::array::from_fn(|_| {
+            let mut m = Market::default();
+            assert!(!m.read_in(home, Vec::new()).unwrap());
+            m
+        });
+        // One installs a mod, brings another up to date and takes a source out...
+        one.kept.retain(|k| k.name != "lamps");
+        one.kept.extend([kept("boat", "1"), kept("lamps", "2")]);
+        one.sources.retain(|s| s.name != "B");
+        one.save_in(home);
+        // ...the other installs one too, takes one out and adds a source.
+        two.kept.retain(|k| k.name != "tent");
+        two.kept.push(kept("kite", "1"));
+        two.sources.push(source("C"));
+        two.save_in(home);
+        assert_eq!(names(&two), "A, C, boat 1, camp 1, kite 1, lamps 2");
+        one.save_in(home);
+        assert_eq!(names(&one), names(&two));
+        let mut read = Market::default();
+        read.read_in(home, Vec::new()).unwrap();
+        assert_eq!(names(&read), names(&two));
+
+        std::fs::remove_file(home.join(KEPT)).unwrap();
+        one.save_in(home);
+        assert_eq!((names(&one), one.take_said().is_empty()), (names(&two), true));
+        assert!(std::fs::read_to_string(home.join(KEPT)).unwrap().contains("boat"));
+    }
+
     /// What is on its way in another launcher that runs stays; what was cut off goes.
     #[test]
     fn two_launchers_do_not_share_a_folder() {
@@ -1397,6 +1503,7 @@ mod tests {
         assert_eq!(into.join().unwrap().unwrap(), Place::Mods);
 
         let turn = shop::idle().expect("nothing is put in any more");
+        assert_eq!(take_now(Place::Mods, "Lamps").unwrap_err().to_string(), t("launcher.mods.busy"), "said at once, not waited for");
         let out = std::thread::spawn(|| shop::take(Place::Mods, "Lamps"));
         std::thread::sleep(Duration::from_millis(200));
         assert!(!out.is_finished() && shop::there(Place::Mods, "Lamps").is_some(), "taken out beside another");

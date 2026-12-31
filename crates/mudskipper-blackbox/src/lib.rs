@@ -344,7 +344,7 @@ pub struct Config {
     pub enabled: bool,
     /// Where session files go ([`store::default_dir`]).
     pub dir: PathBuf,
-    /// Memory for rings, notes and strings: `MUD_BB_MB` (48 by default).
+    /// Memory for rings, notes and strings: `MUD_BB_MB` (64 by default).
     pub ring_bytes: usize,
     /// The folder's `.bb` files are kept under this: `MUD_BB_DISK_MB` (1024 by default).
     pub disk_bytes: u64,

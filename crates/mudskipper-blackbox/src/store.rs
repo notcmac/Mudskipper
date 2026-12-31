@@ -16,6 +16,7 @@
 //! LEB128 varint; zlib does the rest.
 
 use crate::schema::{self, COLS, COUNTERS, EventKind, EventRec, FrameRec, Kind, Unit};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -622,9 +623,12 @@ pub fn new_session_name(dir: &Path, unix_secs: u64) -> String {
 }
 
 /// Deletes the oldest `.bb` files of `dir` (by modified time) until they
-/// take `cap` bytes or less; never `keep`. Gives the files deleted.
+/// take `cap` bytes or less; never `keep`. With a session's last one go its
+/// page and its case folder (2026-12-31). Gives the files deleted.
 pub fn enforce_disk_cap(dir: &Path, cap: u64, keep: Option<&Path>) -> io::Result<u64> {
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut parts: BTreeMap<String, u32> = BTreeMap::new();
+    let session_of = |path: &Path| parse_part_name(&path.file_name()?.to_string_lossy()).map(|(session, _)| session).filter(|s| !s.is_empty());
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -634,6 +638,9 @@ pub fn enforce_disk_cap(dir: &Path, cap: u64, keep: Option<&Path>) -> io::Result
         let md = entry.metadata()?;
         if !md.is_file() {
             continue;
+        }
+        if let Some(session) = session_of(&path) {
+            *parts.entry(session).or_default() += 1;
         }
         files.push((md.modified().unwrap_or(std::time::UNIX_EPOCH), md.len(), path));
     }
@@ -650,6 +657,15 @@ pub fn enforce_disk_cap(dir: &Path, cap: u64, keep: Option<&Path>) -> io::Result
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
             deleted += 1;
+            if let Some(session) = session_of(&path)
+                && let Some(left) = parts.get_mut(&session)
+            {
+                *left -= 1;
+                if *left == 0 {
+                    let _ = std::fs::remove_file(dir.join(format!("{session}.html")));
+                    let _ = std::fs::remove_dir_all(dir.join(format!("{session}.cases")));
+                }
+            }
         }
     }
     Ok(deleted)
@@ -732,6 +748,42 @@ mod tests {
         assert_eq!(back.event_kinds.len(), EventKind::ALL.len());
         assert_eq!((back.build.as_str(), back.part, back.schema), ("1.5.4 test", 2, schema::SCHEMA_VERSION));
         assert!(Header::decode(b"not a file at all").is_err());
+    }
+
+    /// A session's page and case folder go with its last part, and with no other one.
+    #[test]
+    fn a_page_goes_with_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |name: &str| dir.path().join(name);
+        let old = |name: &str, day: u64| {
+            let file = File::create(of(name)).unwrap();
+            file.set_len(100).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400)).unwrap();
+        };
+        for (name, day) in [("session-1.bb", 1), ("session-1.p1.bb", 2), ("session-2.bb", 3), ("session-2.p1.bb", 4), ("session-10.bb", 5)] {
+            old(name, day);
+        }
+        for session in ["session-1", "session-2", "session-10"] {
+            std::fs::create_dir_all(of(&format!("{session}.cases")).join("case-1")).unwrap();
+            std::fs::write(of(&format!("{session}.cases")).join("case-1").join("case.md"), "# a case").unwrap();
+            std::fs::write(of(&format!("{session}.html")), "a page").unwrap();
+        }
+        for other in ["session-1.txt", "session-1b.html", "notes.html", ".html"] {
+            std::fs::write(of(other), "not its own").unwrap();
+        }
+        let names = || {
+            let mut all: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            all.sort();
+            all
+        };
+        let before = names();
+        // One of its two parts goes: the rest stays.
+        assert_eq!(enforce_disk_cap(dir.path(), 400, None).unwrap(), 1);
+        assert_eq!(names(), before.iter().filter(|n| *n != "session-1.bb").cloned().collect::<Vec<_>>());
+        // Its last one, and one of the next session's.
+        assert_eq!(enforce_disk_cap(dir.path(), 200, None).unwrap(), 2);
+        let gone = ["session-1.bb", "session-1.p1.bb", "session-1.html", "session-1.cases", "session-2.bb"];
+        assert_eq!(names(), before.iter().filter(|n| !gone.contains(&n.as_str())).cloned().collect::<Vec<_>>());
     }
 
     #[test]

@@ -99,6 +99,15 @@ fn mark(word: &str) -> u64 {
 
 /// The words with every link taken out, no signs that only steer, and not too long.
 pub(super) fn clean(words: &str) -> String {
+    short(&cleaned(words))
+}
+
+fn short(words: &str) -> String {
+    words.chars().take(WORDS).collect()
+}
+
+/// [`clean`], as long as it is.
+fn cleaned(words: &str) -> String {
     let mut out = String::new();
     for (n, line) in words.lines().enumerate() {
         if n > 0 {
@@ -111,7 +120,7 @@ pub(super) fn clean(words: &str) -> String {
             if is_link(word) { out.push_str(REMOVED) } else { out.extend(word.chars().filter(|c| !c.is_control() && !is_unseen(*c))) }
         }
     }
-    out.trim().chars().take(WORDS).collect()
+    out.trim().to_owned()
 }
 
 /// The player's words as a report has them, sent and in its file: [`clean`], and without what the
@@ -121,8 +130,9 @@ pub(super) fn told(words: &str) -> String {
 }
 
 fn told_by(words: &str, redactor: &Redactor) -> String {
-    // (Cleaned first: a sign that shows nothing hides a name from the look for it.)
-    redactor.text(&clean(words))
+    // (Cleaned first: a sign that shows nothing hides a name from the look for it. Shortened last,
+    // 2026-12-31: a name cut in two is not known any more.)
+    short(&redactor.text(&cleaned(words)))
 }
 
 /// Signs that show nothing or turn the text around: with them a link or a word hides from a look at it.
@@ -536,6 +546,11 @@ mod tests {
         assert_eq!(saved, "<user> here, on <computer>.\nIt stops at <home>\\<path>\n<user> again\nD:\\<path with spaces>: black\npassword=<private>");
         assert!(message.contains("> <user> here") && title.contains("<user> here"));
         assert_eq!(told_by("The screen is black at 60.5 fps.", &redactor), "The screen is black at 60.5 fps.");
+        // A name where the words are cut off is no half of a name.
+        for before in WORDS - 14..WORDS {
+            let told = told_by(&format!("{} Zoe Liddell", "a ".repeat(before / 2)), &redactor);
+            assert!(!told.contains("Zoe") && told.chars().count() <= WORDS, "{before}: {told}");
+        }
     }
 
     #[test]
