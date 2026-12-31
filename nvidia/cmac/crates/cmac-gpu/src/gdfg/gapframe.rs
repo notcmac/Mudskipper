@@ -809,8 +809,10 @@ pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -
 /// What the edge passes put in place of their source's text, each found exactly once there (in `SOURCE` and
 /// in `camera_source`'s): the depth helper after `maxc`, the ahead pass's bits (ext.w: 1 reveal, 2 the shadows'
 /// step, 4 STEADY's sharp), and what a point no surface lands on takes; and the shadows' step on the chosen point
-/// before its colour is read ([`FOLLOW_HLSL`]), then the sharpening of that sample (`mudvision::steady`).
-const EDGE_EDITS: [(&str, &str); 4] = [
+/// before its colour is read ([`FOLLOW_HLSL`]), then the sharpening of that sample (`mudvision::steady`); and the
+/// gap-ahead rules' helpers before the ahead pass (`mudvision::gapahead`: ext.w bits 16 class, 32 reactive, 64 thin,
+/// 128 thin's point read), their hold after the reveal, their point read and pull after the sharpening.
+const EDGE_EDITS: [(&str, &str); 5] = [
     (
         "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
         r#"float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
@@ -882,6 +884,14 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
     float3 o = cubic(T2, bp);
     // (STEADY's sharp: ext.w bit 4.)
     if ((mv_bits & 4u) != 0u) o = mv_sharp(T2, bp, o);
+    // (Gap-ahead's thin read, ext.w bit 128: a thin source, one point of the picture, no Catmull-Rom over its edge.)
+    // (Nested: HLSL's && does not short-circuit, and the test reads 13 stash texels.)
+    if ((mv_bits & 128u) != 0u) {
+        if (mv_thin_at(bp)) o = max(T2.SampleLevel(pnt, bp, 0).rgb, 0.0);
+    }
+    // (Gap-ahead's reactive pull, ext.w bit 32: toward N's own point by x's level, 2 to 7 of 7, as mode 0 pulls
+    // without STEADY's REACT; the bit is sent only then, so the slides agree.)
+    if ((mv_bits & 32u) != 0u) o = lerp(o, max(T2.Load(int3(p0, 0)).rgb, 0.0), saturate((mv_level_w(own.w) * 7.0 - 1.0) / 6.0));
 "#,
     ),
     (
@@ -926,6 +936,94 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
             }
         }
     }
+    // (Gap-ahead's hold, ext.w bits 16, 32, 64: GDFG's classed, reactive and thin points keep their own motion.
+    // Where x's own surface (classed, reactive at half or more, or thin) is still at x - s v(x) (the same surface by
+    // 12 %, a class the same class), x takes that, never a farther surface found by another start, the background's
+    // motion, the reveal's pick or CHASE's walk: hair, leaves and wires not punctured by what lies behind them. Where
+    // x's own motion steps off its surface (a mover's trailing band) nothing changes.)
+    if ((mv_bits & 112u) != 0u) {
+        float2 mv_q = x - s * own.xy;
+        float4 mv_o = at_b(mv_q);
+        float4 mv_b = at_b(bp);
+        // (Only where bp is a farther surface and x's own one is still there; then x's own texel no rim the stash's
+        // 3 x 3 dilation added (its picture is what lies beside the thing), and the thin test. Nested: HLSL's && does
+        // not short-circuit, and those read 9 and 13 stash texels.)
+        if (all(mv_q >= 0.0) && all(mv_q <= 1.0) && mv_same_surface(mv_o.z, own.z)
+            && mv_nearness(mv_b.z) < mv_nearness(own.z) && !mv_same_surface(mv_b.z, own.z)) {
+            bool mv_keep = ((mv_bits & 16u) != 0u && mv_class_w(own.w) != 0u && mv_class_w(mv_o.w) == mv_class_w(own.w))
+                || ((mv_bits & 32u) != 0u && mv_level_w(own.w) >= 0.5);
+            if (!mv_keep && (mv_bits & 64u) != 0u) mv_keep = mv_thin_at(x);
+            if (mv_keep) {
+                if (mv_whole_at(x)) bp = mv_q;
+            }
+        }
+    }
+"#,
+    ),
+    (
+        "// The gap frame: this frame carried on by s (prm.w) of a frame along its own\n",
+        r#"// Mud-Vision's gap-ahead rules (ext.w bits 16 class, 32 reactive, 64 thin, 128 thin's point read, 256 the stash
+// dilated once more by the mending pass; `mudvision::gapahead`): GDFG's classed, reactive and thin rules
+// (gdfg.hlsl) for the slides along N's own motion. The stash's fourth channel holds class x 8 + reactive level (0 to
+// 7), as GDFG's `class_of` and `level_of` read it.
+#define MV_SAME_SURFACE 0.12
+uint mv_class_w(float w) { return (uint)floor((w + 0.5) / 8.0); }
+float mv_level_w(float w) { return saturate((w - 8.0 * floor((w + 0.5) / 8.0)) / 7.0); }
+// GDFG's same_surface: the nearness within 12 % of the larger.
+bool mv_same_surface(float za, float zb) {
+    float a = mv_nearness(za), b = mv_nearness(zb);
+    return abs(a - b) <= MV_SAME_SURFACE * max(a, b) + 1e-7;
+}
+// How many texels the stash grew things by: 1 (the stash pass's 3 x 3), 2 with the mending pass's dilation (bit 256).
+int mv_rim() { return ((uint)(ext.w + 0.5) & 256u) != 0u ? 2 : 1; }
+// The stash texel at uv and the used part's last texel.
+int2 mv_texel(float2 uv, out int2 m) {
+    uint sw, sh;
+    T0.GetDimensions(sw, sh);
+    float2 us = prm.xy * float2(sw, sh);
+    m = max(int2(us + 0.5), int2(1, 1)) - 1;
+    return clamp(int2(floor(saturate(uv) * us)), int2(0, 0), m);
+}
+// THIN: the stash texel at uv lies in a run of one surface (same_surface) at most 1 + 2 rims long along its row or
+// its column, a depth step (or the used part's side) past both ends: a render texel wide before the stash grew it (a
+// wire, a hair strand, a leaf), or a gap that narrow once grown over. A thick thing's edge is no run.
+bool mv_thin_at(float2 uv) {
+    int2 m;
+    int2 t = mv_texel(uv, m);
+    int most = 1 + 2 * mv_rim();
+    float z = T0.Load(int3(t, 0)).z;
+    bool thin = false;
+    [unroll] for (int ax = 0; ax < 2; ax++) {
+        int2 d = ax == 0 ? int2(1, 0) : int2(0, 1);
+        int run = 1;
+        [unroll] for (int sd = 0; sd < 2; sd++) {
+            bool open = true;
+            [unroll] for (int k = 1; k <= 5; k++) {
+                int2 q = t + (sd == 0 ? d : -d) * k;
+                bool past = k > most || any(q < 0) || any(q > m);
+                if (open && (past || !mv_same_surface(T0.Load(int3(clamp(q, int2(0, 0), m), 0)).z, z))) open = false;
+                if (open) run++;
+            }
+        }
+        if (run <= most) thin = true;
+    }
+    return thin;
+}
+// The stash texels within a rim of uv's all of its surface (same_surface): no rim the stash grew a thing by (its
+// picture is what lies beside the thing).
+bool mv_whole_at(float2 uv) {
+    int2 m;
+    int2 t = mv_texel(uv, m);
+    int r = mv_rim();
+    float z = T0.Load(int3(t, 0)).z;
+    bool whole = true;
+    [unroll] for (int j = -2; j <= 2; j++)
+        [unroll] for (int i = -2; i <= 2; i++)
+            if (max(abs(i), abs(j)) <= r && !mv_same_surface(T0.Load(int3(clamp(t + int2(i, j), int2(0, 0), m), 0)).z, z)) whole = false;
+    return whole;
+}
+
+// The gap frame: this frame carried on by s (prm.w) of a frame along its own
 "#,
     ),
 ];
@@ -1603,9 +1701,14 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
 }
 
 /// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp,
-/// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal).
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool) -> f32 {
-    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp) + 8 * u8::from(chase && edges.reveal))
+/// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal), and `rules`, the gap-ahead rules' bits
+/// (`mudvision::gapahead::ahead_bits`: 16 class, 32 reactive, 64 thin, 128 thin's point read), with 256 when any is on and the
+/// mending pass dilates the stash once more (`edges.dilate`: the rules' rim is 2 texels then).
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool, rules: u32) -> f32 {
+    let base = u32::from(edges.reveal) + 2 * u32::from(follow) + 4 * u32::from(sharp) + 8 * u32::from(chase && edges.reveal);
+    let rules = rules & crate::gdfg::mudvision::gapahead::bit::EVERY;
+    let dilated = if rules != 0 && edges.dilate { crate::gdfg::mudvision::gapahead::bit::DILATED } else { 0 };
+    (base | rules | dilated) as f32
 }
 
 /// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate, 4 chase (only with dilate); 0: no mending
@@ -1656,6 +1759,7 @@ pub(crate) fn record_edges(
     let sharp = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::SHARP != 0;
     let chase = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0;
     let mend_bits = edge_mend_bits(edges, chase);
+    let rules = crate::gdfg::mudvision::gapahead::ahead_bits(crate::gdfg::mudvision::gapahead::flags(), crate::gdfg::mudvision::steady::flags());
     super::with_stash(list, r.game, |stash| {
         let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
         let depth = [if stash.log_depth { 1.0 } else { 0.0 }, if stash.near_larger { 1.0 } else { 0.0 }];
@@ -1697,7 +1801,7 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase);
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, rules);
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.
