@@ -497,8 +497,16 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     let holds_keys = crate::launcher::keys_file::keep_controls(root);
     // An earlier start that did not finish, or a folder another launcher
     // half cleared: its mark first, so it is never trusted half gone.
-    clear(&dir);
-    if let Err(e) = move_folder(&part, &dir, MOVE_WAIT) {
+    let moved = if holds_keys.as_ref().is_some_and(|keys| keys.starts_with(&dir)) {
+        // (Not where the only copy of the player's keys is in it, 2026-12-31: the files go in
+        // beside them.)
+        let _ = std::fs::remove_file(dir.join(DONE));
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    } else {
+        clear(&dir);
+        move_folder(&part, &dir, MOVE_WAIT)
+    };
+    if let Err(e) = moved {
         let done = if whole(&dir) { Ok(()) } else { write_into(&dir, &files, &tops).with_context(|| format!("moving the unpacked files to {} ({e}), and writing them there", dir.display())) };
         let _ = std::fs::remove_dir_all(&part);
         done?;
@@ -631,6 +639,26 @@ mod tests {
         std::fs::write(&exe, b"kept").unwrap();
         assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    /// 2026-12-31: a repair of the folder the player's keys are in, when they could not be taken
+    /// along first, leaves them there.
+    #[test]
+    fn a_repair_leaves_keys_that_could_not_be_taken_along() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("cmac-engine");
+        let dir = root.join("1111222233334444");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("controls.ini"), "hotkey_specs = F7\n").unwrap();
+        // (Without its program, and with the place their copy is written to taken.)
+        std::fs::write(dir.join(DONE), done_text(2, &["cmac.exe", "D3D12"])).unwrap();
+        std::fs::create_dir_all(root.join("controls.ini.new")).unwrap();
+        let p = pack(&[("cmac.exe", b"MZ"), ("D3D12/D3D12Core.dll", b"core")]);
+        assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
+        assert!(whole(&dir) && !root.join("controls.ini").exists());
+        assert_eq!(std::fs::read(dir.join("cmac.exe")).unwrap(), b"MZ");
+        assert_eq!(std::fs::read_to_string(dir.join("controls.ini")).unwrap(), "hotkey_specs = F7\n");
+        assert!(std::fs::read_dir(&root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".part-")));
     }
 
     #[test]

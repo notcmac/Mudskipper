@@ -353,7 +353,7 @@ pub(in super::super) struct KeyRow {
 const OFF_ON: &[(&str, &str)] = &[("", "launcher.value.off"), ("1", "launcher.value.on")];
 const ON_OFF: &[(&str, &str)] = &[("", "launcher.value.on"), ("0", "launcher.value.off")];
 // (Motion blur's On is written out, 2026-12-31: F1's file may hold the Off of before, and no
-// preset takes that away any more. Not set shows as On too.)
+// preset takes that away any more. Not set shows as F1's file has it, else as On.)
 const BLUR: &[(&str, &str)] = &[("1", "launcher.value.on"), ("0", "launcher.value.off")];
 const DENSITY: &[(&str, &str)] = &[
     ("0", "0%"),
@@ -1013,6 +1013,8 @@ fn listed(id: Id, c: &Choices) -> (Vec<String>, usize) {
         Id::Key(key) => {
             let Some(row) = key_row(key) else { return (Vec::new(), 0) };
             let kept = profiles::extra(c, key).unwrap_or("");
+            // (An effect with nothing chosen here is as F1 has it, 2026-12-31.)
+            let kept = if kept.is_empty() && launcher::cmac::effect_off_in_f1(key) { "0" } else { kept };
             // A value kept another way (1 for 100%, 0 for Full; presets and older files)
             // shows where the same number stands, else as not set (2026-12-20).
             let same = |v: &str| v.eq_ignore_ascii_case(kept) || (!v.is_empty() && v.parse::<f64>().ok().zip(kept.parse::<f64>().ok()).is_some_and(|(a, b)| a == b));
@@ -1182,6 +1184,13 @@ fn set_listed(id: Id, n: usize, c: &mut Choices) {
         Id::Key(key) => {
             let Some(row) = key_row(key) else { return };
             let value = row.values.get(n).map_or("", |(v, _)| v);
+            // (An effect F1 has off, 2026-12-31: its On is written out, to reach F1's file, and Off
+            // is no choice of the launcher's.)
+            let value = match value {
+                "" if launcher::cmac::effect_off_in_f1(key) => "1",
+                "0" if launcher::cmac::effect_off_in_f1(key) => "",
+                value => value,
+            };
             profiles::set(c, key, value);
             // (The triggers' own switch follows their strength, as before.)
             if key == "CMAC_DS_TRIGGER_STRENGTH" {

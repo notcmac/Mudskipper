@@ -389,7 +389,7 @@ fn key_caps(of: &Of, set: &Keys, waits: Option<Who>) -> Vec<Cap> {
 fn pad_caps(action: Option<PadAction>, set: &Keys, chord: fn(u32, bool) -> String, waits: Option<Who>) -> [Vec<Cap>; 2] {
     let chords: Vec<(Who, u32)> = match action {
         Some(action) => set.pads.shown(action).into_iter().enumerate().map(|(at, chord)| (Who::Pad(action, at), chord)).collect(),
-        None => vec![(Who::VisePad, VISE_COMBOS[set.vise.unwrap_or_default().combo])],
+        None => Some(set.vise.unwrap_or_default()).filter(|vise| vise.pad).map(|vise| (Who::VisePad, VISE_COMBOS[vise.combo])).into_iter().collect(),
     };
     let none = action.map_or(Who::VisePad, |action| Who::Pad(action, 0));
     [false, true].map(|second| {
@@ -551,7 +551,7 @@ fn pad_keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
         let top = y + HEAD_H + n as i32 * ROW_H;
         let changed = match action {
             Some(action) => set.pads.changed(*action),
-            None => set.vise.is_some_and(|vise| vise.combo != Vise::default().combo),
+            None => set.vise.is_some_and(|vise| vise.combo != Vise::default().combo || !vise.pad),
         };
         line(ui, t(what), [x, if changed { top - 7 } else { top }, words + 2, CAP_H], MAIN, 0);
         if changed {
@@ -636,11 +636,16 @@ fn vise(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], set: &Keys) -> i32 {
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
     let opens = set.vise.unwrap_or_default();
     let chord = |playstation| rebind::chord(VISE_COMBOS[opens.combo], playstation);
+    // (No line for the controller where VISE's settings have it off.)
+    let controller = opens.pad.then(|| (Icon::Game, t("launcher.info.vise.controller").replace("{0}", &chord(false)).replace("{1}", &chord(true))));
     for (icon, words) in [
-        (Icon::Keyboard, t("launcher.info.vise.keyboard").replace("{0}", &rebind::cap(opens.key))),
-        (Icon::Game, t("launcher.info.vise.controller").replace("{0}", &chord(false)).replace("{1}", &chord(true))),
-        (Icon::Layers, t("launcher.info.vise.mods").to_owned()),
-    ] {
+        Some((Icon::Keyboard, t("launcher.info.vise.keyboard").replace("{0}", &rebind::cap(opens.key)))),
+        controller,
+        Some((Icon::Layers, t("launcher.info.vise.mods").to_owned())),
+    ]
+    .into_iter()
+    .flatten()
+    {
         at += step(ui, paint, icon, ROSE, &words, place(at), MAIN) + 12;
     }
     at - 12 + 18 - y
@@ -1127,6 +1132,11 @@ mod tests {
             pads,
             [["View + Menu / LB + RB + View", "Create + Options / L1 + R1 + Create"], ["View + R3", "Create + R3"], ["RB + \u{2190}", "R1 + \u{2190}"]]
         );
+        // VISE's own settings have the controller off: none, and a click gives it one.
+        let off = Keys { vise: Some(Vise { pad: false, ..Vise::default() }), ..Keys::default() };
+        for caps in pad_caps(None, &off, rebind::short_chord, None) {
+            assert!(caps.len() == 1 && caps[0].says == t("launcher.info.keys.none") && caps[0].id.is_some());
+        }
         // F11 is the full screen's, and VISE's are not to be clicked where it is not installed.
         let clickable = |caps: Vec<Cap>| caps.iter().all(|c| c.id.is_some());
         assert_eq!(KEYS.iter().filter(|(of, _)| !clickable(key_caps(of, &set, None))).count(), 1);

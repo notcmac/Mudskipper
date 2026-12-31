@@ -446,7 +446,7 @@ impl State {
 
     fn give_pad(&mut self, action: PadAction, at: usize, chord: u32) -> Done {
         // (Too few or too many are that alone, whoever else has them.)
-        if (2..=3).contains(&chord.count_ones()) && self.keys.vise.is_some_and(|vise| clash(chord, VISE_COMBOS[vise.combo]) || clash(chord, VISE_ALWAYS)) {
+        if (2..=3).contains(&chord.count_ones()) && self.keys.vise.is_some_and(|vise| vise.pad && (clash(chord, VISE_COMBOS[vise.combo]) || clash(chord, VISE_ALWAYS))) {
             return Err(t("launcher.info.keys.no.vise").to_owned());
         }
         let change = self.keys.pads.rebind(action, at, chord).map_err(|refusal| {
@@ -473,8 +473,9 @@ impl State {
                 return Err(t("launcher.info.keys.no.taken").replace("{0}", pad_name(action)));
             }
         }
-        match self.keys.vise.filter(|vise| vise.combo != combo) {
-            Some(vise) => self.write_vise(Vise { combo, ..vise }).map(|()| String::new()),
+        // (The same ones again turn the controller on where VISE's settings have it off.)
+        match self.keys.vise.filter(|vise| vise.combo != combo || !vise.pad) {
+            Some(vise) => self.write_vise(Vise { combo, pad: true, ..vise }).map(|()| String::new()),
             None => Ok(String::new()),
         }
     }
@@ -724,7 +725,7 @@ mod tests {
             assert_eq!(line(), (t("launcher.info.keys.no.vise_key").to_owned(), true));
         }
         key(0x76);
-        assert_eq!((waits(), vise(1)), (None, Vise { key: 0x76, combo: 0 }));
+        assert_eq!((waits(), vise(1)), (None, Vise { key: 0x76, ..Vise::default() }));
         assert_eq!(file(), "hotkey_first_person = none\r\n");
         reset(Who::Key(Hotkey::FirstPerson, 0), &[Hotkey::FirstPerson]);
         assert_eq!(line(), (t("launcher.info.keys.no.vise").to_owned(), true));
@@ -736,11 +737,27 @@ mod tests {
         for held in [pad::RB, pad::RB | pad::A, 0] {
             pad(Some(held));
         }
-        assert_eq!((waits(), vise(2)), (None, Vise { key: 0x76, combo: 1 }));
+        assert_eq!((waits(), vise(2)), (None, Vise { key: 0x76, combo: 1, pad: true }));
         reset_all();
         assert!(!now(3).changed());
-        let text = std::fs::read_to_string(dir.path().join("VISE/plugins/vise-menu-settings.json")).unwrap();
+        let settings = dir.path().join("VISE/plugins/vise-menu-settings.json");
+        let text = std::fs::read_to_string(&settings).unwrap();
         assert!(text.contains("\"toggle_vk\":45") && text.contains("\"gamepad_combo\":0"), "{text}");
+        // The controller turned off in VISE's own settings is a change, and the same buttons again,
+        // or its reset, turn it on.
+        for (at, again) in [(2_000, true), (4_000, false)] {
+            std::fs::write(&settings, text.replace("true", "false")).unwrap();
+            assert!(!vise(at).pad && now(at).changed());
+            if again {
+                begin(Who::VisePad);
+                for held in [0, pad::RB | pad::LEFT, 0] {
+                    pad(Some(held));
+                }
+            } else {
+                reset(Who::VisePad, &[]);
+            }
+            assert_eq!((waits(), line().1, std::fs::read_to_string(&settings).unwrap()), (None, false, text.clone()));
+        }
         // Not installed: nothing to change.
         std::fs::remove_file(dir.path().join("VISE/vise_core.dll")).unwrap();
         assert_eq!(now(5_000).vise, None);
@@ -803,7 +820,7 @@ mod tests {
         reset_all();
         assert_eq!(line(), (t("launcher.info.keys.no.running").to_owned(), true));
         let keys = now(1);
-        assert_eq!(keys.vise, Some(Vise { key: 0x76, combo: 0 }));
+        assert_eq!(keys.vise, Some(Vise { key: 0x76, ..Vise::default() }));
         assert_eq!((keys.found.shown(Hotkey::Specs), keys.found.shown(Hotkey::FirstPerson)), (vec![0x74], vec![b'L']));
         assert!(!keys.pads.changed(PadAction::FirstPerson));
         // (Closed.)

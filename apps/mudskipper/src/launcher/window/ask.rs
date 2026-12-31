@@ -289,16 +289,16 @@ impl Popup {
 pub(super) fn failed(title: impl Into<String>, e: &anyhow::Error) -> Popup {
     let (first, whole) = (e.to_string(), format!("{e:#}"));
     let popup = Popup::trouble(title).ok(t("launcher.pop.close"));
-    // (Windows' own words, "Access is denied. (os error 5)", are no sentence
-    // to start with: they go under Details whole.)
-    if e.downcast_ref::<std::io::Error>().is_some() || first.contains("os error") {
-        return popup.text(t("launcher.pop.reason")).details(whole);
-    }
     // (What Play is refused for in the display language, its English under Details.)
     if let Some(refused) = e.downcast_ref::<super::super::Refused>() {
         let said = refused.shown();
         let popup = popup.text(said.as_str());
         return if whole == said { popup } else { popup.details(whole) };
+    }
+    // (Windows' own words, "Access is denied. (os error 5)", are no sentence
+    // to start with: they go under Details whole.)
+    if e.downcast_ref::<std::io::Error>().is_some() || first.contains("os error") {
+        return popup.text(t("launcher.pop.reason")).details(whole);
     }
     let popup = popup.text(first.as_str());
     if whole == first { popup } else { popup.details(whole) }
@@ -1422,6 +1422,9 @@ mod tests {
         let p = failed("Not changed", &e);
         assert_eq!(p.text, t("launcher.pop.reason"));
         assert!(p.details.contains("os error 5"), "{}", p.details);
+        // (A refused Play says what it is, Windows' words in it or not.)
+        let p = failed("Not started", &super::super::super::Refused::new("launcher.pop.failed.play.saves", &e).into());
+        assert!(p.text != t("launcher.pop.reason") && p.text.contains("os error 5"), "{}", p.text);
     }
 
     /// Three toasts at most, the oldest going first; one about the same thing
