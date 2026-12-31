@@ -529,7 +529,19 @@ float2 mv_steady_path(float2 was, float2 bm, float bn) {
     float2 u0 = mv_steady_v(st);
     float2 vr = v1 * render_size;
     float lv = length(vr);
-    if (a > 0.0 && a < 1.0 && lv >= MV_STEADY_PATH_MIN && mv_steady_same_motion(u0, v1)) {
+    // (With STEADY's NEXT, bm and bn are N+1's stash, the nearest of each 3 x 3: on a rim the dilation added they are
+    // a neighbour's. PATH only where N+1's raw texel at the landing is that surface, nearness and motion.)
+    bool mv_own = true;
+    if (mv_has(MV_FLAG_STEADY_NEXT)) {
+        int2 last = int2(max(render_size, 1.0)) - 1;
+        int2 t = clamp(int2(floor(saturate(was - bm) * render_size)), int2(0, 0), last);
+        float rn = mv_steady_near_at(t);
+        float2 rm = MvNextMotion.Load(int3(t, 0)).xy * motion_scale;
+        if (any(isnan(rm)) || any(isinf(rm))) rm = 0.0;
+        rm = clamp(rm, -0.5, 0.5);
+        mv_own = abs(rn - bn) <= MV_STEADY_PATH_SURF * max(rn, bn) + 1e-7 && mv_steady_same_motion(rm, bm);
+    }
+    if (mv_own && a > 0.0 && a < 1.0 && lv >= MV_STEADY_PATH_MIN && mv_steady_same_motion(u0, v1)) {
         float t = a * (1.0 - a);
         // (The curve: GDFG's path_k, its part across v1.)
         float2 dir = vr / lv;

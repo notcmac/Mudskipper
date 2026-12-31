@@ -846,6 +846,19 @@ impl Inputs<'_> {
     /// `mv_steady_path`: PATH's source offset (shares) for a landing seen in N at `was` (bm N+1's backward motion, bn
     /// its nearness): GDFG's path_k across the motion plus the nearness timing, capped, held on the surface.
     pub fn steady_path(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> [f32; 2] {
+        // (With STEADY's NEXT, bm and bn are N+1's stash, the nearest of each 3 x 3: on a rim the dilation added they
+        // are a neighbour's. PATH only where N+1's raw texel at the landing is that surface, nearness and motion.)
+        if self.next_stash_on().is_some() {
+            let p = self.next_px([was[0] - bm[0], was[1] - bm[1]]);
+            let d = self.next_depth.map_or(0.0, |t| t.load(p)[0]);
+            let rn = if d.is_nan() { 0.0 } else { self.near_next(d) };
+            let l = self.next_motion.map_or([0.0; 4], |t| t.load(p));
+            let s = self.c.motion_scale;
+            let rm = clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]));
+            if !((rn - bn).abs() <= STEADY_PATH_SURF * rn.max(bn) + 1e-7 && self.steady_same_motion(rm, bm)) {
+                return [0.0, 0.0];
+            }
+        }
         let a = self.c.a;
         let r = self.c.render_size;
         let st = self.stash_at(was);
