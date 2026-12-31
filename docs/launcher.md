@@ -1,7 +1,7 @@
 # The launcher, page by page
 
 - **First setup** takes a new player through nine short steps: language, game, this PC, components, picture, controller, extras (a desktop shortcut, Steam, the colours), shaders, ready. You can run it again from **Settings > Launcher**.
-- **Play** is the first page: one **PLAY** in the middle, under the fish. On the left, on this page only: **Console**, **Report a problem**, Discord, GitHub and **Info**. At the bottom right: the extras you own, your achievements and your last session. It looks for updates too. On a GeForce RTX card you also choose the engine here: **CMAC**, the standard one, or **CMAC Native**, which is new and still being tested ([more below](#the-engine)).
+- **Play** is the first page: one **PLAY** in the middle, under the fish. On the left, on this page only: **Console**, **Report a problem**, Discord, GitHub and **Info**. At the bottom right: the extras you own, your achievements and your last session. It looks for updates too. On a GeForce RTX card you also choose how the core engine runs, under **Engine**: **CMAC Native**, the default, or **CMAC**, the standard way ([more below](#the-engine)).
 - **Play settings** open from the arrow inside the PLAY button. **Prep and play** builds the shaders first and then starts the game, with one progress bar. **Play now** starts at once and may stutter while shaders build. **Play without mods** leaves them out this once. **Mods** opens the Mods page, to choose what loads.
 - **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found, offers a fix where there is one and changes nothing until you say so. **Undo** puts the Windows settings it changed back as they were. Two fixes have no Undo: NVIDIA's shader heap, and restoring Mudskipper's own shader files.
 - **Settings** by topic, each explained beside the list, with search and a meter for how much video memory the game gets. **Quick setup** has the five presets and the main settings, **Show all settings** the rest, and **My profiles** keeps settings of your own: save, copy, rename, delete. You see the settings your card uses.
@@ -51,7 +51,7 @@ Engine switches go in the text box **Extra settings** under **Settings > Advance
 
 ## The engine
 
-Every card plays on the CMAC Engine. (Until 2.1, AMD cards played Mudskipper's own AMD engine; it was retired once the CMAC Engine played on Radeon cards too. Saves from it are offered for import on the Saves page.)
+Every card plays on one core engine, the CMAC Engine. On top of it, GeForce RTX cards have two options, CMAC Native and CMAC, and Radeon cards run it as CMAC with Mud's Radeon work in it. (Until 2.1, AMD cards played Mudskipper's own AMD engine; it was retired once the CMAC Engine played on Radeon cards too. Saves from it are offered for import on the Saves page.)
 
 The CMAC Engine starts from LarpCity's open-source engine and brings together the best work of the open-source projects for this title, each credited in [CREDITS.md](../CREDITS.md) down to the change ([where the code came from](where-the-code-came-from.md)). On top sits our own work:
 
@@ -61,4 +61,4 @@ The CMAC Engine starts from LarpCity's open-source engine and brings together th
 - **The speed pack**, on by default: faster shader maths, tighter texture memory, fewer copies, smarter submission to the card.
 - **Memory work for every card size**, from 8 GB to 32 GB. The smaller sizes were tried by making a bigger card act small, not on every real card.
 
-**CMAC Native** (GeForce RTX) is the same engine with some of the game's drawing done in a way of its own, which takes work off the processor. It is the default on RTX cards. Don't expect more fps from it: in our flights the average was about the same as CMAC's. Where the processor is the limit, the slow frames were slightly shorter. If something looks wrong, go back to CMAC: menus, settings and saves are the same. How it works is in [native-path.md](../nvidia/cmac/docs/native-path.md).
+**CMAC Native** (GeForce RTX) is an option on top of the core engine, not a separate one: the same engine with some of the game's drawing done in a way of its own, which takes work off the processor. It is the default on RTX cards. Don't expect more fps from it: in our flights the average was about the same as CMAC's. Where the processor is the limit, the slow frames were slightly shorter. If something looks wrong, go back to CMAC: menus, settings and saves are the same. How it works is in [native-path.md](../nvidia/cmac/docs/native-path.md).

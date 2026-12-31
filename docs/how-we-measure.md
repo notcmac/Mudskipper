@@ -41,7 +41,7 @@ RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB. 2560x1440, **Quality** preset, DLSS Quality
 
 That is 9% more on average with the extras on and 10% with them off. The slowest 1% got better with them on. With them off the difference is too small to call.
 
-Each line is the mean of two flights: 49.3 and 49.6, 54.3 and 53.9, 57.9 and 59.2, 64.6 and 64.3. All 55 picture settings in the logs were the same in every pair. 3.0.0 flew with CMAC Native, its default on RTX cards; 2.2.4 has only the one engine. "Reflection extras" are Beer RR, Ray Reconstruction and Crisp together.
+Each line is the mean of two flights: 49.3 and 49.6, 54.3 and 53.9, 57.9 and 59.2, 64.6 and 64.3. All 55 picture settings in the logs were the same in every pair. 3.0.0 flew with CMAC Native, its default on RTX cards; 2.2.4 did not have that option. "Reflection extras" are Beer RR, Ray Reconstruction and Crisp together.
 
 ## On a Radeon
 

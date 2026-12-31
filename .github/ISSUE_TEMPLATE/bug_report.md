@@ -23,7 +23,7 @@ labels: bug
 - Memory (RAM):
 - Windows version:
 - Mudskipper version (shown in the launcher):
-- Engine (shown on the launcher's Play page): CMAC / CMAC Native
+- Engine option (shown on the launcher's Play page): CMAC Native / CMAC
 
 ## The launcher's bug report
 

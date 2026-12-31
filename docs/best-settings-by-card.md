@@ -10,7 +10,7 @@ press Apply. All the presets are at the top of **Settings**.
 > measured every card here. The only Radeon measured is an RX 7900 XTX, with 2.2.4. The same list, with
 > what to do when memory is full, is in [BEST-SETTINGS.txt](BEST-SETTINGS.txt).
 
-One engine plays on every card since 2.2, the CMAC Engine: DLSS on NVIDIA RTX cards, FSR on Radeon
+One core engine plays on every card since 2.2, the CMAC Engine: DLSS on NVIDIA RTX cards, FSR on Radeon
 cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 
 | Your card's memory | Graphics preset | Console | Output | Upscaler | Ray tracing | Ray Reconstruction |

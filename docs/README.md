@@ -13,7 +13,7 @@ Start with the page that fits what you want to do. The project's front page is t
 | [Best settings for your graphics card](best-settings-by-card.md) | What to choose on every RTX 20 to 50 and Radeon RX 6000 to 9000 card, for the best picture or the most frames. The same list as plain text is [BEST-SETTINGS.txt](BEST-SETTINGS.txt). |
 | [Release notes](release-notes/) | What changed in each version. Older notes name pages that are gone. |
 
-The CMAC Engine (the engine every card plays since Mudskipper's own AMD engine was retired on 2026-12-22) has its own pages in [`nvidia/cmac/docs`](../nvidia/cmac/docs): [setup](../nvidia/cmac/docs/setup-and-quickstart.md), [controls](../nvidia/cmac/docs/controls-and-input.md), [crash addresses](../nvidia/cmac/docs/troubleshooting-and-crashes.md) (for developers), [how its own advice works](../nvidia/cmac/docs/recommended-settings.md), [every switch](../nvidia/cmac/docs/environment-variables.md) and a [FAQ](../nvidia/cmac/docs/faq.md).
+The CMAC Engine (the one core engine every card plays on since Mudskipper's own AMD engine was retired on 2026-12-22) has its own pages in [`nvidia/cmac/docs`](../nvidia/cmac/docs): [setup](../nvidia/cmac/docs/setup-and-quickstart.md), [controls](../nvidia/cmac/docs/controls-and-input.md), [crash addresses](../nvidia/cmac/docs/troubleshooting-and-crashes.md) (for developers), [how its own advice works](../nvidia/cmac/docs/recommended-settings.md), [every switch](../nvidia/cmac/docs/environment-variables.md) and a [FAQ](../nvidia/cmac/docs/faq.md).
 
 ## How it works
 

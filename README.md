@@ -10,7 +10,7 @@
 <p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source.</p>
 
 <h3 align="center">A joint project by <a href="https://github.com/OnlyMud">Mud</a> and <a href="https://github.com/notcmac">Cmac</a></h3>
-<p align="center">Mud builds the AMD Radeon side, Cmac builds the NVIDIA GeForce side. Both share one launcher and one engine.</p>
+<p align="center">Mud builds the AMD Radeon side, Cmac builds the NVIDIA GeForce side. Both build on <b>one core engine</b> and share one launcher.</p>
 
 <p align="center">
   <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-3.0-play.png" alt="The launcher's Play page, ready to play" width="820">
@@ -44,7 +44,7 @@
 | **Beer RR, Ray Reconstruction and Crisp on** | **54.1 fps** | 39.6 fps | +9% (was 49.4) |
 | **The three off** | **64.4 fps** | 42.9 fps | +10% (was 58.6) |
 
-<sub>Ryzen 7 9800X3D, 32 GB, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, **frame generation off**, CMAC Native engine. Both versions flew the same route on the same PC with the same settings. Our smooth frame pacing, which is on when you play, was off in these flights; one flight with it on gave 53.9 fps with the three on.</sub>
+<sub>Ryzen 7 9800X3D, 32 GB, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, **frame generation off**, CMAC Native. Both versions flew the same route on the same PC with the same settings. Our smooth frame pacing, which is on when you play, was off in these flights; one flight with it on gave 53.9 fps with the three on.</sub>
 
 The two tables use different routes, resolutions and settings, so they do not compare the cards. The Benchmark page gives you your own numbers. [How we measure](docs/how-we-measure.md).
 
@@ -66,6 +66,17 @@ The two tables use different routes, resolutions and settings, so they do not co
   <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-3.0-cyberpunk.png" alt="The Play page in the Cyberpunk theme" width="32%">
 </p>
 
+## One core engine
+
+Every card runs the same core engine. What sits on top of it depends on your card:
+
+| Your card | On top of the core engine |
+|---|---|
+| **GeForce RTX** | Two options, chosen on the **Play** page. **CMAC Native**, the default, does part of the console's drawing work directly for your card, which takes load off the processor. **CMAC** is the standard way. |
+| **Radeon** | Mud's Radeon work: its own shaders and memory handling, on by themselves, and the Mud-Vision frame generator if you pick it. |
+
+Menus, settings and saves are the same everywhere. CMAC Native is not a separate engine, and its average fps is about the same as CMAC's: where the processor is the limit, slow moments are slightly shorter. [How it works](nvidia/cmac/docs/native-path.md).
+
 ## New for Radeon in 3.0
 
 - **Mud-Vision, a frame generator built by Mud for Radeon.** 2x, 3x or 4x. Your real frames go to the screen right away and the extra ones follow, with special care for car shadows, glass, hair, wires, leaves and water. Anti-Lag 2 stays on while it runs. It is experimental: pick it under **Frame generation**.
@@ -78,7 +89,7 @@ The two tables use different routes, resolutions and settings, so they do not co
 ## New for GeForce in 3.0
 
 - **About 10% more fps than 2.2.4** on our RTX 5070 Ti, as the table above shows.
-- **CMAC Native**, a new mode of our engine and the default on RTX cards. It does some of the console's drawing work directly for your card, which takes load off the processor. The average fps is about the same ([how it works](nvidia/cmac/docs/native-path.md)).
+- **CMAC Native**, a new option on top of the core engine and the default on RTX cards.
 - **Faster shaders for RTX 50** built in, and **Tune my card** to find them on RTX 20, 30 and 40.
 - **Less video memory** needed on cards under 14 GB.
 

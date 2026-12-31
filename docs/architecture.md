@@ -1,6 +1,6 @@
 # Architecture
 
-Since 2026-12-22 Mudskipper has one engine: the CMAC Engine (`nvidia/cmac`),
+Since 2026-12-22 Mudskipper has one core engine: the CMAC Engine (`nvidia/cmac`),
 which plays on NVIDIA RTX and AMD Radeon (RDNA 2 and newer) cards alike.
 Mudskipper's own AMD engine (its loader, runtime services, shader translator
 and D3D12 back end, `crates/mudskipper-{pe,loader,hle,gpu,shader,formats,

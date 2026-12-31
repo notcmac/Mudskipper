@@ -1,6 +1,6 @@
 # The native path
 
-`CMAC_NATIVE=1`, the launcher's engine **CMAC Native**. Begun 2026-12-28.
+`CMAC_NATIVE=1`, the launcher's option **CMAC Native**. Begun 2026-12-28.
 
 ## What it is
 
@@ -13,7 +13,7 @@ console needs, CMAC does the job itself, once, in the form this card wants. It i
 with the same shaders, caches, settings, menus and saves; a part that does not exist yet runs as it
 always did. So the game is playable at every step, and every part can be measured alone.
 
-It is not a second engine, and no other port's renderer is in it.
+It is an option on top of the one core engine, not a second engine, and no other port's renderer is in it.
 
 ## Rules for a part
 
