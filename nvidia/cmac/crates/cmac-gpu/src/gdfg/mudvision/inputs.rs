@@ -757,6 +757,11 @@ pub(crate) fn record_copy(host: &crate::host::Host, list: &ID3D12GraphicsCommand
         crate::barriers::record_textures(list, &back);
         list.ResourceBarrier(&out);
     }
+    // (STEADY's NEXT: N+1's stash, behind the copies on this list; our copies are back in REST, which it reads them in.
+    // The copies' lock is let go: the slides take the stash's lock first, then this one.)
+    if next_stash_wanted() {
+        stash_next(list, id, &our_motion, &our_depth, render, details);
+    }
     let _ = host;
     {
         let mut ring = super::frame::ring();
@@ -1022,6 +1027,65 @@ fn say_skips() {
         };
         super::events::emit_note(super::events::TARGET, 2, p, "own depth: used, not_held, not_done, size_or_all_held");
     }
+    // (aux 3, only with STEADY's NEXT: N+1's stashes made, and how often the slides bound one.)
+    if next_stash_wanted() {
+        let now: [u64; 4] = std::array::from_fn(|i| NEXT[i].load(Relaxed));
+        let p = {
+            let mut said = NEXT_SAID.lock().unwrap_or_else(|e| e.into_inner());
+            let p: [u64; 4] = std::array::from_fn(|i| now[i].saturating_sub(said[i]));
+            *said = now;
+            p
+        };
+        super::events::emit_note(super::events::TARGET, 3, p, "next stash: stashed, not_stashed, bound, dropped");
+    }
+}
+
+/// STEADY's NEXT asks for N+1's stash (the master on, an AMD card, the bit set).
+fn next_stash_wanted() -> bool {
+    super::steady::flags() & super::steady::flag::NEXT != 0
+}
+
+/// The stash number of frame `id`'s early motion and depth (STEADY's NEXT): `crate::dlssfg::MV_NEXT_BASE` + its id,
+/// apart from N's stashes and GDFG's own (`crate::gdfg::stash` keeps them in a ring of four of their own). Pure.
+pub(crate) fn next_stash_game(id: FrameId) -> u64 {
+    crate::dlssfg::MV_NEXT_BASE + id.0
+}
+
+/// N+1's stashes since the start: [stashed, not stashed (the pass refused, or no size known), slides that bound one,
+/// slides that asked and dropped NEXT (none held, another size or depth form, t15 taken by the shadow mask)].
+static NEXT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// The last window's [`NEXT`], for 1008 aux 3's differences.
+static NEXT_SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+
+/// One mode-0 slide with NEXT asked: N+1's stash bound (true) or the bit dropped.
+pub(crate) fn next_counted(bound: bool) {
+    NEXT[if bound { 2 } else { 3 }].fetch_add(1, Relaxed);
+}
+
+/// STEADY's NEXT: frame `id`'s copies (ours, in [`REST`], just copied on `list`) stashed by GDFG's own stash pass under
+/// [`next_stash_game`], in the same list (so done on the card with the copy, `copied`'s signal; the slides read it only
+/// once `next_motion` gives that copy). The size is what the slides address the copies at ([`used_size`] at the copy:
+/// `render`), the grid the same (mode 0 reads motion at depth's texels), the scale [`Details::scale`] times it (GDFG's
+/// stash divides by the grid). No masks or classes beyond the depth's stencil, no camera.
+fn stash_next(list: &ID3D12GraphicsCommandList, id: FrameId, motion: &ID3D12Resource, depth: &ID3D12Resource, render: Option<[u32; 2]>, details: Option<Details>) {
+    let (Some(r), Some(d)) = (render, details) else {
+        NEXT[1].fetch_add(1, Relaxed);
+        return;
+    };
+    let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+        list,
+        frame: next_stash_game(id),
+        motion: (motion, REST),
+        depth: (depth, REST),
+        render: r,
+        grid: r,
+        scale: [d.scale[0] * r[0] as f32, d.scale[1] * r[1] as f32],
+        inverted: d.inverted,
+        reactive: None,
+        transparency: None,
+        camera: None,
+    });
+    NEXT[usize::from(!stashed)].fetch_add(1, Relaxed);
 }
 
 #[cfg(test)]

@@ -46,12 +46,20 @@ float3 mv_cubic(float2 uv) {
 int2 mv_next_px(float2 uv) {
     return clamp(int2(floor(saturate(uv) * render_size)), int2(0, 0), int2(render_size) - 1);
 }
+// (STEADY's NEXT: N+1's stash, GDFG's nearest of each 3 x 3 at the same texels: its motion N to N+1 turned back, its
+// depth as N's stash holds it.)
 float2 mv_next_motion(float2 uv) {
-    float2 m = MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;
+    float2 m;
+    if (mv_has(MV_FLAG_STEADY_NEXT)) m = -MvNextStash.Load(int3(mv_next_px(uv), 0)).xy;
+    else m = MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;
     if (any(isnan(m)) || any(isinf(m))) m = 0.0;
     return clamp(m, -0.5, 0.5);
 }
 float mv_next_near(float2 uv) {
+    if (mv_has(MV_FLAG_STEADY_NEXT)) {
+        float z = MvNextStash.Load(int3(mv_next_px(uv), 0)).z;
+        return isnan(z) ? 0.0 : mv_near_stash(z);
+    }
     float d = MvNextDepth.Load(int3(mv_next_px(uv), 0)).r;
     return isnan(d) ? 0.0 : mv_near_next(d);
 }

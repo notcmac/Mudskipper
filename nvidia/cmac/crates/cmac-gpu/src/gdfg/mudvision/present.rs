@@ -1733,13 +1733,18 @@ fn record_chosen(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) ->
         return false;
     }
     // (N's stash is readable only inside `with_stash`, which puts it back after: the slide is recorded there.)
-    let read = |s: &crate::gdfg::StashRead| {
-        let copy = crate::gdfg::StashRead { tex: s.tex.clone(), share: s.share, near_larger: s.near_larger, log_depth: s.log_depth };
-        record_next(list, src, c, &next, Some(copy))
-    };
-    let made = match crate::gdfg::with_stash(list, src.stash_game, read) {
-        Some(made) => made,
-        None => record_next(list, src, c, &next, None),
+    let copy = |s: &crate::gdfg::StashRead| crate::gdfg::StashRead { tex: s.tex.clone(), share: s.share, near_larger: s.near_larger, log_depth: s.log_depth };
+    let made = if super::steady::flags() & super::steady::flag::NEXT != 0 {
+        // (STEADY's NEXT: N+1's stash too, made on the list that copied N+1's motion (`inputs::record_copy`), so done on
+        // the card with the copy `next` is; both held readable while the slide is recorded.)
+        let game = super::inputs::next_stash_game(FrameId(c.n.0 + 1));
+        crate::gdfg::with_stash_pair(list, src.stash_game, game, |n, e| record_next(list, src, c, &next, n.map(copy), e.map(copy)))
+    } else {
+        let read = |s: &crate::gdfg::StashRead| record_next(list, src, c, &next, Some(copy(s)), None);
+        match crate::gdfg::with_stash(list, src.stash_game, read) {
+            Some(made) => made,
+            None => record_next(list, src, c, &next, None, None),
+        }
     };
     if !made {
         state(|s| s.window.next_not_made += 1);
@@ -1760,6 +1765,7 @@ fn record_next(
     c: Current,
     next: &super::inputs::NextMotion,
     stash: Option<crate::gdfg::StashRead>,
+    next_stash: Option<crate::gdfg::StashRead>,
 ) -> bool {
     let cfg = switches::config();
     let Some(hudless) = src.hudless.map(|h| (h, HUDLESS_REST)) else { return false };
@@ -1814,6 +1820,7 @@ fn record_next(
             follow: follow.as_ref(),
             n_depth: own.as_ref().map(|o| o.depth()),
             step: super::steady::step_of(c.n),
+            next_stash,
         },
     };
     let made = super::slide::record(&inputs);
