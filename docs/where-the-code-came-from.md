@@ -2,6 +2,8 @@
 
 The CMAC Engine (`nvidia/cmac`) started from LarpCity's cmac and has taken work from many community projects since. This page lists that work change by change: the project, the author, the source commit or pull request, the licence, what was taken, and the file or switch it became here. What was read and left is listed too, so that nobody has to look twice.
 
+**This log runs to 22 December 2026.** Everything taken since then is in [CREDITS.md](../CREDITS.md) in the same detail: its sections dated 24 to 26 December, and [Parts taken for 3.0.0](../CREDITS.md#parts-taken-for-300--2026-12-30).
+
 [CREDITS.md](../CREDITS.md) names every project in one table, and the repository's [LICENSE](../LICENSE) is the licence of the whole. Some places in the code carry the same source in a comment.
 
 How to read it:

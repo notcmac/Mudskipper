@@ -2,7 +2,7 @@
 
 Mudskipper is made by **Mud** and **Cmac**. It stands on a great deal of other people's work. This page lists the projects it builds on, the forks it carries work from, and the libraries it ships, so that each author can see what was taken and under which licence.
 
-Where code was taken, the commit that brought it in names the source commit and its author, and some places in the code name the project in a comment. The full record for the CMAC Engine, change by change, is in [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md).
+Where code was taken, the commit that brought it in names the source commit and its author, and some places in the code name the project in a comment. The record for the CMAC Engine up to 22 December 2026, change by change, is in [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md); what came later is in the dated sections below.
 
 **The CMAC Engine**, the engine every card plays, is built on **larp** (GPL-3.0-or-later), with work carried from the forks below. The name is ours; the source, its authors and its licence are larp's, and every file taken from it keeps its notices. Since 2026-12-12 its folder (`nvidia/cmac`), its crates (`cmac-*`), its program (`cmac.exe`) and its switches (`CMAC_*`) carry the CMAC name too; each upstream sync first runs `cargo xtask engine-names` on the upstream checkout, so its changes still meet ours file for file, and the credits stay as they are.
 
