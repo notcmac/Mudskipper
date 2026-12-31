@@ -710,6 +710,15 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
     }
 }
 
+/// Why a row of [`draw_settings`] is handed to F1's files.
+const DRAW_WHY: &str = "the detail distance chosen";
+
+/// Whether `key`, a row of [`draw_settings`], has one value at every distance.
+fn same_at_every_distance(key: &str) -> bool {
+    let at = |draw| draw_settings(draw).into_iter().find(|(k, _)| *k == key);
+    (1..DRAW.len()).all(|draw| at(draw) == at(0))
+}
+
 /// 2026-12-19. `CMAC_REV9` for an ordinary Play: the default mode's own
 /// without `shadows`, the packed local-light shadow traces (`cmac-gpu`
 /// `shader_replace`, "rev9 packed shadow pair"). Players on RTX 40 and 50
@@ -1029,7 +1038,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // pop in, shadows loading in beside a fast
     // car): the game's own distances, or further ([`draw_settings`]).
     for (key, value) in draw_settings(c.draw) {
-        to_menu(key, value, "", "the detail distance chosen");
+        to_menu(key, value, "", DRAW_WHY);
     }
     // DLSS 5 neural rendering: F1's two Picture rows from the launcher's one, on an RTX
     // card upscaling by DLSS, with the runtimes Ready Check downloaded: NVIDIA's signed
@@ -1368,6 +1377,15 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             };
             menu.push(ForMenu { key: "motion_blur", value: value.to_owned(), switch: "CMAC_MOTION_BLUR",
                 switch_value: value.to_owned(), why: "motion blur chosen in the launcher", file: MenuFile::Settings });
+            continue;
+        }
+        // (2026-12-31: the other effects' On goes into F1's file too, which may have them off. As a
+        // switch it would lock F1's row and be a new name for the same shaders. Their Off is the
+        // switch it always was.)
+        if effect_on(&k, &v)
+            && let Some(&(_, key)) = F1_EFFECTS.iter().find(|(switch, _)| *switch == k)
+        {
+            menu.push(ForMenu { key, value: "on".to_owned(), switch: "", switch_value: String::new(), why: "turned on in the launcher", file: MenuFile::Settings });
             continue;
         }
         // 2026-12-27 (the cold-cache flights). The cache folder as every other reader takes it
@@ -1838,6 +1856,27 @@ pub(super) const PLAYERS_ROWS: &[&str] = &[
     "achievement_popup", "achievement_sound", "achievement_notes",
 ];
 
+/// The effects Settings has a switch for, each with its row in F1's settings file (2026-12-31).
+const F1_EFFECTS: [(&str, &str); 5] = [
+    ("CMAC_MOTION_BLUR", "motion_blur"),
+    ("CMAC_DEPTH_OF_FIELD", "depth_of_field"),
+    ("CMAC_AIM_VIGNETTE", "aim_vignette"),
+    ("CMAC_DARK_EDGES", "dark_edges"),
+    ("CMAC_HEAT_HAZE", "heat_haze"),
+];
+
+/// Whether `switch` typed as `value` turns one of [`F1_EFFECTS`] on, which it is without it too.
+fn effect_on(switch: &str, value: &str) -> bool {
+    F1_EFFECTS.iter().any(|(s, _)| *s == switch) && matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on")
+}
+
+/// Whether F1's file has the effect of `switch` off (false for any other switch): what Settings
+/// shows where nothing is chosen there.
+pub(super) fn effect_off_in_f1(switch: &str) -> bool {
+    let row = F1_EFFECTS.iter().find(|(s, _)| *s == switch);
+    row.and_then(|(_, key)| menu_value(key)).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+}
+
 /// The rows of F1's files a picked preset writes over or takes off ([`preset_picked`]), with what
 /// each rests at: every one that changes the picture or the speed, also those no preset names, so
 /// that a preset's picture and speed never hang on an old choice of F1's. Not the player's own.
@@ -2152,6 +2191,13 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
         }
     }
+    // (An effect that is not chosen here is F1's alone: turned on here later, it is written
+    // whatever was written before. 2026-12-31.)
+    for (_, key) in F1_EFFECTS {
+        if menu.iter().all(|m| m.key != key) {
+            last.remove(key);
+        }
+    }
     // (The files that could not be opened or written: each is waited for once, not for every row.)
     let (mut shut, mut written): (Vec<PathBuf>, Vec<PathBuf>) = (Vec::new(), Vec::new());
     for (n, m) in menu.iter().enumerate() {
@@ -2186,6 +2232,11 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             said.push(format!("{} kept as the game's F1 menu has it (the launcher's choice, {}, is unchanged)", m.key, m.value));
             continue;
         }
+        // (A row with one value at every detail distance, and not the one written before: the
+        // launcher's own value has changed, not what the player chose, so a value F1 has had since
+        // stays, 2026-12-31.)
+        let wrote = last.get(m.key).filter(|_| m.why == DRAW_WHY && same_at_every_distance(m.key) && !(picked && presets_row(m.key))).cloned();
+        let f1s = |text: &str| ini_value(text, m.key).filter(|now| wrote.as_ref().is_some_and(|wrote| !now.eq_ignore_ascii_case(wrote)));
         // (The graphics preset's name even if it was not written: what was there before it is taken
         // once, never from files that hold some of it. Not over one that was not left yet.)
         let named = m.key == "graphics_preset";
@@ -2197,6 +2248,11 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             };
             let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(m.file.name())).collect();
             let text = store.read_or_take(ns, &old);
+            if let Some(own) = f1s(&text) {
+                last.insert(m.key.to_owned(), m.value.clone());
+                said.push(format!("{} kept as the game's F1 menu has it ({own})", m.key));
+                continue;
+            }
             let new = match m.file {
                 MenuFile::Settings => set_ini(&text, m.key, &m.value),
                 MenuFile::Menu if m.value.is_empty() => without_key(&text, m.key).unwrap_or(text),
@@ -2215,7 +2271,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
             continue;
         }
-        let mut refused = 0;
+        let (mut refused, mut own) = (0, 0);
         for settings in &files {
             let file = settings.with_file_name(m.file.name());
             if shut.contains(&file) {
@@ -2234,6 +2290,11 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
                     continue;
                 }
             };
+            if let Some(now) = f1s(&text) {
+                own += 1;
+                said.push(format!("{} kept as the game's F1 menu has it ({now})", m.key));
+                continue;
+            }
             let new = match m.file {
                 MenuFile::Settings => set_ini(&text, m.key, &m.value),
                 // (An empty value: the row's own first, which is no line there.)
@@ -2255,7 +2316,7 @@ fn hand_to(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>, sto
             }
         }
         let kept = refused < files.len();
-        if kept {
+        if refused + own < files.len() {
             said.push(format!("{} = {} ({}) written to CMAC's {}", m.key, m.value, m.why, m.file.name()));
         }
         if if named { left } else { kept } {
@@ -2609,6 +2670,16 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
             }
             *c = next;
             last.insert(key.to_owned(), now);
+            followed = true;
+        }
+    }
+    // (An effect changed in F1 since its row was written from here: F1's from now on, and Settings
+    // shows what F1's file has, 2026-12-31.)
+    for (switch, key) in F1_EFFECTS {
+        let changed = ini_value(&settings, key).zip(last.get(key)).is_some_and(|(now, wrote)| !same_value(key, &now, wrote));
+        if changed && typed(&c.extra).contains_key(switch) {
+            c.extra = super::recommend::with_typed(&c.extra, switch, None);
+            last.remove(key);
             followed = true;
         }
     }
@@ -3028,46 +3099,108 @@ fn store_for(c: &Choices) -> Option<mudskipper_menu::store::Store> {
 /// Copies Mudskipper's saves and the title's local storage into cmac's data
 /// folder for each title cmac has none of yet, so a first cmac start goes on
 /// from Mudskipper's progress. Mudskipper's files are only read. What was
-/// copied.
-fn seed_saves(c: &Choices, home: &Path, to: &Path) -> Vec<String> {
+/// copied. (Since 2026-12-31 a copy that fails stops the start once, so that
+/// it is known before the game makes saves of its own, and is tried again at
+/// every start after it, [`NOT_COPIED`]. A fresh game gets none.)
+fn seed_saves(c: &Choices, home: &Path, to: &Path) -> Result<Vec<String>> {
+    if c.fresh_game {
+        return Ok(Vec::new());
+    }
     let named = c.settings(false).get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
     let from = named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from);
-    let mut done = Vec::new();
-    let Ok(titles) = std::fs::read_dir(&from) else { return done };
+    let mark = to.with_file_name(NOT_COPIED);
+    let missed = std::fs::read_to_string(&mark).unwrap_or_default();
+    let (mut done, mut left, mut failed) = (Vec::new(), String::new(), None);
+    let Ok(titles) = std::fs::read_dir(&from) else { return Ok(done) };
     for title in titles.filter_map(Result::ok).filter(|e| e.path().is_dir()) {
         let name = title.file_name().to_string_lossy().into_owned();
         let target = to.join(title.file_name());
-        if target.exists() {
+        let again = missed.lines().any(|title| title == name);
+        if target.exists() && !again {
             continue;
         }
-        // Copied beside its place and then put there whole (2026-12-30): a copy that stopped
-        // half-way counted as cmac's own saves for good.
-        let coming = to.join(format!("{name}.new"));
-        let copied = (|| {
-            if coming.exists() {
-                std::fs::remove_dir_all(&coming)?;
-            }
-            let mut parts = Vec::new();
-            for part in ["saves", "storage"] {
-                let source = title.path().join(part);
-                if source.is_dir() {
-                    parts.push(format!("{name} {part}: {} files", copy_tree(&source, &coming.join(part))?));
-                }
-            }
-            if !parts.is_empty() {
-                settings_file::patiently(|| std::fs::rename(&coming, &target))?;
-            }
-            std::io::Result::Ok(parts)
-        })();
-        match copied {
+        match seed_title(&title.path(), &target, &name) {
             Ok(parts) => done.extend(parts),
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&coming);
+                let _ = std::fs::remove_dir_all(coming(&target, &name));
+                left.push_str(&format!("{name}\n"));
+                if !again {
+                    failed.get_or_insert_with(|| format!("{name}: {e}"));
+                }
                 done.push(format!("{name}: its saves were not copied ({e})"));
             }
         }
     }
-    done
+    // (Not written: this start is stopped again next time, or the title is looked at once more.)
+    if left.is_empty() && !missed.is_empty() {
+        let _ = std::fs::remove_file(&mark);
+    } else if left != missed {
+        let _ = settings_file::write(&mark, &left);
+    }
+    match failed {
+        Some(why) => Err(super::Refused::new("launcher.pop.failed.play.copy", why).into()),
+        None => Ok(done),
+    }
+}
+
+/// The titles whose saves could not be copied at an earlier start
+/// ([`seed_saves`]), each on a line of its own, in cmac's folder.
+const NOT_COPIED: &str = "saves-not-copied.txt";
+
+/// Where the saves of the title `name` are copied to, beside their place `target`.
+fn coming(target: &Path, name: &str) -> PathBuf {
+    target.with_file_name(format!("{name}.new"))
+}
+
+/// Copies the saves and the local storage in `from` to the title `name`'s
+/// folder `target`. What was copied. A file the game has made there since an
+/// earlier copy failed is never written over: with one in its saves nothing is
+/// copied, with one in its storage only the saves are.
+fn seed_title(from: &Path, target: &Path, name: &str) -> std::io::Result<Vec<String>> {
+    // (What cannot be looked at counts as the game's.)
+    let own = |part: &str| {
+        let place = target.join(part);
+        !matches!(place.try_exists(), Ok(false)) && walkdir::WalkDir::new(place).into_iter().any(|e| e.map_or(true, |e| !e.file_type().is_dir()))
+    };
+    if own("saves") {
+        return Ok(vec![format!("{name}: nothing, the game has made saves of its own since the copy failed")]);
+    }
+    // Copied beside its place and then put there whole (2026-12-30): a copy that stopped
+    // half-way counted as cmac's own saves for good.
+    let coming = coming(target, name);
+    if coming.exists() {
+        std::fs::remove_dir_all(&coming)?;
+    }
+    let mut parts = Vec::new();
+    for part in ["saves", "storage"] {
+        let source = from.join(part);
+        if source.is_dir() && !own(part) {
+            parts.push(format!("{name} {part}: {} files", copy_tree(&source, &coming.join(part))?));
+        }
+    }
+    if parts.is_empty() {
+        return Ok(parts);
+    }
+    if !target.exists() {
+        settings_file::patiently(|| std::fs::rename(&coming, target))?;
+        return Ok(parts);
+    }
+    // The saves last: with them in place the copy counts as done.
+    for part in ["storage", "saves"] {
+        let (new, place) = (coming.join(part), target.join(part));
+        if !new.is_dir() {
+            continue;
+        }
+        // (Only folders with no file in them are in its way, and `remove_dir` takes no other.)
+        if place.exists() {
+            for dir in walkdir::WalkDir::new(&place).contents_first(true) {
+                std::fs::remove_dir(dir?.path())?;
+            }
+        }
+        settings_file::patiently(|| std::fs::rename(&new, &place))?;
+    }
+    let _ = std::fs::remove_dir(&coming);
+    Ok(parts)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
@@ -3095,7 +3228,7 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     let own = home.join("cmac");
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
-    let seeded = seed_saves(c, home, &own.join("data"));
+    let seeded = seed_saves(c, home, &own.join("data"))?;
     let fsr = super::fidelityfx(home)?;
     provide_xess(c, home);
     let (mut env, said, menu) = cmac_env(c, cmac, home, &fsr);
@@ -3907,7 +4040,7 @@ fn preload(
                 // PLAY NOW is offered while what is left fits in the game's
                 // own process (2026-12-06, `fits`).
                 let left = p.total.saturating_sub(p.done) as u64;
-                super::PLAY_NOW_FITS.store(fits(left, used_before).is_ok(), Ordering::Release);
+                super::PLAY_NOW_FITS.store(fits(left, used_before), Ordering::Release);
                 super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
@@ -4130,42 +4263,15 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 const FRESH_COMMIT: u64 = 130 << 20;
 
 /// Whether `missing` pipelines can be compiled in the game's own process
-/// (the question's Play now, or PLAY NOW during the passes) within this
-/// PC's commit with [`PRELOAD_ROOM`] kept free; else why not, for the
-/// question. Three starts of cmac that compiled at the game's menu reached
-/// this PC's 160 GB limit with ~9,000 still to make and failed (2026-12-05),
-/// which is what the passes are for. (2026-12-06, the plan's S2.2.)
-pub(super) fn fits_in_play(missing: u64) -> Result<(), String> {
-    fits(missing, commit().map(|(used, _)| used))
-}
-
-/// Why the compile-before-play question's Play now is not offered with
-/// `missing` pipelines to make ([`fits_in_play`]), else `None`. (CMAC for
-/// AMD's "always offered" went with it on 2026-12-11; `cmac` is kept for the
-/// callers.)
-pub(super) fn no_play_now(cmac: &Cmac, missing: u64) -> Option<String> {
-    let _ = cmac;
-    fits_in_play(missing).err()
-}
-
-/// [`fits_in_play`] with the commit in use `used` (`None`: not known).
-fn fits(missing: u64, used: Option<u64>) -> Result<(), String> {
-    let Some(used) = used else {
-        return Err("Play now is not offered: this PC's memory could not be read. Compile now makes them in passes.".to_owned());
-    };
+/// (PLAY NOW during the passes) within this PC's commit, `used` of it in use
+/// (`None`: not known), with [`PRELOAD_ROOM`] kept free. Three starts of cmac
+/// that compiled at the game's menu reached this PC's 160 GB limit with
+/// ~9,000 still to make and failed (2026-12-05), which is what the passes are
+/// for. (2026-12-06, the plan's S2.2.)
+fn fits(missing: u64, used: Option<u64>) -> bool {
+    let Some(used) = used else { return false };
     let most = commit_ceiling().max(commit().map_or(0, |(_, limit)| limit));
-    let room = most.saturating_sub(used + PRELOAD_ROOM);
-    let need = missing.saturating_mul(FRESH_COMMIT);
-    if need <= room {
-        return Ok(());
-    }
-    Err(format!(
-        "Play now is not offered: compiling {} pipelines in the game needs about {} GB of memory, and this PC has about {} GB \
-         to spare. Compile now makes them in passes that give it back.",
-        super::fmt_num(missing as usize),
-        need.div_ceil(1 << 30),
-        room >> 30
-    ))
+    missing.saturating_mul(FRESH_COMMIT) <= most.saturating_sub(used + PRELOAD_ROOM)
 }
 
 /// About the bytes of one pipeline in the title's list (`created-pipelines.bin`;
@@ -5405,6 +5511,41 @@ mod tests {
         assert_eq!(cap_of_rate("fast"), None);
     }
 
+    /// 2026-12-31: a value the launcher itself has changed, one that is the same at every detail
+    /// distance, goes where F1's file still has what was written, not over what F1 has had since.
+    #[test]
+    fn a_new_value_of_the_launchers_own_leaves_f1s() {
+        const KEY: &str = "texture_upgrades_a_frame";
+        assert!(same_at_every_distance(KEY) && !same_at_every_distance("grass_lod"));
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("cmac");
+        let files = ["A", "B"].map(|title| own.join("data").join(title).join("settings.ini"));
+        // (The console's 5, as a launcher before wrote it.)
+        let before = |held: [&str; 2]| {
+            for (file, held) in files.iter().zip(held) {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, format!("[picture]\r\n{KEY} = {held}\r\ngrass_lod = 3\r\n")).unwrap();
+            }
+            std::fs::write(own.join(MENU_MARK), format!("{KEY} = 5\r\ngrass_lod = 2\r\n")).unwrap();
+        };
+        let start = |c: &Choices| {
+            started(c, home.path());
+            let held = |file: &PathBuf, key: &str| ini_value(&std::fs::read_to_string(file).unwrap(), key).unwrap();
+            assert_eq!(files.each_ref().map(|file| held(file, "grass_lod")), ["1", "1"], "a distance chosen is written");
+            files.each_ref().map(|file| held(file, KEY))
+        };
+        let c = plain_rtx();
+        before(["10", "5"]);
+        assert_eq!((start(&c), start(&c)), (["10", "20"].map(str::to_owned), ["10", "20"].map(str::to_owned)));
+        assert_eq!(written_last(&own)[KEY], "20");
+        // One typed in the launcher is the player's, and a picked preset writes all of its rows.
+        before(["10", "5"]);
+        assert_eq!(start(&Choices { extra: format!("{}; ini.{KEY}=40", c.extra), ..c.clone() }), ["40", "40"]);
+        before(["10", "5"]);
+        preset_picked(home.path(), true);
+        assert_eq!(start(&c), ["20", "20"]);
+    }
+
     /// An ordinary Play on an RTX card leaves out the packed local-light
     /// shadow traces (2026-12-19, square blocks in shadows on RTX 40 and 50
     /// cards); a named benchmark keeps the rig's, and Extra wins over both.
@@ -6035,13 +6176,12 @@ mod tests {
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]
-    /// each, or why not; never offered where the commit cannot be read.
+    /// each; never offered where the commit cannot be read.
     #[test]
     fn play_now_is_offered_only_where_the_pipelines_fit() {
-        assert!(fits(0, Some(0)).is_ok());
-        let why = fits(u64::MAX / FRESH_COMMIT, Some(0)).unwrap_err();
-        assert!(why.starts_with("Play now is not offered") && why.contains("Compile now"), "{why}");
-        assert!(fits(1, None).is_err());
+        assert!(fits(0, Some(0)));
+        assert!(!fits(u64::MAX / FRESH_COMMIT, Some(0)));
+        assert!(!fits(1, None));
     }
 
     /// 2026-12-19: the warm manifest is one for every profile, so a mark
@@ -6519,19 +6659,19 @@ mod tests {
         std::fs::write(save.join("0"), b"progress").unwrap();
         let to = home.path().join("cmac").join("data");
         let c = Choices::default();
-        let done = seed_saves(&c, home.path(), &to);
+        // A fresh game is one without them.
+        assert!(seed_saves(&Choices { fresh_game: true, ..Choices::default() }, home.path(), &to).unwrap().is_empty() && !to.exists());
+        let done = seed_saves(&c, home.path(), &to).unwrap();
         assert_eq!(done, ["7952987A saves: 1 files"]);
         assert_eq!(std::fs::read(to.join("7952987A").join("saves").join("u").join("v1").join("0")).unwrap(), b"progress");
         // Cmac's own now: not copied over again.
         std::fs::write(to.join("7952987A").join("saves").join("u").join("v1").join("0"), b"cmac's").unwrap();
-        assert!(seed_saves(&c, home.path(), &to).is_empty());
+        assert!(seed_saves(&c, home.path(), &to).unwrap().is_empty());
         assert_eq!(std::fs::read(save.join("0")).unwrap(), b"progress");
     }
 
-    /// A copy that stops half-way, by a fault or with the launcher, is no copy: it is made anew.
-    #[test]
-    fn half_copied_saves_are_copied_again() {
-        use std::os::windows::fs::OpenOptionsExt as _;
+    /// Mudskipper's saves (`a`) and storage (`b`) in a home of their own, and cmac's data folder.
+    fn old_saves() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let home = tempfile::tempdir().unwrap();
         let title = home.path().join("data").join("7952987A");
         for (part, file) in [("saves", "a"), ("storage", "b")] {
@@ -6539,18 +6679,84 @@ mod tests {
             std::fs::write(title.join(part).join(file), b"progress").unwrap();
         }
         let to = home.path().join("cmac").join("data");
+        std::fs::create_dir_all(&to).unwrap();
+        (home, title, to)
+    }
+
+    fn hold(file: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::File::options().read(true).share_mode(0).open(file).unwrap()
+    }
+
+    /// A copy that stops half-way, by a fault or with the launcher, is no copy: it is made anew.
+    #[test]
+    fn half_copied_saves_are_copied_again() {
+        let (home, title, to) = old_saves();
         let c = Choices::default();
-        let held = std::fs::File::options().read(true).share_mode(0).open(title.join("storage").join("b")).unwrap();
-        let done = seed_saves(&c, home.path(), &to);
-        assert!(done.len() == 1 && done[0].contains("not copied"), "{done:?}");
+        let held = hold(&title.join("storage").join("b"));
+        assert!(seed_saves(&c, home.path(), &to).is_err());
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "nothing that counts as cmac's");
         drop(held);
         // What a launcher that was stopped in the middle left.
         std::fs::create_dir_all(to.join("7952987A.new").join("saves")).unwrap();
         std::fs::write(to.join("7952987A.new").join("saves").join("stale"), b"half").unwrap();
-        assert_eq!(seed_saves(&c, home.path(), &to), ["7952987A saves: 1 files", "7952987A storage: 1 files"]);
+        assert_eq!(seed_saves(&c, home.path(), &to).unwrap(), ["7952987A saves: 1 files", "7952987A storage: 1 files"]);
         assert_eq!(std::fs::read(to.join("7952987A").join("storage").join("b")).unwrap(), b"progress");
         assert!(!to.join("7952987A").join("saves").join("stale").exists() && !to.join("7952987A.new").exists());
+        assert!(!to.with_file_name(NOT_COPIED).exists());
+    }
+
+    /// 2026-12-31: a copy that fails stops the first start with the reason, not the ones after it,
+    /// and is made at the first start it can be, into the folder the game made meanwhile too.
+    #[test]
+    fn saves_that_were_not_copied_are_tried_again_at_each_start() {
+        let (home, title, to) = old_saves();
+        let c = Choices::default();
+        let own = to.join("7952987A");
+        let held = hold(&title.join("saves").join("a"));
+        let why = seed_saves(&c, home.path(), &to).unwrap_err();
+        let refused = why.downcast_ref::<super::super::Refused>().unwrap();
+        assert!(refused.key == "launcher.pop.failed.play.copy" && refused.with.starts_with("7952987A: "), "{refused:?}");
+        // The second start goes on, and the game makes its folder with files of its own but no save.
+        let done = seed_saves(&c, home.path(), &to).unwrap();
+        assert!(done.len() == 1 && done[0].contains("not copied"), "{done:?}");
+        assert!(!own.exists());
+        std::fs::create_dir_all(own.join("saves").join("u")).unwrap();
+        std::fs::create_dir_all(own.join("storage")).unwrap();
+        std::fs::write(own.join("storage").join("b"), b"the game's").unwrap();
+        std::fs::write(own.join("settings.ini"), b"vsync = on").unwrap();
+        assert!(seed_saves(&c, home.path(), &to).unwrap()[0].contains("not copied"));
+        drop(held);
+        assert_eq!(seed_saves(&c, home.path(), &to).unwrap(), ["7952987A saves: 1 files"]);
+        assert_eq!(std::fs::read(own.join("saves").join("a")).unwrap(), b"progress");
+        assert_eq!(std::fs::read(own.join("storage").join("b")).unwrap(), b"the game's");
+        assert_eq!(std::fs::read(own.join("settings.ini")).unwrap(), b"vsync = on");
+        assert_eq!(std::fs::read(title.join("saves").join("a")).unwrap(), b"progress", "only read");
+        // Done: nothing is looked at again.
+        assert!(!to.with_file_name(NOT_COPIED).exists() && !to.join("7952987A.new").exists());
+        assert!(seed_saves(&c, home.path(), &to).unwrap().is_empty());
+    }
+
+    /// 2026-12-31: a save the game has made since the copy failed stays, and nothing is copied
+    /// over or beside it, then or later.
+    #[test]
+    fn saves_made_since_a_failed_copy_are_never_written_over() {
+        let (home, title, to) = old_saves();
+        let c = Choices::default();
+        let held = hold(&title.join("saves").join("a"));
+        assert!(seed_saves(&c, home.path(), &to).is_err());
+        drop(held);
+        let own = to.join("7952987A").join("saves").join("u");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("a"), b"the game's").unwrap();
+        let done = seed_saves(&c, home.path(), &to).unwrap();
+        assert!(done.len() == 1 && done[0].contains("saves of its own"), "{done:?}");
+        assert_eq!(std::fs::read(own.join("a")).unwrap(), b"the game's");
+        assert!(!to.join("7952987A").join("saves").join("a").exists() && !to.join("7952987A").join("storage").exists());
+        assert_eq!(std::fs::read(title.join("saves").join("a")).unwrap(), b"progress");
+        assert!(!to.with_file_name(NOT_COPIED).exists());
+        std::fs::remove_dir_all(to.join("7952987A").join("saves")).unwrap();
+        assert!(seed_saves(&c, home.path(), &to).unwrap().is_empty());
     }
 
     /// 2026-12-23, the learning plan's A5 7.4: on another card than AMD's with nothing chosen,

@@ -125,11 +125,6 @@ impl Field {
             _ => format!("{v}"),
         }
     }
-
-    /// The bits of each value offered.
-    pub fn choice_bits(&self) -> Vec<u32> {
-        self.choices.iter().map(|c| self.bits(c.1)).collect()
-    }
 }
 
 /// The field named `name` in the title's settings (case ignored).

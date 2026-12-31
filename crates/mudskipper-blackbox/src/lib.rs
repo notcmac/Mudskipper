@@ -17,7 +17,6 @@
 //! // a text log line can then say `bb_event={}` with id.0
 //! ```
 
-pub mod case;
 pub mod detect;
 pub mod import;
 pub mod payload;
@@ -279,7 +278,7 @@ impl Recorder {
         let events = self.events.snapshot().iter().map(|(i, w)| EventRec::from_words(i + 1, w)).collect();
         let notes = lock(&self.notes).q.iter().map(|(_, id, t)| (*id, t.clone())).collect();
         let strings = lock(&self.strings).list.clone();
-        Snapshot { taken_us: self.now_us(), frames, events, notes, strings }
+        Snapshot { frames, events, notes, strings }
     }
 
     pub fn stats(&self) -> Stats {
@@ -292,11 +291,9 @@ impl Recorder {
     }
 }
 
-/// A copy of the rings at one moment ([`snapshot`]): for case dumps and
-/// online detectors.
+/// A copy of the rings at one moment ([`Recorder::snapshot`]): for the tests.
 #[derive(Debug, Default)]
 pub struct Snapshot {
-    pub taken_us: u64,
     /// Oldest first.
     pub frames: Vec<FrameRec>,
     /// In id order.
@@ -314,10 +311,6 @@ impl Snapshot {
 
     pub fn note(&self, event_id: u64) -> Option<&str> {
         self.notes.iter().rev().find(|n| n.0 == event_id).map(|n| &*n.1)
-    }
-
-    pub fn frames_between(&self, from_us: u64, to_us: u64) -> impl Iterator<Item = &FrameRec> {
-        self.frames.iter().filter(move |f| (from_us..to_us).contains(&f.time_us()))
     }
 
     pub fn events_between(&self, from_us: u64, to_us: u64) -> impl Iterator<Item = &EventRec> {
@@ -344,7 +337,7 @@ pub struct Config {
     pub enabled: bool,
     /// Where session files go ([`store::default_dir`]).
     pub dir: PathBuf,
-    /// Memory for rings, notes and strings: `MUD_BB_MB` (48 by default).
+    /// Memory for rings, notes and strings: `MUD_BB_MB` (64 by default).
     pub ring_bytes: usize,
     /// The folder's `.bb` files are kept under this: `MUD_BB_DISK_MB` (1024 by default).
     pub disk_bytes: u64,
@@ -799,11 +792,6 @@ pub fn set_meta(key: &str, value: &str) {
     if let Some(r) = rec() {
         r.set_meta(key, value);
     }
-}
-
-/// A copy of the rings now, for a case dump ([`Recorder::snapshot`]).
-pub fn snapshot() -> Option<Arc<Snapshot>> {
-    rec().map(|r| Arc::new(r.snapshot()))
 }
 
 /// The writer's counts so far.

@@ -110,8 +110,6 @@ const PULSE_MOST_MS: u64 = 30_000;
 
 /// What a status is: its colour.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-// (The kit's whole set: not every page uses every tone.)
-#[allow(dead_code)]
 pub(super) enum Tone {
     /// Green: good.
     Good,
@@ -142,10 +140,7 @@ impl Tone {
 /// The pictures of the system's icon font (Segoe Fluent Icons, or Segoe MDL2
 /// Assets on Windows 10: the same places in both).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-// (The kit's whole set: not every page uses every picture.)
-#[allow(dead_code)]
 pub(super) enum Icon {
-    Home,
     Shield,
     Settings,
     Info,
@@ -158,7 +153,6 @@ pub(super) enum Icon {
     Add,
     Copy,
     Delete,
-    Link,
     Chat,
     Code,
     Warning,
@@ -181,7 +175,6 @@ pub(super) enum Icon {
     Sync,
     Pc,
     Screen,
-    Bulb,
     People,
     Open,
     Edit,
@@ -209,7 +202,6 @@ pub(super) enum Icon {
 impl Icon {
     fn glyph(self) -> &'static str {
         match self {
-            Icon::Home => "\u{e80f}",
             Icon::Shield => "\u{ea18}",
             Icon::Settings => "\u{e713}",
             Icon::Info => "\u{e946}",
@@ -222,7 +214,6 @@ impl Icon {
             Icon::Add => "\u{e710}",
             Icon::Copy => "\u{e8c8}",
             Icon::Delete => "\u{e74d}",
-            Icon::Link => "\u{e71b}",
             Icon::Chat => "\u{e8bd}",
             Icon::Code => "\u{e943}",
             Icon::Warning => "\u{e7ba}",
@@ -244,7 +235,6 @@ impl Icon {
             Icon::Sync => "\u{e895}",
             Icon::Pc => "\u{e7f8}",
             Icon::Screen => "\u{e7f4}",
-            Icon::Bulb => "\u{ea80}",
             Icon::People => "\u{e716}",
             Icon::Open => "\u{e8a7}",
             Icon::Edit => "\u{e70f}",
@@ -586,7 +576,6 @@ static ASKED: Mutex<Vec<(&'static str, Ask)>> = Mutex::new(Vec::new());
 /// The scroll view `key` shows its content from `y` down at its next paint
 /// (0: its start). From anywhere, any thread.
 // (For the pages: the Console's own "to the top".)
-#[allow(dead_code)]
 pub(super) fn scroll_to(key: &'static str, y: i32) {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((key, Ask::To(y)));
 }
@@ -600,7 +589,6 @@ thread_local! {
 /// The scroll view `key` shows its end at its next paint, and keeps to it as
 /// its content grows until the wheel moves it. From anywhere, any thread.
 // (For the pages: the Console's auto-scroll.)
-#[allow(dead_code)]
 pub(super) fn scroll_to_end(key: &'static str) {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((key, Ask::End));
 }
@@ -777,8 +765,6 @@ pub(super) struct Button<'a> {
     round: bool,
 }
 
-// (The kit's whole set: not every page uses every part.)
-#[allow(dead_code)]
 impl<'a> Button<'a> {
     fn new(label: &'a str, look: Look) -> Button<'a> {
         Button { label, look, icon: None, enabled: true, active: false, tone: None, round: false }
@@ -847,8 +833,6 @@ pub(super) struct Row<'a> {
     chevron: Option<bool>,
 }
 
-// (The kit's whole set: not every page uses every part.)
-#[allow(dead_code)]
 impl<'a> Row<'a> {
     pub(super) fn new(name: &'a str) -> Row<'a> {
         Row { name, text: "", note: "", dot: None, tag: None, right: 0, enabled: true, line: true, chevron: None }
@@ -907,8 +891,6 @@ impl<'a> Row<'a> {
 /// Where a row went: its height, the box for its controls on the right, and
 /// the box its name and text stand in.
 #[derive(Clone, Copy, Debug)]
-// (The kit's whole set: not every page reads every part.)
-#[allow(dead_code)]
 pub(super) struct Placed {
     pub(super) h: i32,
     pub(super) right: Rect,
@@ -935,8 +917,6 @@ pub(super) struct Ui<'a> {
     pulsed: bool,
 }
 
-// (The kit's whole set: not every page uses every part.)
-#[allow(dead_code)]
 impl<'a> Ui<'a> {
     /// A pass at `now` (milliseconds, [`super::now_ms`]) over `tables`.
     pub(super) fn new(c: &'a Canvas, tables: &'a mut Tables, now: u64) -> Ui<'a> {
@@ -1338,7 +1318,8 @@ impl<'a> Ui<'a> {
     }
 
     /// How far down the scroll view `key` was at the last paint, and the
-    /// furthest it can go (both 0 before it was ever drawn).
+    /// furthest it can go (both 0 before it was ever drawn): for the tests.
+    #[cfg(test)]
     pub(super) fn scrolled(&self, key: &'static str) -> (i32, i32) {
         self.t.scrolls.get(key).map_or((0, 0), |s| (s.at.value(self.now).round() as i32, s.most))
     }
@@ -1495,13 +1476,8 @@ impl<'a> Ui<'a> {
 
     /// A number badge with its right edge at `right`, its middle at `cy`:
     /// nothing for 0. It pops when the number appears or changes (`key`
-    /// tells the badges apart).
-    pub(super) fn badge(&mut self, key: u64, right: i32, cy: i32, n: u32, tone: Tone) {
-        self.badge_in(key, right, cy, n, tone.rgb(), INK_DARK);
-    }
-
-    /// [`Ui::badge`] in colours of the caller's choosing: `fill` behind the
-    /// number, `ink` for it (a badge on the accent stands dark).
+    /// tells the badges apart). `fill` is the colour behind the number, `ink`
+    /// its own (a badge on the accent stands dark).
     pub(super) fn badge_in(&mut self, key: u64, right: i32, cy: i32, n: u32, fill: u32, ink: u32) {
         if self.changed(key, u64::from(n)) && n > 0 {
             self.t.restart(key, 0.0, self.now);
@@ -1827,7 +1803,6 @@ impl<'a> Ui<'a> {
 
 /// Puts `text` on the clipboard (the Console page's Copy). Whether it was put.
 // (For the pages.)
-#[allow(dead_code)]
 pub(super) fn copy_text(window: HWND, text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
     on_clipboard(window, CF_UNICODETEXT, &text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>())
@@ -1965,7 +1940,7 @@ pub(super) fn gallery(ui: &mut Ui, area: Rect) {
     }
     for (n, (count, tone)) in [(3, Tone::Warn), (12, Tone::Bad), (120, Tone::Accent)].into_iter().enumerate() {
         cx += 40;
-        ui.badge(key("gallery.badge", n as u64), cx, y + 13, count, tone);
+        ui.badge_in(key("gallery.badge", n as u64), cx, y + 13, count, tone.rgb(), INK_DARK);
     }
     // Switches, a segmented choice, a stepper, progress bars.
     let cy = y + 44;
@@ -1982,9 +1957,9 @@ pub(super) fn gallery(ui: &mut Ui, area: Rect) {
     ui.progress([x + 560, cy + 50, 260, 8], None, false);
     // Icons.
     let icons = [
-        Icon::Home, Icon::Shield, Icon::Settings, Icon::Info, Icon::Layers, Icon::Terminal, Icon::Play, Icon::Check, Icon::Refresh, Icon::Folder, Icon::Add,
-        Icon::Copy, Icon::Delete, Icon::Link, Icon::Chat, Icon::Code, Icon::Warning, Icon::Error, Icon::Left, Icon::Right, Icon::Up, Icon::Down, Icon::Minimize,
-        Icon::Close, Icon::Repair, Icon::Admin, Icon::Keyboard, Icon::Game, Icon::Heart, Icon::Globe, Icon::Sync, Icon::Pc, Icon::Screen, Icon::Bulb, Icon::People,
+        Icon::Shield, Icon::Settings, Icon::Info, Icon::Layers, Icon::Terminal, Icon::Play, Icon::Check, Icon::Refresh, Icon::Folder, Icon::Add,
+        Icon::Copy, Icon::Delete, Icon::Chat, Icon::Code, Icon::Warning, Icon::Error, Icon::Left, Icon::Right, Icon::Up, Icon::Down, Icon::Minimize,
+        Icon::Close, Icon::Repair, Icon::Admin, Icon::Keyboard, Icon::Game, Icon::Heart, Icon::Globe, Icon::Sync, Icon::Pc, Icon::Screen, Icon::People,
         Icon::Open, Icon::Edit, Icon::Bolt, Icon::Help, Icon::Page, Icon::Clock, Icon::Cancel,
     ];
     for (n, icon) in icons.into_iter().enumerate() {

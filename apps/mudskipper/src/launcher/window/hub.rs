@@ -191,7 +191,6 @@ fn restart_windows() -> std::io::Result<()> {
 }
 
 /// Whether a box is open, under the name it had here before 2026-12-22.
-#[allow(dead_code)]
 pub(super) fn modal() -> bool {
     ask::modal()
 }

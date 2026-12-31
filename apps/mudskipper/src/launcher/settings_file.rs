@@ -138,10 +138,14 @@ fn write_by(path: &Path, text: &str, fill: impl FnOnce(&mut std::fs::File) -> st
         }
         Err(e) => Err(e),
     };
-    if whole.is_err() {
-        // A folder that lets no file be made or put in another's place:
-        // written into the file itself, as before.
+    if let Err(e) = whole {
         let _ = std::fs::remove_file(&staged);
+        // A folder that lets no file be made or put in another's place:
+        // written into the file itself, as before. (For nothing else, 2026-12-31: that cuts the
+        // old file to nothing first, and on a full disk it stays so.)
+        if e.kind() != ErrorKind::PermissionDenied && !e.raw_os_error().is_some_and(|code| HELD.contains(&code)) {
+            return Err(e);
+        }
         std::fs::write(path, text)?;
     }
     opened(path);
@@ -152,11 +156,12 @@ fn opened(path: &Path) {
     SHUT.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != path);
 }
 
+/// Windows' "in use by another program", "a part of it is locked" and
+/// "access denied" (what a rename over a file held open gives).
+const HELD: [i32; 3] = [32, 33, 5];
+
 /// `what` done again for half a second while another program holds the file.
 pub(super) fn patiently<T>(what: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
-    /// Windows' "in use by another program", "a part of it is locked" and
-    /// "access denied" (what a rename over a file held open gives).
-    const HELD: [i32; 3] = [32, 33, 5];
     let mut tries = 1;
     loop {
         match what() {
@@ -300,6 +305,15 @@ mod tests {
         assert_eq!(full.unwrap_err().kind(), ErrorKind::StorageFull);
         assert_eq!(std::fs::read(&path).unwrap(), b"old\n");
         assert_eq!(files(dir.path()), ["a.mudprofile"]);
+        // The new file cannot even be made (here: its name is too long): the old one is left alone
+        // too. Where the folder lets no other file be put there it is written into as it is.
+        let long = dir.path().join("b".repeat(253));
+        std::fs::write(&long, "old\n").unwrap();
+        assert!(write(&long, "new\n").is_err());
+        assert_eq!(std::fs::read(&long).unwrap(), b"old\n");
+        std::fs::create_dir(dir.path().join("a.mudprofile.new")).unwrap();
+        write(&path, "new\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
     }
 
     #[test]

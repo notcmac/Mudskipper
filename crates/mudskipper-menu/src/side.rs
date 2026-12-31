@@ -1211,9 +1211,10 @@ pub fn paint_side_box(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8
     panel(v, w, h, true)
 }
 
-/// Engines that stretch their texture across the whole viewport need a
-/// transparent margin. The panel and mouse positions match the tight version.
-pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
+/// The panel in a picture of the whole output, with a transparent margin, for
+/// the tests. The panel and mouse positions match the tight version.
+#[cfg(test)]
+fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
     let (pw, ph, px, hits) = panel(v, w, h, false)?;
     let mut output = vec![[0; 4]; w as usize * h as usize];
     let x = ((w - pw) / 2) as usize;

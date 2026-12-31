@@ -297,8 +297,6 @@ pub(super) struct Canvas {
     pub(super) dc: HDC,
 }
 
-// (Not every primitive is used by every page: the kit's whole set.)
-#[allow(dead_code)]
 impl Canvas {
     /// A canvas on `dc`, with GDI+'s `graphics` made from it.
     pub(super) fn new(graphics: *mut GpGraphics, dc: HDC) -> Canvas {

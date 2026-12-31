@@ -16,7 +16,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use mudskipper_core::i18n::{format as tf, text as t};
@@ -24,7 +23,7 @@ use windows_sys::Win32::Foundation::HWND;
 
 use super::choices::{Choices, OUTPUTS};
 use super::recommend::with_typed;
-use super::{BUSY, Job, cmac};
+use super::{BUSY, cmac};
 
 pub(super) mod tool;
 pub(super) mod tune;
@@ -34,11 +33,6 @@ pub(super) mod tune;
 pub(super) const VARIANTS: usize = 3;
 pub(super) const COMPARED: usize = 4;
 pub(super) const REPEATS: [u32; 3] = [1, 3, 5];
-/// How long a run of the timed test is (s), and its warm-up.
-pub(super) const SECONDS: [u32; 3] = [30, 60, 120];
-const WARM_S: u32 = 30;
-/// The game stands this long after its last run, so that the corner is read.
-const CLOSE_AFTER: Duration = Duration::from_secs(6);
 
 /// What a variant may change, in the order of [`Variant`]'s places.
 pub(super) const FIELDS: [&str; 8] = [
@@ -94,13 +88,11 @@ pub(super) fn choices(field: usize) -> Vec<(&'static str, String)> {
     }
 }
 
-/// How it is measured: at the player's place, or along a track of the scene
-/// tool's ([`tool::TRACKS`]).
+/// How it is measured: along a track of the scene tool's ([`tool::TRACKS`]).
+/// (The timed test at the player's place went on 2026-12-25; its results are
+/// still read, [`Entry::how`].)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum How {
-    /// The timed test at the player's place: the page no longer offers it (2026-12-25), its results are still read.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no longer offered on the page"))]
-    Here,
     Track(usize),
     /// A track over and over in one game, for about so many minutes (2026-12-29, the command
     /// line's `--minutes`): to see what grows as the game goes on.
@@ -111,7 +103,6 @@ pub(super) enum How {
 pub(super) struct Plan {
     pub(super) how: How,
     pub(super) repeats: u32,
-    pub(super) seconds: u32,
     pub(super) warm: bool,
     pub(super) uncapped: bool,
     pub(super) variants: Vec<Variant>,
@@ -126,7 +117,6 @@ fn how_name(plan: &Plan, tuning: bool) -> String {
     let before = if tuning { TUNE_PREFIX } else { "" };
     let mods = plan.mods.map_or_else(String::new, |n| format!("-with-{n}-mods"));
     match plan.how {
-        How::Here => format!("here {}", plan.seconds),
         How::Track(at) => format!("{before}{}{mods}", tool::TRACKS[at.min(tool::TRACKS.len() - 1)]),
         How::Long(at, asked) => format!("{before}{}{mods}", tool::long_name(at, asked)),
     }
@@ -220,10 +210,10 @@ fn keeps_generation(c: &Choices) -> bool {
         .is_some_and(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
-/// [`settings`] as they are measured by `how`.
-pub(super) fn settings_of(c: &Choices, variant: &Variant, how: How) -> Vec<(&'static str, String)> {
+/// [`settings`] as a flight measures them.
+fn settings_of(c: &Choices, variant: &Variant) -> Vec<(&'static str, String)> {
     let mut all = settings(c, variant);
-    if matches!(how, How::Track(_) | How::Long(..)) && !keeps_generation(c) {
+    if !keeps_generation(c) {
         all[FRAME_GENERATION].1 = t("launcher.value.off").to_owned();
     }
     // (Where there is one engine only, nobody is told which.)
@@ -293,7 +283,7 @@ pub(super) struct Entry {
     pub(super) variant: usize,
     /// When it began, as this PC's clock said.
     pub(super) when: String,
-    /// `here <seconds>`, or the track.
+    /// The track, or `here <seconds>` for an old timed test at the player's place.
     pub(super) how: String,
     /// Which file the track was (its SHA-256, as the tool says), if any.
     pub(super) track: String,
@@ -426,7 +416,6 @@ fn folder_of(id: &str) -> Result<PathBuf> {
 }
 
 const ENTRY: &str = "result.txt";
-const MEASURED: &str = "measured.txt";
 
 static HISTORY: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 
@@ -494,13 +483,7 @@ pub(super) fn place_of(id: &str) -> Option<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Starting,
-    /// The game is up and waits for `]`.
-    Ready,
-    Shaders,
-    /// A run, 0 the warm-up.
-    Run(u32),
-    Closing,
-    /// The scene tool flies.
+    /// The scene tool flies: the run, 0 the warm-up.
     Flying(u32),
     /// It flies to tune the shaders ([`tune`]): the flight's number.
     Tuning(u32),
@@ -630,22 +613,20 @@ fn series(window: usize, c: &Choices, plan: &Plan) -> Result<()> {
             series: stamp.clone(),
             variant: n,
             when: words(&super::local_stamp(std::time::SystemTime::now())),
-            how: how_name(plan, tuning(c)) + if !matches!(plan.how, How::Here) && keeps_generation(c) { SHOWN_SUFFIX } else { "" },
+            how: how_name(plan, tuning(c)) + if keeps_generation(c) { SHOWN_SUFFIX } else { "" },
             version: env!("CARGO_PKG_VERSION").to_owned(),
             card: card.clone(),
-            settings: settings_of(c, variant, plan.how).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+            settings: settings_of(c, variant).into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
             ..Entry::default()
         };
         write(&dir, &entry)?;
         let mut choices = applied(c, variant, plan.uncapped);
-        if matches!(plan.how, How::Track(_) | How::Long(..)) && !keeps_generation(c) {
+        if !keeps_generation(c) {
             choices.extra = with_switches(&choices.extra, NO_GENERATION);
         }
         let say = |step| now(window, Now { variant: n, of, repeats: plan.repeats, step });
-        let went = match plan.how {
-            How::Here => here(window, choices, plan, &dir, &mut entry, &say),
-            How::Track(at) | How::Long(at, _) => tool::fly(window, &choices, at, plan, &dir, &mut entry, &say),
-        };
+        let (How::Track(at) | How::Long(at, _)) = plan.how;
+        let went = tool::fly(window, &choices, at, plan, &dir, &mut entry, &say);
         if let Err(e) = &went {
             entry.status = Status::Failed;
             entry.note = format!("{e:#}");
@@ -685,77 +666,6 @@ fn words(stamp: &str) -> String {
 fn write(dir: &Path, entry: &Entry) -> Result<()> {
     let to = dir.join(ENTRY);
     std::fs::write(&to, entry.said()).with_context(|| format!("writing {}", to.display()))
-}
-
-/// Waits while `on` says so; false where the series is stopped first.
-fn wait_while(on: impl Fn() -> bool, most: Duration) -> bool {
-    let until = Instant::now() + most;
-    while on() {
-        if stopping() || Instant::now() >= until {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    true
-}
-
-/// The timed test at the player's place: the game is started as Play starts
-/// it, without mods, and measures itself; its file is read until it is over,
-/// and the game is then asked to close.
-fn here(window: usize, mut c: Choices, plan: &Plan, dir: &Path, entry: &mut Entry, say: &dyn Fn(Step)) -> Result<()> {
-    let out = dir.join(MEASURED);
-    let warm = if plan.warm { WARM_S } else { 0 };
-    c.extra = with_switches(&c.extra, &format!("CMAC_NO_MODS=1;CMAC_BENCH={warm},{},{}", plan.repeats, plan.seconds));
-    c.extra = with_typed(&c.extra, "CMAC_BENCH_OUT", Some(&out.to_string_lossy()));
-    // (The run before may still be closing, and the window has its end to show.)
-    if !wait_while(|| BUSY.load(Ordering::Acquire), Duration::from_secs(60)) {
-        ensure!(stopping(), "the game before has not closed");
-        return Ok(());
-    }
-    if entry.variant > 0 {
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    super::start(window as HWND, vec![Job::Play], c);
-    let (mut asked, mut over) = (false, None::<Instant>);
-    while BUSY.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(250));
-        let (step, done) = read_measured(&out, entry);
-        if done {
-            over.get_or_insert_with(Instant::now);
-        } else {
-            over = None;
-        }
-        say(if asked { Step::Closing } else { step.unwrap_or(Step::Starting) });
-        if !asked && (stopping() || over.is_some_and(|at| at.elapsed() >= CLOSE_AFTER)) {
-            asked = super::stop::request();
-            if !asked && stopping() {
-                // (Not up yet: its preparing is called off, as Cancel does.)
-                super::cancel();
-                asked = true;
-            }
-        }
-    }
-    let (_, done) = read_measured(&out, entry);
-    entry.status = if done && entry.mean().is_some() { Status::Complete } else { Status::Stopped };
-    Ok(())
-}
-
-/// What the engine's file says: what it does now, and whether it is over; the
-/// runs and the picture go to `entry`.
-fn read_measured(out: &Path, entry: &mut Entry) -> (Option<Step>, bool) {
-    let Ok(text) = std::fs::read_to_string(out) else { return (None, false) };
-    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or("").trim();
-    entry.runs = text.lines().filter_map(|l| figures_of(l.strip_prefix("run=")?)).collect();
-    let picture: Vec<&str> = ["size", "upscaler", "generation"].into_iter().map(value).filter(|v| !v.is_empty()).collect();
-    entry.picture = picture.join(" \u{b7} ");
-    let state = value("state");
-    let step = match state {
-        "ready" | "stopped" => Some(Step::Ready),
-        "waiting" => Some(Step::Shaders),
-        "done" => Some(Step::Closing),
-        _ => state.strip_prefix("run ").and_then(|n| n.parse().ok()).map(Step::Run),
-    };
-    (step, state == "done")
 }
 
 /// The comparison as text, for the clipboard.
@@ -859,9 +769,8 @@ mod tests {
     #[test]
     fn a_flight_counts_no_generated_frames() {
         let c = Choices { framegen: true, ..Choices::default() };
-        let how = |how| settings_of(&c, &[0, 0, 0, 3, 0, 0, 0, 0], how)[FRAME_GENERATION].1.clone();
-        assert_eq!((how(How::Here).as_str(), how(How::Track(0)).as_str()), ("3x", t("launcher.value.off")));
-        assert_eq!(how(How::Long(0, 40)), t("launcher.value.off"));
+        let three = [0, 0, 0, 3, 0, 0, 0, 0];
+        assert_eq!((settings(&c, &three)[FRAME_GENERATION].1.as_str(), settings_of(&c, &three)[FRAME_GENERATION].1.as_str()), ("3x", t("launcher.value.off")));
         let extra = with_switches(&applied(&c, &[0, 0, 0, 3, 0, 0, 0, 0], true).extra, NO_GENERATION);
         assert!(extra.contains("CMAC_FRAME_GENERATION=off") && !extra.contains("3x"), "{extra}");
     }
@@ -873,15 +782,12 @@ mod tests {
         let variant = [0, 0, 0, 3, 0, 0, 0, 0];
         let fg = |extra: &str| {
             let c = Choices { framegen: true, extra: extra.into(), ..Choices::default() };
-            (keeps_generation(&c), settings_of(&c, &variant, How::Track(0))[FRAME_GENERATION].1.clone())
+            (keeps_generation(&c), settings_of(&c, &variant)[FRAME_GENERATION].1.clone())
         };
         assert_eq!(fg(""), (false, t("launcher.value.off").to_owned()));
         assert_eq!(fg("MUD_BENCH_KEEP_FG=0"), (false, t("launcher.value.off").to_owned()));
         assert_eq!(fg("CMAC_REFLEX=on; mud_bench_keep_fg = 1"), (true, "3x".to_owned()));
         assert_eq!(fg("MUD_BENCH_KEEP_FG=1; MUD_BENCH_KEEP_FG=off"), (false, t("launcher.value.off").to_owned()));
-        // Off by default: the timed test is untouched either way.
-        let here = Choices { framegen: true, extra: "MUD_BENCH_KEEP_FG=1".into(), ..Choices::default() };
-        assert_eq!(settings_of(&here, &variant, How::Here), settings_of(&Choices { extra: String::new(), ..here.clone() }, &variant, How::Here));
 
         // Its result counts every frame shown, says so, and is never compared with a plain one.
         let plain = Entry { how: tool::TRACKS[0].into(), runs: vec![Figures { run: 1, fps: 60.0, ..Figures::default() }], status: Status::Complete, ..Entry::default() };
@@ -901,7 +807,7 @@ mod tests {
         let mut other = Variant::default();
         other[ENGINE] = 2;
         assert!(!cmac::native::chosen(&nvidia) && cmac::native::chosen(&applied(&nvidia, &other, false)));
-        let engine = |c: &Choices, variant: &Variant| settings_of(c, variant, How::Track(0)).into_iter().find(|(name, _)| *name == FIELDS[ENGINE]).map(|(_, value)| value);
+        let engine = |c: &Choices, variant: &Variant| settings_of(c, variant).into_iter().find(|(name, _)| *name == FIELDS[ENGINE]).map(|(_, value)| value);
         assert_eq!((engine(&nvidia, &Variant::default()).as_deref(), engine(&nvidia, &other).as_deref()), (Some("CMAC"), Some(cmac::native::NAME)));
         let native = Choices { native_engine: true, ..nvidia };
         other[ENGINE] = 1;
@@ -948,11 +854,11 @@ mod tests {
     #[test]
     fn a_flight_with_mods_is_marked_and_stands_apart() {
         let entry = |how, mods| {
-            let plan = Plan { how, repeats: 1, seconds: 60, warm: false, uncapped: true, variants: Vec::new(), mods };
+            let plan = Plan { how, repeats: 1, warm: false, uncapped: true, variants: Vec::new(), mods };
             Entry { how: how_name(&plan, false), track: "ab".into(), runs: vec![Figures { run: 1, fps: 50.0, ..Figures::default() }], ..Entry::default() }
         };
         let (plain, three) = (entry(How::Track(7), None), entry(How::Track(7), Some(3)));
-        assert_eq!((plain.how.as_str(), entry(How::Here, None).how.as_str(), entry(How::Long(0, 40), None).how.as_str()), ("jason-house", "here 60", "virage-reference-40-min"));
+        assert_eq!((plain.how.as_str(), entry(How::Long(0, 40), None).how.as_str()), ("jason-house", "virage-reference-40-min"));
         assert!(three.said().contains("how=jason-house-with-3-mods\n") && Entry::read("", &three.said()).how == three.how);
         assert!(three.how_text() == "Jason House With 3 Mods" && as_text(std::slice::from_ref(&three)).contains("With 3 Mods"));
         assert!(!three.like(&plain) && !plain.like(&three) && !three.like(&entry(How::Track(7), Some(4))) && three.like(&three.clone()));

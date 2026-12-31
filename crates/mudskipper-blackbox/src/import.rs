@@ -129,11 +129,6 @@ fn recording_name_time(name: &str) -> Option<i64> {
     Some(((days * 86_400) + n(11..13)? * 3600 + n(13..15)? * 60 + n(15..17)?) * 1_000_000)
 }
 
-/// A run log's first and last line times (unix Âµs), if it has dated lines.
-pub fn log_span(log: &Path) -> io::Result<Option<(i64, i64)>> {
-    Ok(first_log_time(log)?.zip(last_log_time(log)?))
-}
-
 /// A run log's memory gauges by time (unix Âµs, column, value), in time
 /// order: the VRAM ledger's owners and unknown, ours (the system's count
 /// less the unknown), the RAM lines' commit and commit less the card's own
@@ -594,8 +589,6 @@ pub struct Importer {
 pub struct Imported {
     pub frames: usize,
     pub events: usize,
-    pub clock_offset_us: i64,
-    pub frame_offset: i64,
 }
 
 impl Importer {
@@ -1162,8 +1155,6 @@ impl Importer {
         Ok(Imported {
             frames: frame_recs.len(),
             events: recs.len(),
-            clock_offset_us: clock_offset,
-            frame_offset,
         })
     }
 
@@ -1262,7 +1253,7 @@ fn memory_line(s: &mut Samples, us: i64, m: &str) {
     } else if m.starts_with("VRAM by owner (MUD_VRAM_LEDGER") {
         if let Some(o) = num_after(m, "the system counts ") {
             // What the ledger notes by owner: the system's count less its
-            // (words left out)€¦)" rest (2026-12-18).
+            // "unknown (the driver, â€¦)" rest (2026-12-18).
             let unknown = m
                 .find("; unknown (")
                 .and_then(|at| num_after(&m[at..], ") "))

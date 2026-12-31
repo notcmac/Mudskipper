@@ -173,12 +173,14 @@ pub(super) struct Vise {
     pub(super) key: u8,
     /// Which of [`VISE_COMBOS`].
     pub(super) combo: usize,
+    /// Whether it opens on a controller at all.
+    pub(super) pad: bool,
 }
 
 impl Default for Vise {
     /// VISE's own: Insert, RB and the d-pad's left.
     fn default() -> Vise {
-        Vise { key: 0x2D, combo: 0 }
+        Vise { key: 0x2D, combo: 0, pad: true }
     }
 }
 
@@ -211,7 +213,7 @@ impl Place {
         let key = (to.key != was.key).then(|| ("toggle_vk", to.key.to_string()));
         let combo = (to.combo != was.combo).then(|| ("gamepad_combo", to.combo.to_string()));
         // (The buttons picked are to work.)
-        let on = combo.is_some().then(|| ("gamepad_enabled", "true".to_owned()));
+        let on = (to.pad != was.pad || combo.is_some()).then(|| ("gamepad_enabled", to.pad.to_string()));
         for (name, new) in [key, combo, on].into_iter().flatten() {
             text = with_value(&text, name, &new).ok_or(ErrorKind::InvalidData)?;
         }
@@ -226,6 +228,7 @@ fn vise_of(text: &str) -> Vise {
     Vise {
         key: number("toggle_vk").and_then(|n| u8::try_from(n).ok()).filter(|&k| k != 0).unwrap_or(own.key),
         combo: number("gamepad_combo").filter(|&n| n < VISE_COMBOS.len()).unwrap_or(own.combo),
+        pad: value(text, "gamepad_enabled").is_none_or(|at| &text[at] != "false"),
     }
 }
 
@@ -442,17 +445,25 @@ mod tests {
             ("{}", Some("{\"ui\":{\"gamepad_enabled\":true,\"gamepad_combo\":1,\"toggle_vk\":118}}")),
         ] {
             write(&file, text.as_bytes());
-            place.change_vise(Vise { key: 0x76, combo: 1 }).unwrap();
+            assert_eq!(place.vise(false).unwrap().unwrap().pad, !text.contains("false"));
+            place.change_vise(Vise { key: 0x76, combo: 1, pad: true }).unwrap();
             let now = std::fs::read_to_string(&file).unwrap();
             let same = text.replace("45", "118").replace("combo\" : 0", "combo\" : 1").replace("combo\":0", "combo\":1").replace("false", "true");
             assert_eq!(now, after.map_or(same, str::to_owned));
-            assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 1 }));
+            assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 1, pad: true }));
         }
         write(&file, b"no settings");
-        assert!(place.change_vise(Vise { key: 0x76, combo: 0 }).is_err());
+        assert!(place.change_vise(Vise { key: 0x76, ..Vise::default() }).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"no settings");
         std::fs::remove_file(&file).unwrap();
-        place.change_vise(Vise { key: 0x76, combo: 0 }).unwrap();
-        assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, combo: 0 }));
+        place.change_vise(Vise { key: 0x76, ..Vise::default() }).unwrap();
+        assert_eq!(place.vise(false).unwrap(), Some(Vise { key: 0x76, ..Vise::default() }));
+        // The controller alone: on with the buttons it has, and a new key leaves it off.
+        write(&file, b"{\"ui\":{\"toggle_vk\":45,\"gamepad_enabled\":false,\"gamepad_combo\":2}}");
+        let off = Vise { key: 0x2D, combo: 2, pad: false };
+        for to in [Vise { key: 0x76, ..off }, Vise { pad: true, ..off }, off] {
+            place.change_vise(to).unwrap();
+            assert_eq!(place.vise(false).unwrap(), Some(to));
+        }
     }
 }

@@ -7,11 +7,9 @@
 mod backup;
 mod choices;
 mod comfort;
-/// The compile-before-play question (the master plan's S2.2, 2026-12-06).
+/// How long the compiling before play takes on this PC (the master plan's S2.2, 2026-12-06).
 mod compile;
-/// One countdown for everything Play does before the game (2026-12-19). Its
-/// time left is no longer shown (it could not be made right enough); it still learns each kind of work's cost for the log.
-#[cfg_attr(not(test), allow(dead_code))]
+/// One countdown for everything Play does before the game (2026-12-19), for the bar's pace.
 mod countdown;
 // 2026-12-17. Ready Check opens the local installer for optional components.
 mod addons;
@@ -53,7 +51,7 @@ mod recommend;
 mod reportsend;
 /// Names, folders, mail and network addresses taken out of what is copied.
 pub(crate) mod redact;
-/// The Runtimes page's list of what each engine and card needs (2026-12-10,
+/// What each engine and card needs, and whether it is there (2026-12-10,
 /// the launcher rework).
 mod runtimes;
 /// The game's music for the fish's glow, from Windows' per-app meters
@@ -98,15 +96,14 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
-/// Play now (the compile-before-play question, `compile`; 2026-12-06): the
-/// pipelines are not compiled before this start. Set by the question's Play
-/// now (cmac: its preload passes are left out) and by PLAY NOW while they
-/// are compiled (the compile is ended and the game starts); cleared when the
-/// jobs are over.
+/// Play now (2026-12-06): the pipelines are not compiled before this start.
+/// Set by Play settings' Play now (cmac: its preload passes are left out) and
+/// by PLAY NOW while they are compiled (the compile is ended and the game
+/// starts); cleared when the jobs are over.
 static PLAY_NOW: AtomicBool = AtomicBool::new(false);
 /// Whether PLAY NOW may end the compile now: always for Mudskipper's; for
 /// cmac's passes only while the pipelines left fit in this PC's memory in
-/// the game's own process (`cmac::fits_in_play`).
+/// the game's own process (`cmac::fits`).
 static PLAY_NOW_FITS: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,15 +208,12 @@ fn play_now() -> bool {
     true
 }
 
-/// The compile-before-play question for a start with `c` (`compile`), or
-/// `None` where there are too few pipelines to ask about: cmac's list
-/// against its blobs on disk (`cmac::to_compile`).
-fn compile_question(c: &Choices) -> Option<compile::Question> {
-    let home = home().ok()?;
-    let engine = cmac::find(&here()).ok()?;
-    let missing = cmac::to_compile(&engine, c, &home);
-    let no_play_now = cmac::no_play_now(&engine, missing);
-    compile::Question::new(compile::Engine::Cmac, missing, &home, no_play_now)
+/// Whether a start with `c` has enough pipelines to compile before play to
+/// say so ([`compile::MANY`]): cmac's list against its blobs on disk
+/// (`cmac::to_compile`).
+fn many_to_compile(c: &Choices) -> bool {
+    let (Ok(home), Ok(engine)) = (home(), cmac::find(&here())) else { return false };
+    cmac::to_compile(&engine, c, &home) >= compile::MANY
 }
 
 /// Checks the engine's pipeline cache asynchronously for `c`'s settings.
@@ -1333,7 +1327,7 @@ pub(crate) fn benchmark_here(track: &str, repeats: u32, warm: bool, uncapped: bo
     if let Some(n) = mods {
         println!("with the mods that are switched on: {n} (VISE's plugins and scripts counted)");
     }
-    let plan = Plan { how, repeats: repeats.clamp(1, 5), seconds: 0, warm, uncapped, variants: Vec::new(), mods };
+    let plan = Plan { how, repeats: repeats.clamp(1, 5), warm, uncapped, variants: Vec::new(), mods };
     match minutes {
         None => println!("{}: about {} min a run", tool::track_name(tool::TRACKS[at]), tool::minutes(at)),
         Some(asked) => println!("{}: {} times in one game, about {} min", tool::track_name(tool::TRACKS[at]), tool::rounds(at, asked), tool::long_minutes(at, asked)),

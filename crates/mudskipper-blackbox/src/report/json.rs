@@ -1,7 +1,7 @@
 //! The report as JSON (2026-12-18): for scripts and for comparing runs by
 //! tool. A small writer of its own (the crate has no JSON dependency).
 
-use super::{Cause, Hitch, MemPoint, Report, TexRow, gb};
+use super::{Hitch, MemPoint, Report, TexRow, gb};
 use crate::detect::Verdict;
 use std::fmt::Write;
 
@@ -349,11 +349,6 @@ pub fn value(r: &Report) -> J {
 /// The report as indented JSON text.
 pub fn report(r: &Report) -> String {
     value(r).pretty()
-}
-
-/// Every cause's key (for readers of `hitch_causes`).
-pub fn cause_keys() -> Vec<&'static str> {
-    Cause::ALL.iter().map(|c| c.key()).collect()
 }
 
 /// The run's conditions (event 521; lane m-report).

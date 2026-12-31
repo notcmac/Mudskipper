@@ -132,7 +132,7 @@ fn hold(c: &mut Choices, row: &str, value: &str) {
         ("dlss", Some(n)) => c.dlss = n == 1,
         ("xess_sr", Some(n)) => c.xess_sr = n == 1,
         ("framegen", Some(n)) => c.framegen = n == 1,
-        ("framegen_times", Some(n @ 2..=4)) => c.framegen_times = n as u8,
+        ("framegen_times", Some(n @ 2..=6)) => c.framegen_times = n as u8,
         ("reflex", Some(n)) => c.reflex = n,
         ("sharpen", Some(n)) => c.sharpen = n,
         ("neural", Some(n)) => c.neural = n,
@@ -539,6 +539,14 @@ mod tests {
         choose(&mut c, CONSOLE_GRAPHICS);
         assert_eq!((c.fsr, typed(&c, RT_QUALITY), typed(&c, "ini.mirror_quality")), (1, "", "low"));
         assert!(!c.framegen && typed(&c, BEER).is_empty(), "the rest is back");
+        // Every number of frames there is comes back, 5x and 6x too (2026-12-31).
+        for times in 2..=6 {
+            let mut c = Choices { framegen: true, framegen_times: times, ..first.clone() };
+            choose(&mut c, at("ps5_pro"));
+            assert_eq!(c.framegen_times, 2);
+            choose(&mut c, 1);
+            assert_eq!((c.framegen, c.framegen_times), (true, times));
+        }
         // The launcher's own presets set the graphics alone.
         let mut own = first.clone();
         for n in [0, 3, 2, 1] {

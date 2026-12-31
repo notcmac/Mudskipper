@@ -139,18 +139,23 @@ pub(super) fn stamp(c: &Choices, pipelines: bool) -> String {
             .or_else(|| Some("r16".to_owned())),
         _ => trial,
     };
+    // (2026-12-31. An effect turned on by its switch has the shaders it has without it.)
+    let own = |mut set: BTreeMap<String, String>| {
+        set.retain(|switch, value| !super::effect_on(switch, value));
+        set
+    };
     let profile = format!(
         "{:?} {:?} {:?} {} {} {} {} {} {:?} {:?} {}",
         c.exe,
         game,
-        c.settings(false),
+        own(c.settings(false)),
         c.graphics,
         c.series_s,
         c.output,
         c.rt_level,
         c.fsr,
         variant,
-        super::typed(&c.extra),
+        own(super::typed(&c.extra)),
         window::found().line
     );
     let digest = blake3::hash(profile.as_bytes()).to_hex();
@@ -307,7 +312,7 @@ pub(super) fn shaders(
     }
     let started = Instant::now();
     let missing = super::to_compile(cmac, c, home);
-    let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).0.max(0.01)).round() as u64;
+    let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).max(0.01)).round() as u64;
     let mut eta = compile::StageEta::new(own, true, following);
     let mut detail = t("launcher.pop.job.checking").to_owned();
     // How much it had said at the last look, and how many looks it has said nothing for (looks,
@@ -616,8 +621,18 @@ mod tests {
         c.prepare_mode = 1;
         assert_ne!(stamp(&c, true), full);
         assert_eq!(stamp(&c, false), shaders);
+        // (An effect turned on by its switch is as it is without one, 2026-12-31.)
+        let typed = std::mem::take(&mut c.extra);
+        let without = stamp(&c, false);
+        for on in ["CMAC_HEAT_HAZE=1", "CMAC_DEPTH_OF_FIELD=on; CMAC_DARK_EDGES=1", "CMAC_MOTION_BLUR=1; CMAC_AIM_VIGNETTE=1"] {
+            c.extra = on.to_owned();
+            assert_eq!(stamp(&c, false), without, "{on}");
+        }
+        c.extra = typed;
+        assert_eq!(stamp(&c, false), shaders);
         c.extra = "CMAC_HEAT_HAZE=off".to_owned();
         assert_ne!(stamp(&c, false), shaders);
+        assert_ne!(stamp(&c, false), without);
         c.extra = "MUD_CMAC_PRELOAD=0".to_owned();
         assert!(!enabled(&c));
         // 2026-12-22: an AMD card prepares its shaders too (one engine for both makers).

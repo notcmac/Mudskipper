@@ -1,48 +1,24 @@
-//! The master plan's compile-before-play question (S2.2), one flow for both
-//! engines. (Not asked since 2026-12-19, when Play began to prepare everything
-//! before the game without asking; what is below is how it came to be, and
-//! what is left of it: how much is still to be made, and how long that takes.)
-//! When Play was pressed and many of the game's pipelines were still to be
-//! made, the launcher asked:
+//! How long the compiling before play takes on this PC. Play makes every
+//! pipeline and shader before the game, without asking (2026-12-19; a
+//! question stood here before, the master plan's S2.2): cmac's preload passes
+//! (`cmac::preload`). While they run, the bar shows their progress, CANCEL
+//! stops them, and PLAY NOW ends them and starts the game
+//! (`window::play_now`), where what is left fits in this PC's memory
+//! (`cmac::fits`): NVIDIA's compiler keeps 70 to 130 MB of commit for each
+//! pipeline it compiles fresh until the process ends, which the passes give
+//! back.
 //!
-//! > Compile all N pipelines before playing? This removes stutters and
-//! > hitches. It can take 10 to 20 minutes or more depending on your PC and
-//! > the number of pipelines (about M on this PC).
-//!
-//! with **Compile now** | **Play now** | **Always do this**. Added 2026-12-06
-//! evening, in place of cmac's old always-compile. What each answer does:
-//!
-//! - **Mudskipper**: Compile now translates the shaders and compiles every
-//!   known pipeline (`warm`) before the run. Play now is the run as before:
-//!   its workers make the pipelines as the title creates them, those of
-//!   earlier runs first, so there may be hitches until it has them.
-//! - **Cmac**: Compile now is the launcher's preload passes, which every
-//!   start had until now (`cmac::preload`). Play now leaves them out: cmac
-//!   makes the rest itself at the game's menu, the count at the top, and the
-//!   world starts when they are made. It is offered only where they fit in
-//!   this PC's memory (`cmac::fits_in_play`): NVIDIA's compiler keeps 70 to
-//!   130 MB of commit for each pipeline it compiles fresh until the process
-//!   ends, which the passes give back. (CMAC for AMD's own passes, added
-//!   earlier on 2026-12-11, went with CMAC for AMD the same day.)
-//! - **Always do this**: Compile now, and every later start compiles first
-//!   without asking (`Choices::compile_first`; Settings > Game & tools turns
-//!   it off, the launcher rework's place for it since 2026-12-10).
-//!
-//! While Compile now runs, the bar shows its progress, CANCEL stops it, and
-//! PLAY NOW ends the compile and starts the game (`window::play_now`).
-//!
-//! M comes from this PC's own rate, kept after each compile of 200
-//! pipelines or more ([`note`], `pipeline-rate.txt` in the launcher's
-//! folder); until then from a measured rate scaled by the processor's
-//! threads ([`Engine::reference_rate`]), and the question says it is an
-//! estimate.
+//! The time comes from this PC's own rate, kept after each long compile
+//! ([`note`], `pipeline-rate.txt` in the launcher's folder); until then from a
+//! measured rate scaled by the processor's threads
+//! ([`Engine::reference_rate`]).
 
 use std::path::Path;
 
-/// Fewer than this still to make: no question, Play goes on as before.
+/// Fewer than this still to make: Play goes on as before.
 /// About cmac's own threshold for new preload passes (`PRELOAD_GROWN`: 64 KiB
 /// of its list, ~100 pipelines).
-pub(super) const ASK_FROM: u64 = 100;
+pub(super) const MANY: u64 = 100;
 
 /// The file this PC's compile rates are kept in, in the launcher's folder:
 /// a line `<engine> <pipelines made> <seconds>` for each engine.
@@ -53,13 +29,13 @@ pub(super) const RATE_FILE: &str = "pipeline-rate.txt";
 /// would weigh too much), and a rate kept from one is not read. 200 until
 /// 2026-12-12; then 20,000, well past a compile's slow start (the first
 /// thousands come at a fraction of the later pace, [`Eta`]'s notes): a compile
-/// stopped in it kept a rate far too slow, and the question offered hours (one
-/// PC had 6,322 in 671 s kept, about 2 hours 40 minutes for 89,746).
+/// stopped in it kept a rate far too slow (one PC had 6,322 in 671 s kept,
+/// about 2 hours 40 minutes for 89,746).
 /// Below it the reference rate for the processor stands.
 const MEASURE_MADE: u64 = 20_000;
 const MEASURE_SECS: f64 = 20.0;
 
-/// Which engine's pipelines the question is about.
+/// Which engine's pipelines a rate is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Engine {
     Cmac,
@@ -84,44 +60,11 @@ impl Engine {
     }
 }
 
-/// What is still to be made before a play on this PC. (Play asked about it
-/// until 2026-12-19; since then it prepares everything without asking, and only
-/// the engine is read. The question's words went on 2026-12-22.)
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct Question {
-    pub engine: Engine,
-    /// Pipelines still to be made.
-    pub missing: u64,
-    /// About how long compiling them takes here, in minutes.
-    pub minutes: f64,
-    /// Whether the time is from this PC's own rate (else an estimate).
-    pub measured: bool,
-    /// Why Play now is not offered (cmac, where the rest would not fit in
-    /// memory), else `None`.
-    pub no_play_now: Option<String>,
-}
-
-impl Question {
-    /// The question for `missing` pipelines of `engine`, the time from the
-    /// rate kept in `home`; `None` when there are too few to ask about.
-    pub(super) fn new(engine: Engine, missing: u64, home: &Path, no_play_now: Option<String>) -> Option<Question> {
-        if missing < ASK_FROM {
-            return None;
-        }
-        let (rate, measured) = rate(home, engine);
-        Some(Question { engine, missing, minutes: minutes(missing, rate), measured, no_play_now })
-    }
-}
-
-/// This PC's rate for `engine` in pipelines a second, and whether it was
-/// measured here (else the reference rate for its processor threads).
-pub(super) fn rate(home: &Path, engine: Engine) -> (f64, bool) {
+/// This PC's rate for `engine` in pipelines a second: as measured here, else
+/// the reference rate for its processor threads.
+pub(super) fn rate(home: &Path, engine: Engine) -> f64 {
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
-    match parse_rate(&read(home), engine) {
-        Some(rate) => (rate, true),
-        None => (scaled(engine, threads), false),
-    }
+    parse_rate(&read(home), engine).unwrap_or_else(|| scaled(engine, threads))
 }
 
 /// The reference rate for `threads` processor threads.
@@ -129,13 +72,8 @@ fn scaled(engine: Engine, threads: usize) -> f64 {
     engine.reference_rate() * threads.max(1) as f64 / 16.0
 }
 
-/// Minutes to make `missing` pipelines at `rate` a second.
-pub(super) fn minutes(missing: u64, rate: f64) -> f64 {
-    missing as f64 / rate.max(0.01) / 60.0
-}
-
 /// Keeps a finished (or ended) compile's rate, `made` pipelines in `secs`,
-/// for the next question: where it was long enough to tell.
+/// where it was long enough to tell.
 pub(super) fn note(home: &Path, engine: Engine, made: u64, secs: f64) {
     if made < MEASURE_MADE || secs < MEASURE_SECS {
         return;
@@ -813,29 +751,22 @@ mod tests {
     /// threads; half the threads, twice as long.
     #[test]
     fn the_estimate_matches_the_plans_example() {
-        let m = minutes(4_580, scaled(Engine::Cmac, 16));
+        let minutes = |threads| 4_580.0 / scaled(Engine::Cmac, threads) / 60.0;
+        let m = minutes(16);
         assert!((7.0..7.4).contains(&m), "{m}");
-        let half = minutes(4_580, scaled(Engine::Cmac, 8));
-        assert!((half / m - 2.0).abs() < 1e-9);
+        assert!((minutes(8) / m - 2.0).abs() < 1e-9);
     }
 
     #[test]
-    fn few_pipelines_are_not_worth_a_pass_and_the_time_is_this_pcs() {
-        let home = std::env::temp_dir().join(format!("mudskipper-compile-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(Question::new(Engine::Cmac, ASK_FROM - 1, &home, None), None);
-        let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
-        assert!(!q.measured);
+    fn the_rate_is_this_pcs_own_once_measured() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
         // (the file keeps tenths of a second)
-        // (24,690 in 246.8 s: the same rate as 12,345 in 123.4 s, which is
-        // too few to keep since 2026-12-12, `MEASURE_MADE`.)
-        note(&home, Engine::Cmac, 24_690, 246.8);
-        let q = Question::new(Engine::Cmac, 12_345, &home, None).unwrap();
-        assert!(q.measured && (q.minutes - 123.4 / 60.0).abs() < 1e-6, "{q:?}");
+        note(home, Engine::Cmac, 24_690, 246.8);
+        assert!((rate(home, Engine::Cmac) - 24_690.0 / 246.8).abs() < 1e-9);
         // (too short a compile to tell keeps the rate as it was)
-        note(&home, Engine::Cmac, 10, 1.0);
-        assert!((rate(&home, Engine::Cmac).0 - 24_690.0 / 246.8).abs() < 1e-9);
-        let _ = std::fs::remove_dir_all(&home);
+        note(home, Engine::Cmac, 10, 1.0);
+        assert!((rate(home, Engine::Cmac) - 24_690.0 / 246.8).abs() < 1e-9);
     }
 
     // The time-left estimate's cases (2026-12-11), with counts

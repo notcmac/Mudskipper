@@ -244,8 +244,11 @@ fn word(of: &Json, key: &str) -> String {
     of.get(key).and_then(Json::text).unwrap_or("").to_owned()
 }
 
+/// The SHA-256 a source gives for a file. One that is none stays as it is given (2026-12-31): no
+/// file has it, so its file is refused as one with a wrong sum is.
 fn sha(text: &str) -> Option<String> {
-    (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())).then(|| text.to_ascii_lowercase())
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_ascii_lowercase())
 }
 
 /// A mod catalog.
@@ -594,6 +597,19 @@ mod tests {
         assert_eq!(m.needs, ["A script loader"]);
         // No picture of an adult one, and no file from inside the player's network.
         assert_eq!((l.mods[1].picture.clone(), l.mods[1].file.clone()), (None, None));
+    }
+
+    /// A sum that is there and is none is no missing one: its file must not come in unchecked.
+    #[test]
+    fn a_damaged_sum_is_not_a_missing_one() {
+        let of = |sum: &str| {
+            let catalog = CATALOG.replace("9F86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", sum);
+            read("https://example.com/mods/catalog.json", &catalog).unwrap().mods[0].sha256.clone()
+        };
+        assert_eq!((of(""), of(" ")), (None, None));
+        for bad in ["9f86d0", "not known", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a0g"] {
+            assert_eq!(of(bad).as_deref(), Some(bad));
+        }
     }
 
     #[test]

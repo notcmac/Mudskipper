@@ -293,6 +293,32 @@ fn write_latest_writes_the_page_next_to_the_session() {
     assert!(std::fs::read_to_string(&out).unwrap().contains("Black box report"));
 }
 
+/// 2026-12-31: a session over the limit, all its parts together, is not read back at the end of its
+/// run nor at the next start; the error says how to make its page. One at the limit is.
+#[test]
+fn a_session_too_large_is_left_without_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), 0, &[]);
+    let (first, name) = (&s.parts[0], &s.header.session);
+    let rest = |len| std::fs::File::create(dir.path().join(format!("{name}.p7.bb"))).unwrap().set_len(len).unwrap();
+    // (Another session's, an older one, and no part of one.)
+    for other in ["session-1.bb".to_owned(), format!("{name}.json")] {
+        let file = std::fs::File::create(dir.path().join(other)).unwrap();
+        file.set_len(MISSING_MOST_BYTES).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+    }
+    rest(MISSING_MOST_BYTES - std::fs::metadata(first).unwrap().len());
+    small_enough(first).unwrap();
+    rest(MISSING_MOST_BYTES);
+    for refused in [write_latest_in(dir.path()), write_missing(dir.path(), None)] {
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("over 64 MB: `mudskipper report session-") && said.contains(".bb` writes its report"), "{said}");
+    }
+    assert!(!dir.path().join(format!("{name}.html")).exists());
+    std::fs::remove_file(dir.path().join(format!("{name}.p7.bb"))).unwrap();
+    assert!(write_latest_in(dir.path()).unwrap().is_some());
+}
+
 #[test]
 fn helpers() {
     assert_eq!(utc(0), "unknown");

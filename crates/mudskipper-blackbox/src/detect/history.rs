@@ -168,15 +168,6 @@ pub fn build(frames: &[FrameRec]) -> Vec<Second> {
     h.seconds
 }
 
-/// Mean of a per-second figure over `s`, weighted by frames.
-pub fn mean_by_frames(s: &[Second], f: impl Fn(&Second) -> f64) -> f64 {
-    let n: u64 = s.iter().map(|x| x.frames as u64).sum();
-    if n == 0 {
-        return 0.0;
-    }
-    s.iter().map(|x| f(x) * x.frames as f64).sum::<f64>() / n as f64
-}
-
 /// Mean of a per-second figure over the seconds with frames, each second
 /// counting once: one fast second (a menu, a loading screen at 120 fps) does
 /// not pull it the way it pulls a mean by frames.

@@ -209,8 +209,8 @@ pub const BASELINE_OF_18: u32 = 14;
 /// 2026-12-11, one look for all menus: a character one column wide is drawn in the first of
 /// [`MONO_FACES`] installed, smoothed by GDI at this very size (crisp at every
 /// scale, no pixel letters blown up), centred across the cell, its baseline
-/// [`BASELINE_OF_18`] of 18 down; a wide one (CJK) as [`rasterize_unicode`]
-/// draws it. Each character and size is drawn once and kept: a panel drawn
+/// [`BASELINE_OF_18`] of 18 down; a wide one (CJK) in the Chinese face, across
+/// both cells. Each character and size is drawn once and kept: a panel drawn
 /// again costs a look-up per character. `None` off Windows or where GDI
 /// fails: the caller draws [`glyph`] instead.
 pub fn cell_mask(c: char, width_px: u32, height_px: u32, traditional_cjk: bool) -> Option<Vec<u8>> {
@@ -221,26 +221,6 @@ pub fn cell_mask(c: char, width_px: u32, height_px: u32, traditional_cjk: bool) 
         } else {
             windows_gdi::rasterize_cell(c, width_px, height_px)
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (c, width_px, height_px, traditional_cjk);
-        None
-    }
-}
-
-/// Rasterises a non-ASCII Unicode character into a `width_px` x `height_px`
-/// greyscale coverage mask (0..=255) using Windows GDI, cached per character
-/// and size. Returns `None` on non-Windows targets or if GDI setup fails.
-pub fn rasterize_unicode(
-    c: char,
-    width_px: u32,
-    height_px: u32,
-    traditional_cjk: bool,
-) -> Option<Vec<u8>> {
-    #[cfg(windows)]
-    {
-        windows_gdi::rasterize(c, width_px, height_px, traditional_cjk)
     }
     #[cfg(not(windows))]
     {
@@ -613,7 +593,7 @@ mod tests {
     fn a_wide_character_keeps_its_own_faces() {
         // A Chinese character takes two cells and the Chinese face, as before.
         let mask = cell_mask('中', 24, 18, false).expect("GDI draws it");
-        assert_eq!(mask, rasterize_unicode('中', 24, 18, false).unwrap());
+        assert_eq!(mask, windows_gdi::rasterize('中', 24, 18, false).unwrap());
         assert!(mask.iter().any(|&a| a > 64));
     }
 }

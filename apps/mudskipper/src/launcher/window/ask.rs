@@ -159,18 +159,6 @@ impl Popup {
         Popup::new(Tone::Bad, Icon::Error, title)
     }
 
-    /// A box from one text, for a caller that has nothing more: its first
-    /// paragraph is the title where it is short enough to be one.
-    pub(super) fn plain(text: &str) -> Popup {
-        let text = text.trim();
-        let (title, rest) = match text.split_once("\n\n") {
-            Some((head, rest)) if head.chars().count() <= 70 && !head.contains('\n') => (head, rest),
-            None if text.chars().count() <= 60 && !text.contains('\n') => (text, ""),
-            _ => ("Mudskipper", text),
-        };
-        Popup::info(title.trim_end_matches(['.', ':'])).text(rest)
-    }
-
     /// The sentence or two under the title.
     pub(super) fn text(mut self, text: impl Into<String>) -> Popup {
         self.text = text.into();
@@ -289,16 +277,16 @@ impl Popup {
 pub(super) fn failed(title: impl Into<String>, e: &anyhow::Error) -> Popup {
     let (first, whole) = (e.to_string(), format!("{e:#}"));
     let popup = Popup::trouble(title).ok(t("launcher.pop.close"));
-    // (Windows' own words, "Access is denied. (os error 5)", are no sentence
-    // to start with: they go under Details whole.)
-    if e.downcast_ref::<std::io::Error>().is_some() || first.contains("os error") {
-        return popup.text(t("launcher.pop.reason")).details(whole);
-    }
     // (What Play is refused for in the display language, its English under Details.)
     if let Some(refused) = e.downcast_ref::<super::super::Refused>() {
         let said = refused.shown();
         let popup = popup.text(said.as_str());
         return if whole == said { popup } else { popup.details(whole) };
+    }
+    // (Windows' own words, "Access is denied. (os error 5)", are no sentence
+    // to start with: they go under Details whole.)
+    if e.downcast_ref::<std::io::Error>().is_some() || first.contains("os error") {
+        return popup.text(t("launcher.pop.reason")).details(whole);
     }
     let popup = popup.text(first.as_str());
     if whole == first { popup } else { popup.details(whole) }
@@ -1397,19 +1385,6 @@ mod tests {
         open_for_test(None, None, false, "");
     }
 
-    /// A text from a caller with nothing more: its short first paragraph is
-    /// the title.
-    #[test]
-    fn a_plain_text_finds_its_title() {
-        let p = Popup::plain("The game cannot start yet:\n\nFree some space.");
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("The game cannot start yet", "Free some space."));
-        let p = Popup::plain("Nothing to do.");
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("Nothing to do", ""));
-        let long = "A sentence that is much too long to be a title, and so is the text of the box.";
-        let p = Popup::plain(long);
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("Mudskipper", long));
-    }
-
     /// An error's reason is said, what led to it is under Details; Windows'
     /// own words are only there.
     #[test]
@@ -1422,6 +1397,9 @@ mod tests {
         let p = failed("Not changed", &e);
         assert_eq!(p.text, t("launcher.pop.reason"));
         assert!(p.details.contains("os error 5"), "{}", p.details);
+        // (A refused Play says what it is, Windows' words in it or not.)
+        let p = failed("Not started", &super::super::super::Refused::new("launcher.pop.failed.play.saves", &e).into());
+        assert!(p.text != t("launcher.pop.reason") && p.text.contains("os error 5"), "{}", p.text);
     }
 
     /// Three toasts at most, the oldest going first; one about the same thing

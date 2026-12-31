@@ -70,7 +70,6 @@ unsafe extern "system" {
 
 /// The controller connected now: of several, the one with the most to ask
 /// about.
-#[cfg_attr(test, allow(dead_code))]
 pub(super) fn look() -> Option<Pad> {
     const FAILED: u32 = u32::MAX;
     let entry = size_of::<Device>() as u32;

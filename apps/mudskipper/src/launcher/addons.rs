@@ -51,19 +51,6 @@ enum Source {
     Files { base: &'static str },
 }
 
-/// Which engine loads a component, as the row says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Uses {
-    /// The engine playing on this card loads it. (`CmacWith`, CMAC loading
-    /// it with settings typed in Extra, left on 2026-12-19: the launcher names
-    /// each one's folder itself and has a row for each.)
-    Engine,
-    /// Neither engine loads it yet. (None since 2026-12-19, when Ray
-    /// Reconstruction and Frame Warp were loaded; kept for the next one.)
-    #[cfg_attr(not(test), allow(dead_code))]
-    Neither,
-}
-
 #[derive(Debug)]
 pub(super) struct Package {
     pub(super) id: &'static str,
@@ -76,7 +63,6 @@ pub(super) struct Package {
     pub(super) members: &'static [Member],
     /// For NVIDIA's cards alone.
     nvidia: bool,
-    uses: Uses,
 }
 
 impl Package {
@@ -115,7 +101,6 @@ pub(super) const PACKAGES: &[Package] = &[
             m("LICENSE.txt", "LICENSE.txt", "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"),
         ],
         nvidia: false,
-        uses: Uses::Engine,
     },
     Package {
         id: "sdl",
@@ -128,7 +113,6 @@ pub(super) const PACKAGES: &[Package] = &[
             m("sdl3-license.txt", "LICENSE.txt", "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"),
         ],
         nvidia: false,
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss",
@@ -138,7 +122,6 @@ pub(super) const PACKAGES: &[Package] = &[
         source: Source::Files { base: DLSS_BASE },
         members: &[m("nvngx_dlss.dll", "", "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e")],
         nvidia: true,
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss-rr",
@@ -149,7 +132,6 @@ pub(super) const PACKAGES: &[Package] = &[
         members: &[m("nvngx_dlssd.dll", "", "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee")],
         nvidia: true,
         // Loaded by the NVIDIA engine since 2026-12-19.
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss-latewarp",
@@ -161,7 +143,6 @@ pub(super) const PACKAGES: &[Package] = &[
         nvidia: true,
         // Loaded by the NVIDIA engine since 2026-12-19, its folder named as
         // `CMAC_LATEWARP_PATH`.
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr",
@@ -172,7 +153,6 @@ pub(super) const PACKAGES: &[Package] = &[
         members: &[m(NR_DLL, "OptiScaler/streamline/nvngx_dlssnr.dll", "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f")],
         nvidia: true,
         // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss-nr-compat",
@@ -183,7 +163,6 @@ pub(super) const PACKAGES: &[Package] = &[
         members: &[m(NR_DLL, NR_DLL, "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed")],
         nvidia: true,
         // Loaded by the NVIDIA engine since 2026-12-19 (`cmac-gpu` `dlss::nr`).
-        uses: Uses::Engine,
     },
     Package {
         id: "dlss-int8",
@@ -208,7 +187,6 @@ pub(super) const PACKAGES: &[Package] = &[
         ],
         nvidia: true,
         // Loaded by the NVIDIA engine on RTX 20 and 30 cards since 2026-12-19.
-        uses: Uses::Engine,
     },
     Package {
         id: "fsr",
@@ -224,7 +202,6 @@ pub(super) const PACKAGES: &[Package] = &[
             m("amd_fidelityfx_framegeneration_dx12.dll", "", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
         ],
         nvidia: false,
-        uses: Uses::Engine,
     },
     Package {
         id: "xess",
@@ -244,7 +221,6 @@ pub(super) const PACKAGES: &[Package] = &[
         nvidia: false,
         // cmac's XeSS frame generation (`CMAC_XESS_FG`, its files from
         // `CMAC_XESS_PATH`, which the launcher names since 2026-12-19).
-        uses: Uses::Engine,
     },
     Package {
         id: "streamline",
@@ -267,7 +243,6 @@ pub(super) const PACKAGES: &[Package] = &[
         // cmac's Streamline frame generation (`CMAC_FG_BACKEND=streamline`,
         // its files from `CMAC_STREAMLINE_DIR`, which the launcher names since
         // 2026-12-19).
-        uses: Uses::Engine,
     },
     Package {
         id: "mfg",
@@ -282,7 +257,6 @@ pub(super) const PACKAGES: &[Package] = &[
         nvidia: true,
         // A third-party program, loaded by the NVIDIA engine with Streamline's frame
         // generation where the player turns it on.
-        uses: Uses::Engine,
     },
 ];
 
@@ -366,7 +340,6 @@ pub(super) struct Row {
     /// Its files missing, and those of another hash.
     pub(super) missing: Vec<&'static str>,
     pub(super) mismatched: Vec<&'static str>,
-    pub(super) uses: Uses,
     pub(super) job: Option<Job>,
 }
 
@@ -385,15 +358,10 @@ impl Row {
     /// Which engine loads it, in a line, with its folder where it is in one,
     /// and where its switch is where it has one (2026-12-19).
     pub(super) fn used(&self) -> String {
-        let folder = match &self.place {
-            Place::Folder(dir) => dir.display().to_string(),
-            Place::BuiltIn(..) => String::new(),
-        };
-        let mut line = match self.uses {
-            Uses::Engine if matches!(self.place, Place::BuiltIn(_, None)) => t("launcher.parts.uses.built_in_later").to_owned(),
-            Uses::Engine if matches!(self.place, Place::BuiltIn(..)) => t("launcher.parts.uses.built_in").to_owned(),
-            Uses::Engine => tf("launcher.parts.uses.engine", &[&folder]),
-            Uses::Neither => return t("launcher.parts.uses.neither").to_owned(),
+        let mut line = match &self.place {
+            Place::BuiltIn(_, None) => t("launcher.parts.uses.built_in_later").to_owned(),
+            Place::BuiltIn(..) => t("launcher.parts.uses.built_in").to_owned(),
+            Place::Folder(dir) => tf("launcher.parts.uses.engine", &[&dir.display()]),
         };
         if let Some(place) = switch_place(self.id) {
             line.push(' ');
@@ -512,7 +480,7 @@ fn row(p: &'static Package, recommended: bool, carried: &Carried, unpacked: &[(b
     let inside = recommended
         && !programs.is_empty()
         && programs.iter().all(|m| carried.get(&m.name.to_ascii_lowercase()).is_some_and(|(_, _, hash)| hash.eq_ignore_ascii_case(m.sha256)));
-    let base = Row { id: p.id, title: p.title, detail: p.detail, status: Status::Missing, place: Place::Folder(PathBuf::new()), missing: Vec::new(), mismatched: Vec::new(), uses: p.uses, job: None };
+    let base = Row { id: p.id, title: p.title, detail: p.detail, status: Status::Missing, place: Place::Folder(PathBuf::new()), missing: Vec::new(), mismatched: Vec::new(), job: None };
     if inside {
         let (pack, ..) = carried[&programs[0].name.to_ascii_lowercase()].clone();
         let folder = unpacked[pack_index(pack)].1.clone();
@@ -1248,7 +1216,6 @@ pub(super) mod samples {
             place: Place::BuiltIn(pack, Some(PathBuf::from("C:\\Users\\Player\\AppData\\Local\\mudskipper\\cmac-engine\\0123456789abcdef"))),
             missing: Vec::new(),
             mismatched: Vec::new(),
-            uses: p.uses,
             job: None,
         };
         let folder = PathBuf::from("C:\\Users\\Player\\AppData\\Local\\mudskipper\\components");
@@ -1477,15 +1444,11 @@ mod tests {
     }
 
     /// The components audit (2026-12-19): every optional component an engine
-    /// can be told to load says where its switch is; only those no engine
-    /// loads yet say so.
+    /// can be told to load says where its switch is.
     #[test]
     fn each_loaded_component_says_where_its_switch_is() {
         for p in PACKAGES {
-            let loaded = p.uses == Uses::Engine;
-            // (DLSS Ray Reconstruction and Reflex 2 Frame Warp loaded by cmac since 2026-12-19.)
-            assert!(loaded, "{}", p.id);
-            assert_eq!(switch_place(p.id).is_some(), loaded && !matches!(p.id, "agility" | "sdl"), "{}", p.id);
+            assert_eq!(switch_place(p.id).is_some(), !matches!(p.id, "agility" | "sdl"), "{}", p.id);
         }
         let place = switch_place("mfg").unwrap();
         assert!(place.contains(t("launcher.mfg_unlocker.label")) && place.contains(t("look.tab.upscaling")), "{place}");
@@ -1515,7 +1478,7 @@ mod tests {
     #[test]
     fn a_folder_component_is_verified_and_removed() {
         static ONE: [Member; 1] = [Member { name: "a.dll", in_archive: "", sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }];
-        static P: Package = Package { id: "t", title: "T", detail: "", folder: "x", source: Source::Files { base: "https://github.com/x" }, members: &ONE, nvidia: false, uses: Uses::Neither };
+        static P: Package = Package { id: "t", title: "T", detail: "", folder: "x", source: Source::Files { base: "https://github.com/x" }, members: &ONE, nvidia: false };
         let root = tempfile::tempdir().unwrap();
         let none: [(bool, Option<PathBuf>); 3] = Default::default();
         let at = |dir: &Path| row(&P, false, &Carried::new(), &none, dir, dir);

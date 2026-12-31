@@ -93,12 +93,6 @@ fn snapshot(root: Option<PathBuf>, forced: Option<&'static str>) -> Snapshot {
     Snapshot { root, packs: shown, forced }
 }
 
-/// The packs that load at the next Play (Home's banner may count them).
-#[allow(dead_code)]
-pub(super) fn pack_count() -> usize {
-    PACKS.with_borrow(|s| if s.forced.is_some() { 0 } else { s.packs.iter().filter(|p| p.on && !p.refused).count() })
-}
-
 /// `bytes` as a short size ("512 KB", "4.8 GB").
 fn size_text(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -306,25 +300,6 @@ fn copy_plain(from: &Path, to: &Path) -> Result<usize> {
         }
     }
     Ok(files)
-}
-
-/// A sample snapshot for the pictures (tests only): 0, no packs; 1, packs
-/// on, off, clashing and a link.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(super) fn sample(n: u32) {
-    let at = |s: &str| PathBuf::from(format!(r"C:\Users\Player\AppData\Local\mudskipper\addons{s}"));
-    let packs = if n == 0 {
-        vec![]
-    } else {
-        vec![
-            Shown { name: "car-pack".into(), dir: at(r"\car-pack"), on: true, files: 12, bytes: 5_150_000_000, ..Shown::default() },
-            Shown { name: "lights-test".into(), dir: at(r"\lights-test"), on: true, files: 3, bytes: 40_000, lost: 1, ..Shown::default() },
-            Shown { name: "old-try".into(), dir: at(r"\old-try"), on: false, files: 7, bytes: 2_000_000, links: vec!["shared".into()], ..Shown::default() },
-            Shown { name: "linked".into(), dir: at(r"\linked"), on: true, refused: true, ..Shown::default() },
-        ]
-    };
-    PACKS.set(Snapshot { root: Some(at("")), packs, forced: None });
 }
 
 #[cfg(test)]

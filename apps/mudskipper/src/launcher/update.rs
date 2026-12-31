@@ -924,10 +924,8 @@ mod seal {
     };
     use windows_sys::core::GUID;
 
-    /// `WINTRUST_FILE_INFO` (wintrust.h). (Its fields are read by Windows,
-    /// not by Rust: hence the `allow`.)
+    /// `WINTRUST_FILE_INFO` (wintrust.h).
     #[repr(C)]
-    #[allow(dead_code)]
     pub(super) struct FileInfo {
         cb_struct: u32,
         path: *const u16,
@@ -937,7 +935,6 @@ mod seal {
 
     /// `WINTRUST_DATA` (wintrust.h), its union as the file choice.
     #[repr(C)]
-    #[allow(dead_code)]
     pub(super) struct TrustData {
         cb_struct: u32,
         policy_callback_data: *mut c_void,

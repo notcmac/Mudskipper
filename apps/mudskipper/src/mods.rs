@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 /// `%LOCALAPPDATA%\mudskipper\VISE`, where the launcher puts the kit it
 /// carries (`launcher::window::mods_page`). The CMAC engine gets it as
 /// `CMAC_VISE_DIR`.
+// (Its one caller, the launcher, is built for Windows alone.)
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn vise_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();

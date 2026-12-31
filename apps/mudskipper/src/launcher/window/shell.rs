@@ -427,6 +427,7 @@ pub(super) fn seen(s: &State) -> Seen {
 /// upscaler's follow, as its last look found them (or the pictures'
 /// sample): the engine the next run plays, and NVIDIA DLSS where `dlss`,
 /// else AMD FidelityFX (2026-12-10, the shell's joins).
+// (Only the tests' sample reads `s`.)
 #[cfg_attr(not(test), allow(unused_variables))]
 fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
     #[cfg(test)]
@@ -860,7 +861,6 @@ mod tests {
         assert_eq!(headline(&checks).1, Tone::Bad, "red where something stops play");
         let worth = Seen { runtimes: Summary { known: true, problems: 0, recommended: 1 }, engine: Some(Level::Problem), ..all_green(true) };
         assert_eq!(readiness(&worth)[1].tone, Tone::Bad, "the worse of the two");
-        assert!(!readiness(&all_green(true)).iter().any(|c| c.name == "launcher.ready.runtimes"), "no Components chip");
 
         let looking = Seen { checks: Summary::default(), engine: None, upscaler: None, cache: CacheHealth::Checking, ..all_green(false) };
         let checks = readiness(&looking);

@@ -399,7 +399,7 @@ pub struct MarkRow {
     pub event: u64,
 }
 
-/// A case folder (phase 2 writes them: `<session>.cases/case-<n>/` with
+/// A case folder an earlier version wrote (`<session>.cases/case-<n>/` with
 /// `case.md` and optionally `thumb.png` / `thumb.jpg`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaseRef {
@@ -1200,9 +1200,10 @@ pub fn write_for(path: &Path) -> io::Result<PathBuf> {
 /// else the newest session in the black box's folder
 /// ([`crate::store::default_dir`]) → `<session>.html` next to it. Call it
 /// after [`crate::stop`] (the files are complete then). Never panics; `None`
-/// when there is no session.
+/// when there is no session, an error for one over [`MISSING_MOST_BYTES`].
 pub fn write_latest() -> io::Result<Option<PathBuf>> {
     if let Some(p) = crate::session_path() {
+        small_enough(p)?;
         return match std::panic::catch_unwind(|| write_for(p)) {
             Ok(r) => r.map(Some),
             Err(_) => Err(io::Error::other("the report panicked")),
@@ -1211,10 +1212,30 @@ pub fn write_latest() -> io::Result<Option<PathBuf>> {
     write_latest_in(&crate::store::default_dir())
 }
 
-/// Sessions larger than this (all parts) are not reported at the next
-/// start ([`write_missing`]): reading one takes about its size times 20 in
-/// memory while the game runs.
-pub const MISSING_MOST_BYTES: u64 = 256 << 20;
+/// Sessions larger than this (all parts) are not reported at the end of their
+/// run ([`write_latest`]) nor at the next start ([`write_missing`]): reading
+/// one takes about its size times 20 in memory while the game is there.
+/// (64 MB since 2026-12-31; a real session has 30 MB at most.)
+pub const MISSING_MOST_BYTES: u64 = 64 << 20;
+
+/// An error where the session that `path` is a part of is over
+/// [`MISSING_MOST_BYTES`]: it says how its report is made later.
+fn small_enough(path: &Path) -> io::Result<()> {
+    let session_of = |name: &std::ffi::OsStr| crate::store::parse_part_name(&name.to_string_lossy()).map(|(session, _)| session);
+    let Some(name) = path.file_name() else { return Ok(()) };
+    let session = session_of(name);
+    let mut size = 0;
+    for e in std::fs::read_dir(path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.flatten() {
+        if session.is_some() && session_of(&e.file_name()) == session {
+            size += e.metadata().map_or(0, |m| m.len());
+        }
+    }
+    if size <= MISSING_MOST_BYTES {
+        return Ok(());
+    }
+    let name = name.to_string_lossy();
+    Err(io::Error::other(format!("{name} is over {} MB: `mudskipper report {name}` writes its report", MISSING_MOST_BYTES >> 20)))
+}
 
 /// The report a killed run never wrote (2026-12-18: session-1797564062's
 /// process was killed before its stop): the newest session in `dir` other
@@ -1222,11 +1243,9 @@ pub const MISSING_MOST_BYTES: u64 = 256 << 20;
 /// next run's start, on a low-priority thread. `Ok(None)`: nothing to do.
 pub fn write_missing(dir: &Path, current: Option<&str>) -> io::Result<Option<PathBuf>> {
     let mut best: Option<(String, u64)> = None;
-    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
     for e in std::fs::read_dir(dir)?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some((session, _)) = crate::store::parse_part_name(&name) else { continue };
-        *sizes.entry(session.clone()).or_default() += e.metadata().map_or(0, |m| m.len());
         if Some(session.as_str()) == current {
             continue;
         }
@@ -1239,10 +1258,8 @@ pub fn write_missing(dir: &Path, current: Option<&str>) -> io::Result<Option<Pat
     if dir.join(format!("{session}.html")).exists() {
         return Ok(None);
     }
-    if sizes.get(&session).copied().unwrap_or(0) > MISSING_MOST_BYTES {
-        return Err(io::Error::other(format!("{session} is over {} MB: `mudskipper report` writes its report", MISSING_MOST_BYTES >> 20)));
-    }
     let path = dir.join(crate::store::part_file_name(&session, 0));
+    small_enough(&path)?;
     let out = dir.join(format!("{session}.html"));
     let write = || -> io::Result<PathBuf> {
         let r = build(&crate::upgrade::open(&path)?);
@@ -1258,6 +1275,7 @@ pub fn write_missing(dir: &Path, current: Option<&str>) -> io::Result<Option<Pat
 /// [`write_latest`] for another folder.
 pub fn write_latest_in(dir: &Path) -> io::Result<Option<PathBuf>> {
     let Some(p) = crate::read::latest(dir)? else { return Ok(None) };
+    small_enough(&p)?;
     match std::panic::catch_unwind(|| write_for(&p)) {
         Ok(r) => r.map(Some),
         Err(_) => Err(io::Error::other("the report panicked")),

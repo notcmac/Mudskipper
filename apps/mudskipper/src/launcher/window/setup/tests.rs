@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 
-use super::super::super::addons::{Job as PartJob, Place, Row as Part, Status, Uses, View};
+use super::super::super::addons::{Job as PartJob, Place, Row as Part, Status, View};
 use super::super::super::{CacheCounts, pcchecks, runtimes};
 use super::super::kit::Tables;
 use super::*;
@@ -77,7 +77,6 @@ fn view(maker: Maker, there: usize) -> View {
         place: Place::Folder("D:\\Mudskipper\\addons".into()),
         missing: Vec::new(),
         mismatched: Vec::new(),
-        uses: Uses::Engine,
         job: None,
     };
     View {

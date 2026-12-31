@@ -18,10 +18,8 @@
 //! corrected by what it has done so far, and the stages still to come at
 //! their expected cost ([`Countdown::left`]).
 //!
-//! What is shown counts down ([`smooth`]): a faster pace brings it down over
-//! a few seconds, a slower one slows the count, and it goes up only for a
-//! real surprise (a stage far longer than planned, as shaders found to be new
-//! where they were expected from the cache).
+//! It is not shown in words (it could not be made right enough): the bar takes
+//! its pace from it ([`Countdown::left_for_bar`]), and the log its costs.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -176,7 +174,6 @@ pub(super) struct Countdown {
     /// The worker-seconds the pipelines cost so far in this stage (disk,
     /// compile), fitted to its counts.
     live: Option<(f64, f64)>,
-    shown: Option<(f64, f64)>,
 }
 
 impl Countdown {
@@ -192,7 +189,6 @@ impl Countdown {
             fresh_share: None,
             read_at: None,
             live: None,
-            shown: None,
         };
         c.shaders.done = plan.shaders.is_none();
         c.pipelines.done = plan.pipelines == 0;
@@ -431,38 +427,6 @@ impl Countdown {
         let pipelines = self.pipelines.left_at(now, self.pipelines_expected()).max(more(&self.pipelines));
         Some((shaders + pipelines).max(1.0))
     }
-
-    /// The seconds to show at `now` ([`smooth`]), `None` with nothing left.
-    pub(super) fn shown(&mut self, now: f64) -> Option<u64> {
-        if self.shaders.done && self.pipelines.done {
-            return None;
-        }
-        let secs = smooth(self.shown, now, self.left(now));
-        self.shown = Some((now, secs));
-        Some(secs.round().max(1.0) as u64)
-    }
-}
-
-/// What to show at `now` for a time left of `target`, `shown` the last
-/// `(when, seconds)` shown:
-///
-/// - it counts down a second a second;
-/// - a target below the count brings it down over about ten seconds;
-/// - one above slows the count (to a quarter at most), never raising it;
-/// - one far above (a third more and 20 s) is a real surprise, shown at once.
-pub(super) fn smooth(shown: Option<(f64, f64)>, now: f64, target: f64) -> f64 {
-    let Some((at, was)) = shown else { return target };
-    let dt = (now - at).max(0.0);
-    let counted = (was - dt).max(0.0);
-    if target > counted * 1.3 + 20.0 {
-        return target;
-    }
-    if target >= counted {
-        let pace = if target > 0.0 { (counted / target).clamp(0.25, 1.0) } else { 1.0 };
-        return (was - dt * pace).max(0.0);
-    }
-    let gap = counted - target;
-    counted - gap * (dt / 10.0).min(1.0)
 }
 
 /// The countdown of the Play under way, with its clock and file.
@@ -490,12 +454,6 @@ pub(super) fn with<R>(f: impl FnOnce(&mut Countdown, f64) -> R) -> Option<R> {
     Some(f(countdown, secs))
 }
 
-/// The time left of the countdown under way in words for the bar, `None`
-/// without one.
-pub(super) fn text() -> Option<String> {
-    with(|c, now| c.shown(now)).flatten().map(|secs| super::compile::time_left(Some(secs)))
-}
-
 /// The time left of the countdown under way for the bar's own pace
 /// ([`Countdown::left_for_bar`]), `None` without one.
 pub(super) fn left() -> Option<f32> {
@@ -517,22 +475,15 @@ mod tests {
     use super::*;
 
     /// Runs `c` a second at a time from `from` to `to` with `count(second)`
-    /// at each; what it showed each second.
-    fn run(c: &mut Countdown, from: u64, to: u64, mut count: impl FnMut(&mut Countdown, f64)) -> Vec<u64> {
+    /// at each; the seconds it had left each second.
+    fn run(c: &mut Countdown, from: u64, to: u64, mut count: impl FnMut(&mut Countdown, f64)) -> Vec<f64> {
         (from..=to)
             .map(|s| {
                 let now = s as f64;
                 count(c, now);
-                c.shown(now).unwrap_or(0)
+                c.left(now)
             })
             .collect()
-    }
-
-    /// Never up between two seconds, but for a real surprise.
-    fn counts_down(shown: &[u64]) {
-        for pair in shown.windows(2) {
-            assert!(pair[1] <= pair[0], "went up from {} to {}", pair[0], pair[1]);
-        }
     }
 
     #[test]
@@ -549,9 +500,9 @@ mod tests {
         let expected = START + SHADERS_CACHED + START + 84_000.0 * PIPELINE_DISK / 12.0;
         assert!((c.left(0.0) - expected).abs() < 1.0, "{} against {expected}", c.left(0.0));
         // Prepared before: nothing.
-        let mut c = Countdown::new(Costs::default(), Plan { workers: 12, ..Plan::default() });
+        let c = Countdown::new(Costs::default(), Plan { workers: 12, ..Plan::default() });
         assert_eq!(c.left(0.0), 0.0);
-        assert_eq!(c.shown(0.0), None);
+        assert_eq!(c.left_for_bar(0.0), None);
     }
 
     #[test]
@@ -565,7 +516,7 @@ mod tests {
     /// The case of 2026-12-18: a shader stage whose reading
     /// is done at 20 s and whose shaders come after it for a minute and a
     /// half, then the pipelines. The time is near the truth from the first
-    /// second, and counts down throughout.
+    /// second.
     #[test]
     fn a_shader_stage_and_its_pipelines_count_down_as_one() {
         let plan = Plan { shaders: Some(true), pipelines: 60_000, missing: 0, workers: 12 };
@@ -579,7 +530,7 @@ mod tests {
         let shaders_end = 128.0;
         let end = shaders_end + START + pipeline_work;
         c.shaders_began(0.0);
-        let shown = run(&mut c, 0, end as u64 + 5, |c, now| {
+        let left = run(&mut c, 0, end as u64 + 5, |c, now| {
             if (8.0..shaders_end).contains(&now) {
                 let read = if now < 28.0 { (now - 8.0) / 20.0 } else { 1.0 };
                 let found = if now < 28.0 { (now - 8.0) * 10.0 } else { 200.0 + (now - 28.0) / 100.0 * 19_800.0 };
@@ -596,25 +547,24 @@ mod tests {
                 c.pipelines_done(true);
             }
         });
-        counts_down(&shown[..end as usize]);
-        for (s, &said) in shown.iter().enumerate().take(end as usize) {
+        for (s, &said) in left.iter().enumerate().take(end as usize) {
             let truth = end - s as f64;
-            assert!((said as f64 - truth).abs() <= truth * 0.35 + 15.0, "at {s} s: {said} against {truth}");
+            assert!((said - truth).abs() <= truth * 0.35 + 15.0, "at {s} s: {said} against {truth}");
         }
     }
 
     /// Shaders found new where the plan had them from the cache (a new
     /// translator, the launcher could not tell): the time goes up at once,
-    /// to about the truth, and counts down from there.
+    /// to about the truth.
     #[test]
-    fn new_shaders_where_the_cache_was_expected_are_said_at_once() {
+    fn new_shaders_where_the_cache_was_expected_count_at_once() {
         let plan = Plan { shaders: Some(false), pipelines: 30_000, missing: 0, workers: 12 };
         let mut c = Countdown::new(Costs::default(), plan);
         c.shaders_began(0.0);
         let before = run(&mut c, 0, 9, |_, _| {});
         c.shaders_count(10.0, 0.05, 50, 400, 25_753, 12);
-        let after = c.shown(10.0).unwrap();
-        assert!(after as f64 > before[9] as f64 * 1.3, "{after} after {}", before[9]);
+        let after = c.left(10.0);
+        assert!(after > before[9] * 1.3, "{after} after {}", before[9]);
         // The pipelines are taken as compiled now: their blobs are another translation's.
         assert!(c.expected_new() >= 30_000.0 * 0.99);
     }
@@ -629,7 +579,7 @@ mod tests {
         // 45,000 from disk at 1,250 a second, then 5,000 compiled at 9 a second.
         let disk_secs = 36.0;
         let end = START + disk_secs + 5_000.0 / 9.0;
-        let shown = run(&mut c, 0, end as u64 - 1, |c, now| {
+        let left = run(&mut c, 0, end as u64 - 1, |c, now| {
             if now < START {
                 return;
             }
@@ -637,10 +587,9 @@ mod tests {
             let (cached, new) = if t < disk_secs { ((t * 1_250.0) as u64, 0) } else { (45_000, ((t - disk_secs) * 9.0) as u64) };
             c.pipelines_count(now, cached + new, 50_000, cached, new, 10);
         });
-        counts_down(&shown);
-        for (s, &said) in shown.iter().enumerate().skip(START as usize) {
+        for (s, &said) in left.iter().enumerate().skip(START as usize) {
             let truth = end - s as f64;
-            assert!((said as f64 - truth).abs() <= truth * 0.4 + 20.0, "at {s} s: {said} against {truth}");
+            assert!((said - truth).abs() <= truth * 0.4 + 20.0, "at {s} s: {said} against {truth}");
         }
     }
 
@@ -658,21 +607,6 @@ mod tests {
         c.pipelines_count(20.0, 0, 20_000, 0, 0, 8);
         c.pipelines_count(30.0, 500, 20_000, 0, 500, 8);
         assert!(c.left(30.0) > 0.0);
-    }
-
-    #[test]
-    fn smoothing_counts_down_and_rises_only_for_a_surprise() {
-        assert_eq!(smooth(None, 0.0, 100.0), 100.0);
-        // A second a second.
-        assert_eq!(smooth(Some((0.0, 100.0)), 1.0, 99.0), 99.0);
-        // Faster: down over ten seconds.
-        let s = smooth(Some((0.0, 100.0)), 1.0, 50.0);
-        assert!(s < 99.0 && s > 50.0, "{s}");
-        // Slower: the count slows, never rises.
-        let s = smooth(Some((0.0, 100.0)), 1.0, 110.0);
-        assert!(s < 100.0 && s > 99.0, "{s}");
-        // A surprise: at once.
-        assert_eq!(smooth(Some((0.0, 100.0)), 1.0, 300.0), 300.0);
     }
 
     #[test]
@@ -703,7 +637,7 @@ mod tests {
         // A second begin of the same Play keeps the first.
         begin(tmp.path(), Plan::default());
         assert_eq!(with(|c, _| c.plan.pipelines), Some(1_000));
-        assert!(text().is_some_and(|t| t.contains("left")));
+        assert!(left().is_some_and(|secs| secs > 0.0));
         with(|c, now| {
             c.shaders_began(now);
             c.shaders_count(now + 1.0, 0.5, 2_500, 0, 2_500, 4);

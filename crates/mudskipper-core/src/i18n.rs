@@ -165,11 +165,6 @@ pub fn count() -> usize {
     CATALOGS.len()
 }
 
-/// Whether the language chosen is English.
-pub fn is_english() -> bool {
-    SELECTED.load(Ordering::Acquire) == ENGLISH
-}
-
 /// The text of `key` in the language chosen, else in English.
 pub fn lookup(key: &str) -> Option<&'static str> {
     current().message(key).or_else(|| CATALOGS[ENGLISH].message(key))
@@ -267,7 +262,6 @@ mod tests {
     /// The text is English until a language is chosen.
     #[test]
     fn english_until_chosen() {
-        assert!(is_english());
         assert_eq!(language(), "en");
         assert_eq!(lookup("language.row.label"), english("language.row.label"));
         assert_eq!(text("no.such_key"), "no.such_key");

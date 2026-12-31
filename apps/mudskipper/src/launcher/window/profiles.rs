@@ -1274,13 +1274,22 @@ fn keep_base(root: &Path, base: Option<&str>) {
     keep_base_with(root, base, "");
 }
 
+/// Which profile is in use could not be written: said by the window with the next choice it keeps.
+pub(super) static BASE_NOT_KEPT: AtomicBool = AtomicBool::new(false);
+
 /// [`keep_base`] with the rows of [`List::older`].
 fn keep_base_with(root: &Path, base: Option<&str>, older: &str) {
     let third = if older.is_empty() { "" } else { "\n" };
-    let _ = match base {
+    let done = match base {
         Some(base) => settings_file::write(&root.join(BASE_FILE), &format!("{base}\n{PRESETS_OF}\n{older}{third}")),
         None => fs::remove_file(root.join(BASE_FILE)),
     };
+    if let Err(e) = done
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, "which profile is in use could not be written");
+        BASE_NOT_KEPT.store(true, Ordering::Release);
+    }
 }
 
 /// Keeps what `c` is now, for Undo, before a preset or the console profile
@@ -1944,9 +1953,10 @@ pub(super) fn replace_box(name: &str) -> ask::Popup {
 /// What [`renew_box`] says of the preset `index` on a card of `maker`.
 fn renew_text(index: usize, maker: Maker) -> &'static str {
     match index {
+        POTATO => "launcher.pop.renew.potato",
         LOW | MEDIUM => "launcher.pop.renew.faster",
         ULTRA => "launcher.pop.renew.best",
-        _ if maker == Maker::NvidiaRtx && index != POTATO => "launcher.pop.renew.finer",
+        _ if maker == Maker::NvidiaRtx => "launcher.pop.renew.finer",
         _ => "launcher.pop.renew.sharper",
     }
 }
@@ -2417,7 +2427,6 @@ fn tune_now(window: HWND, c: &Choices) {
     let plan = Plan {
         how: How::Track(learning::TUNE_TRACK),
         repeats: learning::TUNE_REPEATS,
-        seconds: benchmark::SECONDS[0],
         warm: false,
         uncapped: true,
         variants: Vec::new(),
@@ -3378,7 +3387,8 @@ mod tests {
     }
 
     /// 2026-12-30: the question about a preset's new settings speaks of RTX cards to their
-    /// players alone, and not to Potato's; Best picture's has words of its own.
+    /// players alone; Best picture's has words of its own, and since 2026-12-31 Potato's (its light
+    /// changed, and it was told the picture is sharper).
     #[test]
     fn the_new_settings_question_names_no_other_makers_cards() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
@@ -3386,6 +3396,7 @@ mod tests {
                 let says = t(renew_text(index, maker)).contains("RTX");
                 assert_eq!(says, maker == Maker::NvidiaRtx && ![POTATO, LOW, MEDIUM, ULTRA].contains(&index), "{maker:?} {index}");
                 assert_eq!(renew_text(index, maker) == "launcher.pop.renew.best", index == ULTRA, "{maker:?} {index}");
+                assert_eq!(renew_text(index, maker) == "launcher.pop.renew.potato", index == POTATO, "{maker:?} {index}");
             }
         }
     }
@@ -4936,7 +4947,7 @@ mod tests {
             ("zh-CN", include_str!("../../../../../crates/mudskipper-core/locales/zh-CN.json")),
             ("zh-TW", include_str!("../../../../../crates/mudskipper-core/locales/zh-TW.json")),
         ] {
-            for key in ["\"launcher.pop.renew.best\"", "\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
+            for key in ["\"launcher.pop.renew.best\"", "\"launcher.pop.renew.potato\"", "\"launcher.pop.renew.faster\"", "\"launcher.pop.renew.finer\"", "\"launcher.pop.renew.sharper\""] {
                 let line = text.lines().find_map(|l| l.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{language}: no {key}"));
                 let letters: Vec<char> = line.chars().collect();
                 assert!(!letters.windows(2).any(|w| w[0] == '.' && (w[1].is_alphabetic() || w[1] == '¿')), "{language}: {line}");
@@ -5088,6 +5099,50 @@ mod tests {
             }
         }
         forget_undo();
+    }
+
+    /// 2026-12-31: an effect F1 has off reads Off in Settings, and On there reaches F1's file, not
+    /// the engine's switch. Turned off again in F1, Settings shows that and the next start leaves
+    /// it; Off in Settings, where F1 has it off, is no choice of the launcher's.
+    #[test]
+    fn an_effect_f1_has_off_can_be_turned_on_in_settings() {
+        use settings::{Id, catalog};
+        let dir = tempfile::tempdir().unwrap();
+        let effects = [("CMAC_MOTION_BLUR", "motion_blur"), ("CMAC_DEPTH_OF_FIELD", "depth_of_field"), ("CMAC_AIM_VIGNETTE", "aim_vignette"), ("CMAC_DARK_EDGES", "dark_edges"), ("CMAC_HEAT_HAZE", "heat_haze")];
+        for card in CARDS {
+            for (switch, row) in effects {
+                let what = format!("{card:?} {switch}");
+                let id = Id::Key(switch);
+                let (home, title) = played_home(&format!("{row} = off\r\n"));
+                cmac::F1_FOR_TEST.set(Some(home.path().to_owned()));
+                let shown = |c: &Choices| (extra(c, switch).map(str::to_owned), catalog::options(id, c).1);
+                let start = |c: &Choices| {
+                    assert_eq!(cmac::started(c, home.path()).0.get(switch), None, "{what}");
+                    rows_of(&title)[&format!("settings.ini:{row}")].clone()
+                };
+                let mut c = card.choices(dir.path());
+                // (These choices have one of the five off by its switch.)
+                set(&mut c, switch, "");
+                assert_eq!((shown(&c), start(&c).as_str()), ((None, 0), "off"), "{what}: F1's");
+                for _ in 0..2 {
+                    catalog::set(id, 1, &mut c);
+                    assert_eq!(shown(&c), (Some("1".to_owned()), 1), "{what}");
+                    catalog::set(id, 0, &mut c);
+                    assert_eq!(shown(&c), (None, 0), "{what}");
+                    catalog::set(id, 1, &mut c);
+                    assert_eq!((start(&c), start(&c)), ("on".to_owned(), "on".to_owned()), "{what}");
+                    assert_eq!(shown(&c), (Some("1".to_owned()), 1), "{what}");
+                    assert!(!cmac::follow_menu(&mut c, home.path()), "{what}: nothing changed in F1");
+                    // Off in F1.
+                    let ini = title.join("settings.ini");
+                    let text = fs::read_to_string(&ini).unwrap();
+                    fs::write(&ini, text.replace(&format!("{row} = on"), &format!("{row} = off"))).unwrap();
+                    assert!(cmac::follow_menu(&mut c, home.path()), "{what}");
+                    assert_eq!((shown(&c), start(&c).as_str()), ((None, 0), "off"), "{what}: F1's again");
+                }
+            }
+        }
+        cmac::F1_FOR_TEST.set(None);
     }
 
     /// 2026-12-29: what the buttons do to a preset waiting to be written whole: Pick, Use (its

@@ -42,8 +42,8 @@ use super::choices::{
     RT_PARTS, SHARPEN, fsr_label, profiles_for, shown,
 };
 use super::{
-    BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, Progress, TITLE, cancel, compile, compile_question,
-    copy_dlss_files, doctor, fmt_num, game_to_play, here, home, keep, kept, play_now, probe_cache, start, whole, wide,
+    BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, Progress, TITLE, cancel, copy_dlss_files, doctor, fmt_num,
+    game_to_play, here, home, keep, kept, many_to_compile, play_now, probe_cache, start, whole, wide,
 };
 
 /// The shapes and text of a painting pass, and the kit every page is drawn
@@ -463,18 +463,11 @@ enum What {
     /// Cmac's performance panel at the start, where cmac plays (2026-12-08).
     PerfOverlay,
     Safe,
-    // (Its row gave way to Settings' Reset all, 2026-12-18.)
-    #[allow(dead_code)]
-    Defaults,
     // (`Tier`, "FIT MY CARD", the card-memory tier's preset, gone
     // 2026-12-08 with the tier system.)
     /// The launch overrides' text box (2026-12-10: a row of its own).
     Overrides,
     // Settings: Game & tools
-    /// Where the game is: its text box and Browse. (Home's game card has its
-    /// own Change since the Settings page of 2026-12-18; kept for its label.)
-    #[allow(dead_code)]
-    Browse,
     Prepare,
     /// The compile-before-play question's "Always do this" (2026-12-06).
     CompileFirst,
@@ -501,44 +494,29 @@ enum What {
 /// Decoded GDI+ bitmaps kept for the process's life.
 struct Assets {
     logo: usize,
-    // (Its size is read by the test that the picture decodes.)
-    #[cfg_attr(not(test), allow(dead_code))]
-    logo_w: u32,
-    #[cfg_attr(not(test), allow(dead_code))]
-    logo_h: u32,
 }
 
 static ASSETS: OnceLock<Assets> = OnceLock::new();
 /// A GDI+ bitmap decoded from `png`, kept for the process's life (as is the
-/// stream GDI+ reads it from, which it may read again when drawing); its
-/// width and height. `(0, 0, 0)` where it does not decode: nothing is drawn
-/// then.
-fn png_bitmap(png: &'static [u8]) -> (usize, u32, u32) {
+/// stream GDI+ reads it from, which it may read again when drawing). 0 where
+/// it does not decode: nothing is drawn then.
+fn png_bitmap(png: &'static [u8]) -> usize {
     use windows_sys::Win32::UI::Shell::SHCreateMemStream;
     let mut bmp: *mut GpBitmap = null_mut();
-    let (mut w, mut h) = (0u32, 0u32);
     // SAFETY: a stream over bytes that live as long as the process; GDI+
     // keeps its own reference to the stream for the bitmap's life, so it is
     // never released here. The bitmap is ours.
     unsafe {
         let stream = SHCreateMemStream(png.as_ptr(), png.len() as u32);
-        if stream.is_null() {
-            return (0, 0, 0);
+        if stream.is_null() || GdipCreateBitmapFromStream(stream, &mut bmp) != Ok {
+            return 0;
         }
-        if GdipCreateBitmapFromStream(stream, &mut bmp) != Ok || bmp.is_null() {
-            return (0, 0, 0);
-        }
-        GdipGetImageWidth(bmp as *mut GpImage, &mut w);
-        GdipGetImageHeight(bmp as *mut GpImage, &mut h);
     }
-    (bmp as usize, w, h)
+    bmp as usize
 }
 
 fn assets() -> &'static Assets {
-    ASSETS.get_or_init(|| {
-        let (logo, logo_w, logo_h) = png_bitmap(LOGO_PNG);
-        Assets { logo, logo_w, logo_h }
-    })
+    ASSETS.get_or_init(|| Assets { logo: png_bitmap(LOGO_PNG) })
 }
 
 struct State {
@@ -1552,7 +1530,7 @@ fn passes(c: &Choices) -> String {
 // and the three others) may use of the window. A function that takes a
 // window locks the window's state: those are for a page's `click` and
 // `wheel`, never for its `draw`. The others only read what they are given,
-// and are safe anywhere. Besides these: `status`, `say`, `yes`, `browse`,
+// and are safe anywhere. Besides these: `status`, `yes`, `browse`,
 // `open_link`, `open_folder`, `open_logs`, `pick_file`, `switch_page` and
 // `again` (all take the window; a folder is picked with
 // `runtimes::pick_folder` since 2026-12-10), and `engine_tag`,
@@ -1560,7 +1538,6 @@ fn passes(c: &Choices) -> String {
 
 /// Whether the game is chosen: its executable is there. Safe in `draw`.
 // (For the Home page.)
-#[allow(dead_code)]
 fn game_chosen(c: &Choices) -> bool {
     Path::new(&c.exe).is_file()
 }
@@ -1570,7 +1547,6 @@ fn game_chosen(c: &Choices) -> bool {
 
 /// The logo's picture, for `ui.c.image(logo(), at)` (square). Safe in `draw`.
 // (For the Home and Info pages.)
-#[allow(dead_code)]
 fn logo() -> usize {
     assets().logo
 }
@@ -1590,7 +1566,6 @@ fn open_settings(window: HWND, tab: Tab) {
 /// Where the GitHub button leads; `None` until the repository is public:
 /// the button then says "coming soon". Safe in `draw`.
 // (For the Info page.)
-#[allow(dead_code)]
 fn github_link() -> Option<&'static str> {
     link_of(What::Github)
 }
@@ -1598,7 +1573,6 @@ fn github_link() -> Option<&'static str> {
 /// Whether the launcher looks for updates (`update::LIVE`); `false` while
 /// the repository is private: Updates then says "coming soon". Safe in `draw`.
 // (For the Info page.)
-#[allow(dead_code)]
 fn updates_live() -> bool {
     super::update::LIVE
 }
@@ -1607,7 +1581,6 @@ fn updates_live() -> bool {
 /// found; nothing where updates are off ([`updates_live`]). Takes the
 /// window: for `click`.
 // (For the Info page.)
-#[allow(dead_code)]
 fn check_for_updates(window: HWND) {
     if updates_live() && with(|s| usable(What::UpdateCheck, &s.choices, s.progress.is_some())).unwrap_or(false) {
         act(window, What::UpdateCheck);
@@ -1622,7 +1595,6 @@ fn mudskipper_only(what: What) -> bool {
         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::SlowCores | What::Safe | What::FramegenTarget
     )
 }
-// (Restore defaults left the list 2026-12-08: it sets cmac's choices too.)
 
 /// The variable a row sets, for the inspector's Advanced line: Mudskipper's
 /// (`choices.rs`), or the NVIDIA engine's (`cmac.rs`).
@@ -2601,11 +2573,26 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
 /// run is over (`DONE`).
 fn saved(window: HWND) {
     if !BUSY.load(Ordering::Acquire) {
-        let _ = keep(&chosen(window));
+        let kept = keep(&chosen(window));
+        if let Err(e) = &kept {
+            tracing::warn!(error = %format!("{e:#}"), "the settings could not be written");
+        }
+        // (The profile in use is written before, where one was picked.)
+        if to_say_not_kept(kept.is_ok() & !profiles::BASE_NOT_KEPT.swap(false, Ordering::AcqRel)) {
+            let said = format!("{}\n{}", t("launcher.pop.not_saved.title"), t("launcher.pop.not_saved.text"));
+            ask::toast_about(window, "not-saved", Tone::Bad, &said);
+        }
     }
     // (2026-12-10, the shell's joins: a choice that changes what the next
     // run needs, the engine or DLSS, is looked at again at once.)
     look_again(window, false);
+}
+
+/// Whether to say that what was chosen was not `kept`: once a run (2026-12-31; nothing was said,
+/// and the next start had the old settings).
+fn to_say_not_kept(kept: bool) -> bool {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    !kept && !SAID.swap(true, Ordering::AcqRel)
 }
 
 /// The Components page and the PC checks looked at again for the choices
@@ -2686,15 +2673,6 @@ fn refresh_cache(window: HWND) {
     }
     *EXTRA_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = c.extra.clone();
     probe_cache(window, c);
-}
-
-/// `text` said in a box, from any thread (2026-12-17). Its first short
-/// paragraph is the box's title; a caller with more to say than one text
-/// makes its own (`ask::Popup`, 2026-12-22). (Every caller of this tree does:
-/// it stays for those that come with other work.)
-#[allow(dead_code)]
-pub(super) fn say(window: HWND, text: &str) {
-    ask::tell(window, ask::Popup::plain(text).ok(t("launcher.pop.close")));
 }
 
 /// `title` did not work, for the launcher's other modules (2026-12-22): the
@@ -2899,8 +2877,7 @@ pub(super) fn playing(window: HWND, pid: u32) {
         }
     });
     super::music::listen(pid);
-    // (2026-12-08: the launcher no longer closes with the game; see
-    // `closes_with_the_game`.)
+    // (2026-12-08: the launcher no longer closes with the game.)
     // (2026-12-22. A box that asked about the preparing has nothing left to ask.)
     // SAFETY: a message to our window (gone: not delivered).
     unsafe { PostMessageW(window, ask::WAKE, 1, 0) };
@@ -2919,16 +2896,6 @@ fn game_shows(window: HWND) {
             PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
         }
     }
-}
-
-/// Whether the launcher closes when a run of `job` ends with `code`, the
-/// game having been played. Never since 2026-12-08. From 2026-12-07 it closed when the game ended as a
-/// player closing it ends it (Alt+F4 or its window: exit code 0); now the
-/// launcher stays open and comes to the front, saying the game ended, ready
-/// to play again. Closing the launcher itself while the game runs still
-/// closes it once the game has ended (`CLOSE_WHEN_DONE`). Both engines.
-fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
-    false
 }
 
 /// The player pressed Check for updates and has not been answered yet.
@@ -3621,13 +3588,6 @@ fn act(window: HWND, what: What) {
         return switch_page(window, p);
     }
     let mut jobs = match what {
-        What::Browse => return browse(window),
-        What::Defaults => {
-            let exe = chosen(window).exe;
-            show(window, Choices { exe, ..Choices::for_this_pc() });
-            refresh_cache(window);
-            return;
-        }
         What::Safe => {
             with(|s| {
                 let c = &mut s.choices;
@@ -3767,13 +3727,12 @@ fn act(window: HWND, what: What) {
         }
         return start(window, jobs, c);
     }
-    if jobs.contains(&Job::Play)
-        && let Some(question) = compile_question(&c)
-    {
-        return compile_first(window, question.engine, jobs, c);
-    }
     // (Cmac's start runs its passes itself, `cmac::preload`, a first start's
-    // discovery included; few or none left, they end at once.)
+    // discovery included; few or none left, they end at once. With many, PLAY
+    // NOW is shown beside CANCEL meanwhile.)
+    if jobs.contains(&Job::Play) && many_to_compile(&c) {
+        with(|s| s.compile.first = true);
+    }
     start(window, jobs, c);
 }
 
@@ -3816,16 +3775,6 @@ fn play_choice(window: HWND, n: u8) {
         _ => return,
     }
     act(window, What::Play);
-}
-
-/// The start with the pipelines compiled first (Compile now, Always do
-/// this; 2026-12-06): Mudskipper's shaders translated and every known
-/// pipeline warmed before the run; cmac's start as it is (its preload
-/// passes are part of it). PLAY NOW is shown beside CANCEL meanwhile.
-fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choices) {
-    let _ = engine;
-    with(|s| s.compile.first = true);
-    start(window, jobs, c);
 }
 
 /// Whether Windows' "show animations" setting is on (Settings, Accessibility,
@@ -4244,15 +4193,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             unsafe { DestroyWindow(window) };
             0
         }
-        DONE if closes_with_the_game(PLAYING.swap(false, Ordering::AcqRel), l == Job::Play as LPARAM, w as u32) => {
-            // The game was closed (Alt+F4 or its window): the launcher
-            // closes too, choices kept, and does not come back (2026-12-07). Both engines.
-            let _ = keep(&chosen(window));
-            // SAFETY: our window.
-            unsafe { DestroyWindow(window) };
-            0
-        }
+        // (However the game ended, the launcher stays open and says so, 2026-12-08.)
         DONE => {
+            PLAYING.store(false, Ordering::Release);
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             // The compile before play is over (2026-12-06): PLAY again. A box
             // that asked about it goes, and what was said of it (2026-12-22).
@@ -4837,14 +4780,12 @@ mod tests {
         assert_eq!(picked_game(&game), Picked::PcGame);
     }
 
-    /// The launcher stays open when the game ends, however it ends
-    /// (2026-12-08; it closed on Alt+F4 from 2026-12-07).
+    /// What could not be written is said once a run.
     #[test]
-    fn the_launcher_stays_open_when_the_played_game_is_closed() {
-        assert!(!closes_with_the_game(true, true, 0), "Alt+F4: the launcher stays open");
-        assert!(!closes_with_the_game(true, true, 0xC000_0005), "a crash: the launcher shows what went wrong");
-        assert!(!closes_with_the_game(false, true, 0), "the game never started");
-        assert!(!closes_with_the_game(true, false, 0), "a compile job, not the game");
+    fn settings_not_kept_are_said_once() {
+        assert!(!to_say_not_kept(true));
+        assert!(to_say_not_kept(false));
+        assert!(!to_say_not_kept(false) && !to_say_not_kept(true));
     }
 
     #[test]
@@ -5524,7 +5465,13 @@ mod tests {
         }
         let a = assets();
         assert_ne!(a.logo, 0, "the logo did not decode");
-        assert_eq!((a.logo_w, a.logo_h), LOGO_SIZE);
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the bitmap just decoded.
+        unsafe {
+            GdipGetImageWidth(a.logo as *mut GpImage, &mut w);
+            GdipGetImageHeight(a.logo as *mut GpImage, &mut h);
+        }
+        assert_eq!((w, h), LOGO_SIZE);
         // Pictures in another language, to see that its words fit: where a
         // shots folder is asked for, the display language's own variable is
         // followed (as the launcher follows it). Never in a plain test run:
