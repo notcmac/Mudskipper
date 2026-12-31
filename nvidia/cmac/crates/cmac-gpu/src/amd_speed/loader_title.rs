@@ -29,7 +29,7 @@
 //! permits skipped, p2 refused, p3 the window's frames; aux the frames, capped). Meta
 //! `amd.instance_appends`.
 //!
-//! sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`, AMD cards only, off by default): the loader's
+//! sc-everything-13 (`CMAC_AMD_TLS_PLAN_PARALLEL`, on by default on AMD cards): the loader's
 //! direct thread-local reads take ~1.8 s at the start of a run, never split. With
 //! `CMAC_AMD_W0_COUNTERS` (or the switch) each phase of that commit is timed and the committed
 //! code hashed; with the switch the plan is also made on a worker from the image's mapping on,

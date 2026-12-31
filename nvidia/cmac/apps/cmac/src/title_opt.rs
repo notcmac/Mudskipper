@@ -492,6 +492,7 @@ struct CasSite {
     lea_rva: usize,
     span_rva: usize,
     kind: CasPatchKind,
+    // (Read by the tests only, which check `patch` with it.)
     #[cfg_attr(not(test), allow(dead_code))]
     delta: i32,
     expected: &'static [u8],

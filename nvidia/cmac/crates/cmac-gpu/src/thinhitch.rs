@@ -71,7 +71,6 @@ pub(crate) fn on() -> bool {
 /// When the measurement began, and the processor's cycle count then.
 static EPOCH: OnceLock<(Instant, u64)> = OnceLock::new();
 
-#[allow(unused_unsafe)]
 fn tsc() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {

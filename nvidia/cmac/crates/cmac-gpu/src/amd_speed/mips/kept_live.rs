@@ -6,7 +6,7 @@
 //! fell from about 9.2 to about 3.5 GB. Another program,
 //! or a heavier scene, can take that room.
 //!
-//! `CMAC_AMD_KEPT_MIPS_LIVE` (off by default; AMD cards only, [`super::super::Switch`]; it acts
+//! `CMAC_AMD_KEPT_MIPS_LIVE` (on by default; AMD cards only, [`super::super::Switch`]; it acts
 //! only where the default chose its ceiling, and `CMAC_KEPT_MIPS_MB` still wins): at each budget
 //! look of the store (`crate::mips` `Store::trim`) the room is the free budget (the target less
 //! what is used less the reserve, `crate::cardmem` `Figures`) plus the free pieces of the host
@@ -43,7 +43,7 @@
 //! it, and the meta `amd.kept_mips_live` (the margin, the hysteresis and the hold) once, at the
 //! first look while on. Set on an AMD card where it cannot act (`CMAC_KEPT_MIPS_MB` set, the
 //! default off, `CMAC_KEPT_MIPS_CEILING=0` or a card under 19 GiB), the meta says so and why,
-//! once. Off (unset), or on any other card, nothing runs and nothing is said.
+//! once. Off (typed `0`), or on any other card, nothing runs and nothing is said.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -52,7 +52,7 @@ use std::time::Instant;
 use super::super::Switch;
 use super::kept_default::{self, Choice};
 
-/// The switch (AMD cards only; off by default).
+/// The switch (AMD cards only; on by default there).
 pub(crate) static SWITCH: Switch = Switch::new("CMAC_AMD_KEPT_MIPS_LIVE");
 
 /// `amd.kept_mips_live` (the registry's spare 758), at each flip.

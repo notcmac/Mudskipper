@@ -155,7 +155,6 @@ pub(crate) struct Object {
     /// which names it, not at `gbuf_release_parts`.
     borrowed: bool,
     /// Its copy was made (its first use).
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     used: AtomicBool,
     /// The title's frames above the creation.
     #[cfg(feature = "diagnostics")]

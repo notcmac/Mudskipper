@@ -330,12 +330,12 @@ pub const REDUCTION_SIGNATURE: u32 = 0xFFFF_ACE1;
 const BLOCKS_MISMATCH: f32 = 0.02;
 
 /// What [`analyse`] found in an impulse response.
+// (`finite` and `blocks` are read by the tests only.)
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub struct Analysis {
     /// No NaN or infinity outside reduction tables.
     pub finite: bool,
-    pub peak: f32,
-    pub peak_at: usize,
     /// The layout it most likely has; `None` when it looks like neither.
     pub layout: Option<Layout>,
     /// Read as blocks: their count per channel, whether reduction tables
@@ -355,14 +355,10 @@ pub fn analyse(ir: &[f32], channels: usize, p: usize) -> Analysis {
         .iter()
         .enumerate()
         .all(|(i, v)| v.is_finite() || table(i));
-    let (peak_at, peak) = ir
+    let peak = ir
         .iter()
         .map(|v| if v.is_finite() { v.abs() } else { 0.0 })
-        .enumerate()
-        .fold(
-            (0, 0.0f32),
-            |best, (i, v)| if v > best.1 { (i, v) } else { best },
-        );
+        .fold(0.0f32, |best, v| if v > best { v } else { best });
     let layout = if ir.is_empty() {
         None
     } else if blocks
@@ -381,8 +377,6 @@ pub fn analyse(ir: &[f32], channels: usize, p: usize) -> Analysis {
     };
     Analysis {
         finite,
-        peak,
-        peak_at,
         layout,
         blocks: blocks.map(|b| (b.blocks, b.reduction, b.mismatch)),
     }
@@ -640,6 +634,7 @@ impl Convolver {
         }
     }
 
+    #[cfg(test)]
     pub fn partitions(&self) -> usize {
         self.parts
     }

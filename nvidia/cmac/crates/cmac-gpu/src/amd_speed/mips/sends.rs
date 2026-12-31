@@ -76,6 +76,7 @@ pub(crate) enum Why {
 }
 
 impl Why {
+    #[cfg(test)]
     pub const ALL: [Why; 9] =
         [Why::Hashes, Why::CpuImage, Why::TitleReads, Why::Shape, Why::Range, Why::Off, Why::Format, Why::NoPass, Why::Declined];
 

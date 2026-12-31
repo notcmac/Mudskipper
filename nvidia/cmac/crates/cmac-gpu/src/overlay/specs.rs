@@ -91,6 +91,7 @@ pub(crate) fn cpu_name() -> String {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;
+        // (Older Rusts this workspace allows have `__cpuid` unsafe, the pinned one safe.)
         #[allow(unused_unsafe)]
         // SAFETY: CPUID is on every x86-64 CPU; the brand leaves exist when
         // the highest extended leaf says so.

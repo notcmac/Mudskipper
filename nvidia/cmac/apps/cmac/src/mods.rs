@@ -15,16 +15,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static MFG_LOADED: AtomicBool = AtomicBool::new(false);
-
-/// (Nothing asks it yet: 2026-12-07, the code checker; kept with the
-/// flag it reads.)
-#[allow(dead_code)]
-pub fn mfg_loaded() -> bool {
-    MFG_LOADED.load(Ordering::Relaxed)
-}
 
 #[cfg(windows)]
 fn load_library(path: &Path) -> Result<(), u32> {
@@ -151,7 +141,6 @@ pub fn load_mfg() {
     mark_mfg_menu_seen();
     match load_library(&dll) {
         Ok(()) => {
-            MFG_LOADED.store(true, Ordering::Relaxed);
             cmac_gpu::streamline::note_mfg_unlocker_loaded();
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (third-party; Backspace opens its menu)");
             eprintln!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display());

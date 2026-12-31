@@ -631,7 +631,6 @@ pub(crate) fn arguments(list: &HostList, p: &HostPipeline, record: (u64, u64), c
 }
 
 /// What a copy of the title's reads: a whole resource, or a range of memory.
-#[allow(dead_code)] // (Called from `crate::list`, whose lines are named in the change's report.)
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Resource(This),
@@ -639,7 +638,6 @@ pub(crate) enum Source {
 }
 
 /// The title copies `source` in `list`. Nothing with the census off.
-#[allow(dead_code)] // (As [`Source`].)
 #[inline]
 pub(crate) fn copied(list: &HostList, source: Source) {
     if on() {

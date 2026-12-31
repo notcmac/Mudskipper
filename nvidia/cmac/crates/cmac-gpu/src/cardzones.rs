@@ -2644,7 +2644,7 @@ pub(crate) fn last_costs() -> Option<Costs> {
 /// [`report`] finds the draws by it).
 const DRAWS: &str = "draws: ";
 
-/// What a pipeline's work goes under: its programs, each by [`program`] and joined by " +
+/// What a pipeline's work goes under: its programs, each by [`append_program`] and joined by " +
 /// ". Made once per pipeline and kept, written straight into one string with no list of
 /// names first.
 pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, str> {
@@ -2692,18 +2692,10 @@ fn interned(text: String) -> &'static str {
     kept
 }
 
-/// A program's name in a mark: the name the names file gives its hash
+/// A program's name in a mark, written onto `text`: the name the names file gives its hash
 /// (`CMAC_SHADER_NAMES`: a file of lines `hash<TAB>name`, read once),
-/// else its stage and hash. With the sums on, the stage and hash follow a
+/// else its stage and hash. With the sums on (`timed`), the stage and hash follow a
 /// name: the sums are read to find a program by.
-#[allow(dead_code)]
-pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
-    let mut text = String::new();
-    append_program(&mut text, program_names(), stage, hash, times() || sparse());
-    Cow::Owned(text)
-}
-
-/// [`program`] written onto `text`.
 fn append_program(text: &mut String, names: &std::collections::HashMap<String, String>, stage: &str, hash: &str, timed: bool) {
     use std::fmt::Write;
     match names.get(hash) {

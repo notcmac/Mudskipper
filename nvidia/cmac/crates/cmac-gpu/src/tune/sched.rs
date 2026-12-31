@@ -41,9 +41,6 @@ pub(crate) const BACK_S: u32 = 10;
 /// The shadow check's rate, one dispatch of the program every so many frames.
 pub(crate) const CHECK_EVERY_PLAY: u32 = 30;
 pub(crate) const CHECK_EVERY_SESSION: u32 = 4;
-/// The duel's blocks of frames (A B B A), in both modes.
-#[allow(dead_code)] // (`cardzones::duel::BLOCK` is the one used.)
-pub(crate) const DUEL_BLOCK: u32 = 8;
 /// Programs on the hot list.
 pub(crate) const HOT: usize = 24;
 /// A pixel program is offered to the check and the duel only with at most this many draws a
@@ -148,7 +145,7 @@ impl Sched {
         self.armed
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
+    #[cfg(test)]
     pub(crate) fn parked(&self) -> usize {
         self.parked.len()
     }

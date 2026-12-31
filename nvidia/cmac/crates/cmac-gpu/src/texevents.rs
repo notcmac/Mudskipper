@@ -857,17 +857,13 @@ struct Entry {
     /// The first level its last event showed.
     first: u32,
     /// Its last event's number ([`SERIAL`]) and kind ([`NEW`] and the others).
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     serial: u64,
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     kind: usize,
     shape: Arc<Shape>,
     hosted: Arc<Hosted>,
     /// For the check: the hash of the bytes read for its last upload, and
     /// the frame of its last event.
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     hash: Option<blake3::Hash>,
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     frame: u64,
     /// With the check: the title's return chain of its last event.
     #[cfg(feature = "diagnostics")]
@@ -3737,6 +3733,7 @@ struct Freed {
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     frame: u64,
     /// The texture the slot shows, kept alive while it does.
+    // (Held only to be dropped: nothing reads it.)
     #[allow(dead_code)]
     showed: Arc<Hosted>,
 }
@@ -4068,7 +4065,6 @@ unsafe impl Send for ObjectUpload {}
 
 /// What last filled the host copies of the textures at an address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 enum Fill {
     /// A host copy was made, filled from what the memory holds (what the
     /// texture's last event left there).
@@ -4083,7 +4079,6 @@ enum Fill {
 /// The texture memory at an address, by its window-B address: what its last
 /// event read.
 #[derive(Default)]
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 struct Filled {
     fill: Fill,
     /// Whether an event of the title's (an Unmap after a write, a video

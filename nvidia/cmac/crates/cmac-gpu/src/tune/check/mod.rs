@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// Why a program, a sample or a variant is not checked: its code in event 867 (`aux` bits 2-5;
-/// 0 none). Some refuse one sample only ([`Unchecked::refuses_a_sample`]); the rest are a
+/// 0 none). Some refuse one sample only; the rest are a
 /// program's or a variant's verdict.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
@@ -96,16 +96,6 @@ impl Unchecked {
     /// Its code (4 bits).
     pub(crate) const fn code(self) -> u8 {
         self as u8
-    }
-
-    /// Refuses this one sample only (the next may pass); the others are verdicts.
-    // (For the cost event's split; no caller in wave 3.)
-    #[allow(dead_code)]
-    pub(crate) const fn refuses_a_sample(self) -> bool {
-        matches!(
-            self,
-            Unchecked::Layout | Unchecked::TooBigRoot | Unchecked::TooBigTable | Unchecked::Root | Unchecked::Arena | Unchecked::Other
-        )
     }
 
     pub(crate) const fn words(self) -> &'static str {
@@ -394,7 +384,7 @@ impl Tally {
     }
 
     /// The variant's verdict in F4's state machine (none for a twin).
-    #[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
+    #[cfg(test)]
     pub(crate) fn verdict(&self) -> Option<crate::tune::Verdict> {
         use crate::tune::Verdict as V;
         if self.twin {
@@ -726,22 +716,6 @@ pub(crate) fn tally(program: u64, variant: u64) -> Option<Tally> {
     TALLIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(program, variant)).cloned()
 }
 
-/// B5 at the session's start: the runs a variant already reached `CheckedThisRun` in. No twin
-/// result is carried (no design keeps one in the file): the twin check runs again each run, and
-/// `variant` 0 (the twin's key, as [`poll`] files it) gets a twin tally, never a variant's, so
-/// the original's differences stay "differs from itself".
-// (No caller in wave 3: B5's own coverage judges the runs; the tally's is this run's.)
-#[allow(dead_code)]
-pub(crate) fn carry(program: u64, variant: u64, runs_before: u32) {
-    let mut tallies = TALLIES.lock().unwrap_or_else(|e| e.into_inner());
-    tallies.get_or_insert_with(HashMap::new).entry((program, variant)).or_insert_with(|| carried(variant, runs_before));
-}
-
-/// [`carry`]'s new tally for `variant`.
-fn carried(variant: u64, runs_before: u32) -> Tally {
-    if variant == 0 { Tally::twin(false) } else { Tally::variant(runs_before) }
-}
-
 // ---- The black box: 867 `tuning_check`, 878 `tuning_check_cost` ----
 
 static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -1055,17 +1029,14 @@ mod tests {
         assert_eq!(TuningCheck::of(&rec).unchecked, 15);
     }
 
-    /// Review [b3] mod.rs:545: `carry` for the twin's key makes a twin tally, so a difference
+    /// Review [b3] mod.rs:545: a difference
     /// of the original from itself stays "differs from itself", never "different".
     #[test]
-    fn a_carried_twin_key_is_a_twin_tally() {
-        let mut t = carried(0, 1);
-        assert!(t.twin);
+    fn a_twins_difference_is_the_originals_from_itself() {
+        let mut t = Tally::twin(false);
         t.record(Outcome::Different { first: 1 }, 0);
         assert_eq!(t.standing(), Standing::Unchecked(Unchecked::Nondeterministic));
         assert_eq!(t.verdict(), None);
-        let v = carried(5, 1);
-        assert!(!v.twin && v.runs_before == 1);
     }
 
     /// Review [b3] check.rs:261: one seq a check, so consecutive checks use every ring place.

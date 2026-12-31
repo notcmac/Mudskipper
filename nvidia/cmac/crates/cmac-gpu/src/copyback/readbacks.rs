@@ -192,11 +192,8 @@ enum Compared {
     /// Sample differed from `self.hash` (or `self.hash` was `None`) at an
     /// uncontested even `seq`.
     Different {
-        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
         now: [u8; 32],
-        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
         seq: u64,
-        #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
         had_hash: bool,
     },
 }

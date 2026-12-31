@@ -21,7 +21,6 @@
 
 /// The calls counted.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) enum Vm {
     /// `GetWriteWatch` that answered (with or without reset).
     Watch,
@@ -73,7 +72,6 @@ const KIND_NAMES: [&str; KINDS] = [
 /// Where a call is made: the phase of a submission on the submitting
 /// thread, or anything else.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) enum Phase {
     /// Not in a submission (the title's threads, recording, guard faults,
     /// the pass over the heap's views, the submitting thread between

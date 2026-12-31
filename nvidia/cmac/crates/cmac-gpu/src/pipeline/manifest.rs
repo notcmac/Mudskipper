@@ -1413,7 +1413,7 @@ fn note_in(loaded: &Loaded, key: [u8; 16], name: Option<&str>, run_own: bool) {
 }
 
 /// [`note`] in `entries`; whether that changed them.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn described_into(entries: &mut Entries, key: &str, name: Option<&str>, run_own: bool) -> bool {
     let Some(key) = hex16(key) else { return false };
     described_into_bytes(entries, key, name, run_own)

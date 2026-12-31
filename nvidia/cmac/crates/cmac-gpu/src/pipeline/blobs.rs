@@ -443,6 +443,7 @@ fn label_now() -> String {
 }
 
 /// A creation of this thread, listed in [`CALLS`] until dropped.
+// (The profiler's zone ends as it is dropped: nothing reads it.)
 struct Call(u32, u64, #[allow(dead_code)] cmac_tracy::Zone);
 
 fn call(what: &'static str, name: &str) -> Call {

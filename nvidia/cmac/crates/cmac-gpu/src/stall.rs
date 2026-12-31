@@ -173,6 +173,7 @@ pub(crate) struct Noted {
     /// the black box while it records.
     timed: Option<(usize, std::time::Instant, Doing)>,
     /// The profiler's zone of it (`cmac_tracy`).
+    // (It ends as it is dropped: nothing reads it.)
     #[allow(dead_code)]
     zone: cmac_tracy::Zone,
 }

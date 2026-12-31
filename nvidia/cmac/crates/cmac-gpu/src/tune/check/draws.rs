@@ -57,7 +57,6 @@ pub(crate) enum Refusal {
     Other = 6,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // (The words are for the meta lines; lane W5-px-make's report.)
 impl Refusal {
     pub(crate) const ALL: [Refusal; 7] =
         [Refusal::Msaa, Refusal::DepthWrite, Refusal::OpenQuery, Refusal::TwinState, Refusal::ExpandedRects, Refusal::ArgsWritten, Refusal::Other];

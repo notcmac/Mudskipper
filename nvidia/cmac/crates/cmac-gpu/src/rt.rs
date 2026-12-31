@@ -241,9 +241,6 @@ static READY: OnceLock<Option<Ready>> = OnceLock::new();
 
 /// Host ray tracing runs: its structures were made ready and [`off`] is not set (the stats
 /// panel's row, `crate::overlay::stats`).
-// Nothing asks it now (2026-12-07, the code checker); kept for the stats
-// row it was written for.
-#[allow(dead_code)]
 pub(crate) fn hardware() -> bool {
     matches!(READY.get(), Some(Some(_))) && !off()
 }
@@ -2071,12 +2068,11 @@ fn live() -> Arc<Live> {
 /// structure's, and no chunk of a bottom level's memory is unmapped, while the top level stands
 /// or a list that built or used it is not reset (a top-level build may read its bottom levels).
 /// (A range of the arena is the title's to hand out again, by its own order.)
+// (Held only to be dropped: nothing reads them.)
+#[allow(dead_code)]
 struct Holds {
-    #[allow(dead_code)]
     buffers: Vec<ID3D12Resource>,
-    #[allow(dead_code)]
     leases: Vec<Arc<Lease>>,
-    #[allow(dead_code)]
     spans: Vec<Arc<Span>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
@@ -2085,6 +2081,7 @@ unsafe impl Send for Holds {}
 unsafe impl Sync for Holds {}
 
 /// What a top level holds, held by a list as one thing.
+// (As [`Holds`].)
 struct Held(#[allow(dead_code)] Arc<Holds>);
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Held {}
@@ -2312,9 +2309,7 @@ struct Slabs {
     by_id: BTreeMap<u64, Slab>,
     next: u64,
     /// Leases alive and their bytes, for the report.
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     leases: u64,
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     leased: u64,
 }
 
@@ -2538,7 +2533,6 @@ struct Block {
     /// buffer's chunk).
     width: u64,
     /// The title's arena lies over it (seen when a build or copy was given a range of it).
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     arena: bool,
 }
 

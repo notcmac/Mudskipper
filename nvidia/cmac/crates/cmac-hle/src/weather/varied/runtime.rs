@@ -263,7 +263,7 @@ impl Runtime {
         if available.iter().filter(|k| !k.is_fair()).count() >= 3 {
             let tuning =
                 brain::Tuning::new(self.cfg.variance, self.cfg.hurricanes, self.cfg.fair_share, self.cfg.spell_hours, self.fast());
-            #[allow(unused_mut)]
+            #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
             let mut engine = brain::Engine::new(tuning, self.seed, available);
             #[cfg(feature = "diagnostics")]
             if let Some(k) = self.cfg.dev.force {

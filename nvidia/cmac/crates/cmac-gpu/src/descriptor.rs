@@ -336,7 +336,7 @@ pub(crate) fn view_slot_returning(handle: u64) {
     }
 }
 
-/// [`view_slot_returning`] with `CMAC_AMD_SLOT_BATCH` on (sc-barriers-11, an AMD card only):
+/// [`view_slot_returning`] with `CMAC_AMD_SLOT_BATCH` on (sc-barriers-11, an AMD card, or typed):
 /// whether the slot keeps a host resource is asked by its bit first, and under its lock only
 /// where the bit is set (`crate::amd_speed::descriptors::returning_look`). Whether the lock was
 /// skipped, for the give-back's count.
@@ -1906,17 +1906,7 @@ fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: i
 /// 2026-12-20. The records at `handles` (0, or one too near the end of the address space:
 /// zeros), each whole, with one acquire fence a batch of up to [`TABLE_BATCH`]; a slot a
 /// writer met is read again alone. As [`snapshot_table`], each record is coherent, not
-/// the table at one instant.
-// (Kept for callers with initialised room; the stand snapshot takes the uninit form.)
-#[allow(dead_code)]
-pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
-    // SAFETY: `MaybeUninit<T>` has `T`'s layout, and every element is
-    // written with an initialised value only.
-    let out = unsafe { &mut *(std::ptr::from_mut(out) as *mut [std::mem::MaybeUninit<[u64; 4]>]) };
-    read_records_handles_uninit(handles, out);
-}
-
-/// [`read_records_handles`] into room not yet written: every element of
+/// the table at one instant. Every element of
 /// `out` is written on return, so a caller needs no zeroing first.
 pub(crate) fn read_records_handles_uninit(handles: &[u64], out: &mut [std::mem::MaybeUninit<[u64; 4]>]) {
     read_records_with(handles, out, read_words::<8>);
@@ -1986,9 +1976,10 @@ fn read_records_handles_batches_and_retries_changed_slots() {
         let want = if k == 3 || k == 5 { [0; 4] } else { data[k] };
         assert_eq!(*record, want, "record {k}");
     }
-    let mut again = [[9; 4]; 2];
-    read_records_handles(&handles[..2], &mut again);
-    assert_eq!(again, [data[0], data[1]]);
+    let mut again = [std::mem::MaybeUninit::uninit(); 2];
+    read_records_handles_uninit(&handles[..2], &mut again);
+    // SAFETY: every element is written on return.
+    assert_eq!(again.map(|w| unsafe { w.assume_init() }), [data[0], data[1]]);
 }
 
 // 2026-12-17. Force a generation change between the reads and the

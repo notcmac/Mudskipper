@@ -862,6 +862,7 @@ struct SectionInput<'a> {
 
 struct PlannedImage {
     sections: Vec<Vec<u8>>,
+    // (Read by the tests only.)
     #[cfg_attr(not(test), allow(dead_code))]
     patched_thunks: usize,
     keep_idx_active: bool,
@@ -882,6 +883,7 @@ struct PlannedImage {
 enum IndexMode {
     /// As another port: the image's `_tls_index` holds the OS index, and the units equal
     /// to the zero-index plan get `mov r32, 0` in the place of their `_tls_index` loads.
+    // (Planned by the tests only, to compare with.)
     #[cfg_attr(not(test), allow(dead_code))]
     Global,
     /// The image's `_tls_index` stays 0, and the units that work with the

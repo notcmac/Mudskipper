@@ -29,7 +29,6 @@
 /// every one of them says its lines through these. (Tests keep the
 /// standard ones, whose lines the test harness captures.)
 #[cfg(not(test))]
-#[allow(unused_macros)]
 macro_rules! println {
     ($($line:tt)*) => {
         ::cmac_core::out::stdout(format_args!($($line)*))

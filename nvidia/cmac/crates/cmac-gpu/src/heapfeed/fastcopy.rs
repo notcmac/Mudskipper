@@ -125,6 +125,7 @@ struct Line<T>(T);
 /// A write that landed: which pieces' reads faulted, and whether a helper copied any.
 struct Landed {
     faulted: Vec<bool>,
+    // (Read by the tests only.)
     #[cfg_attr(not(test), allow(dead_code))]
     helped: bool,
 }

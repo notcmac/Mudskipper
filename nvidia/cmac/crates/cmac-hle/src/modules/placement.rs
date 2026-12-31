@@ -1282,6 +1282,7 @@ fn slow_cores_allowed(amd: bool, classes: &[u8], switch: Option<&str>) -> bool {
 fn amd_processor() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        // (Older Rusts this workspace allows have `__cpuid` unsafe, the pinned one safe.)
         #[allow(unused_unsafe)]
         // SAFETY: leaf 0 is on every x86-64 processor.
         let id = unsafe { std::arch::x86_64::__cpuid(0) };

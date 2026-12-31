@@ -3955,12 +3955,10 @@ pub(crate) fn carrier_counts() -> [u64; 5] {
     thin::carrier_counts()
 }
 
-#[allow(unused_imports)]
 pub(crate) use thin::defer_rr_evaluate;
 
 /// Whether `this` is a title list whose calls are written down: Beer RR's
 /// evaluate waits in one for the lists before it ([`defer_rr_evaluate`]).
-#[allow(dead_code)]
 pub(crate) fn is_deferred_front(this: This) -> bool {
     thin::is_front(this)
 }
@@ -3978,7 +3976,6 @@ pub(crate) fn thin_submitted_prefix(
 pub use thin::{background_phase_requested, enable_background_phase, enter_recording_task, update_dstorage_pressure};
 pub(crate) use thin::inline_compile;
 // (For `texevents`, whose queue of pictures to unpack puts one beside each.)
-#[allow(unused_imports)]
 pub(crate) use thin::DetileQueued;
 
 /// [`thin_submitted_prefix`] for a thread of ours to wait for: none if it cannot.

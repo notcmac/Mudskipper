@@ -32,7 +32,6 @@ macro_rules! println {
 }
 // (In some builds only the tests say a line to the standard error.)
 #[cfg(not(test))]
-#[allow(unused_macros)]
 macro_rules! eprintln {
     ($($line:tt)*) => {
         ::cmac_core::out::stderr(format_args!($($line)*))

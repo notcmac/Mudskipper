@@ -38,7 +38,6 @@ const BOUNDS: usize = 0x70;
 pub(super) const SITES: [&Site; 2] = [&SCAN, &BOUNDS_OF];
 
 /// The scan loads both corners with instructions that need them aligned.
-#[allow(dead_code, reason = "the title's code reads it")]
 #[repr(C, align(16))]
 struct Box3 {
     least: [f32; 4],
@@ -96,7 +95,6 @@ mod tests {
     }
 
     /// What the title keeps for an interior: here only its bounds.
-    #[allow(dead_code, reason = "the title's code reads it")]
     #[repr(C, align(16))]
     struct Interior {
         before: [u8; BOUNDS],

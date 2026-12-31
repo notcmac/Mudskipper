@@ -258,7 +258,6 @@ dependencies = [
  "blake3",
  "cmac-core",
  "cmac-pe",
- "cmac-tracy",
  "iced-x86",
  "thiserror",
  "tracing",

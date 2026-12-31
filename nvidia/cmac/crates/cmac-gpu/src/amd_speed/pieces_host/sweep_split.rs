@@ -23,8 +23,6 @@ use std::time::Instant;
 pub const CODE: u16 = 764;
 
 /// A sub-step of the sweep, in the order it runs.
-// (Used by host.rs once its hook is in place.)
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub(crate) enum Step {
@@ -110,14 +108,11 @@ pub(crate) fn timing() -> bool {
 
 /// The sweep's clock from its start, one [`Split::mark`] after each sub-step. Inert when not
 /// [`timing`].
-// (Used by host.rs once its hook is in place.)
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub(crate) struct Split {
     at: Option<Instant>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Split {
     /// At the sweep's start.
     #[inline]

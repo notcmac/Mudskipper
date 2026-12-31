@@ -2306,6 +2306,7 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
 /// What a read of title memory in place holds ([`title_memory_reading`]).
 /// Not `Send`: a read in a thread's slot ends on that thread, so that the
 /// thread's end cannot free the slot under it.
+// (Both are held only to be dropped: nothing reads them.)
 pub struct Reading(#[allow(dead_code)] Held, std::marker::PhantomData<*const ()>);
 
 /// In the spans' list, or in the reading thread's own slot ([`read_own`]).

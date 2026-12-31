@@ -29,8 +29,9 @@
 /// title's process, where that panic ends the game. As `cmac_core::out`,
 /// which this crate does not depend on. Defined before the modules.
 /// (Tests keep the standard one, whose lines the test harness captures.)
+// (Only a build with the `tracy` feature says a line.)
 #[cfg(not(test))]
-#[allow(unused_macros)]
+#[cfg_attr(not(feature = "tracy"), allow(unused_macros))]
 macro_rules! eprintln {
     ($($line:tt)*) => {{
         use ::std::io::Write as _;

@@ -48,8 +48,7 @@
 //! default, [`rt_band`]) keeps the diffuse stand-in on with rays too, and
 //! keeps what the resolve left between `least` and `most` times the
 //! estimate (`CMAC_LIGHT_AMBIENT`'s share: without one, or with a constant,
-//! the band does nothing); reflections and the air stay the title's then,
-//! and `CMAC_LIGHT_PROBE_NEUTRAL` does not replace the traced light.
+//! the band does nothing); reflections and the air stay the title's then.
 //! From avatarmanz/VIctory-7900XTX 77137b9 and 126acb3 (GPL-3.0-or-later),
 //! which ships it at 0.7,1.5.
 //!
@@ -57,12 +56,6 @@
 //! - unset or `0`/`off`: the title's own output.
 //! - a number: that share of the estimate (1: all of it).
 //! - `constant:<level>`: the constant, as beloooo's fork has it.
-//!
-//! `CMAC_LIGHT_PROBE_NEUTRAL=<level>` replaces diffuse screen-probe light with
-//! neutral irradiance (positive finite, capped at 2; unset/0: unchanged).
-//! This opt-in workaround removes stale flashing colour and valid indirect
-//! colour alike. It follows only direct, nonempty diffuse resolves, requires
-//! the existing stand-in to be enabled, and does not read depth or UI pixels.
 //!
 //! `CMAC_LIGHT_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
 //! `CMAC_LIGHT_AMBIENT_ONCE=1`: one bounce of the title's own light, without the
@@ -81,11 +74,6 @@
 //! right after that program, the same estimate taken along the reflected
 //! direction ([`Role::Miss`]); the screen-space resolve that comes next
 //! still writes what it found over it.
-
-// File whole: its own program detection (`role`), the reflection estimate and the neutral
-// probe light are kept although this tree's roles decide what runs and those two are off
-// by default.
-#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -159,14 +147,6 @@ pub(crate) const AIR: (u8, u32) = (1, 32);
 /// Where `CS_SpatialFilterAlpha` writes the light of transparent surfaces and
 /// particles (a volume of R11G11B10).
 pub(crate) const ALPHA: (u8, u32) = (1, 24);
-/// Where the miss program writes the reflected light (R11G11B10, half the
-/// picture's size) and where it reads the depth it is given (a 32-bit depth
-/// of the picture's size).
-pub(crate) const MISS_LIGHT: (u8, u32) = (1, 104);
-pub(crate) const MISS_DEPTH: (u8, u32) = (0, 1000);
-/// The miss program's first root constant: which surfaces its rays are of.
-pub(crate) const MISS_OPAQUE: u32 = 0;
-pub(crate) const MISS_ALPHA: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Set {
@@ -226,10 +206,6 @@ struct Band {
     most: f32,
 }
 
-/// What `CMAC_LIGHT_AMBIENT_RT` is when only `CMAC_LIGHT_AB` names it.
-#[cfg(feature = "diagnostics")]
-const BAND: Band = Band { least: 0.7, most: 1.5 };
-
 fn parse_band(set: &str) -> Option<Band> {
     let mut parts = set.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0));
     let least = parts.next().flatten()?;
@@ -258,8 +234,7 @@ fn rt_band() -> Option<Band> {
     })
 }
 
-/// The band now: with `CMAC_LIGHT_AB` naming `CMAC_LIGHT_AMBIENT_RT` (diagnostics
-/// builds), on and off while the title runs, at its value or 0.7,1.5.
+/// The band now ([`rt_band`]).
 fn band_now() -> Option<Band> {
     rt_band()
 }
@@ -603,38 +578,6 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef BOUND
-RWTexture2D<float3> reflected : register(u0);
-// The same image where the scene's depth was not among the program's tables
-// (no point, no normal, so no reflected direction): each texel takes the
-// light the points around the surface seen there hold, whatever its
-// direction, and the room's slow mean before any point was gathered.
-// `level` and `constant` as above.
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void bound_light(uint3 at : SV_DispatchThreadID) {
-    uint w, h;
-    reflected.GetDimensions(w, h);
-    if (at.x >= w || at.y >= h) return;
-    float4 room = cells[CELLS];
-    if (room.a == 0.0) return;
-    float3 found = room.rgb;
-    if (points[POINTS_READY].x > 0.0) {
-        uint2 q = min(uint2((float2(at.xy) + 0.5) / float2(w, h) * float2(PX, PY)), uint2(PX - 1, PY - 1));
-        uint at0 = (q.y * PX + q.x) * 3;
-        float3 seen_there = float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
-        found = lerp(seen_there, found, 0.2);
-    }
-    found *= level;
-    found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
-    float3 was = reflected[at.xy];
-    was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
-    float has = dot(was, LUMA);
-    was *= min(1.0, dot(found, LUMA) / max(has, 1e-6));
-    reflected[at.xy] = lerp(found, was, constant);
-}
-#endif
-
 #ifdef RAISE
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
@@ -774,8 +717,6 @@ struct Pass {
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
     reflect: ID3D12PipelineState,
-    /// `None`: it did not compile (the others stand all the same).
-    bound: Option<ID3D12PipelineState>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
 }
@@ -808,9 +749,6 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
-    let bound = pipeline("BOUND", s!("bound_light"))
-        .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
-        .ok();
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -821,7 +759,6 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         raise,
         air,
         reflect,
-        bound,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
     })
@@ -873,140 +810,11 @@ fn pass() -> Option<&'static Pass> {
     PASS.get()?.as_ref()
 }
 
-/// For the light of a mirror's view ([`crate::mirror`]): what the resolve's
-/// stand-in gives a room, to be given to the mirror's view too. The cells
-/// (their last one the slow mean of the light the picture sends out) and the
-/// points (each colour's light at a place of the picture, in `w`), both
-/// buffers in the unordered access state; the share of the estimate and the
-/// constant. `None` while the stand-in is off or its passes are unavailable.
-pub(crate) fn around() -> Option<(&'static ID3D12Resource, &'static ID3D12Resource, f32, f32)> {
-    let (level, constant) = match set() {
-        Set::Off => return None,
-        Set::Estimate(level) => (level, 0.0),
-        Set::Constant(level) => (0.0, level),
-    };
-    let pass = pass()?;
-    Some((&pass.cells, &pass.points, level, constant))
-}
-
 fn uav_barrier(list: &ID3D12GraphicsCommandList) {
     let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
     // SAFETY: an open list; the barrier names no resource (cmac's own passes
     // order theirs so too: crate::rt uav_barrier).
     unsafe { list.ResourceBarrier(&[barrier]) };
-}
-
-fn parse_neutral(value: &str) -> Option<f32> {
-    value.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.min(2.0))
-}
-
-pub(crate) fn neutral_level() -> Option<f32> {
-    static LEVEL: OnceLock<Option<f32>> = OnceLock::new();
-    *LEVEL.get_or_init(|| parse_neutral(&std::env::var("CMAC_LIGHT_PROBE_NEUTRAL").unwrap_or_default()))
-}
-
-fn neutral_image(role: Role, desc: &D3D12_RESOURCE_DESC) -> bool {
-    role == Role::Resolve
-        && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
-        && desc.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT
-        && desc.SampleDesc.Count == 1
-        && desc.DepthOrArraySize == 1
-        && desc.Width > 0 && desc.Width <= u64::from(u32::MAX) && desc.Height > 0
-}
-
-/// A default UAV uses mip zero; explicit views must name a 2D R32_UINT
-/// mip-zero colour plane so full-resource dispatch bounds are valid.
-pub(crate) fn neutral_uav(words: Option<&[u32; 10]>) -> bool {
-    words.is_none_or(|d| crate::resource::pc_format(d[0]) == 42 && d[1] == 4 && d[4] == 0 && d[5] == 0)
-}
-
-const NEUTRAL_SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=3, b0), DescriptorTable(UAV(u0))"
-cbuffer Params : register(b0) { float level; uint width; uint height; };
-RWTexture2D<uint> light : register(u0);
-uint pack(float3 c) {
-    float peak = max(c.r, max(c.g, c.b));
-    int exponent = max(-16, int(floor(log2(max(peak, 1e-9))))) + 1;
-    float scale = exp2(float(exponent - 9));
-    uint3 m = uint3(floor(c / scale + 0.5));
-    if (max(m.r, max(m.g, m.b)) > 511) {
-        exponent++; scale *= 2; m = uint3(floor(c / scale + 0.5));
-    }
-    return (uint(exponent + 15) << 27) | m.r | (m.g << 9) | (m.b << 18);
-}
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void neutral(uint3 at : SV_DispatchThreadID) {
-    if (at.x >= width || at.y >= height) return;
-    light[at.xy] = pack(float3(1.0, 0.98, 0.94) * level);
-}
-"#;
-
-struct NeutralPass {
-    root: ID3D12RootSignature,
-    pipeline: ID3D12PipelineState,
-}
-
-fn make_neutral(device: &ID3D12Device) -> windows::core::Result<NeutralPass> {
-    let code = crate::host::compile(NEUTRAL_SOURCE, s!("neutral"), s!("cs_5_1"))?;
-    // SAFETY: the shader contains its root signature; the code lives through creation.
-    unsafe {
-        let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
-        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(&root),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
-            ..Default::default()
-        };
-        Ok(NeutralPass { root, pipeline: device.CreateComputePipelineState(&desc)? })
-    }
-}
-
-/// Replaces only the diffuse probe UAV, before materials and the UI are composed.
-/// Called after a direct nonempty dispatch, even when no matching depth exists.
-pub(crate) fn neutral_after(list: &HostList, role: Role, desc: &D3D12_RESOURCE_DESC, image: D3D12_GPU_DESCRIPTOR_HANDLE) -> bool {
-    let Some(level) = neutral_level().filter(|_| neutral_image(role, desc)) else { return false };
-    // With rays (here only with `CMAC_LIGHT_AMBIENT_RT`'s band, [`on`]) the
-    // band's keep and raise run instead: the traced light is kept, not replaced.
-    if !crate::rt::off() {
-        return false;
-    }
-    static PASS: OnceLock<Option<NeutralPass>> = OnceLock::new();
-    let Some(pass) = PASS.get_or_init(|| {
-        make_neutral(&host()?.device)
-            .inspect_err(|error| tracing::warn!(%error, "neutral probe replacement unavailable"))
-            .ok()
-    }) else { return false };
-    let words = [level.to_bits(), desc.Width as u32, desc.Height];
-    let l = &list.list;
-    // SAFETY: the title just wrote this UAV; its heap remains set and its
-    // lifetime is held by the title's dispatch. No depth descriptor is bound.
-    unsafe {
-        uav_barrier(l);
-        l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 3, words.as_ptr().cast(), 0);
-        l.SetComputeRootDescriptorTable(1, image);
-        l.SetPipelineState(&pass.pipeline);
-        l.Dispatch((desc.Width as u32).div_ceil(8), desc.Height.div_ceil(8), 1);
-        uav_barrier(l);
-    }
-    static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| tracing::info!(level, "neutral probe replacement recorded (CMAC_LIGHT_PROBE_NEUTRAL)"));
-    true
-}
-
-/// `CMAC_LIGHT_AMBIENT_SPECULAR_BOUND=1` (off by default): a dispatch of the miss
-/// program whose tables hold the rays' image and no depth of the picture is
-/// followed all the same, by [`without_depth`].
-///
-/// Why: in the title's first minutes (the office of the opening, sessions
-/// 2026-11-28 00:37 and 00:45) the place of the depth held a 1x1 texture and
-/// no table entry was a depth of twice the image's size, so the stand-in ran
-/// in no frame for about three minutes: 241 to 570 dispatches every ten
-/// seconds left with the sky's light, in a room a hundred times darker. Skin,
-/// glasses and eyes mirrored the sky.
-fn bound_asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("CMAC_LIGHT_AMBIENT_SPECULAR_BOUND").is_some_and(|v| v == "1"))
 }
 
 /// What the passes read and write, as views in the heap the list has set.
@@ -1020,160 +828,6 @@ pub(crate) struct Views {
     pub(crate) slices: u32,
     /// The size of the depth (the image's but for [`Role::Miss`]).
     pub(crate) depth_size: [u32; 2],
-}
-
-/// For the line every ten seconds: what the stand-in for reflections did.
-struct Said {
-    /// Dispatches of the miss program with a pass recorded, frames they were
-    /// in, and those left alone because of their layer or missing views.
-    ran: AtomicU64,
-    frames: AtomicU64,
-    water: AtomicU64,
-    not_ready: AtomicU64,
-    /// Those followed without a depth ([`without_depth`]).
-    bound: AtomicU64,
-    last_frame: AtomicU64,
-    /// Bit 0 opaque surfaces, 1 alpha, 2 water, 3 others.
-    layers: AtomicU64,
-}
-
-static SAID_MISS: Said = Said {
-    ran: AtomicU64::new(0),
-    frames: AtomicU64::new(0),
-    water: AtomicU64::new(0),
-    not_ready: AtomicU64::new(0),
-    bound: AtomicU64::new(0),
-    last_frame: AtomicU64::new(u64::MAX),
-    layers: AtomicU64::new(0),
-};
-
-/// What came of a dispatch of the miss program, counted for the line.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum MissNote {
-    Ran(u32),
-    Water,
-    NotReady,
-    /// Followed without a depth ([`without_depth`]).
-    Bound,
-}
-
-/// Counts what came of a dispatch of the miss program; every ten seconds an
-/// info line says it, so a run shows that the stand-in ran and where.
-pub(crate) fn note_miss(note: MissNote) {
-    use AtomicOrdering::Relaxed;
-    if specular().is_none() {
-        return;
-    }
-    let s = &SAID_MISS;
-    match note {
-        MissNote::Ran(layer) => {
-            s.ran.fetch_add(1, Relaxed);
-            s.layers.fetch_or(1 << layer.min(3), Relaxed);
-            let frame = crate::frame::current();
-            if s.last_frame.swap(frame, Relaxed) != frame {
-                s.frames.fetch_add(1, Relaxed);
-            }
-        }
-        MissNote::Water => {
-            s.water.fetch_add(1, Relaxed);
-        }
-        MissNote::NotReady => {
-            s.not_ready.fetch_add(1, Relaxed);
-        }
-        MissNote::Bound => {
-            s.bound.fetch_add(1, Relaxed);
-        }
-    }
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    let Some(since) = *last else {
-        *last = Some(now);
-        return;
-    };
-    if now.duration_since(since).as_secs_f32() < 10.0 {
-        return;
-    }
-    *last = Some(now);
-    let layers = s.layers.swap(0, Relaxed);
-    let named: Vec<&str> = [(1, "opaque"), (2, "alpha"), (4, "water"), (8, "other")]
-        .iter()
-        .filter(|(bit, _)| layers & bit != 0)
-        .map(|(_, name)| *name)
-        .collect();
-    let Specular { share, sky } = specular().unwrap_or(Specular { share: 0.0, sky: 0.0 });
-    tracing::info!(
-        "a stand-in for reflections (CMAC_LIGHT_AMBIENT_SPECULAR={share},{sky}) in the last {:.0} s: \
-         {} frames, {} directional passes recorded after CS_RayMiss (surfaces: {}); {} of water or the alpha layer \
-         and {} without usable views left as the title had them; {} depth-free passes recorded \
-         (CMAC_LIGHT_AMBIENT_SPECULAR_BOUND=1: now {})",
-        now.duration_since(since).as_secs_f32(),
-        s.frames.swap(0, Relaxed),
-        s.ran.swap(0, Relaxed),
-        if named.is_empty() { "none".to_owned() } else { named.join(", ") },
-        s.water.swap(0, Relaxed),
-        s.not_ready.swap(0, Relaxed),
-        s.bound.swap(0, Relaxed),
-        if bound_asked() { "on" } else { "off" },
-    );
-}
-
-/// After a dispatch of the miss program whose tables hold the rays' image
-/// (`views.image`) and no depth of the picture, in `list` with the program's
-/// view heap set ([`bound_asked`]). No point and no normal can be had, so no
-/// reflected direction: every texel takes the light the points gathered
-/// around the surface seen there (last frame's, by its place on screen), and
-/// the room's slow mean before any were gathered. The screen-space resolve
-/// that comes next still writes what it found over it, as after [`after`].
-/// Replaces the list's compute root signature and pipeline; false if it
-/// recorded nothing. The pass leaves the image alone until the GPU has kept
-/// a room mean.
-pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
-    let Some(Specular { share, sky }) = specular() else {
-        return false;
-    };
-    if !bound_asked() {
-        return false;
-    }
-    let Some(pass) = pass() else {
-        return false;
-    };
-    let Some(bound) = &pass.bound else {
-        return false;
-    };
-    static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| {
-        tracing::info!(
-            size = ?views.size,
-            share,
-            sky,
-            "a stand-in for reflections without the scene's depth (CMAC_LIGHT_AMBIENT_SPECULAR_BOUND=1)"
-        );
-    });
-    list.keep(&pass.cells);
-    list.keep(&pass.points);
-    let mut words = [0u32; 12];
-    for (to, v) in words.iter_mut().zip([share, sky]) {
-        *to = v.to_bits();
-    }
-    let l = &list.list;
-    // SAFETY: an open list with the heap of the view set; the title's program
-    // has just used the image through this view, so its texture is in the
-    // state the view needs; the pass reads no depth (the table is given the
-    // image's view, as the keep is: `draw.rs`); buffers the list keeps.
-    unsafe {
-        uav_barrier(l);
-        l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 12, words.as_ptr().cast(), 0);
-        l.SetComputeRootDescriptorTable(1, views.image);
-        l.SetComputeRootDescriptorTable(2, views.image);
-        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
-        l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
-        l.SetPipelineState(bound);
-        l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
-        uav_barrier(l);
-    }
-    true
 }
 
 /// After the title's program of that role, in `list` with the program's view
@@ -1542,6 +1196,11 @@ void scrub(uint3 at : SV_DispatchThreadID) {
     light[at.xy] = pack(sum / n);
 }
 "#;
+
+struct NeutralPass {
+    root: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+}
 
 fn make_scrub(device: &ID3D12Device) -> windows::core::Result<NeutralPass> {
     let code = crate::host::compile(SCRUB_SOURCE, s!("scrub"), s!("cs_5_1"))?;

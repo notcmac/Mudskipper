@@ -1295,6 +1295,7 @@ mod copy {
     /// Token returned to callers (`host.rs`, `dlssfg.rs`) so their retire
     /// queues keep the upload buffer alive until the GPU finishes reading it.
     /// (Any buffer a panel's drawing reads since 2026-12-22: `stage`'s too.)
+    // (Held only to be dropped: nothing reads it.)
     #[allow(dead_code)]
     pub(crate) struct Held(super::stage::Kept);
 

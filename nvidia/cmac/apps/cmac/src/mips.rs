@@ -1922,7 +1922,6 @@ unsafe fn lay_out(image: &layer::CpuImage, m: Measures, to: *mut u8, len: usize,
 /// call the vtable's entries, or devirtualise the texel offset only when the
 /// slot is the title's own function, which this vtable's is not.
 // The fields the layer does not read are the title's to read.
-#[allow(dead_code)]
 #[repr(C)]
 pub struct PlainLayout {
     vtable: &'static LayoutVtable,
@@ -1967,7 +1966,6 @@ impl PlainLayout {
 
 /// The title's eight layout entries, in its order.
 // Called by title code only.
-#[allow(dead_code)]
 #[repr(C)]
 struct LayoutVtable {
     /// +0 (object, delete) -> object.

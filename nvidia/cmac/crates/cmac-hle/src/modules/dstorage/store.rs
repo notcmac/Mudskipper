@@ -734,8 +734,8 @@ const WRITE_BATCH_MAX: usize = 32;
 const WRITE_BATCH_BYTES: usize = 16 << 20;
 
 /// Appends one entry to `files` and publishes it into `store.index` (one
-/// batch of one; tests and callers that write a single entry).
-#[cfg_attr(not(test), allow(dead_code))]
+/// batch of one, for the tests).
+#[cfg(test)]
 fn append_entry(
     store: &Store,
     files: &mut Files,
@@ -1114,8 +1114,7 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// What decides a request's decoded bytes (or, for a record another part of the library
-/// keys itself, [`Key::raw`]).
+/// What decides a request's decoded bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Key([u8; KEY]);
 
@@ -1138,14 +1137,13 @@ impl Hash for Key {
 }
 
 impl Key {
-    /// A key another part of the library made for a record of its own (the PC-layout
-    /// copy, A2: its own hash and mark in bytes 44-48, never a request's options).
-    #[allow(dead_code)] // A2's (wave 4)
+    /// A key of the tests' own.
+    #[cfg(test)]
     pub(crate) const fn raw(bytes: [u8; KEY]) -> Key {
         Key(bytes)
     }
 
-    #[allow(dead_code)] // A2's (wave 4)
+    #[cfg(test)]
     pub(crate) const fn bytes(&self) -> &[u8; KEY] {
         &self.0
     }
@@ -1283,7 +1281,7 @@ pub(crate) struct Owned {
 }
 
 impl Owned {
-    #[allow(dead_code)] // A2's (wave 4; A4 takes the parts, `into_parts`)
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.record[self.start..]
     }
@@ -1346,13 +1344,6 @@ fn drop_bad(store: &Store, key: &Key, loc: &Loc) {
     }
 }
 
-/// Whether the store holds `key` (ready and in the index).
-#[allow(dead_code)] // A2's (wave 4)
-pub(crate) fn contains(key: &Key) -> bool {
-    STATE.load(Acquire) == READY
-        && STORE.get().is_some_and(|store| store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(key))
-}
-
 /// The whole key of a short key ([`short_key`]), while the library is on.
 pub(crate) fn key_of_short(short: u64) -> Option<Key> {
     STORE.get()?.index.read().unwrap_or_else(|e| e.into_inner()).key_of(short)
@@ -1365,28 +1356,6 @@ pub(crate) fn note_used(key: &Key) {
     if let Some(loc) = store.index.read().unwrap_or_else(|e| e.into_inner()).get(key) {
         lib.touch(loc.slot);
     }
-}
-
-/// Hands `bytes` to the writer under a key of the caller's own ([`Key::raw`]) and `path`
-/// (empty for a record keyed by its own hash), as [`Wanted::keep`] and [`Wanted::put`] do
-/// for a request: `false` when the store takes nothing now (full, not writing, its queue
-/// full, or the key already held).
-#[allow(dead_code)] // A2's (wave 4)
-pub(crate) fn put_raw(key: Key, path: &str, bytes: &[u8]) -> bool {
-    let Some(store) = STORE.get() else { return false };
-    if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED || FULL.load(Relaxed) {
-        return false;
-    }
-    if store.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(&key) {
-        return false;
-    }
-    let n = bytes.len() as u64;
-    if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
-        PENDING.fetch_sub(n, Relaxed);
-        DROPPED.fetch_add(1, Relaxed);
-        return false;
-    }
-    enqueue_entry(store, &WRITING, Entry { key, path: path.into(), bytes: Kept(bytes.to_vec()) })
 }
 
 /// Decoded bytes held for the writer; their room in its queue is given

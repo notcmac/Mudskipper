@@ -235,7 +235,6 @@ fn give_up(why: String) {
 /// (read by the shader alone, from the bytes).
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 struct Config {
     detect_ratio: f32,
     detect_thres: f32,

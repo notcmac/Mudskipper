@@ -650,8 +650,6 @@ pub(crate) fn send(host: &crate::host::Host) {
 /// `crate::amd_speed::pieces_host::tiles_first`): every taken chunk mapped, but those of a buffer
 /// that ended, which stay with its unmaps; the idle and ended chunks' unmaps are left for [`send`]
 /// at its place. The number of mappings sent.
-// (Called from a hook the registry applies, `tiles_first::send_first`.)
-#[allow(dead_code)]
 pub(crate) fn send_maps(host: &crate::host::Host) -> usize {
     send_part(host, false)
 }

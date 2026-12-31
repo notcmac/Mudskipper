@@ -25,7 +25,7 @@
 //! word that never ran in game runs now, so the "on" flight needs its picture compare (picdiff),
 //! and 8bbc's word (the AMD default, 0x08400000) is judged off/on with it.
 //!
-//! Off (the default, and always on another card): `pick_indirect` returns today's pipeline after
+//! Off (typed `0`, and always on another card): `pick_indirect` returns today's pipeline after
 //! three loads (Beer RR, the siblings' `ready`, this switch and the W0 switch); no command, no value
 //! changes. With `CMAC_AMD_W0_COUNTERS` on and this switch off, it counts the forced programs seen
 //! on indirect dispatches (not bound) for the census line below, and still binds today's pipeline.

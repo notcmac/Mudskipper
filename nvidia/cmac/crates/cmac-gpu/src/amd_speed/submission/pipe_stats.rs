@@ -271,8 +271,6 @@ fn phase_now() -> u8 {
 /// `crate::draw`'s `bind_variant`): a stretch of another phase begins here. Nothing unless
 /// [`w0::on`].
 #[inline]
-// (Called from `crate::draw` once the registry applies the hook.)
-#[allow(dead_code)]
 pub(crate) fn bind(list: &crate::host::HostList) {
     if !w0::on() {
         return;
