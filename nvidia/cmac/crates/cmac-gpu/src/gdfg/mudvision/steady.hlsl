@@ -126,6 +126,20 @@
 //   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
 //   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
 //   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
+// - NEXT (bit 12; t15, slide.rs drops the bit when it is not bound): N's stash is GDFG's nearest of each 3 x 3, N+1's
+//   copies were raw, so a wire, a hair or a needle in only some of N+1's texels was landed past (the sky, the sand),
+//   and N's dilated stash there called the landing covered: the reveal search's point 4 to 32 pixels away, dashes and
+//   specks on slide 2. With this bit N+1's early motion and depth are stashed by GDFG's own, unchanged stash pass when
+//   they are copied (inputs.rs `record_copy`, the same list, so done on the card with the copy), and mode 0's
+//   `mv_next_motion` and `mv_next_near` read that stash (its motion turned back to N+1 -> N, its depth as N's stash
+//   holds it): landing and covered test like with like. The thin-texel detectors (DIL, ACROSS, NEEDLE, STAY, GAPS) still
+//   read N+1's raw texels. (t15 is shadow.hlsl's MvMaskN, declared float4 for both: two declarations of one register
+//   do not compile once both are read; slide.rs binds one or the other, never both.) Asked for by name only: every
+//   thick edge of N+1 is dilated too, so the road a car uncovered beside a still pole lands on the pole's dilated
+//   texel, N's stash there (the pole's 3 x 3) is as near, and N's car is pasted in a band (review 1's), and the road
+//   past a drop wire is carried with the wire a texel further (steady.rs, the NEXT tests).
+#define MV_FLAG_STEADY_NEXT (1u << 12)
+#define MvNextStash MvMaskN
 #define MV_FLAG_STEADY_NEEDLE (1u << 16)
 #define MV_STEADY_NEEDLE_GAP 2
 #define MV_FLAG_STEADY_CHASE (1u << 17)
