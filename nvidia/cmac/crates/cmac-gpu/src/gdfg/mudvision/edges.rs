@@ -670,7 +670,15 @@ pub(crate) mod twin {
         if parts.dilate { 2 } else { 1 }
     }
 
-    fn same_surface(a: f32, b: f32) -> bool {
+    /// `mv_nearness` for the twin's depth form (larger near, not log2: ext.y 0, ext.z 1): the stash's depth itself.
+    /// Called where the shader calls it, so the twin reads line for line.
+    fn nearness(z: f32) -> f32 {
+        z
+    }
+
+    /// `mv_same_surface`: on nearness, as the shader.
+    fn same_surface(za: f32, zb: f32) -> bool {
+        let (a, b) = (nearness(za), nearness(zb));
         (a - b).abs() <= SAME_SURFACE * a.max(b) + 1e-7
     }
     /// `mv_class_w` and `mv_level_w`: the stash's fourth channel, class x 8 + level (0 to 7).
@@ -786,12 +794,12 @@ pub(crate) mod twin {
                 bp = sat(sub(x, xs(own_v, s)));
             }
             if !found && parts.reveal {
-                let nb = at_b(bp)[2] * REVEAL_FARTHER;
+                let nb = nearness(at_b(bp)[2]) * REVEAL_FARTHER;
                 let (mut pick, mut pd) = (bp, f32::MAX);
                 for &v in cand.iter().chain(back.iter()) {
                     let q = sub(x, xs(v, s));
                     let dq = len(mul(sub(q, x), rs));
-                    if inside(q) && dq < pd && at_b(q)[2] < nb {
+                    if inside(q) && dq < pd && nearness(at_b(q)[2]) < nb {
                         pd = dq;
                         pick = q;
                     }
@@ -812,7 +820,7 @@ pub(crate) mod twin {
                         if !inside(q) {
                             break;
                         }
-                        if at_b(q)[2] < nb {
+                        if nearness(at_b(q)[2]) < nb {
                             bp = q;
                             break;
                         }
@@ -823,7 +831,7 @@ pub(crate) mod twin {
             if parts.class || parts.react || parts.thin {
                 let q = sub(x, xs(own_v, s));
                 let (o, b) = (at_b(q), at_b(bp));
-                if inside(q) && same_surface(o[2], own[2]) && b[2] < own[2] && !same_surface(b[2], own[2]) && whole_at(stash, x, rim(parts)) {
+                if inside(q) && same_surface(o[2], own[2]) && nearness(b[2]) < nearness(own[2]) && !same_surface(b[2], own[2]) && whole_at(stash, x, rim(parts)) {
                     let keep = (parts.class && class_w(own[3]) != 0 && class_w(o[3]) == class_w(own[3]))
                         || (parts.react && level_w(own[3]) >= 0.5)
                         || (parts.thin && thin_at(stash, x, rim(parts)));
