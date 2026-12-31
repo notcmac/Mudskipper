@@ -12,7 +12,7 @@
 - **Marketplace**: add the address of a website or a GitHub page with mods, and install, update and remove its mods from one list. Some sites give files only to a browser: then the mod's page opens, and the launcher takes the file from your Downloads folder.
 - **Info**, on the left of the Play page: what's new, who made it, and every key of ours. Click a key or a controller combination there to change it ([Keys](keys.md)).
 - **Console**, on the left of the Play page: the game's live output.
-- **Report a problem**, on the left of the Play page, makes a zip of the logs, your settings and what your PC has, with your Windows user and computer names taken out. It goes on your Desktop. Nothing is sent until you send it.
+- **Report a problem**, on the left of the Play page, makes a zip of the logs, your settings and what your PC has, with your Windows user and computer names taken out. It goes on your Desktop, and to our Discord when you press **Send**. Nothing is sent before that.
 - **Updates** are checked against the release's checksums before they are installed, and nothing downloads until you say yes. **Settings > Launcher > Earlier version** goes back to an older one: it leaves the saves alone and first copies the launcher's settings files beside themselves, because an older launcher drops settings it doesn't know. Going back from 3.0.0 to 2.2.4 has not been tested, so keep a copy of your saves.
 - **Twenty themes**, from Mangrove to Cyberpunk, in a drop-down list under **Settings > Launcher**. Move over a name and the launcher tries it on; click to keep it. The fish wears the theme's colours, and so do F1, F3 and F5 in the game. You can also pick an accent colour of your own.
 - **Nine languages**, and a window that remembers its size and place.

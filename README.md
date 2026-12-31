@@ -79,7 +79,7 @@ With 8 GB of video memory, play at 1080p with ray tracing off. Every other card 
 
 ## Help
 
-Open **Ready Check** first, then see [the usual problems](docs/help.md) or ask on [Discord](https://discord.com/invite/UjhwgXUuue). **Report a problem**, on the launcher's **Play** page, packs the logs and takes your Windows name and PC name out of them.
+Open **Ready Check** first, then see [the usual problems](docs/help.md) or ask on [Discord](https://discord.com/invite/UjhwgXUuue). **Report a problem**, on the launcher's **Play** page, packs the logs, takes your Windows name and PC name out of them, and sends them to our Discord when you press **Send**.
 
 ## Documentation
 
