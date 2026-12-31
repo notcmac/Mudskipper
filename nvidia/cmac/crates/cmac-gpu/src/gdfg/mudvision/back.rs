@@ -16,6 +16,13 @@
 //! - the follow field (`gapframe.rs` `follow_field`, T5, prm.y 1): an edge's vote counts as moved only where the
 //!   jitter-proof change detector (SHADE) says the light there changed the right way; unchanged, still.
 //!
+//! Granularity: STATIC (and GHOST) are decided per stash texel (the render grid; the HUD-less picture read
+//! bilinearly down to it) but held on the output picture: `mv_back_at` takes the stash texel that holds each output
+//! pixel (no filter: the bits are R8_UINT). So the edge of a held panel steps by render texels: 2 x 2 output pixels
+//! at a 2x upscale, 1 or 2 alternately at 1.5x; at most one render texel of the background beside a panel is held
+//! with it, or of the panel left to slide [read in code; not seen on a flight yet]. Finer needs the mask at the
+//! output size (a pass and its memory per frame), not done.
+//!
 //! Memory: one RGBA16F picture (N kept) and two R8_UINT masks (by frame, as the follow field's), all at the stash
 //! texture's size: at a 2560 x 1440 render 29.5 + 7.4 MB [estimate: 8 + 2 x 1 bytes a texel].
 //!
@@ -207,6 +214,10 @@ struct Back {
     sent: Option<Key>,
     /// `sent` before the last settle, while its list may still fail to go ([`unsent`]).
     undo: Option<Option<Key>>,
+    /// The frame (and used part) whose keep pass was last recorded: what `kept` holds once that list runs. Set at the
+    /// recording, not the settle, because a slide that fails can still leave its list running (the inline
+    /// present-queue path, `Unsent::Unsignalled`) with `sent` one frame behind; see [`had_last`].
+    kept_for: Option<Key>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `BACK`'s lock.
@@ -237,6 +248,13 @@ fn settled(pending: Option<Key>, sent: Option<Key>, made: bool) -> (Option<Key>,
     }
 }
 
+/// Whether frame `n`'s mask may read the kept picture as N-1's (pure; tested): N-1's mask sent at `used`, and the
+/// last keep recorded N-1's. A failed slide whose list still ran leaves `sent` at N-1 but `kept` at N; reading N as
+/// N-1 would pass every moving texel as STATIC.
+fn had_last(n: u64, used: [u32; 2], sent: Option<Key>, kept_for: Option<Key>) -> bool {
+    n.checked_sub(1).is_some_and(|l| sent == Some((l, used)) && kept_for == Some((l, used)))
+}
+
 /// Builds the passes on the caller's thread (the warm-up's), outside the lock; true once built. Off: nothing.
 pub(crate) fn warm(device: &ID3D12Device) -> bool {
     if !on() {
@@ -246,7 +264,7 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
         return done.is_ok();
     }
     let made = Passes::new(device)
-        .map(|passes| Back { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None })
+        .map(|passes| Back { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None, kept_for: None })
         .map_err(|e| tracing::warn!(error = %e, "mud-vision: the backward checks did not build; the slides go without them"));
     BACK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(made).is_ok()
 }
@@ -282,7 +300,7 @@ pub(crate) fn mask_for(
         if let Some(old) = b.tex.replace(made) {
             b.retired.push((old, n));
         }
-        (b.pending, b.sent, b.undo) = (None, None, None);
+        (b.pending, b.sent, b.undo, b.kept_for) = (None, None, None, None);
     }
     let key = (n, used);
     let slot_k = (n % 2) as usize;
@@ -291,7 +309,7 @@ pub(crate) fn mask_for(
     if b.sent == Some(key) || b.pending == Some(key) {
         return Some(out);
     }
-    let had = n.checked_sub(1).is_some_and(|l| b.sent == Some((l, used)));
+    let had = had_last(n, used, b.sent, b.kept_for);
     let tr = crate::host::transition;
     let moved = hudless.1.0 & READ.0 != READ.0;
     let p = &mut b.passes;
@@ -314,6 +332,7 @@ pub(crate) fn mask_for(
     unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ), tr(&kept, READ, UAV)]) };
     let keep_pipe = p.keep.clone();
     p.dispatch(list, &keep_pipe, [None, pic, None], (&kept, KEPT_FORMAT), consts, used);
+    b.kept_for = Some(key);
     // SAFETY: as above.
     unsafe {
         let mut after = vec![tr(&kept, UAV, READ)];
@@ -689,5 +708,16 @@ mod tests {
         assert_eq!(settled(Some(k8), Some(k7), true), (None, Some(k8), Some(Some(k7))));
         assert_eq!(settled(Some(k8), Some(k7), false), (None, Some(k7), None));
         assert_eq!(settled(None, Some(k7), true), (None, Some(k7), None));
+    }
+
+    /// A slide of 8 failed but its list ran (keep recorded 8, `sent` still 7): the next slide of 8 must not read 8 as 7.
+    #[test]
+    fn a_failed_slide_whose_list_ran_reads_no_last_picture() {
+        let u = [100, 50];
+        assert!(had_last(8, u, Some((7, u)), Some((7, u))));
+        assert!(!had_last(8, u, Some((7, u)), Some((8, u))));
+        assert!(!had_last(8, u, Some((7, u)), None));
+        assert!(!had_last(8, u, Some((7, [99, 50])), Some((7, [99, 50]))));
+        assert!(!had_last(0, u, None, None));
     }
 }
