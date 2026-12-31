@@ -1212,10 +1212,8 @@ fn generator_asked(value: Option<f64>, amd: impl FnOnce() -> bool) -> Option<u32
     }
 }
 
-/// Mud-Vision's slides when chosen in the menu and `CMAC_AMD_MUDVISION_SLIDES` is not set
-/// (2026-12-30: what the user's own runs typed).
-const MUD_VISION_SLIDES: &str = "3";
-const MUD_VISION_SLIDES_SWITCH: &str = "CMAC_AMD_MUDVISION_SLIDES";
+// (Mud-Vision's slides follow the menu's frame generation count, 2x: 1 slide ... 4x: 3, through
+// `CMAC_AMD_MUDVISION_SLIDES`'s auto; the menu no longer sets 3, 2026-12-31: the user's 2x made 4x.)
 /// Mud-Vision presents its slides on the present queue (`cmac_gpu::present_queue`), which the newest
 /// group's off switch and an AMD card's held list put at 0.
 const PRESENT_QUEUE_SWITCH: &str = "CMAC_PRESENT_QUEUE";
@@ -1255,8 +1253,8 @@ fn mud_vision_start_of(generator: Option<f64>, frame_generation: Option<f64>, up
 
 /// The variables a start with Mud-Vision chosen sets (`get`: the environment now; `by_menu`: set
 /// from the menu's file or a group, not typed): the master unless it is set (a typed off word turns
-/// all of it off: the switch wins), the present queue unless it was typed, and 3 slides unless
-/// their switch is set. Pure.
+/// all of it off: the switch wins), and the present queue unless it was typed. The slides are left
+/// to the menu's count (Mud-Vision's auto). Pure.
 fn mud_vision_sets(get: impl Fn(&str) -> Option<String>, by_menu: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     match get(MUD_VISION_SWITCH) {
@@ -1267,16 +1265,13 @@ fn mud_vision_sets(get: impl Fn(&str) -> Option<String>, by_menu: impl Fn(&str) 
     if get(PRESENT_QUEUE_SWITCH).is_none() || by_menu(PRESENT_QUEUE_SWITCH) {
         out.push((PRESENT_QUEUE_SWITCH, "1"));
     }
-    if get(MUD_VISION_SLIDES_SWITCH).is_none() {
-        out.push((MUD_VISION_SLIDES_SWITCH, MUD_VISION_SLIDES));
-    }
     out
 }
 
 /// Mud-Vision chosen as the frame generator (F1's row, the launcher's, or `CMAC_FRAME_GENERATOR=
 /// mud-vision`), at the start before the engine reads its switches (the render-phase hooks and the
-/// swap chain come after [`load`]): GDFG generates ([`generator_asked`]) and Mud-Vision's master,
-/// the present queue and 3 slides are set ([`mud_vision_sets`]). AMD cards only; never over a
+/// swap chain come after [`load`]): GDFG generates ([`generator_asked`]) and Mud-Vision's master
+/// and the present queue are set ([`mud_vision_sets`]). AMD cards only; never over a
 /// typed switch. Said in the log and as the black box's `framegen.mud_vision`.
 fn mud_vision_start(opts: &[Opt]) {
     let value = |target: Target| opts.iter().find(|o| o.def.target == target);
@@ -3416,15 +3411,15 @@ mod tests {
         assert!(matches!(mud_vision_start_of(mv, Some(1.0), Some(0.0), false, || true), S::Idle(_)), "no upscaler");
         assert!(matches!(mud_vision_start_of(mv, Some(1.0), None, true, || true), S::Idle(_)), "Intel XeSS's");
         let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned());
-        // Nothing set: all three.
+        // Nothing set: both.
         assert_eq!(
             mud_vision_sets(env(&[]), |_| false),
-            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1"), ("CMAC_AMD_MUDVISION_SLIDES", "3")]
+            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1")]
         );
         // The newest group (or AMD's held list) put the present queue at 0: on again.
         assert_eq!(
             mud_vision_sets(env(&[("CMAC_PRESENT_QUEUE", "0")]), |k| k == "CMAC_PRESENT_QUEUE"),
-            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1"), ("CMAC_AMD_MUDVISION_SLIDES", "3")]
+            [("CMAC_AMD_MUDVISION", "1"), ("CMAC_PRESENT_QUEUE", "1")]
         );
         // Typed switches win: the queue typed off, slides typed, the master typed on.
         assert_eq!(
