@@ -352,6 +352,9 @@ pub(in super::super) struct KeyRow {
 // On or off, no Auto (2026-12-20): not set shows as what the engine does then.
 const OFF_ON: &[(&str, &str)] = &[("", "launcher.value.off"), ("1", "launcher.value.on")];
 const ON_OFF: &[(&str, &str)] = &[("", "launcher.value.on"), ("0", "launcher.value.off")];
+// (Motion blur's On is written out, 2026-12-31: F1's file may hold the Off of before, and no
+// preset takes that away any more. Not set shows as On too.)
+const BLUR: &[(&str, &str)] = &[("1", "launcher.value.on"), ("0", "launcher.value.off")];
 const DENSITY: &[(&str, &str)] = &[
     ("0", "0%"),
     ("0.1", "10%"),
@@ -414,7 +417,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     },
     KeyRow { key: "CMAC_CROWD_DENSITY", label: "setting.crowd_density.label", help: "launcher.rows.crowd.help", values: DENSITY },
     KeyRow { key: "CMAC_TRAFFIC_DENSITY", label: "setting.traffic_density.label", help: "launcher.rows.traffic.help", values: DENSITY },
-    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "setting.motion_blur.about", values: ON_OFF },
+    KeyRow { key: "CMAC_MOTION_BLUR", label: "setting.motion_blur.label", help: "setting.motion_blur.about", values: BLUR },
     KeyRow { key: "CMAC_DEPTH_OF_FIELD", label: "setting.depth_of_field.label", help: "setting.depth_of_field.about", values: ON_OFF },
     KeyRow { key: "CMAC_AIM_VIGNETTE", label: "setting.aim_vignette.label", help: "setting.aim_vignette.about", values: ON_OFF },
     // 2026-12-19, another port's Effects rows (cmac's switches since 2026-12-10).
@@ -1226,6 +1229,16 @@ fn set_listed(id: Id, n: usize, c: &mut Choices) {
             }
         }
         Id::Mine(_) => {}
+    }
+}
+
+/// Whether it is one of the picture's effects ([`experimental::EFFECTS`], and the warm tint, which
+/// no preset had).
+pub(in super::super) fn is_effect(id: Id) -> bool {
+    match id {
+        Id::Key(key) => experimental::EFFECTS.contains(&key),
+        Id::Ini(key) => experimental::field(key).is_some_and(experimental::is_effect),
+        _ => id == Id::Start("yellow_cast"),
     }
 }
 

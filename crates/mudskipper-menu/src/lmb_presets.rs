@@ -120,15 +120,14 @@ impl Preset {
             ("weather_fix", "on"),
             ("rain_fix", "on"),
             // The source's other quality rows go back to their defaults, by
-            // their own words where the launcher follows the row.
+            // their own words where the launcher follows the row. (Not its heat
+            // haze and motion blur limit: the effects are the player's, 2026-12-31.)
             ("upscaler_sharpening", "off"),
             ("texture_detail", "full"),
-            ("heat_haze", "default"),
             // (One row with Reflex in the source: latency_mode.)
             ("frame_warp", "default"),
             ("scaling_mode", "default"),
             ("taa", "default"),
-            ("motion_blur_limit", "default"),
             ("neural_rendering", "off"),
             ("neural_rendering_scale", "100%"),
             ("neural_rendering_passes", "1x"),

@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Wszystko zostanie przygotowane dla gry jeszcze raz. Może to zająć 10 do 15 minut lub dłużej.",
     "launcher.pop.rebuild.title": "Przygotować shadery jeszcze raz?",
     "launcher.pop.reset_all.go": "Przywróć wszystko",
-    "launcher.pop.reset_all.text": "Wszystko wróci do wartości domyślnych. Zapisane profile, zapisy gry i folder gry zostają.",
+    "launcher.pop.reset_all.text": "Wszystko wróci do wartości domyślnych. Efekty ekranu, zapisane profile, zapisy gry i folder gry zostają.",
     "launcher.pop.reset_all.title": "Przywrócić wszystkie ustawienia?",
     "launcher.pop.restart.failed": "Windows nie uruchomił się ponownie",
     "launcher.pop.restart.text": "Zmiana zacznie działać po ponownym uruchomieniu. Najpierw zapisz pracę w innych programach.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "Tryb PS5 Pro",
     "launcher.preset.low.about": "Tryb Xbox Series S",
     "launcher.preset.medium.about": "Tryb Xbox Series X",
-    "launcher.preset.potato.about": "Wszystko wyłączone lub na minimum, generowanie klatek do 4x",
+    "launcher.preset.potato.about": "Wszystko oprócz efektów ekranu wyłączone lub na minimum, generowanie klatek do 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Wszystko wyłączone lub na minimum, z generowaniem klatek do 4x (2x na kartach RTX 40 z generowaniem klatek DLSS): najwięcej klatek na słabym PC.",
+    "launcher.setup.preset.potato": "Wszystko oprócz efektów ekranu wyłączone lub na minimum, z generowaniem klatek do 4x (2x na kartach RTX 40 z generowaniem klatek DLSS): najwięcej klatek na słabym PC.",
     "launcher.setup.preset.ultra": "Jakość z lepszym światłem, mgłą, wodą, włosami i lustrami oraz większą liczbą szczegółów w oddali na kartach z ponad 10 GB pamięci. Wymaga mocnej karty graficznej."
   }
 }

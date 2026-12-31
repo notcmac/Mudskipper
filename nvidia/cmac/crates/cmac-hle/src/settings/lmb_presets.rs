@@ -252,6 +252,38 @@ mod tests {
         }
     }
 
+    /// The picture's effects are the player's (2026-12-31): whatever each is at, it stays
+    /// through every value of the preset's row, cmac's own and these.
+    #[test]
+    fn no_preset_touches_an_effect() {
+        let _held = super::super::test_globals();
+        const EFFECTS: [&str; 10] = [
+            "motion_blur", "motion_blur_limit", "motion_blur_scale", "depth_of_field", "vignette",
+            "aim_vignette", "dark_edges", "film_grain", "lens_flares", "heat_haze",
+        ];
+        let (dir, mut s) = state_in("effects");
+        let at = |s: &State, key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap_or_else(|| panic!("{key}"));
+        let presets = s.opts[at(&s, "graphics_preset")].def.choices;
+        let mut wrong = Vec::new();
+        for last in [false, true] {
+            for key in EFFECTS {
+                let o = at(&s, key);
+                let to = if last { s.opts[o].def.choices.len() - 1 } else { 0 };
+                menu::change(&mut s, o, Some(to));
+            }
+            let was = EFFECTS.map(|key| text(&s, key));
+            for preset in presets.iter().map(|c| Some(c.text)).chain([None]) {
+                choose(&mut s, preset);
+                let now = EFFECTS.map(|key| text(&s, key));
+                if now != was {
+                    wrong.push(format!("{preset:?}: {now:?}, not {was:?}"));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Choosing one of cmac's own presets after one of these brings back what was
     /// there, but for a row the player changed in between; going from one of
     /// these to another keeps what was there before the first.

@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Alles wird noch einmal für das Spiel vorbereitet. Das kann 10 bis 15 Minuten oder länger dauern.",
     "launcher.pop.rebuild.title": "Shader noch einmal vorbereiten?",
     "launcher.pop.reset_all.go": "Alles zurücksetzen",
-    "launcher.pop.reset_all.text": "Alles geht auf den Standard zurück. Deine gespeicherten Profile, deine Spielstände und der Spielordner bleiben.",
+    "launcher.pop.reset_all.text": "Alles geht auf den Standard zurück. Die Bildschirmeffekte, deine gespeicherten Profile, deine Spielstände und der Spielordner bleiben.",
     "launcher.pop.reset_all.title": "Alle Einstellungen zurücksetzen?",
     "launcher.pop.restart.failed": "Windows wurde nicht neu gestartet",
     "launcher.pop.restart.text": "Die Änderung wirkt nach einem Neustart. Speichere vorher deine Arbeit in anderen Programmen.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "Modus der PS5 Pro",
     "launcher.preset.low.about": "Modus der Xbox Series S",
     "launcher.preset.medium.about": "Modus der Xbox Series X",
-    "launcher.preset.potato.about": "Alles aus oder auf der niedrigsten Stufe, Framegenerierung bis 4x",
+    "launcher.preset.potato.about": "Alles außer den Bildschirmeffekten aus oder auf der niedrigsten Stufe, Framegenerierung bis 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Alles aus oder auf der niedrigsten Stufe, mit Framegenerierung bis 4x (2x auf RTX-40-Karten mit DLSS-Framegenerierung): die meisten Bilder auf einem schwachen PC.",
+    "launcher.setup.preset.potato": "Alles außer den Bildschirmeffekten aus oder auf der niedrigsten Stufe, mit Framegenerierung bis 4x (2x auf RTX-40-Karten mit DLSS-Framegenerierung): die meisten Bilder auf einem schwachen PC.",
     "launcher.setup.preset.ultra": "Qualität mit feinerem Licht, Nebel, Wasser, Haar und Spiegeln, dazu mehr Details in der Ferne auf Karten mit mehr als 10 GB. Braucht eine starke Grafikkarte."
   }
 }

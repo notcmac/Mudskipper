@@ -39,8 +39,8 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 
 | Preset | Console | Upscaler | Ray tracing | Besides |
 |---|---|---|---|---|
-| **Potato** | Series S | Ultra Performance | Off | Everything off or at its lowest but the light, which is on Medium, frame generation 4x. On Radeon the textures stay at the Series S's own and the picture is sharpened |
-| **Performance** | Series S | Performance | Low | Textures 1 level down, sun shadows Medium, motion blur and depth of field off |
+| **Potato** | Series S | Ultra Performance | Off | Everything off or at its lowest but the light, which is on Medium, and the screen effects, which stay yours, frame generation 4x. On Radeon the textures stay at the Series S's own and the picture is sharpened |
+| **Performance** | Series S | Performance | Low | Textures 1 level down, sun shadows Medium |
 | **Balanced** | Series X | Balanced | Medium (RTX: High) | Ray Reconstruction on fast RTX 40 and 50 cards |
 | **Quality** | PS5 Pro | Quality | Medium (RTX: High) | Ray Reconstruction as above, finer reflections with it; sun shadows Ultra on 16 GB or more |
 | **Best picture** | PS5 Pro (More Better) | Quality | High | Ray Reconstruction on every RTX card, and the game's own levels above Quality's |
@@ -50,6 +50,7 @@ it also shows more detail in the distance (Detail distance High), and from 16 GB
 sharpest textures and the sun shadows at Ultra. Frame generation is off in it, as in Quality.
 
 On a card under 10.5 GB ray tracing is Off in every preset but Best picture. No preset changes your
-frame cap, VSync, resolution or window.
+frame cap, VSync, resolution or window, or your screen effects (motion blur, depth of field, vignette,
+film grain, lens flares, heat haze): turn those on or off as you like, in Settings or in F1.
 
 The table itself, with the reasons beside the numbers, is in `apps/mudskipper/src/launcher/recommend.rs`.

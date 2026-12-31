@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Todo se prepara de nuevo para el juego. Puede tardar 10 a 15 minutos o más.",
     "launcher.pop.rebuild.title": "¿Preparar los shaders otra vez?",
     "launcher.pop.reset_all.go": "Restablecer todo",
-    "launcher.pop.reset_all.text": "Todo vuelve a su valor predeterminado. Tus perfiles guardados, tus partidas y la carpeta del juego se quedan.",
+    "launcher.pop.reset_all.text": "Todo vuelve a su valor predeterminado. Los efectos de pantalla, tus perfiles guardados, tus partidas y la carpeta del juego se quedan.",
     "launcher.pop.reset_all.title": "¿Restablecer todos los ajustes?",
     "launcher.pop.restart.failed": "Windows no se reinició",
     "launcher.pop.restart.text": "El cambio surte efecto tras reiniciar. Guarda antes tu trabajo en otros programas.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "Modo PS5 Pro",
     "launcher.preset.low.about": "Modo Xbox Series S",
     "launcher.preset.medium.about": "Modo Xbox Series X",
-    "launcher.preset.potato.about": "Todo desactivado o al mínimo, generación de fotogramas hasta 4x",
+    "launcher.preset.potato.about": "Todo menos los efectos de pantalla desactivado o al mínimo, generación de fotogramas hasta 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Todo desactivado o al mínimo, con generación de fotogramas hasta 4x (2x en tarjetas RTX 40 con generación de fotogramas DLSS): el máximo de fotogramas en un PC poco potente.",
+    "launcher.setup.preset.potato": "Todo menos los efectos de pantalla desactivado o al mínimo, con generación de fotogramas hasta 4x (2x en tarjetas RTX 40 con generación de fotogramas DLSS): el máximo de fotogramas en un PC poco potente.",
     "launcher.setup.preset.ultra": "Calidad con luz, niebla, agua, pelo y espejos más finos, y más detalle a lo lejos en tarjetas con más de 10 GB. Necesita una tarjeta gráfica potente."
   }
 }

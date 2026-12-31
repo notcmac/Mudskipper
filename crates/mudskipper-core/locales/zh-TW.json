@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "將為遊戲重新準備所有內容。可能需要 10 到 15 分鐘或更久。",
     "launcher.pop.rebuild.title": "重新準備著色器？",
     "launcher.pop.reset_all.go": "全部重設",
-    "launcher.pop.reset_all.text": "所有設定恢復為預設值。已儲存的設定檔、存檔和遊戲資料夾保持不變。",
+    "launcher.pop.reset_all.text": "所有設定恢復為預設值。畫面特效、已儲存的設定檔、存檔和遊戲資料夾保持不變。",
     "launcher.pop.reset_all.title": "重設所有設定？",
     "launcher.pop.restart.failed": "Windows 沒有重新啟動",
     "launcher.pop.restart.text": "變更會在重新啟動後生效。請先儲存其他程式中的工作。",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "PS5 Pro 模式",
     "launcher.preset.low.about": "Xbox Series S 模式",
     "launcher.preset.medium.about": "Xbox Series X 模式",
-    "launcher.preset.potato.about": "全部關閉或調至最低，幀生成最高 4x",
+    "launcher.preset.potato.about": "除畫面特效外全部關閉或調至最低，幀生成最高 4x",
     "launcher.preset.ultra.about": "PS5 Pro（More Better）",
-    "launcher.setup.preset.potato": "全部關閉或調至最低，幀生成最高 4x（使用 DLSS 幀生成的 RTX 40 顯示卡為 2x）：在低階電腦上獲得最多幀數。",
+    "launcher.setup.preset.potato": "除畫面特效外全部關閉或調至最低，幀生成最高 4x（使用 DLSS 幀生成的 RTX 40 顯示卡為 2x）：在低階電腦上獲得最多幀數。",
     "launcher.setup.preset.ultra": "在「畫質」的基礎上，光照、霧、水面、頭髮和鏡子更精細；顯示記憶體超過 10 GB 的顯示卡還會顯示更多遠處細節。需要強大的顯示卡。"
   }
 }

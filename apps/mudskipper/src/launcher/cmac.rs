@@ -1635,17 +1635,18 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
 /// What one of the graphics presets (2026-12-22, `more_better`) sets on F1's rows beside
 /// those the launcher has a choice of its own for: the key, the value and its file. The
 /// game's levels: the preset's, every other at `default`, the game's own. In the menu's
-/// file an empty value is no line, the row's own first value.
+/// file an empty value is no line, the row's own first value. No effect of the picture
+/// (`experimental::EFFECTS`): they are the player's.
 fn preset_values(preset: &mudskipper_menu::lmb_presets::Preset) -> Vec<(&'static str, &'static str, MenuFile)> {
     let mut all: Vec<_> = preset.all_levels().into_iter().map(|(key, value)| (key, value, MenuFile::Settings)).collect();
     // (`rt_local_shadows` is the Ray tracing level's here, no row of its own.)
-    for key in experimental::ALL.iter().chain(experimental::PICTURE).map(|f| f.key).chain(["rt_local_shadows", "scaling_mode"]) {
+    let levels = experimental::ALL.iter().chain(experimental::PICTURE).filter(|f| !experimental::is_effect(f)).map(|f| f.key);
+    for key in levels.chain(["rt_local_shadows", "scaling_mode"]) {
         if all.iter().all(|a| a.0 != key) {
             all.push((key, "default", MenuFile::Settings));
         }
     }
     all.push(("texture_detail", "full", MenuFile::Settings));
-    all.push(("heat_haze", "default", MenuFile::Settings));
     all.push(("frame_warp", "default", MenuFile::Settings));
     for key in ["rt_quality", "stream_budget", "dlss_preset", "upscaler_sharpener", "rt_gi_ultra"] {
         all.push((key, "", MenuFile::Menu));
@@ -1732,11 +1733,8 @@ fn waits_in(last: &BTreeMap<String, String>) -> bool {
 /// what the launcher hands over by itself ([`presets_rows`]), with what each rests at: the
 /// engine's own default (empty: no line). Never one of the player's own ([`PLAYERS_ROWS`]). A new
 /// row of F1's goes into one of the two lists (`every_row_of_f1_is_a_presets_or_the_players`).
-const PRESET_SETS: [(&str, MenuFile, &str); 54] = [
+const PRESET_SETS: [(&str, MenuFile, &str); 46] = [
     ("reflection_test", MenuFile::Settings, "default"),
-    ("vignette", MenuFile::Settings, "default"),
-    ("film_grain", MenuFile::Settings, "default"),
-    ("lens_flares", MenuFile::Settings, "default"),
     // (Best picture sets it.)
     ("rain_fix", MenuFile::Settings, "default"),
     ("graphics_quality_preset", MenuFile::Settings, "default"),
@@ -1769,12 +1767,7 @@ const PRESET_SETS: [(&str, MenuFile, &str); 54] = [
     ("xess_fg", MenuFile::Menu, ""),
     // (The console mode: each preset names its own on the command line, [`console_named`].)
     ("console", MenuFile::Menu, ""),
-    ("motion_blur", MenuFile::Settings, "default"),
-    ("depth_of_field", MenuFile::Settings, "default"),
     ("texture_detail", MenuFile::Settings, "full"),
-    ("heat_haze", MenuFile::Settings, "default"),
-    ("aim_vignette", MenuFile::Settings, "default"),
-    ("dark_edges", MenuFile::Settings, "default"),
     ("draw_scale", MenuFile::Settings, "default"),
     ("crowd_density", MenuFile::Settings, "default"),
     ("traffic_density", MenuFile::Settings, "default"),
@@ -1818,6 +1811,9 @@ pub(super) const PLAYERS_ROWS: &[&str] = &[
     "resolution", "scaling_mode", "display_mode", "ultrawide", "no_letterbox", "stretch",
     // The screen's own brightness, and the picture's warm tint, which is taste.
     "gamma", "exposure", "yellow_cast",
+    // The picture's effects (2026-12-31).
+    "motion_blur", "motion_blur_limit", "motion_blur_scale", "depth_of_field", "vignette",
+    "aim_vignette", "dark_edges", "film_grain", "lens_flares", "heat_haze",
     // How aiming feels (Reflex 2), and how frames are generated.
     "frame_warp", "frame_warp_reach", "fg_backend", "fg_camera", "mfg_unlocker", "sl_hudless",
     // The budgets.
@@ -2444,8 +2440,8 @@ fn set_ini(text: &str, key: &str, value: &str) -> String {
     lines.join("\r\n") + "\r\n"
 }
 
-/// The settings the presets differ in, for [`preset_line`]: F1's key, the switch that goes before
-/// F1's file, and the file.
+/// The settings the presets differ in, and the player's motion blur and depth of field, for
+/// [`preset_line`]: F1's key, the switch that goes before F1's file, and the file.
 const SAID_OF_PRESET: [(&str, &str, MenuFile); 17] = [
     ("graphics_preset", "CMAC_GRAPHICS_PRESET", MenuFile::Settings),
     ("upscaler", "CMAC_UPSCALER", MenuFile::Settings),

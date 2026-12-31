@@ -30,14 +30,13 @@ const SHARED: [&str; 10] =
 /// Those a profile of the launcher carries beside them.
 const CARRIED: [&str; 4] = ["series_s", "draw", "CMAC_TEXTURE_DETAIL", "CMAC_DLSS_PRESET"];
 /// Those no profile carries.
-const REST: [&str; 10] = [
+const REST: [&str; 9] = [
     RR,
     "ini.rain_fix",
     "ini.frame_warp",
     RT_QUALITY,
     BEER,
     "CMAC_WEATHER_FIX",
-    "CMAC_HEAT_HAZE",
     "CMAC_SHARPENER",
     "CMAC_RT_GI_ULTRA",
     "start.stream_budget",
@@ -152,9 +151,10 @@ fn hold(c: &mut Choices, row: &str, value: &str) {
     }
 }
 
-/// The game's own settings chosen by hand in Settings, by their Extra names.
+/// The game's own settings chosen by hand in Settings, by their Extra names; not the effects, which
+/// are the player's (2026-12-31).
 fn levels() -> impl Iterator<Item = String> {
-    experimental::ALL.iter().chain(experimental::PICTURE).map(|f| format!("{}{}", experimental::PREFIX, f.key))
+    experimental::ALL.iter().chain(experimental::PICTURE).filter(|f| !experimental::is_effect(f)).map(|f| format!("{}{}", experimental::PREFIX, f.key))
 }
 
 /// Every row a preset sets.
@@ -475,8 +475,8 @@ mod tests {
             assert_eq!((typed(&c, RT_QUALITY), typed(&c, BEER)), if beer { ("crisp", "") } else { ("", "") }, "{key}");
             assert_eq!((typed(&c, "CMAC_WEATHER_FIX"), typed(&c, "ini.rain_fix")), ("1", "on"), "{key}");
             assert_eq!(typed(&c, "start.stream_budget"), if key == "low_spec_8gb" { "3600" } else { "" });
-            assert_eq!((typed(&c, "ini.mirror_quality"), typed(&c, "ini.frame_warp"), typed(&c, "CMAC_TEXTURE_DETAIL"), typed(&c, "CMAC_HEAT_HAZE")), ("", "", "", ""), "{key}");
-            assert_eq!((typed(&c, "SECRET"), typed(&c, "CMAC_VSYNC")), ("1", "1"), "{key}: the player's own stay");
+            assert_eq!((typed(&c, "ini.mirror_quality"), typed(&c, "ini.frame_warp"), typed(&c, "CMAC_TEXTURE_DETAIL")), ("", "", ""), "{key}");
+            assert_eq!((typed(&c, "SECRET"), typed(&c, "CMAC_VSYNC"), typed(&c, "CMAC_HEAT_HAZE")), ("1", "1", "0"), "{key}: the player's own stay");
             assert_eq!(beer_on(&c), beer, "{key}: the one click shows it");
         }
         // Ray tracing off is turned on by the two that need it, and by no other.
