@@ -826,7 +826,18 @@ const EDGE_EDITS: [(&str, &str); 4] = [
 #define MV_CHASE_MOVER 2.0
 #define MV_CHASE_STILL 1.0
 #define MV_CHASE_MOST 64
+// (STEADY's GROUND, ext.w bit 16: GDFG's edge-motion guard, the walk's texel moving the background's way, within
+// about 45 degrees and at MV_GROUND_SPEED of its speed or more.)
+#define MV_GROUND_SPEED 0.35
+#define MV_GROUND_COS 0.7
+#define MV_GROUND_REACH 2.0
 float mv_nearness(float z) { return ext.y > 0.5 ? exp2(z) : (ext.z > 0.5 ? z : 1.0 - z); }
+// GROUND: motion v (shares) goes background motion g's way (size: texels a share).
+bool mv_ground(float2 v, float2 g, float2 size) {
+    float2 a = v * size, b = g * size;
+    float la = length(a), lb = length(b);
+    return dot(a, b) > MV_GROUND_COS * la * lb && la >= MV_GROUND_SPEED * lb;
+}
 
 // Mud-Vision's shadows (ext.w bit 2): the follow field of this frame in T4 (`follow_field`, its size the
 // stash's used part; xy the shadow's motion against its ground d in shares; zw the ground's motion, z plus 32 on
@@ -918,12 +929,30 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
         if ((mv_bits & 8u) != 0u && lv > MV_CHASE_MOVER) {
             float2 q0 = x - s * vb;
             float2 stp = vt / lv / rs;
+            // (STEADY's GROUND, ext.w bit 16: only a texel moving the background's way, it and the 4 points
+            // MV_GROUND_REACH pixels around it (the resample's reach: the stash's 3 x 3 and the picture's soft edge),
+            // never the held subject's low body at the background's depth; up to x, never past it (the road there ran
+            // back), past the most longer steps over the whole band; none by x, x itself at the background's depth.)
+            bool mv_gr = (mv_bits & 16u) != 0u;
             int most = min((int)ceil(s * lv) + 2, MV_CHASE_MOST);
+            if (mv_gr) {
+                most = min((int)floor(s * lv + 1e-3), MV_CHASE_MOST);
+                if (s * lv > float(MV_CHASE_MOST)) stp *= s * lv / float(MV_CHASE_MOST);
+            }
+            float2 mv_o = MV_GROUND_REACH * sz.zw;
+            bool mv_got = false;
             [loop] for (int k = 0; k <= most; k++) {
                 float2 q = q0 + float(k) * stp;
                 if (any(q < 0.0) || any(q > 1.0)) break;
-                if (mv_nearness(at_b(q).z) < nb) { bp = q; break; }
+                float4 bq4 = at_b(q);
+                bool mv_ok = mv_nearness(bq4.z) < nb;
+                if (mv_ok && mv_gr) {
+                    mv_ok = mv_ground(bq4.xy, vb, rs) && mv_ground(at_b(q + float2(mv_o.x, 0.0)).xy, vb, rs) && mv_ground(at_b(q - float2(mv_o.x, 0.0)).xy, vb, rs)
+                        && mv_ground(at_b(q + float2(0.0, mv_o.y)).xy, vb, rs) && mv_ground(at_b(q - float2(0.0, mv_o.y)).xy, vb, rs);
+                }
+                if (mv_ok) { bp = q; mv_got = true; break; }
             }
+            if (mv_gr && !mv_got && mv_nearness(at_b(x).z) < nb) bp = x;
         }
     }
 "#,
@@ -1603,10 +1632,16 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
 }
 
 /// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp,
-/// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal).
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool) -> f32 {
-    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp) + 8 * u8::from(chase && edges.reveal))
+/// 8 chase, 16 ground ([`EDGE_GROUND_BIT`]; `CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal, ground only
+/// with chase).
+fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool, ground: bool) -> f32 {
+    let chase = chase && edges.reveal;
+    f32::from(u8::from(edges.reveal) + 2 * u8::from(follow) + 4 * u8::from(sharp) + 8 * u8::from(chase) + EDGE_GROUND_BIT as u8 * u8::from(ground && chase))
 }
+
+/// The ahead pass's ext.w bit for STEADY's GROUND (`mudvision::steady::flag::GROUND`): the CHASE walk takes only a
+/// texel moving the background's way, over the whole band.
+pub(crate) const EDGE_GROUND_BIT: u32 = 16;
 
 /// The mending pass's bits (prm.w; [`MEND_SOURCE`]): 1 holes, 2 dilate, 4 chase (only with dilate); 0: no mending
 /// pass.
@@ -1655,6 +1690,7 @@ pub(crate) fn record_edges(
     let words = camera.map(CameraOverride::words);
     let sharp = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::SHARP != 0;
     let chase = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0;
+    let ground = crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::GROUND != 0;
     let mend_bits = edge_mend_bits(edges, chase);
     super::with_stash(list, r.game, |stash| {
         let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
@@ -1697,7 +1733,7 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase);
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground);
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.

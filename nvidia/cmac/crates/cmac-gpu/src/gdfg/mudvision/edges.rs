@@ -73,10 +73,25 @@ pub(crate) mod twin {
         /// `CMAC_AMD_MUDVISION_STEADY`'s chase (the ahead pass's ext.w bit 8 with `reveal`, the mending pass's
         /// prm.w bit 4 with `dilate`): a chase camera's subject still on the picture over a streaming background.
         pub chase: bool,
+        /// `CMAC_AMD_MUDVISION_STEADY`'s ground (the ahead pass's ext.w bit 16, with `chase`): the CHASE walk takes
+        /// only a texel moving the background's way (GDFG's 0.35 edge guard), over the whole band.
+        pub ground: bool,
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true };
+    /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
+    const GROUND_SPEED: f32 = 0.35;
+    const GROUND_COS: f32 = 0.7;
+    /// `MV_GROUND_REACH`: GROUND's 4 points around, pixels off.
+    const GROUND_REACH: f32 = 2.0;
+    /// `mv_ground`: motion v goes background motion g's way (size: texels a share).
+    fn ground_way(v: [f32; 2], g: [f32; 2], size: [f32; 2]) -> bool {
+        let (a, b) = (mul(v, size), mul(g, size));
+        let (la, lb) = (len(a), len(b));
+        a[0] * b[0] + a[1] * b[1] > GROUND_COS * la * lb && la >= GROUND_SPEED * lb
+    }
+
+    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, ground: false };
+    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, ground: true };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -719,17 +734,38 @@ pub(crate) mod twin {
                 let lv = len(vt);
                 if parts.chase && lv > CHASE_MOVER {
                     let q0 = sub(x, xs(vb, s));
-                    let stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
-                    let most = ((s * lv).ceil() as i32 + 2).min(CHASE_MOST);
+                    let mut stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
+                    // (GROUND: only a texel moving the background's way, it and the 4 points GROUND_REACH pixels
+                    // around it; up to x, never past it; past the most, longer steps; none by x, x itself at depth.)
+                    let mut most = ((s * lv).ceil() as i32 + 2).min(CHASE_MOST);
+                    if parts.ground {
+                        most = ((s * lv + 1e-3).floor() as i32).min(CHASE_MOST);
+                        if s * lv > CHASE_MOST as f32 {
+                            stp = xs(stp, s * lv / CHASE_MOST as f32);
+                        }
+                    }
+                    let o = [GROUND_REACH / pic.w as f32, GROUND_REACH / pic.h as f32];
+                    let way = |p: [f32; 2]| {
+                        let b = at_b(p);
+                        ground_way([b[0], b[1]], vb, rs)
+                    };
+                    let mut got = false;
                     for k in 0..=most {
                         let q = [q0[0] + k as f32 * stp[0], q0[1] + k as f32 * stp[1]];
                         if !inside(q) {
                             break;
                         }
-                        if at_b(q)[2] < nb {
+                        let ok = at_b(q)[2] < nb
+                            && (!parts.ground
+                                || (way(q) && way([q[0] + o[0], q[1]]) && way([q[0] - o[0], q[1]]) && way([q[0], q[1] + o[1]]) && way([q[0], q[1] - o[1]])));
+                        if ok {
                             bp = q;
+                            got = true;
                             break;
                         }
+                    }
+                    if parts.ground && !got && at_b(x)[2] < nb {
+                        bp = x;
                     }
                 }
             }
@@ -1725,5 +1761,114 @@ mod tests {
             let (n, ..) = run(&scene, 0.5, parts);
             assert_eq!(n.0, 0, "{parts:?}");
         }
+    }
+
+    // ---- STEADY's GROUND on the gap path (GDFG's FG3e 0.35 edge guard, ported 2026-12-31).
+
+    /// A chase-camera drive for the gap slides: a still car (body nearness 0.5, its low 4 rows 0.45 and 0.9 bright:
+    /// the bumper and tyres, 5 % farther, which the walk's depth test took for the road) in `car` (pixels x0 x1 y0
+    /// y1), the far road (0.2) streaming down `v` pixels a frame (up when negative). The picture's first road row past
+    /// the car's bottom and top half car (the upscaler's soft edge); the stash at the picture's size, the nearest of
+    /// 3 x 3. `body`: the car's colour (1 or 0: its share in a slide by the difference).
+    struct Drive {
+        w: usize,
+        h: usize,
+        car: [f32; 4],
+        v: f32,
+    }
+
+    impl Drive {
+        fn in_car(&self, x: f32, y: f32) -> bool {
+            x >= self.car[0] && x < self.car[1] && y >= self.car[2] && y < self.car[3]
+        }
+        fn road(x: f32, g: f32) -> f32 {
+            0.3 + 0.15 * (g * 0.9).sin() + 0.08 * (x * 0.7 + g * 0.3).sin()
+        }
+        fn picture(&self, body: f32) -> Img {
+            Img::new(self.w, self.h, |x, y| {
+                let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                let c = if self.in_car(xc, yc) {
+                    if yc >= self.car[3] - 4.0 { 0.9 * body } else { body }
+                } else {
+                    let r = Self::road(xc, yc);
+                    let edge = xc >= self.car[0] && xc < self.car[1] && (y as f32 == self.car[3] || y as f32 + 1.0 == self.car[2]);
+                    if edge { 0.5 * (r + body) } else { r }
+                };
+                [c, c, c, 1.0]
+            })
+        }
+        fn stash(&self) -> Img {
+            let raw = |x: i32, y: i32| {
+                let (xc, yc) = (x.clamp(0, self.w as i32 - 1) as f32 + 0.5, y.clamp(0, self.h as i32 - 1) as f32 + 0.5);
+                if self.in_car(xc, yc) {
+                    [0.0, 0.0, if yc >= self.car[3] - 4.0 { 0.45 } else { 0.5 }, 1.0]
+                } else {
+                    [0.0, self.v / self.h as f32, 0.2, 1.0]
+                }
+            };
+            Img::new(self.w, self.h, |x, y| {
+                let mut best = raw(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// Of the band (road pixels in `cols` whose road point was under the car in N, past the stash's ring round
+        /// the car, which lands as the car: the mending pass's, not the reveal's), those with a quarter of the
+        /// car's colour or more, and N's own pixel kept where the truth moved off it: (car colour, own, band).
+        fn score(&self, s: f32, parts: Parts, cols: std::ops::Range<usize>) -> (usize, usize, usize) {
+            let stash = self.stash();
+            let (lit, dark) = (twin::slide(&stash, &self.picture(1.0), s, parts), twin::slide(&stash, &self.picture(0.0), s, parts));
+            let n = self.picture(1.0);
+            let (mut wrong, mut own, mut k) = (0, 0, 0);
+            for y in 0..self.h {
+                for x in cols.clone() {
+                    let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                    // (Not the stash's ring round the car: those land, as the still car, not revealed.)
+                    if self.in_car(xc, yc) || !self.in_car(xc, yc - self.v * s) || stash.load(x as i32, y as i32)[2] > 0.3 {
+                        continue;
+                    }
+                    k += 1;
+                    let i = y * self.w + x;
+                    if lit.px[i][0] - dark.px[i][0] > 0.25 {
+                        wrong += 1;
+                    }
+                    let truth = Self::road(xc, yc - self.v * s);
+                    if (lit.px[i][0] - n.px[i][0]).abs() < 0.02 && (truth - n.px[i][0]).abs() > 0.06 {
+                        own += 1;
+                    }
+                }
+            }
+            (wrong, own, k)
+        }
+    }
+
+    /// (a) GROUND, slides 0-1: the chased car still on the picture, the road streaming past it 12 and 70 pixels a
+    /// frame, down and up; and a tall, wide car with the road at 100 a frame (the walk's 64 texels short of the band).
+    /// The CHASE walk took the first texel 5 % farther than the car's body: its bumper and tyres (the car's own
+    /// motion), stretched over the band. With GROUND no band pixel takes the car's colour.
+    #[test]
+    fn a_chased_cars_band_never_takes_the_cars_colour_on_the_gap_slides() {
+        let mut rows = Vec::new();
+        let mut scenes = Vec::new();
+        for v in [12.0f32, 70.0, -12.0, -70.0] {
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], v }, 6..26));
+        }
+        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], v: 100.0 }, 48..112));
+        for (d, cols) in &scenes {
+            for s in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (d.score(s, Parts { ground: false, ..twin::ALL }, cols.clone()), d.score(s, twin::ALL, cols.clone()));
+                rows.push((d.v, s, before, after));
+                assert_eq!(after.0, 0, "v {} s {s}: band pixels with the car's colour {after:?} (before {before:?})", d.v);
+            }
+        }
+        eprintln!("gap drive (v, s, (car colour, own, band) before, after): {rows:?}");
+        assert!(rows.iter().any(|r| r.2.0 > 0), "the band took the car's colour before: {rows:?}");
     }
 }

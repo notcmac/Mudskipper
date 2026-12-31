@@ -58,7 +58,21 @@ pub(crate) mod flag {
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
     pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
+    pub const STEADY_MOTION: u32 = crate::gdfg::mudvision::steady::flag::MOTION;
+    pub const STEADY_GROUND: u32 = crate::gdfg::mudvision::steady::flag::GROUND;
+    pub const STEADY_CLASSMOVE: u32 = crate::gdfg::mudvision::steady::flag::CLASSMOVE;
 }
+
+/// `steady.hlsl`'s `MV_STEADY_GROUND_SPEED` and `MV_STEADY_GROUND_COS`: GROUND's share of the ground's speed and the
+/// cosine of the angle off its way (GDFG's edge-motion guard).
+const STEADY_GROUND_SPEED: f32 = 0.35;
+const STEADY_GROUND_COS: f32 = 0.7;
+/// `steady.hlsl`'s `MV_STEADY_GROUND_REACH`: GROUND's 4 points around, this many output pixels off.
+const STEADY_GROUND_REACH: f32 = 2.0;
+/// `steady.hlsl`'s `MV_STEADY_MOTION_TEXELS`, `MV_STEADY_MOTION_SHARE`: MOTION's same motion
+/// (GDFG's `same_motion`).
+const STEADY_MOTION_TEXELS: f32 = 2.0;
+const STEADY_MOTION_SHARE: f32 = 0.3;
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
 const STEADY_HALO_SHARE: f32 = 0.15;
@@ -603,18 +617,77 @@ impl Inputs<'_> {
         if l <= STEADY_CHASE_MOVER {
             return None;
         }
-        let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
-        let most = ((self.c.a * l).ceil() as i32 + 2).min(STEADY_CHASE_MOST);
+        let mut stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let ground = self.c.has(flag::STEADY_GROUND);
+        let a = self.c.a;
+        let mut most = ((a * l).ceil() as i32 + 2).min(STEADY_CHASE_MOST);
+        // (GROUND: up to x, never past it; past the most, longer steps over the whole band.)
+        if ground {
+            most = ((a * l + 1e-3).floor() as i32).min(STEADY_CHASE_MOST);
+            if a * l > STEADY_CHASE_MOST as f32 {
+                let k = a * l / STEADY_CHASE_MOST as f32;
+                stp = [stp[0] * k, stp[1] * k];
+            }
+        }
         for k in 1..=most {
             let t = [was[0] + k as f32 * stp[0], was[1] + k as f32 * stp[1]];
             if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                if ground {
+                    break;
+                }
                 return None;
             }
-            if at_depth(t) {
+            if at_depth(t) && self.steady_ground(t, bm) {
                 return Some(t);
             }
         }
-        None
+        // (GROUND: none moving the ground's way by x, x itself at the ground's depth: the subject's soft edge beside
+        // it, there in N+1 too, as the walk took it before.)
+        let x = [was[0] - a * bm[0], was[1] - a * bm[1]];
+        (ground && x.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(x)).then_some(x)
+    }
+
+    /// `mv_steady_ground`: N's surface at t moves the landed ground's way (-bm): its stash motion (STEP-scaled) within
+    /// about 45 degrees of it and at least STEADY_GROUND_SPEED of its speed. True for a landing under a mover's
+    /// distance, or with GROUND off.
+    fn steady_ground(&self, t: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let g = [-bm[0] * r[0], -bm[1] * r[1]];
+        let lg = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        if !self.c.has(flag::STEADY_GROUND) || lg <= STEADY_CHASE_MOVER {
+            return true;
+        }
+        let one = |p: [f32; 2]| {
+            let sv = self.steady_v(self.stash_at(p));
+            let v = [sv[0] * r[0], sv[1] * r[1]];
+            let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+        };
+        // (And the 4 points the resample's reach around it.)
+        let o = [STEADY_GROUND_REACH / self.c.out_size[0], STEADY_GROUND_REACH / self.c.out_size[1]];
+        one(t) && one([t[0] + o[0], t[1]]) && one([t[0] - o[0], t[1]]) && one([t[0], t[1] + o[1]]) && one([t[0], t[1] - o[1]])
+    }
+
+    /// `mv_steady_same_motion`: GDFG's same motion of N's stash motion at t (STEP-scaled) and the landed one's (-bm).
+    fn steady_same_motion(&self, t: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let sv = self.steady_v(self.stash_at(t));
+        let (v, g) = ([sv[0] * r[0], sv[1] * r[1]], [-bm[0] * r[0], -bm[1] * r[1]]);
+        let len = |p: [f32; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        len([v[0] - g[0], v[1] - g[1]]) <= STEADY_MOTION_TEXELS + STEADY_MOTION_SHARE * len(v).max(len(g))
+    }
+
+    /// `mv_steady_motion`: a landing N saw is covered after all: it moves a mover's distance,
+    /// N's surface at `was` moved unlike it and N's at bq like it.
+    fn steady_motion(&self, bq: [f32; 2], bm: [f32; 2], _bn: f32, was: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        if ((bm[0] * r[0]).powi(2) + (bm[1] * r[1]).powi(2)).sqrt() <= STEADY_CHASE_MOVER {
+            return false;
+        }
+        // (GDFG's 4 around, a render texel off.)
+        let o = [1.0 / r[0], 1.0 / r[1]];
+        let same = [was, [was[0] + o[0], was[1]], [was[0] - o[0], was[1]], [was[0], was[1] + o[1]], [was[0], was[1] - o[1]]].iter().all(|&p| self.steady_same_motion(p, bm));
+        !same && self.steady_same_motion(bq, bm)
     }
 
     /// `mv_steady_behind`: N's surface at t another mover than the landed one (bm, bn): its stash motion off bm by
@@ -865,6 +938,11 @@ impl Inputs<'_> {
             if covered && self.c.has(flag::STEADY_STAY) && self.n_depth.is_some() && self.steady_stay(bq, bm, bn, src) {
                 covered = false;
             }
+            // (STEADY's MOTION, last (the rules above read the stash at `was` alone, fooled at a subject's edge): N's surface
+            // at `was` (or a texel around) moved unlike the landing, N's at bq like it.)
+            if !covered && self.c.has(flag::STEADY_MOTION) && self.steady_motion(bq, bm, bn, src) {
+                covered = true;
+            }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
             if !covered {
                 return Next { seen: true, src, n1, landed: true, kept_far: false };
@@ -890,7 +968,7 @@ impl Inputs<'_> {
             while r <= 32 {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
-                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) {
+                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) && self.steady_ground(t, bm) {
                         // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
                         // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
                         let other = self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
@@ -978,7 +1056,14 @@ impl Inputs<'_> {
             // (STEADY's REVEAL: only where nothing landed, or a revealed landing found no N point around.)
             let none = if self.c.has(flag::STEADY_REVEAL) { !landed || kept_far } else { !found };
             if none && class_of(w) & self.c.stencil_mask != 0 {
-                c = own;
+                // (STEADY's CLASSMOVE, with REVEAL: N's point carried by its own motion, as slides 0-1, never N unmoved at p.)
+                c = if self.c.has(flag::STEADY_REVEAL) && self.c.has(flag::STEADY_CLASSMOVE) {
+                    let (_, o) = self.find_own(xs);
+                    let k = self.cubic(o);
+                    if self.c.has(flag::STEADY_SHARP) { self.steady_sharp(o, k) } else { k }
+                } else {
+                    own
+                };
             }
             if !self.c.has(flag::STEADY_REACT) {
                 c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));

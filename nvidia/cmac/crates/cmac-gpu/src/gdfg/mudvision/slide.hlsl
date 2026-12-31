@@ -160,6 +160,10 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         if (covered && mv_has(MV_FLAG_STEADY_REVEAL) && mv_steady_same_mover(was, bm, bn)) covered = false;
         // (STEADY's STAY: N's nearer surface still beside the landing in N+1, moving with it: it uncovered nothing.)
         if (covered && mv_has(MV_FLAG_STEADY_STAY) && mv_steady_stay(bq, bm, bn, was)) covered = false;
+        // (STEADY's MOTION, last: N's surface at `was` (or a texel around) moved unlike the landing,
+        // N's at bq like it: covered. After the rules above, which read the stash at `was` alone: at a subject's edge
+        // its 3 x 3 has the ground's motion, and GLASS would let the tailgate through again.)
+        if (!covered && mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_MOTION) && mv_steady_motion(bq, bm, bn, was)) covered = true;
         if (!covered) {
             src = was;
             seen = true;
@@ -192,7 +196,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
                     if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6
-                        && !(behind && mv_steady_behind(t, bm, bn))) {
+                        && !(behind && mv_steady_behind(t, bm, bn)) && mv_steady_ground(t, bm)) {
                         src = t;
                         near_found = true;
                         searched = true;
@@ -292,7 +296,17 @@ void slide(uint3 id : SV_DispatchThreadID) {
         // (STEADY's REVEAL: only where nothing landed, or the landing was revealed with no N point at its depth
         // around; without it, wherever mode 0 did not land and see, a landed revealed point too.)
         bool none = mv_has(MV_FLAG_STEADY_REVEAL) ? (!landed || kept_far) : !found;
-        if (none && (mv_class_of(w) & stencil_mask) != 0u) c = own;
+        // (STEADY's CLASSMOVE, with REVEAL: N's point carried by its own motion, as slides 0-1, never N unmoved at p.)
+        if (none && (mv_class_of(w) & stencil_mask) != 0u) {
+            if (mv_has(MV_FLAG_STEADY_REVEAL) && mv_has(MV_FLAG_STEADY_CLASSMOVE)) {
+                float2 osrc;
+                mv_find_own(xs, osrc);
+                c = mv_cubic(osrc);
+                if (mv_has(MV_FLAG_STEADY_SHARP)) c = mv_steady_sharp(osrc, c);
+            } else {
+                c = own;
+            }
+        }
         // (Level 1 of 7 is also what the stash holds with no masks given: only 2 and up pull.)
         // (Not with STEADY's REACT: the gap slides never pull, steady.hlsl.)
         if (!mv_has(MV_FLAG_STEADY_REACT)) c = lerp(c, own, saturate((mv_level_of(w) * 7.0 - 1.0) / 6.0));

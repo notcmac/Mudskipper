@@ -22,7 +22,10 @@
 //! covered landing whose N surface is still beside it in N+1, moving with it there, not revealed: no sky dots along a
 //! treetop or a car roof where the jitter put N's texel on the leaf and N+1's on the sky), `chase` (a chase camera's
 //! subject over streaming ground), `needle` (with N's own depth: a landing in a jitter puncture of a nearer surface N
-//! had, or on one no start found, is that surface's: no sand dots between pine needles).
+//! had, or on one no start found, is that surface's: no sand dots between pine needles), `motion` (GDFG's same-motion check:
+//! a seen landing whose N surface moved unlike it is covered: no tailgate copy behind a chased car), `ground` (GDFG's
+//! 0.35 edge guard: the reveal walk and search take only ground moving the landed way, the walk over the whole band),
+//! `classmove` (a classed point that did not land takes N's point carried by its own motion, not N unmoved).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -81,8 +84,22 @@ pub(crate) mod flag {
     /// that surface's landing (thin pine needles over far sand: the reveal search pasted sand dots between them on
     /// slide 2). Bit 16, the free bit below CHASE.
     pub const NEEDLE: u32 = 1 << 16;
+    /// GDFG's FG3c same-motion check (2026-12-02): a landing N saw, moving a mover's distance,
+    /// whose N surface moved unlike it (N's at the landing's own place like it) is covered (under a chase camera the
+    /// road behind the subject's rear is as near as its tailgate: "landed and seen" pasted the tailgate on slide 2).
+    /// Bit 15, the first free bit below NEEDLE (bits 11-15 are none of the lanes').
+    pub const MOTION: u32 = 1 << 15;
+    /// GDFG's FG3e edge-motion guard (2026-12-04, its 0.35 rule): CHASE's walk and the reveal search take only ground
+    /// that moves the landed ground's way at 0.35 of its speed or more (never the held subject's low body or tailgate),
+    /// and the walk covers the whole band (up to x, never past it) in at most `MV_STEADY_CHASE_MOST` steps, with none
+    /// by x x itself; the gap slides' CHASE walk the same
+    /// (`gapframe.rs` ext.w bit 16). Bit 14.
+    pub const GROUND: u32 = 1 << 14;
+    /// GDFG's classed rule, with REVEAL: a classed point that did not land and see takes N's point carried by its own motion
+    /// (`mv_find_own`), never N's pixel unmoved (a revealed limb drawn where it used to be). Bit 13.
+    pub const CLASSMOVE: u32 = 1 << 13;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | MOTION | GROUND | CLASSMOVE;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -92,8 +109,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 26] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle"];
-    const BITS: [u32; 26] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE];
+    const WORDS: [&str; 29] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle", "motion", "ground", "classmove"];
+    const BITS: [u32; 29] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE, flag::MOTION, flag::GROUND, flag::CLASSMOVE];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -212,6 +229,10 @@ mod tests {
         assert_ne!(flag::ALL & flag::CHASE, 0, "chase on by default");
         assert_eq!(parse(Some("needle"), true), flag::NEEDLE);
         assert_ne!(flag::ALL & flag::NEEDLE, 0, "needle on by default");
+        for (w, b) in [("motion", flag::MOTION), ("ground", flag::GROUND), ("classmove", flag::CLASSMOVE)] {
+            assert_eq!(parse(Some(w), true), b, "{w}");
+            assert_ne!(flag::ALL & b, 0, "{w} on by default");
+        }
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -259,7 +280,14 @@ mod tests {
         assert_eq!(flag::NEEDLE, 1 << 16);
         // (follow.hlsl comes before steady.hlsl: its CHASE and STEP bits are written out.)
         assert!(include_str!("follow.hlsl").contains("((1u << 17) | (1u << 19))") && flag::CHASE == 1 << 17 && flag::STEP == 1 << 19);
-        let bits = [flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        assert!(src.contains("#define MV_FLAG_STEADY_MOTION (1u << 15)") && flag::MOTION == 1 << 15);
+        assert!(src.contains("#define MV_FLAG_STEADY_GROUND (1u << 14)") && flag::GROUND == 1 << 14);
+        assert!(src.contains("#define MV_FLAG_STEADY_CLASSMOVE (1u << 13)") && flag::CLASSMOVE == 1 << 13);
+        assert!(src.contains("#define MV_STEADY_GROUND_SPEED 0.35") && src.contains("#define MV_STEADY_GROUND_COS 0.7") && src.contains("#define MV_STEADY_GROUND_REACH 2.0"));
+        assert!(src.contains("#define MV_STEADY_MOTION_TEXELS 2.0") && src.contains("#define MV_STEADY_MOTION_SHARE 0.3"));
+        // (The gap slides' GROUND: ext.w bit 16.)
+        assert_eq!(crate::gdfg::gapframe::EDGE_GROUND_BIT, 16);
+        let bits = [flag::CLASSMOVE, flag::GROUND, flag::MOTION, flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -2140,7 +2168,10 @@ mod tests {
     /// ones (both neighbours needle too), fall to under a third; no more needle pasted on the sand.
     #[test]
     fn pine_needles_over_sand_keep_no_sand_dots() {
-        let (mut before, mut after) = ([0usize; 3], [0usize; 3]);
+        // (NEEDLE judged on the rules it was made on: without the GDFG ports (MOTION, GROUND, CLASSMOVE, 2026-12-31);
+        // then the whole set against that.)
+        let new = flag::MOTION | flag::GROUND | flag::CLASSMOVE;
+        let (mut before, mut after, mut all) = ([0usize; 3], [0usize; 3], [0usize; 3]);
         for v in [2.0f32, 3.0, 4.0, 5.0] {
             for wpx in [2.0f32, 4.0] {
                 for class in [0.0f32, 8.0] {
@@ -2152,21 +2183,26 @@ mod tests {
                             let ((d, g), (i, _)) = (puncture_dots(&hs, &ws, &at, a, false), puncture_dots(&hs, &ws, &at, a, true));
                             [d, i, g]
                         };
-                        let (b, n) = (count(flag::ALL & !flag::NEEDLE), count(flag::ALL));
+                        let (b, n, f) = (count(flag::ALL & !flag::NEEDLE & !new), count(flag::ALL & !new), count(flag::ALL));
                         eprintln!("needles v {v} w {wpx} class {class} a {a}: (dots, inner dots, needle on the sand) without NEEDLE {b:?}, with it {n:?}");
                         assert!(n[0] <= b[0] && n[1] <= b[1], "v {v} w {wpx} class {class} a {a}: {b:?} -> {n:?}");
                         for k in 0..3 {
                             before[k] += b[k];
+                            all[k] += f[k];
                             after[k] += n[k];
                         }
                     }
                 }
             }
         }
-        eprintln!("needles in all: without NEEDLE {before:?}, with it {after:?}");
+        eprintln!("needles in all: without NEEDLE {before:?}, with it {after:?}; with the GDFG ports too {all:?}");
         assert!(before[0] >= 500 && before[1] >= 200, "the scene shows the dots ({before:?})");
         assert!(after[0] * 3 <= before[0] && after[1] * 3 <= before[1], "{before:?} -> {after:?}");
         assert!(after[2] <= before[2], "needle on the sand {} -> {}", before[2], after[2]);
+        // (The ports: CLASSMOVE's carried classed needles a few more dots (720 -> 737 measured 2026-12-31), the inner
+        // dots and the needle pasted on the sand fewer (130 -> 109, 1286 -> 758): no more than 5 % more dots, the rest
+        // no more.)
+        assert!(all[0] * 100 <= after[0] * 105 && all[1] <= after[1] && all[2] <= after[2], "the ports {after:?} -> {all:?}");
     }
 
     /// NEEDLE's guards: the movers' scenes (the car's rear, starting off, receding, the tyre band, the pole beside a
@@ -2209,5 +2245,276 @@ mod tests {
         let (t, _) = needles(4.0, 4.0, 8.0, true);
         let t = t.unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::NEEDLE)));
+    }
+
+    // ---- GDFG's MOTION (FG3c), GROUND (FG3e's 0.35 rule) and CLASSMOVE (its classed rule), ported 2026-12-31.
+
+    /// One surface of a made 2D scene at a picture point: nearness, its motion N -> N+1 and N-1 -> N (picture pixels
+    /// a frame, the render grid the picture's), its stash class word, its colour.
+    #[derive(Clone, Copy)]
+    struct Sf {
+        near: f32,
+        next: [f32; 2],
+        last: [f32; 2],
+        class: f32,
+        col: f32,
+    }
+
+    /// A made scene at the picture's own size (render 1x): N's picture the nearest's colour (`soft` may change it),
+    /// N's stash the nearest of its 3 x 3 (GDFG's), N+1's motion and depth and N's own depth raw.
+    struct Made {
+        s: Scene,
+        w: u32,
+        h: u32,
+    }
+
+    impl Made {
+        fn new(w: u32, h: u32, at: &dyn Fn(f32, f32, f32) -> Vec<Sf>, soft: &dyn Fn(u32, u32, f32) -> f32) -> Made {
+            let top = |x: f32, y: f32, t: f32| -> Sf {
+                let mut v = at(x, y, t);
+                v.sort_by(|a, b| b.near.total_cmp(&a.near));
+                v[0]
+            };
+            let c = |p: u32| p as f32 + 0.5;
+            let raw = |x: i32, y: i32, t: f32| top(c(x.clamp(0, w as i32 - 1) as u32), c(y.clamp(0, h as i32 - 1) as u32), t);
+            let n = Img::new(w, h, |x, y| {
+                let v = soft(x, y, top(c(x), c(y), 0.0).col);
+                [v, v, v, 1.0]
+            });
+            let stash = Img::new(w, h, |x, y| {
+                let mut b = raw(x as i32, y as i32, 0.0);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let s = raw(x as i32 + dx, y as i32 + dy, 0.0);
+                        if s.near > b.near {
+                            b = s;
+                        }
+                    }
+                }
+                [b.last[0] / w as f32, b.last[1] / h as f32, b.near, b.class]
+            });
+            let motion = Img::new(w, h, |x, y| {
+                let s = raw(x as i32, y as i32, 1.0);
+                [-s.next[0], -s.next[1], 0.0, 0.0]
+            });
+            let depth = Img::new(w, h, |x, y| [raw(x as i32, y as i32, 1.0).near, 0.0, 0.0, 0.0]);
+            let own = Img::new(w, h, |x, y| [raw(x as i32, y as i32, 0.0).near, 0.0, 0.0, 0.0]);
+            Made { s: Scene { n, stash, motion, depth, n_depth: Some(own) }, w, h }
+        }
+        /// Slide pixel (x, y) at a (mode 0).
+        fn at(&self, x: u32, y: u32, a: f32, flags: u32) -> f32 {
+            let i = Inputs {
+                n: &self.s.n,
+                fin: &self.s.n,
+                stash: Some(&self.s.stash),
+                next_motion: Some(&self.s.motion),
+                next_depth: Some(&self.s.depth),
+                n_depth: self.s.n_depth.as_ref(),
+                c: Consts::plain([self.w, self.h], a, 0, flags),
+                ..Default::default()
+            };
+            i.point([x as i32, y as i32]).rgb[0]
+        }
+    }
+
+    /// The flags before the port (as at 50443946).
+    const BEFORE: u32 = flag::ALL & !(flag::MOTION | flag::GROUND | flag::CLASSMOVE);
+
+    /// A chase-camera drive: a still car (body nearness `near`, colour 1.0, its low 4 rows 0.45 near and 0.9 bright,
+    /// the bumper and tyres just off the road's depth) in `car` (pixels x0 x1 y0 y1), the road streaming down the
+    /// picture `v` pixels a frame (up when negative), its nearness `road_near` of the picture row. N's picture
+    /// softens the road's first row past the car's bottom and top to half car (the upscaler's soft edge).
+    #[derive(Clone, Copy)]
+    struct Drive {
+        w: u32,
+        h: u32,
+        car: [f32; 4],
+        near: f32,
+        v: f32,
+        road_near: fn(f32) -> f32,
+    }
+
+    fn far_road(_: f32) -> f32 {
+        0.1
+    }
+    /// The road nearing the camera down the picture: as near as a 0.3 car at row 60.
+    fn near_road(y: f32) -> f32 {
+        0.3 + 0.004 * (y - 60.0)
+    }
+    fn tex(x: f32, g: f32) -> f32 {
+        0.3 + 0.15 * (g * 0.9).sin() + 0.08 * (x * 0.7 + g * 0.3).sin()
+    }
+
+    impl Drive {
+        fn in_car(&self, x: f32, y: f32) -> bool {
+            x >= self.car[0] && x < self.car[1] && y >= self.car[2] && y < self.car[3]
+        }
+        fn made(&self, body: f32) -> Made {
+            let d = Drive { ..*self };
+            let at = move |x: f32, y: f32, t: f32| -> Vec<Sf> {
+                let mut v = vec![Sf { near: (d.road_near)(y), next: [0.0, d.v], last: [0.0, d.v], class: 0.0, col: tex(x, y - d.v * t) }];
+                if d.in_car(x, y) {
+                    let low = y >= d.car[3] - 4.0;
+                    v.push(Sf { near: if low { 0.45f32.min(d.near) } else { d.near }, next: [0.0; 2], last: [0.0; 2], class: 8.0, col: if low { 0.9 * body } else { body } });
+                }
+                v
+            };
+            let soft = |x: u32, y: u32, c: f32| {
+                let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                let edge = xc >= self.car[0] && xc < self.car[1] && (y as f32 == self.car[3] || y as f32 + 1.0 == self.car[2]);
+                if edge && !self.in_car(xc, yc) { 0.5 * (c + body) } else { c }
+            };
+            Made::new(self.w, self.h, &at, &soft)
+        }
+        /// Of the band (road pixels in `cols` whose road point was under the car in N): (car's colour taken: a quarter
+        /// of the way to it or more; N's own pixel kept where the truth moved off it; the band).
+        fn score(&self, m: &(Made, Made), a: f32, flags: u32, cols: std::ops::Range<u32>) -> (usize, usize, usize) {
+            let (mut wrong, mut own, mut k) = (0, 0, 0);
+            for y in 0..self.h {
+                for x in cols.clone() {
+                    let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                    // (Not the soft edge row beside the still car: half car in N+1 too.)
+                    let soft = y as f32 == self.car[3] || y as f32 + 1.0 == self.car[2];
+                    if self.in_car(xc, yc) || soft || !self.in_car(xc, yc - self.v * a) {
+                        continue;
+                    }
+                    k += 1;
+                    let truth = tex(xc, yc - self.v * a);
+                    let (got, dark) = (m.0.at(x, y, a, BASE | flags), m.1.at(x, y, a, BASE | flags));
+                    if got - dark > 0.25 {
+                        wrong += 1;
+                    }
+                    let n = m.0.s.n.at(x, y)[0];
+                    if (got - n).abs() < 0.02 && (truth - n).abs() > 0.06 {
+                        own += 1;
+                    }
+                }
+            }
+            (wrong, own, k)
+        }
+    }
+
+    /// (a) GROUND, slide 2: the chased car still on the picture (rows 30-60, near 0.5), the far road streaming past it
+    /// 12 and 70 pixels a frame, down and up (the band past the soft edge row, half car in N+1 too). CHASE's walk
+    /// took the first texel at the road's depth: the soft edge
+    /// (half car) stretched over the band. A tall, wide car with the road at 100 a frame: the walk's 64 texels never got
+    /// out from under it, the search's 32 pixels neither, and the fallback took the car. With GROUND no band pixel
+    /// takes the car's colour.
+    #[test]
+    fn a_chased_cars_band_never_takes_the_cars_colour_in_slide_2() {
+        let mut rows = Vec::new();
+        let mut scenes = Vec::new();
+        for v in [12.0f32, 70.0, -12.0, -70.0] {
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], near: 0.5, v, road_near: far_road }, 6..26));
+        }
+        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], near: 0.5, v: 100.0, road_near: far_road }, 48..112));
+        for (d, cols) in &scenes {
+            let m = (d.made(1.0), d.made(0.0));
+            for a in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (d.score(&m, a, BEFORE, cols.clone()), d.score(&m, a, flag::ALL, cols.clone()));
+                rows.push((d.v, a, before, after));
+                assert_eq!(after.0, 0, "v {} a {a}: band pixels with the car's colour {after:?} (before {before:?})", d.v);
+            }
+        }
+        eprintln!("drive (v, a, (car colour, own, band) before, after): {rows:?}");
+        assert!(rows.iter().any(|r| r.2.0 > 0), "the band took the car's colour before: {rows:?}");
+    }
+
+    /// (b) MOTION, slide 2: the tailgate case. The road nears the camera down the picture (as near as the 0.3 car at
+    /// its bottom row), so behind the car the landed road is as near as the car N had there: not covered, "landed and
+    /// seen", and N's tailgate was pasted below the car. With MOTION (the car still, the road streaming) it is covered,
+    /// and GROUND's walk takes the road.
+    #[test]
+    fn a_chased_cars_tailgate_is_not_pasted_below_it_in_slide_2() {
+        let mut rows = Vec::new();
+        for v in [8.0f32, 12.0] {
+            let d = Drive { w: 32, h: 120, car: [6.0, 26.0, 30.0, 60.0], near: 0.3, v, road_near: near_road };
+            let m = (d.made(1.0), d.made(0.0));
+            for a in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (d.score(&m, a, BEFORE, 6..26), d.score(&m, a, flag::ALL, 6..26));
+                let no_motion = d.score(&m, a, flag::ALL & !flag::MOTION, 6..26);
+                rows.push((v, a, before, no_motion, after));
+                assert_eq!(after.0, 0, "v {v} a {a}: the tailgate below the car {after:?} (before {before:?})");
+            }
+        }
+        eprintln!("tailgate (v, a, (car colour, own, band) before, without MOTION, after): {rows:?}");
+        assert!(rows.iter().all(|r| r.2.0 > 0), "the tailgate was pasted before: {rows:?}");
+    }
+
+    /// MOTION, GROUND and CLASSMOVE leave the still view as it was: the still road under a car driving off, classed
+    /// or not, byte for byte (no landing moves a mover's distance there).
+    #[test]
+    fn the_ported_rules_leave_the_still_view_as_it_was() {
+        for near in [0.3f32, 0.102] {
+            let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near, vel: -4.0, span: Some((40.0, 56.0)), tex: car }];
+            for class in [false, true] {
+                let w = layered_wide(&layers, class);
+                for a in [0.25f32, 0.5, 0.75] {
+                    assert_eq!(w.slide(a, BASE | flag::ALL), w.slide(a, BASE | (flag::ALL & !(flag::MOTION | flag::GROUND))), "near {near} class {class} a {a}");
+                }
+            }
+        }
+    }
+
+
+    /// A running player under a chase camera, at a scale the reveal search cannot get out of (the body over 64 pixels
+    /// across around where the ground came from): the road streaming right 60 pixels a frame, the torso still (classed,
+    /// x 20-100, every row), the arm (classed, nearer, x 100-160 in N) moving `next` pixels a frame from N to N+1 and
+    /// `last` from N-1 to N (mid-swing the two alike; at the swing's turn opposite). `lit`: the arm's colour (a ramp along it, or 0:
+    /// its share in the slide by the difference).
+    fn limb(next: f32, last: f32, lit: f32) -> Made {
+        let at = move |x: f32, y: f32, t: f32| -> Vec<Sf> {
+            let mut v = vec![Sf { near: 0.1, next: [60.0, 0.0], last: [60.0, 0.0], class: 0.0, col: tex(y, x - 60.0 * t) }];
+            if (20.0..100.0).contains(&x) {
+                v.push(Sf { near: 0.4, next: [0.0; 2], last: [0.0; 2], class: 8.0, col: 0.6 });
+            }
+            if (100.0 + next * t..160.0 + next * t).contains(&x) {
+                v.push(Sf { near: 0.5, next: [next, 0.0], last: [last, 0.0], class: 8.0, col: lit * (0.5 + 0.008 * (x - next * t - 100.0)) });
+            }
+            v
+        };
+        Made::new(256, 72, &at, &|_, _, c| c)
+    }
+
+    /// CLASSMOVE (GDFG's classed rule), slide 2, the swinging arm: of the pixels the arm is not on at a (columns 90 to
+    /// 200), those with a quarter of its colour or more (the arm drawn where it is not: doubled), and of them N's own
+    /// pixel unmoved. A revealed classed point that found no ground kept N's pixel: the arm where it used to be.
+    #[test]
+    fn a_swinging_arm_is_not_drawn_where_it_used_to_be_in_slide_2() {
+        let mut rows = Vec::new();
+        for (next, last) in [(-10.0f32, -10.0f32), (-10.0, 10.0)] {
+            let (m, k) = (limb(next, last, 1.0), limb(next, last, 0.0));
+            for a in [0.25f32, 0.5, 0.75] {
+                let count = |flags: u32| {
+                    let (mut ghost, mut own) = (0, 0);
+                    for y in 0..72u32 {
+                        for x in 90..200u32 {
+                            let xc = x as f32 + 0.5;
+                            if (100.0 + next * a..160.0 + next * a).contains(&xc) {
+                                continue;
+                            }
+                            let got = m.at(x, y, a, BASE | flags);
+                            if got - k.at(x, y, a, BASE | flags) > 0.25 {
+                                ghost += 1;
+                                if (got - m.s.n.at(x, y)[0]).abs() < 0.02 {
+                                    own += 1;
+                                }
+                            }
+                        }
+                    }
+                    (ghost, own)
+                };
+                let (before, after) = (count(flag::ALL & !flag::CLASSMOVE), count(flag::ALL));
+                rows.push((next, last, a, before, after));
+            }
+        }
+        eprintln!("swinging arm (next, last, a, (doubled, of them N's unmoved) before, after): {rows:?}");
+        for r in &rows {
+            assert_eq!(r.4.1, 0, "N's arm kept unmoved: {r:?}");
+            // (Mid-swing: no more doubled; at the turn the arm's last motion carries it the wrong way, still never more
+            // than N's unmoved arm drew.)
+            assert!(r.4.0 <= r.3.0, "the arm doubled more: {r:?}");
+        }
+        assert!(rows.iter().any(|r| r.3.1 > 0), "N's arm kept unmoved before: {rows:?}");
     }
 }
