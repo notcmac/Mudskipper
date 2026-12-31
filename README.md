@@ -1,5 +1,13 @@
 <h1 align="center">Mudskipper 3.0</h1>
 
+<p align="center">
+  <a href="https://github.com/notcmac/Mudskipper/releases/latest"><img src="https://img.shields.io/github/v/release/notcmac/Mudskipper?label=release&color=e8590c" alt="Latest release"></a>
+  <a href="https://github.com/notcmac/Mudskipper/releases"><img src="https://img.shields.io/github/downloads/notcmac/Mudskipper/total?color=ff5c8a" alt="Total downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-2b7489" alt="Licence: GPL-3.0-or-later"></a>
+  <a href="https://discord.com/invite/UjhwgXUuue"><img src="https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d6" alt="Windows 10 and 11">
+</p>
+
 <p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source.</p>
 
 <h3 align="center">A joint project by <a href="https://github.com/OnlyMud">Mud</a> and <a href="https://github.com/notcmac">Cmac</a></h3>
