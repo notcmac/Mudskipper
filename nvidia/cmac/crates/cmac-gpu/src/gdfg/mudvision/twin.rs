@@ -59,9 +59,6 @@ pub(crate) mod flag {
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
     pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
     pub const STEADY_FILL: u32 = crate::gdfg::mudvision::steady::flag::FILL;
-    pub const STEADY_HELD: u32 = crate::gdfg::mudvision::steady::flag::HELD;
-    pub const STEADY_RUN: u32 = crate::gdfg::mudvision::steady::flag::RUN;
-    pub const STEADY_LIMB: u32 = crate::gdfg::mudvision::steady::flag::LIMB;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -90,10 +87,6 @@ const STEADY_CHASE_MOST: i32 = 64;
 const STEADY_FILL_NARROW: f32 = 3.0;
 const STEADY_FILL_MARGIN: f32 = 1.0;
 const STEADY_FILL_REFINE: i32 = 4;
-/// `steady.hlsl`'s `MV_STEADY_CHASE_RUN` (RUN: ground texels in a row for an exit) and `MV_STEADY_LIMB_MOST` (LIMB: a
-/// classed x's walk, texels).
-const STEADY_CHASE_RUN: i32 = 3;
-const STEADY_LIMB_MOST: i32 = 64;
 /// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
 const STEADY_NEEDLE_GAP: i32 = 2;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
@@ -607,21 +600,10 @@ impl Inputs<'_> {
     /// STEADY_CHASE_MOVER texels), the first point at the landing's depth (bn): with N's own depth held and a part
     /// that reads it on (as slide.rs binds it), that depth not nearer than bn by STEADY_NEARER; else `seen` (the
     /// stash's covered test, not BEHIND's other mover).
-    /// HELD (`held`): a point by motion, off the held subject's (the stash at `was`). LIMB (`limb`, a classed x): on to
-    /// STEADY_LIMB_MOST texels. RUN: an exit only with STEADY_CHASE_RUN ground texels in a row.
-    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool, held: bool, limb: bool) -> Option<[f32; 2]> {
+    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool) -> Option<[f32; 2]> {
         let own = self.n_depth.is_some()
-            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE | flag::STEADY_HELD);
-        let sv = self.steady_v(self.stash_at(was));
-        let at_depth = |t: [f32; 2]| {
-            if held {
-                self.steady_off_held(t, sv, bm)
-            } else if own {
-                self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6
-            } else {
-                seen(t)
-            }
-        };
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE);
+        let at_depth = |t: [f32; 2]| if own { self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6 } else { seen(t) };
         let r = self.c.render_size;
         let mt = [bm[0] * r[0], bm[1] * r[1]];
         let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
@@ -629,63 +611,46 @@ impl Inputs<'_> {
             return None;
         }
         let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
-        let mut need = (self.c.a * l).ceil() as i32 + 2;
-        if limb {
-            need = need.max(STEADY_LIMB_MOST);
-        }
+        let need = (self.c.a * l).ceil() as i32 + 2;
         let fill = self.c.has(flag::STEADY_FILL);
-        // (RUN only where FILL mirrors.)
-        let run = self.c.has(flag::STEADY_RUN) && fill && self.c.a * l > STEADY_FILL_NARROW;
         // (FILL: a band longer than STEADY_CHASE_MOST texels walked whole in that many longer steps.)
         let h = if fill && need > STEADY_CHASE_MOST { need as f32 / STEADY_CHASE_MOST as f32 } else { 1.0 };
         let most = need.min(STEADY_CHASE_MOST);
         let along = |d: f32| [was[0] + d * stp[0], was[1] + d * stp[1]];
         // (`mv_steady_chase_at`: in the picture and at the landing's depth.)
         let ok = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(t);
-        // (RUN: the first exit kept, taken when no exit along the walk has the run: thin needles a few texels apart.)
-        let (mut first, mut hit) = (None, None);
         for k in 1..=most {
             let t = along(k as f32 * h);
             if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
-                break;
+                return None;
             }
             if at_depth(t) {
-                first = first.or(Some(k));
-                if !run || (1..STEADY_CHASE_RUN).all(|j| ok(along(k as f32 * h + j as f32))) {
-                    hit = Some(k);
-                    break;
-                }
-            }
-        }
-        if let Some(k) = hit.or(first) {
-            let t = along(k as f32 * h);
-            // (FILL: the edge between steps k - 1 (covered) and k (free) to a sixteenth of a texel, the mirror
-            // about it.)
-            // (LIMB's walk mirrored at any width where its exit lies past the plain walk's reach.)
-            let past = limb && k as f32 * h > (self.c.a * l).ceil() + 2.0;
-            if fill && (self.c.a * l > STEADY_FILL_NARROW || past) {
-                let (mut lo, mut hi) = ((k - 1) as f32 * h, k as f32 * h);
-                for _ in 0..STEADY_FILL_REFINE + 8 {
-                    if hi - lo > 1.0 / 16.0 + 1e-4 {
-                        let mid = 0.5 * (lo + hi);
-                        if ok(along(mid)) {
-                            hi = mid;
-                        } else {
-                            lo = mid;
+                // (FILL: the edge between steps k - 1 (covered) and k (free) to a sixteenth of a texel, the mirror
+                // about it.)
+                if fill && self.c.a * l > STEADY_FILL_NARROW {
+                    let (mut lo, mut hi) = ((k - 1) as f32 * h, k as f32 * h);
+                    for _ in 0..STEADY_FILL_REFINE + 8 {
+                        if hi - lo > 1.0 / 16.0 + 1e-4 {
+                            let mid = 0.5 * (lo + hi);
+                            if ok(along(mid)) {
+                                hi = mid;
+                            } else {
+                                lo = mid;
+                            }
                         }
                     }
+                    let m = along(2.0 * hi + STEADY_FILL_MARGIN);
+                    let e = along(hi + STEADY_FILL_MARGIN);
+                    let side = |d: f32| [m[0] + d * stp[0], m[1] + d * stp[1]];
+                    if ok(m) && ok(side(-1.0)) && ok(side(1.0)) {
+                        return Some(m);
+                    }
+                    if ok(e) {
+                        return Some(e);
+                    }
                 }
-                let m = along(2.0 * hi + STEADY_FILL_MARGIN);
-                let e = along(hi + STEADY_FILL_MARGIN);
-                let side = |d: f32| [m[0] + d * stp[0], m[1] + d * stp[1]];
-                if ok(m) && ok(side(-1.0)) && ok(side(1.0)) {
-                    return Some(m);
-                }
-                if ok(e) {
-                    return Some(e);
-                }
+                return Some(t);
             }
-            return Some(t);
         }
         None
     }
@@ -699,39 +664,6 @@ impl Inputs<'_> {
         let b = [bm[0] * r[0], bm[1] * r[1]];
         let lim = STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt());
         self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
-    }
-
-    /// `mv_steady_lim`: BEHIND's limit for a landing moving bm (max(a texel, STEADY_BEHIND_SHARE of bm)).
-    fn steady_lim(&self, bm: [f32; 2]) -> f32 {
-        let r = self.c.render_size;
-        let b = [bm[0] * r[0], bm[1] * r[1]];
-        STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt())
-    }
-
-    /// `mv_steady_held`: the landing moves over STEADY_CHASE_MOVER texels, N's surface at `was` moves off it by BEHIND's
-    /// limit and is still there in N+1 (N+1's nearness at `was` N's own within the tolerance, N+1's motion there the
-    /// stash's within HALO's tolerance).
-    fn steady_held(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
-        let r = self.c.render_size;
-        let mt = [bm[0] * r[0], bm[1] * r[1]];
-        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
-        let sv = self.steady_v(self.stash_at(was));
-        let m1 = self.next_motion(was);
-        let ns = self.steady_own_near(was);
-        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * l);
-        let len = |v: [f32; 2]| ((v[0] * r[0]).powi(2) + (v[1] * r[1]).powi(2)).sqrt();
-        l > STEADY_CHASE_MOVER
-            && len([sv[0] + bm[0], sv[1] + bm[1]]) > self.steady_lim(bm)
-            && (self.next_near(was) - ns).abs() <= ns * DEPTH_TOL + 1e-6
-            && len([m1[0] + sv[0], m1[1] + sv[1]]) < tol
-    }
-
-    /// `mv_steady_off_held`: N's surface at t not the held subject (stash motion sv): its stash motion off sv by
-    /// BEHIND's limit.
-    fn steady_off_held(&self, t: [f32; 2], sv: [f32; 2], bm: [f32; 2]) -> bool {
-        let r = self.c.render_size;
-        let v = self.steady_v(self.stash_at(t));
-        (((v[0] - sv[0]) * r[0]).powi(2) + ((v[1] - sv[1]) * r[1]).powi(2)).sqrt() > self.steady_lim(bm)
     }
 
     /// `mv_steady_stay`: N+1's nearest of the 3 x 3 around the landing bq nearer than it (bn) by the tolerance, N's
@@ -948,18 +880,6 @@ impl Inputs<'_> {
             if !covered && behind && self.steady_behind(src, bm, bn) {
                 covered = true;
             }
-            // (STEADY's HELD: N's surface at `was` moves off the landing and is still there in N+1: covered whatever the
-            // depth order. N's own depth held: slide.rs drops the bit otherwise.)
-            let mut held = false;
-            if !covered
-                && self.c.has(flag::STEADY_HELD)
-                && self.c.has(flag::STEADY_CHASE)
-                && self.n_depth.is_some()
-                && self.steady_held(src, bm)
-            {
-                covered = true;
-                held = true;
-            }
             // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
             // (STEADY's GLASS: N's own depth from before the glass says what N covered.)
             if covered && self.c.has(flag::STEADY_GLASS) && self.n_depth.is_some() && self.steady_glass(src, bm, bn) {
@@ -995,29 +915,23 @@ impl Inputs<'_> {
             {
                 return Next { seen: false, src: g, n1, landed: true, kept_far: false };
             }
-            // (Not for HELD: the road's nearness changed over the frame.)
-            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !held && !self.steady_surface(t, bn);
-            // (STEADY's LIMB: a classed x walks on past itself.)
-            let limb = self.c.has(flag::STEADY_LIMB) && class_of(self.stash_at(x)[3]) & self.c.stencil_mask != 0;
+            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
             // (STEADY's CHASE: first along the landing's own motion line, out from under what covered it.)
             if self.c.has(flag::STEADY_CHASE)
-                && let Some(t) = self.steady_chase(src, bm, bn, &seen, held, limb)
+                && let Some(t) = self.steady_chase(src, bm, bn, &seen)
             {
                 return Next { seen: false, src: t, n1, landed: true, kept_far: surface_kept(t) };
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
             let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];
-            // (HELD: a point by motion, off the held subject's.)
-            let hsv = self.steady_v(self.stash_at(src));
-            let accept = |t: [f32; 2]| if held { self.steady_off_held(t, hsv, bm) } else { seen(t) };
             let mut r = 4;
             while r <= 32 {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
-                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && accept(t) {
+                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) {
                         // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
                         // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
-                        let other = surface_kept(t);
+                        let other = self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
                         return Next { seen: false, src: t, n1, landed: true, kept_far: other };
                     }
                 }

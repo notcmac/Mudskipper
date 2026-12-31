@@ -148,13 +148,6 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
         bool behind = mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_BEHIND);
         if (!covered && behind && mv_steady_behind(was, bm, bn)) covered = true;
-        // (STEADY's HELD: N's surface at `was` moves off the landing and is still there in N+1, a subject held on the
-        // picture: covered whatever the depth order (a chase camera's road came nearer than the car that hid it).)
-        bool held = false;
-        if (!covered && mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_HELD) && mv_has(MV_FLAG_STEADY_CHASE) && mv_steady_held(was, bm)) {
-            covered = true;
-            held = true;
-        }
         // (STEADY's GLASS: N's own depth from before the glass, like N+1's, says what N covered.)
         if (covered && mv_has(MV_FLAG_STEADY_GLASS) && mv_steady_glass(was, bm, bn)) covered = false;
         // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
@@ -188,38 +181,28 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
             if (!near_found && mv_has(MV_FLAG_STEADY_CHASE)) {
                 float2 g;
                 // (N's own depth is bound whenever a part that reads it is on: slide.rs drops them all otherwise.)
-                bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY | MV_FLAG_STEADY_NEEDLE | MV_FLAG_STEADY_HELD);
-                // (STEADY's LIMB: a classed x walks on past itself, else REVEAL kept N's own point there.)
-                bool limb = mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_LIMB) && (mv_class_of(mv_stash_at(x).w) & stencil_mask) != 0u;
-                if (mv_steady_chase(was, bm, bn, bn * (1.0 + MV_DEPTH_TOL) + 1e-6, behind, own, held, limb, g)) {
+                bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY | MV_FLAG_STEADY_NEEDLE);
+                if (mv_steady_chase(was, bm, bn, bn * (1.0 + MV_DEPTH_TOL) + 1e-6, behind, own, g)) {
                     src = g;
                     near_found = true;
                     searched = true;
                 }
             }
-            // (HELD: a point by motion, off the held subject's, not by depth.)
-            float2 hsv = float2(0.0, 0.0);
-            if (held) hsv = mv_steady_v(mv_stash_at(was));
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
-                    if (!near_found && all(t >= 0.0) && all(t <= 1.0)) {
-                        bool bg_t;
-                        if (held) bg_t = mv_steady_off_held(t, hsv, bm);
-                        else bg_t = mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6 && !(behind && mv_steady_behind(t, bm, bn));
-                        if (bg_t) {
-                            src = t;
-                            near_found = true;
-                            searched = true;
-                        }
+                    if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6
+                        && !(behind && mv_steady_behind(t, bm, bn))) {
+                        src = t;
+                        near_found = true;
+                        searched = true;
                     }
                 }
             }
             kept_far = !near_found;
             // (STEADY's SURFACE: the search's point not of the landed surface by N's own depth is no N point at its
             // depth: kept_far, so a classed point keeps N's own; src stays that point for the rest, as before.)
-            // (Not for HELD: the road's nearness changed over the frame, its depth in N is not bn.)
-            if (searched && mv_has(MV_FLAG_STEADY_SURFACE) && !held && !mv_steady_surface(src, bn)) kept_far = true;
+            if (searched && mv_has(MV_FLAG_STEADY_SURFACE) && !mv_steady_surface(src, bn)) kept_far = true;
         }
     }
     return seen;
