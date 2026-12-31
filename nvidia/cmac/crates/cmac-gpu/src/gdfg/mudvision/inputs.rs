@@ -1051,7 +1051,8 @@ pub(crate) fn next_stash_game(id: FrameId) -> u64 {
     crate::dlssfg::MV_NEXT_BASE + id.0
 }
 
-/// N+1's stashes since the start: [stashed, not stashed (the pass refused, or no size known), slides that bound one,
+/// N+1's stashes since the start: [stashed, not stashed (the pass refused, no size known, or the interpolator not
+/// ready: warming, unbuilt or held), slides that bound one,
 /// slides that asked and dropped NEXT (none held, another size or depth form, t15 taken by the shadow mask)].
 static NEXT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The last window's [`NEXT`], for 1008 aux 3's differences.
@@ -1066,13 +1067,14 @@ pub(crate) fn next_counted(bound: bool) {
 /// [`next_stash_game`], in the same list (so done on the card with the copy, `copied`'s signal; the slides read it only
 /// once `next_motion` gives that copy). The size is what the slides address the copies at ([`used_size`] at the copy:
 /// `render`), the grid the same (mode 0 reads motion at depth's texels), the scale [`Details::scale`] times it (GDFG's
-/// stash divides by the grid). No masks or classes beyond the depth's stencil, no camera.
+/// stash divides by the grid). No masks or classes beyond the depth's stencil, no camera. Never waits on the title's
+/// thread: `crate::gdfg::stash_if_ready` (still warming, not built, or held by the pacer: counted not stashed).
 fn stash_next(list: &ID3D12GraphicsCommandList, id: FrameId, motion: &ID3D12Resource, depth: &ID3D12Resource, render: Option<[u32; 2]>, details: Option<Details>) {
     let (Some(r), Some(d)) = (render, details) else {
         NEXT[1].fetch_add(1, Relaxed);
         return;
     };
-    let stashed = crate::gdfg::stash(&crate::gdfg::GameMotion {
+    let stashed = crate::gdfg::stash_if_ready(&crate::gdfg::GameMotion {
         list,
         frame: next_stash_game(id),
         motion: (motion, REST),
