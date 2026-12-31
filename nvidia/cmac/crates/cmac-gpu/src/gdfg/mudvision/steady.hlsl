@@ -421,7 +421,7 @@ bool mv_steady_gaps(float2 bq, float2 bm, float bn, float2 was, out float2 src) 
 // mover, nearer in N (it receded), nothing it covered.
 bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
     float4 st = mv_stash_at(was);
-    return (mv_class_of(st.w) & stencil_mask) != 0u && length((mv_steady_v(st) + bm) * render_size) < MV_STEADY_STILL_TEXELS
+    return (mv_class_of(st.w) & MV_STENCIL) != 0u && length((mv_steady_v(st) + bm) * render_size) < MV_STEADY_STILL_TEXELS
         && mv_near_stash(st.z) <= bn * (1.0 + MV_STEADY_SAME_TOL) + 1e-6;
 }
 // BEHIND: N's surface at t is another mover than the landed one (bm, N+1's backward motion; bn its nearness): its
@@ -526,7 +526,7 @@ bool mv_steady_stay(float2 bq, float2 bm, float bn, float2 was) {
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
 bool mv_steady_still(float2 was, float2 bm) {
-    if ((mv_class_of(mv_stash_at(was).w) & stencil_mask) != 0u) return false;
+    if ((mv_class_of(mv_stash_at(was).w) & MV_STENCIL) != 0u) return false;
     float2 px = 1.0 / out_size;
     float2 pts[5] = { was, was - float2(8.0 * px.x, 0.0), was + float2(8.0 * px.x, 0.0), was - float2(0.0, 8.0 * px.y), was + float2(0.0, 8.0 * px.y) };
     bool still = true;

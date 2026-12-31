@@ -76,6 +76,10 @@ pub(crate) mod twin {
         /// `CMAC_AMD_MUDVISION_STEADY`'s ground (the ahead pass's ext.w bit 16, with `chase`): the CHASE walk takes
         /// only a texel moving the background's way (GDFG's 0.35 edge guard), over the whole band.
         pub ground: bool,
+        /// `CMAC_AMD_MUDVISION_EDGEMOTION` (the ahead pass's ext.w bit 32): GDFG's FG3e edge motion, where every start
+        /// left the picture a fallback source that does not go x's own way (the 0.35 rule) walked off toward x, the
+        /// reveal's pick and CHASE not asked.
+        pub edge_motion: bool,
     }
 
     /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
@@ -90,8 +94,8 @@ pub(crate) mod twin {
         a[0] * b[0] + a[1] * b[1] > GROUND_COS * la * lb && la >= GROUND_SPEED * lb
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, ground: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, ground: true };
+    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, ground: false, edge_motion: false };
+    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, ground: true, edge_motion: true };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -714,7 +718,36 @@ pub(crate) mod twin {
             if !found {
                 bp = sat(sub(x, xs(own_v, s)));
             }
-            if !found && parts.reveal {
+            // (EDGEMOTION: every start off the picture and the fallback source not going x's own way: x itself; then no
+            // pick and no CHASE.)
+            let mut em = false;
+            if !found && parts.edge_motion {
+                let el = len(mul(own_v, rs));
+                let o = [GROUND_REACH / pic.w as f32, GROUND_REACH / pic.h as f32];
+                let five = |q: [f32; 2]| {
+                    let way = |p: [f32; 2]| {
+                        let b = at_b(p);
+                        ground_way([b[0], b[1]], own_v, rs)
+                    };
+                    way(q) && way([q[0] + o[0], q[1]]) && way([q[0] - o[0], q[1]]) && way([q[0], q[1] + o[1]]) && way([q[0], q[1] - o[1]])
+                };
+                // (Every start off the picture: the 11 after their 3 steps, the 9 background ones.)
+                let off = |p: [f32; 2]| !inside(p);
+                let out = cand.iter().all(|&v0| {
+                    let mut p = sub(x, xs(v0, s));
+                    let mut st = at_b(p);
+                    for _ in 0..3 {
+                        p = sub(x, xs([st[0], st[1]], s));
+                        st = at_b(p);
+                    }
+                    off(p)
+                }) && back.iter().all(|&b| off(sub(x, xs(b, s))));
+                if out && el > CHASE_MOVER && !five(bp) {
+                    em = true;
+                    bp = x;
+                }
+            }
+            if !found && !em && parts.reveal {
                 let nb = at_b(bp)[2] * REVEAL_FARTHER;
                 let (mut pick, mut pd) = (bp, f32::MAX);
                 for &v in cand.iter().chain(back.iter()) {
@@ -1775,6 +1808,8 @@ mod tests {
         h: usize,
         car: [f32; 4],
         v: f32,
+        /// The road's nearness by picture row; None: the far road (0.2).
+        road_near: Option<fn(f32) -> f32>,
     }
 
     impl Drive {
@@ -1803,7 +1838,7 @@ mod tests {
                 if self.in_car(xc, yc) {
                     [0.0, 0.0, if yc >= self.car[3] - 4.0 { 0.45 } else { 0.5 }, 1.0]
                 } else {
-                    [0.0, self.v / self.h as f32, 0.2, 1.0]
+                    [0.0, self.v / self.h as f32, self.road_near.map_or(0.2, |f| f(yc)), 1.0]
                 }
             };
             Img::new(self.w, self.h, |x, y| {
@@ -1858,9 +1893,9 @@ mod tests {
         let mut rows = Vec::new();
         let mut scenes = Vec::new();
         for v in [12.0f32, 70.0, -12.0, -70.0] {
-            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], v }, 6..26));
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], v, road_near: None }, 6..26));
         }
-        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], v: 100.0 }, 48..112));
+        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], v: 100.0, road_near: None }, 48..112));
         for (d, cols) in &scenes {
             for s in [0.25f32, 0.5, 0.75] {
                 let (before, after) = (d.score(s, Parts { ground: false, ..twin::ALL }, cols.clone()), d.score(s, twin::ALL, cols.clone()));
@@ -1870,5 +1905,87 @@ mod tests {
         }
         eprintln!("gap drive (v, s, (car colour, own, band) before, after): {rows:?}");
         assert!(rows.iter().any(|r| r.2.0 > 0), "the band took the car's colour before: {rows:?}");
+    }
+
+    /// The road nearing the camera down the picture, as near as the 0.5 car at its bottom row (104): a chase camera's
+    /// bottom band, nearer than the car above it.
+    fn bottom_road(y: f32) -> f32 {
+        0.5 + 0.004 * (y - 104.0)
+    }
+
+    /// (b) EDGEMOTION on the gap slides (0-1): GDFG's edge case is a point every start of which left the picture. A
+    /// chased car cut by the picture's bottom (its last 8 rows, 104-112), the road streaming up past it 24 and 36 pixels
+    /// a frame (in from the bottom). The road above the car came from below the picture; with the far road the reveal's
+    /// pick takes it (no car colour before or after); with the road beside the car as near as it, the car's colour
+    /// there is a landing on the stash's mend (the nearer road's motion spread over the car's rows, a start that lands:
+    /// not GDFG's edge case, batch 1's). EDGEMOTION is GDFG's guard for the fallback only: never worse here, the
+    /// numbers kept (the walk slide 2 takes made it worse here, 48 to 60 of 60: the gap path holds x instead).
+    #[test]
+    fn a_car_at_the_bottom_edge_is_never_stretched_more_on_the_gap_slides() {
+        let mut rows = Vec::new();
+        for (road, v) in [(None, -24.0f32), (None, -36.0), (Some(bottom_road as fn(f32) -> f32), -24.0), (Some(bottom_road as fn(f32) -> f32), -36.0)] {
+            let d = Drive { w: 32, h: 112, car: [6.0, 26.0, 104.0, 112.0], v, road_near: road };
+            let stash = d.stash();
+            let score = |s: f32, parts: Parts| {
+                let (lit, dark) = (twin::slide(&stash, &d.picture(1.0), s, parts), twin::slide(&stash, &d.picture(0.0), s, parts));
+                let (mut wrong, mut k) = (0, 0);
+                // (The road above the car, short of its soft edge row (103), that came from below the picture.)
+                for y in (112.0 + s * v).ceil().max(0.0) as usize..103 {
+                    for x in 6..26 {
+                        k += 1;
+                        if lit.px[y * d.w + x][0] - dark.px[y * d.w + x][0] > 0.25 {
+                            wrong += 1;
+                        }
+                    }
+                }
+                (wrong, k)
+            };
+            for s in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (score(s, Parts { edge_motion: false, ..twin::ALL }), score(s, twin::ALL));
+                rows.push((road.is_some(), v, s, before, after));
+                assert!(after.0 <= before.0, "near road {} v {v} s {s}: road pixels with the car's colour {after:?} (before {before:?})", road.is_some());
+                if road.is_none() {
+                    assert_eq!(after.0, 0, "far road v {v} s {s}: {after:?}");
+                }
+            }
+        }
+        eprintln!("gap bottom edge (near road, v, s, (car colour, road) before, after): {rows:?}");
+    }
+
+    /// (c) EDGEMOTION changes nothing where a start stays on the picture: the chased car above the bottom edge (the
+    /// road streaming down to the edge comes from above, on the picture; the car's colour in its bottom band there is
+    /// the stash's 3 x 3 ring, a landing: batch 1's), the road streaming up past it, plain roads, the still view. With
+    /// the car touching the edge, past the road above it (b) only the car's 2 side columns, where the stash's ring gave
+    /// them the nearer road's motion, walk to the road beside (a mix, at most 0.11 off N's car there).
+    #[test]
+    fn edge_motion_changes_nothing_on_the_gap_slides_where_a_start_stays_on() {
+        let mut ring = Vec::new();
+        for v in [12.0f32, 24.0, -12.0, -24.0, 0.0] {
+            for car in [[6.0, 26.0, 74.0, 104.0], [6.0, 26.0, 104.0, 112.0], [0.0, 0.0, 0.0, 0.0]] {
+                let d = Drive { w: 32, h: 112, car, v, road_near: Some(bottom_road) };
+                let (stash, pic) = (d.stash(), d.picture(1.0));
+                for s in [0.25f32, 0.5, 0.75] {
+                    let (on, off) = (twin::slide(&stash, &pic, s, twin::ALL), twin::slide(&stash, &pic, s, Parts { edge_motion: false, ..twin::ALL }));
+                    let (mut n, mut most) = (0, 0.0f32);
+                    for y in 0..d.h {
+                        for x in 0..d.w {
+                            let dv = (on.px[y * d.w + x][0] - off.px[y * d.w + x][0]).abs();
+                            let above = car[3] == 112.0 && (6..26).contains(&x) && (y as f32) < 103.0 && (y as f32) >= (112.0 + s * v).ceil();
+                            if dv > 0.0 && !above {
+                                n += 1;
+                                most = most.max(dv);
+                                let side = d.in_car(x as f32 + 0.5, y as f32 + 0.5) && !(8..24).contains(&x);
+                                assert!(car[3] == 112.0 && v < 0.0 && side, "v {v} car {car:?} s {s}: ({x}, {y}) {dv}");
+                            }
+                        }
+                    }
+                    assert!(most <= 0.11, "v {v} car {car:?} s {s}: {most}");
+                    if n > 0 {
+                        ring.push((v, s, n, most));
+                    }
+                }
+            }
+        }
+        eprintln!("gap EDGEMOTION changes past (b) (v, s, pixels, most): {ring:?}");
     }
 }

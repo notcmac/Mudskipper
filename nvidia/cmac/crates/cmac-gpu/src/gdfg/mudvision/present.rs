@@ -490,6 +490,22 @@ fn follow_line() -> Option<[u64; 3]> {
     d
 }
 
+/// 1016's `aux` for the card's cut line (the black box's `detect::mudvision::GATES_CARD_CUTS`): [cut verdicts read
+/// back, cuts among them (slide 2 shown as N), mode-0 slides with EDGEMOTION, frames]. Not the gates' line (aux 0).
+const GATES_CARD_CUTS: u16 = 1;
+
+/// The card cut line's counts as last said.
+static CUTS_SAID: Mutex<[u64; 3]> = Mutex::new([0; 3]);
+
+fn card_cut_line() -> Option<[u64; 3]> {
+    let now = super::slide::cut_counts();
+    let mut said = CUTS_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    // (The same three-count delta as the follow line's.)
+    let d = follow_delta(now, *said);
+    *said = now;
+    d
+}
+
 /// Slide 1's even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): its counts as last said.
 static EVEN_SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
@@ -1781,7 +1797,8 @@ fn record_next(
     // (never waited for) and it is addressed as N+1's; else the stash's covered test. A bound one is leased to this
     // list until it has run (`inputs::hold_for_list`): no copy writes it while the slide waits at its gate. Counted
     // for 1008 aux 2.)
-    let own = if super::steady::flags() & super::steady::flag::OWN_DEPTH != 0 {
+    // (Also for the cut pass, STEADY2's CUTS: it judges N's depth like with like only with N's own.)
+    let own = if super::steady::flags() & super::steady::flag::OWN_DEPTH != 0 || super::steady::flags2() & super::steady::flag2::CUTS != 0 {
         let got = super::inputs::own_depth(c.n).and_then(|o| {
             if !crate::host::host().is_some_and(|h| done_on_card(h, o.ready)) {
                 Err(super::inputs::OwnRefused::NotDone)
@@ -1814,6 +1831,7 @@ fn record_next(
             follow: follow.as_ref(),
             n_depth: own.as_ref().map(|o| o.depth()),
             step: super::steady::step_of(c.n),
+            steady2: None,
         },
     };
     let made = super::slide::record(&inputs);
@@ -1908,6 +1926,10 @@ pub(crate) fn say() {
     }
     if let Some(p) = even_line() {
         events::emit(events::SLIDE1, super::slide1::EVEN_LINE, p);
+    }
+    // 1016 aux 1 (the card's own cut verdicts, `CMAC_AMD_MUDVISION_CUTS`; EDGEMOTION's slides): since the last line.
+    if let Some(cl) = card_cut_line() {
+        events::emit(events::GATES, GATES_CARD_CUTS, [cl[0], cl[1], cl[2], l.spacing[3]]);
     }
     if let Some([fields, gap, next]) = follow_line() {
         events::emit(events::SHADOW, SHADOW_FOLLOW, [fields, gap, next, l.spacing[3]]);

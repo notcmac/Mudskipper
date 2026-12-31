@@ -40,6 +40,11 @@ pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
 pub(crate) const RING: &str = "CMAC_AMD_MUDVISION_RING";
 pub(crate) const EDGES: &str = "CMAC_AMD_MUDVISION_EDGES";
 pub(crate) const SHADOW_FOLLOW: &str = "CMAC_AMD_MUDVISION_SHADOW_FOLLOW";
+/// GDFG's cut verdict for N -> N+1 judged on the card (`cuts.hlsl`), before N+1's colour: slide 2 shows N on a cut.
+pub(crate) const CUTS: &str = "CMAC_AMD_MUDVISION_CUTS";
+/// GDFG's FG3e edge motion (`edgemotion.hlsl`; `gapframe.rs` ext.w bit 32): what comes in at the picture's edge, or
+/// from under the held subject, never takes the subject's colour.
+pub(crate) const EDGEMOTION: &str = "CMAC_AMD_MUDVISION_EDGEMOTION";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -162,6 +167,14 @@ pub(crate) struct Config {
     /// N's follow field (`gapframe`'s follow passes, once per real frame) moves a moving shadow over its ground
     /// in both slide paths. 0: as before.
     pub shadow_follow: bool,
+    /// The slides' own cut verdict (`CMAC_AMD_MUDVISION_CUTS`, 1 under the master; `cuts.hlsl`): a copy of GDFG's
+    /// `cuts` over N's own depth and N+1's early motion and depth, judged and applied on the card (slide 2 shows N on
+    /// a cut, no readback waited for). 0: as before.
+    pub cuts: bool,
+    /// GDFG's FG3e edge motion (`CMAC_AMD_MUDVISION_EDGEMOTION`, 1 under the master): where every start of slide 2
+    /// leaves the picture, or the gap slides' source falls on what does not move the ground's way, only a point moving
+    /// the ground's way (GDFG's 0.35 rule) or the ground walked to, never the chased car's colour. 0: as before.
+    pub edge_motion: bool,
 }
 
 
@@ -195,13 +208,15 @@ const OFF: Config = Config {
     ring: false,
     edges: Edges::NONE,
     shadow_follow: false,
+    cuts: false,
+    edge_motion: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 27] = [
+const ALL: [&str; 29] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
-    SHADOW_FOLLOW,
+    SHADOW_FOLLOW, CUTS, EDGEMOTION,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -387,6 +402,8 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         edges,
         // (Only with an edge part on: EDGES=off is the plain gap frame and N+1's slides as they were.)
         shadow_follow: master && edges.any() && under(SHADOW_FOLLOW, true),
+        cuts: under(CUTS, true),
+        edge_motion: under(EDGEMOTION, true),
     }
 }
 
@@ -702,6 +719,19 @@ mod tests {
         assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "1")], false).shadow_follow, "nothing on another card");
         assert!(!cfg(&[(MASTER, "1"), (EDGES, "off")], true).shadow_follow, "EDGES=off: the plain gap frame");
         assert!(cfg(&[(MASTER, "1"), (EDGES, "reveal")], true).shadow_follow, "with an edge part");
+    }
+
+    #[test]
+    fn cuts_and_edge_motion_are_on_under_the_master_only() {
+        let c = cfg(&[(MASTER, "1")], true);
+        assert!(c.cuts && c.edge_motion, "on under the master");
+        let c = cfg(&[(MASTER, "1"), (CUTS, "0"), (EDGEMOTION, "off")], true);
+        assert!(!c.cuts && !c.edge_motion);
+        let c = cfg(&[(CUTS, "1"), (EDGEMOTION, "1")], true);
+        assert!(!c.cuts && !c.edge_motion, "nothing without the master");
+        let c = cfg(&[(MASTER, "1"), (CUTS, "1"), (EDGEMOTION, "1")], false);
+        assert!(!c.cuts && !c.edge_motion, "nothing on another card");
+        assert!(cfg(&[(MASTER, "1"), (CUTS, "typo")], true).cuts, "a typo keeps the default");
     }
 
     #[test]
