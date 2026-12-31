@@ -64,16 +64,6 @@ pub enum SlowClass {
 }
 
 impl SlowClass {
-    pub const ALL: [SlowClass; 7] = [
-        SlowClass::CardLong,
-        SlowClass::LineLong,
-        SlowClass::GameThreadLong,
-        SlowClass::Waiting,
-        SlowClass::Compile,
-        SlowClass::Streaming,
-        SlowClass::System,
-    ];
-
     /// Snake-case, for keys and JSON.
     pub fn name(self) -> &'static str {
         match self {
@@ -145,10 +135,6 @@ impl SlowClass {
                 "Record with PresentMon beside the run: its CPU-busy/GPU-busy split names what the counters do not",
             ],
         }
-    }
-
-    pub fn from_code(c: u64) -> Option<SlowClass> {
-        SlowClass::ALL.iter().copied().find(|k| *k as u64 == c)
     }
 }
 
@@ -282,11 +268,6 @@ impl Lows {
     /// The class with the most frames in the 0.1% lows (`None` without labels).
     pub fn low01_top(&self) -> Option<SlowClass> {
         self.rows.iter().filter(|r| r.low01 > 0).max_by(|a, b| a.low01.cmp(&b.low01).then(b.class.cmp(&a.class))).map(|r| r.class)
-    }
-
-    /// The row of a class.
-    pub fn row(&self, class: SlowClass) -> Option<&ClassRow> {
-        self.rows.iter().find(|r| r.class == class)
     }
 
     /// Weighted ms over budget, all classes.

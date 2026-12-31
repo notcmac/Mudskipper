@@ -37,7 +37,9 @@ windows-sys = { workspace = true, features = [
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",
     # GetDiskFreeSpaceExW: the disk checked before play (`launcher\doctor.rs`
-    # `system_now`, the master plan's S3.6, 2026-12-06).
+    # `system_now`, the master plan's S3.6, 2026-12-06). And the local drives the
+    # launcher looks for the game on (GetLogicalDrives, GetDriveTypeW), so it can
+    # stay in Downloads (2026-12-06).
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
@@ -57,9 +59,6 @@ windows-sys = { workspace = true, features = [
     # FileTimeToSystemTime: earlier runs' outputs are named by their local
     # date and time (`launcher::keep_earlier_output`, 2026-12-06).
     "Win32_System_Time",
-    # The local drives the launcher looks for the game on (GetLogicalDrives,
-    # GetDriveTypeW), so it can stay in Downloads (2026-12-06).
-    "Win32_Storage_FileSystem",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
@@ -79,14 +78,12 @@ windows-sys = { workspace = true, features = [
 windows = { workspace = true, features = [
     # The card the engine draws on (`launcher\pc.rs`, from the AMD engine, 2026-12-22).
     "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
     # The mods' pictures on the Marketplace (`launcher\market\pictures.rs`, 2026-12-28).
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
-    "Win32_System_LibraryLoader",
     "Win32_System_Variant",
     "Win32_UI_Shell",
 ] }

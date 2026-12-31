@@ -159,18 +159,6 @@ impl Popup {
         Popup::new(Tone::Bad, Icon::Error, title)
     }
 
-    /// A box from one text, for a caller that has nothing more: its first
-    /// paragraph is the title where it is short enough to be one.
-    pub(super) fn plain(text: &str) -> Popup {
-        let text = text.trim();
-        let (title, rest) = match text.split_once("\n\n") {
-            Some((head, rest)) if head.chars().count() <= 70 && !head.contains('\n') => (head, rest),
-            None if text.chars().count() <= 60 && !text.contains('\n') => (text, ""),
-            _ => ("Mudskipper", text),
-        };
-        Popup::info(title.trim_end_matches(['.', ':'])).text(rest)
-    }
-
     /// The sentence or two under the title.
     pub(super) fn text(mut self, text: impl Into<String>) -> Popup {
         self.text = text.into();
@@ -1395,19 +1383,6 @@ mod tests {
         job_over();
         assert_eq!(OPEN.with_borrow(|c| c.as_ref().and_then(|c| c.result)), None);
         open_for_test(None, None, false, "");
-    }
-
-    /// A text from a caller with nothing more: its short first paragraph is
-    /// the title.
-    #[test]
-    fn a_plain_text_finds_its_title() {
-        let p = Popup::plain("The game cannot start yet:\n\nFree some space.");
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("The game cannot start yet", "Free some space."));
-        let p = Popup::plain("Nothing to do.");
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("Nothing to do", ""));
-        let long = "A sentence that is much too long to be a title, and so is the text of the box.";
-        let p = Popup::plain(long);
-        assert_eq!((p.title.as_str(), p.text.as_str()), ("Mudskipper", long));
     }
 
     /// An error's reason is said, what led to it is under Details; Windows'

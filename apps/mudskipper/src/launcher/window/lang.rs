@@ -62,11 +62,8 @@ fn stem(what: What) -> &'static str {
         What::GpuOpt => "launcher.gpu_opt",
         What::SlowCores => "launcher.slow_cores",
         What::Safe => "launcher.safe",
-        What::Defaults => "launcher.defaults",
         // (2026-12-10: the launch overrides, a row of its own.)
         What::Overrides => "launcher.overrides",
-        // 2026-12-07, plan UI-11.
-        What::Browse => "launcher.browse",
         What::Prepare => "launcher.prepare",
         // The compile-before-play question's "Always do this" (2026-12-06).
         What::CompileFirst => "launcher.compile_first",
@@ -132,7 +129,7 @@ pub(super) fn is_idle(status: &str) -> bool {
 mod tests {
     use super::super::super::choices::{Choices, Maker};
     use super::super::Tab;
-    use super::super::settings::{self, Item, Kind};
+    use super::super::settings::{self, Kind};
     use super::*;
 
     /// Every row the Settings page can show, on any card and engine, has a
@@ -148,8 +145,7 @@ mod tests {
                 let c = Choices { maker, ray_tracing, ..Choices::default() };
                 let cmac = true;
                 for tab in Tab::ALL {
-                    for item in settings::items(tab, &c, cmac) {
-                        let Item::Row(what) = item else { continue };
+                    for what in settings::items(tab, &c, cmac) {
                         assert!(!label(what).is_empty(), "{what:?}: no name");
                         assert!(!short(what).is_empty(), "{what:?}: no short explanation");
                         assert!(short(what).chars().count() <= 110, "{what:?}: its short explanation is long: {}", short(what));

@@ -300,30 +300,19 @@ fn the_detector_is_registered() {
 
 /// Magenta and a whole-picture flash recorded while running (2026-12-18,
 /// the engine's image check): the online detectors give a Problem verdict
-/// for each, the first opens an automatic case, the second (within 2
-/// minutes) is held back by the throttle, and one after that opens another.
+/// for each.
 #[test]
-fn magenta_and_frame_blips_open_automatic_cases_throttled() {
-    use crate::case::{CaseConfig, Cases};
+fn magenta_and_frame_blips_are_problems_while_running() {
     use crate::detect::Online;
     let anomaly = |frame: u64, kind: Kind| Anomaly { frame, us: frame * 16_667, kind, lasts: 1, cell: Rect::default(), cells: 1, colour: [220, 30, 200], score: 0.9 };
     let mut online = Online::new();
-    let mut cases = Cases::new(CaseConfig::default());
-    let mut opened = Vec::new();
     for (id, (frame, kind)) in [(100, Kind::Magenta), (1_000, Kind::FrameBlip), (10_000, Kind::Magenta)].into_iter().enumerate() {
         let a = anomaly(frame, kind);
         let e = ev(id as u64 + 1, frame as u32, EventKind::ImageAnomaly, a.payload());
         let e = EventRec { us: a.us, ..e };
         let verdicts = online.feed(a.us, &[], &[e]);
         assert!(verdicts.iter().any(|v| v.severity >= Severity::Problem), "{kind:?}: {verdicts:?}");
-        for v in verdicts {
-            let rec = EventRec { id: 100 + id as u64, us: a.us, frame: frame as u32, kind: EventKind::Verdict as u16, p: v.payload(), ..EventRec::default() };
-            opened.push(cases.verdict(&rec).is_some());
-        }
     }
-    // Frame 1000 is 15 s after frame 100 (throttled); frame 10000 is 165 s after.
-    assert_eq!(opened, [true, false, true]);
-    assert_eq!(cases.throttled, 1);
 }
 
 // ---- real thumbnails ----

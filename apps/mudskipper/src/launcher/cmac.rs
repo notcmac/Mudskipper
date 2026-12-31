@@ -4040,7 +4040,7 @@ fn preload(
                 // PLAY NOW is offered while what is left fits in the game's
                 // own process (2026-12-06, `fits`).
                 let left = p.total.saturating_sub(p.done) as u64;
-                super::PLAY_NOW_FITS.store(fits(left, used_before).is_ok(), Ordering::Release);
+                super::PLAY_NOW_FITS.store(fits(left, used_before), Ordering::Release);
                 super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
@@ -4263,42 +4263,15 @@ pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 const FRESH_COMMIT: u64 = 130 << 20;
 
 /// Whether `missing` pipelines can be compiled in the game's own process
-/// (the question's Play now, or PLAY NOW during the passes) within this
-/// PC's commit with [`PRELOAD_ROOM`] kept free; else why not, for the
-/// question. Three starts of cmac that compiled at the game's menu reached
-/// this PC's 160 GB limit with ~9,000 still to make and failed (2026-12-05),
-/// which is what the passes are for. (2026-12-06, the plan's S2.2.)
-pub(super) fn fits_in_play(missing: u64) -> Result<(), String> {
-    fits(missing, commit().map(|(used, _)| used))
-}
-
-/// Why the compile-before-play question's Play now is not offered with
-/// `missing` pipelines to make ([`fits_in_play`]), else `None`. (CMAC for
-/// AMD's "always offered" went with it on 2026-12-11; `cmac` is kept for the
-/// callers.)
-pub(super) fn no_play_now(cmac: &Cmac, missing: u64) -> Option<String> {
-    let _ = cmac;
-    fits_in_play(missing).err()
-}
-
-/// [`fits_in_play`] with the commit in use `used` (`None`: not known).
-fn fits(missing: u64, used: Option<u64>) -> Result<(), String> {
-    let Some(used) = used else {
-        return Err("Play now is not offered: this PC's memory could not be read. Compile now makes them in passes.".to_owned());
-    };
+/// (PLAY NOW during the passes) within this PC's commit, `used` of it in use
+/// (`None`: not known), with [`PRELOAD_ROOM`] kept free. Three starts of cmac
+/// that compiled at the game's menu reached this PC's 160 GB limit with
+/// ~9,000 still to make and failed (2026-12-05), which is what the passes are
+/// for. (2026-12-06, the plan's S2.2.)
+fn fits(missing: u64, used: Option<u64>) -> bool {
+    let Some(used) = used else { return false };
     let most = commit_ceiling().max(commit().map_or(0, |(_, limit)| limit));
-    let room = most.saturating_sub(used + PRELOAD_ROOM);
-    let need = missing.saturating_mul(FRESH_COMMIT);
-    if need <= room {
-        return Ok(());
-    }
-    Err(format!(
-        "Play now is not offered: compiling {} pipelines in the game needs about {} GB of memory, and this PC has about {} GB \
-         to spare. Compile now makes them in passes that give it back.",
-        super::fmt_num(missing as usize),
-        need.div_ceil(1 << 30),
-        room >> 30
-    ))
+    missing.saturating_mul(FRESH_COMMIT) <= most.saturating_sub(used + PRELOAD_ROOM)
 }
 
 /// About the bytes of one pipeline in the title's list (`created-pipelines.bin`;
@@ -6203,13 +6176,12 @@ mod tests {
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]
-    /// each, or why not; never offered where the commit cannot be read.
+    /// each; never offered where the commit cannot be read.
     #[test]
     fn play_now_is_offered_only_where_the_pipelines_fit() {
-        assert!(fits(0, Some(0)).is_ok());
-        let why = fits(u64::MAX / FRESH_COMMIT, Some(0)).unwrap_err();
-        assert!(why.starts_with("Play now is not offered") && why.contains("Compile now"), "{why}");
-        assert!(fits(1, None).is_err());
+        assert!(fits(0, Some(0)));
+        assert!(!fits(u64::MAX / FRESH_COMMIT, Some(0)));
+        assert!(!fits(1, None));
     }
 
     /// 2026-12-19: the warm manifest is one for every profile, so a mark

@@ -59,8 +59,6 @@ pub(super) enum Kind {
     /// A short text box on the right (the target frame rate).
     Field,
     Button,
-    /// Where the game is: a wide text box under the row, and Browse.
-    Path,
     /// The launch overrides: a wide text box under the row.
     Overrides,
 }
@@ -81,22 +79,12 @@ pub(super) fn kind_of(what: What) -> Kind {
         | What::FreshGame
         | What::ImportSave => Kind::Switch,
         What::FramegenTarget => Kind::Field,
-        What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
-        What::Safe | What::Defaults | What::Shaders | What::Warm | What::WarmAll | What::DlssFiles => Kind::Button,
+        What::Safe | What::Shaders | What::Warm | What::WarmAll | What::DlssFiles => Kind::Button,
         _ => Kind::Step,
     }
 }
 
-
-/// One thing down a sub-tab: a section's heading (a catalog key), or a row.
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Item {
-    #[allow(dead_code)]
-    Heading(&'static str),
-    Row(What),
-}
 
 /// The groups a tab shows, top down.
 fn groups_of(tab: Tab) -> &'static [Group] {
@@ -247,11 +235,11 @@ pub(super) fn search_parts(c: &Choices) {
 /// choices `c` (`cmac`: cmac plays), top down: the language tests' and the
 /// pictures' way to every row.
 #[cfg(test)]
-pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
+pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<What> {
     catalog::entries(c, cmac)
         .into_iter()
         .filter(|e| groups_of(tab).contains(&e.group))
-        .filter_map(|e| if let Id::Row(what) = e.id { Some(Item::Row(what)) } else { None })
+        .filter_map(|e| if let Id::Row(what) = e.id { Some(what) } else { None })
         .collect()
 }
 
@@ -1654,10 +1642,7 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
             let folder = dir.file_name().map_or_else(|| "dlss".to_owned(), |n| n.to_string_lossy().into_owned());
             more.push((t("launcher.meta.folder"), tf("launcher.dlss.beside", &[&folder]), SUBTEXT));
         }
-        // (Restore defaults where cmac plays: no renderer mode, which is
-        // Mudskipper's engine's, 2026-12-08.)
-        What::Defaults if cmac => {}
-        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
+        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe => {
             let mode = if c.safe() { (t("launcher.value.safe"), AMBER) } else { (t("launcher.value.fast"), TEAL) };
             more.push((t("launcher.meta.renderer_mode"), mode.0.to_owned(), mode.1));
             // An NVIDIA RTX card runs the title's graphics memory on its twin,
@@ -1670,7 +1655,7 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
                 more.push((t("launcher.meta.cache"), t("launcher.meta.needs_warm").to_owned(), AMBER));
             }
         }
-        What::Browse | What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll => {
+        What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll => {
             let found = Path::new(&c.exe).is_file();
             more.push((
                 t("launcher.meta.game_binary"),
@@ -1722,7 +1707,7 @@ mod tests {
 
     fn rows(tab: Tab, c: &Choices) -> Vec<What> {
         let cmac = true;
-        items(tab, c, cmac).into_iter().filter_map(|item| if let Item::Row(what) = item { Some(what) } else { None }).collect()
+        items(tab, c, cmac)
     }
 
     /// The rows of the three tabs about the picture.
@@ -1817,7 +1802,7 @@ mod tests {
                         match kind_of(what) {
                             Kind::Step => assert!(!values(what, &c).0.is_empty(), "{what:?} has no choices"),
                             Kind::Switch => assert!(switch_of(what, &mut c.clone()).is_some(), "{what:?} has no switch"),
-                            Kind::Field | Kind::Button | Kind::Path | Kind::Overrides => {}
+                            Kind::Field | Kind::Button | Kind::Overrides => {}
                         }
                     }
                 }

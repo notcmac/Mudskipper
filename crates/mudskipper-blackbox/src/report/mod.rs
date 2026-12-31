@@ -399,7 +399,7 @@ pub struct MarkRow {
     pub event: u64,
 }
 
-/// A case folder (phase 2 writes them: `<session>.cases/case-<n>/` with
+/// A case folder an earlier version wrote (`<session>.cases/case-<n>/` with
 /// `case.md` and optionally `thumb.png` / `thumb.jpg`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaseRef {

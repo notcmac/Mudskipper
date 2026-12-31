@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{DT_WORDBREAK, *};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
-use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, SECONDS, Status, Step, VARIANTS, Variant, tool, tune};
+use super::super::benchmark::{self, COMPARED, Entry, FIELDS, How, Now, Plan, REPEATS, Status, Step, VARIANTS, Variant, tool, tune};
 use super::super::choices::{Choices, Maker};
 use super::super::cmac;
 use super::ask;
@@ -96,7 +96,6 @@ impl Page {
         Plan {
             how: How::Track(self.track),
             repeats: REPEATS[self.repeats],
-            seconds: SECONDS[1],
             warm: self.warm,
             uncapped: self.uncapped,
             variants: self.variants.clone(),
@@ -312,13 +311,8 @@ fn running_card(ui: &mut Ui, at: [i32; 3], now: &Now) -> i32 {
     } else {
         match now.step {
             Step::Starting => t("launcher.bench.step.starting").to_owned(),
-            Step::Ready => t("launcher.bench.step.ready").to_owned(),
-            Step::Shaders => t("launcher.bench.step.shaders").to_owned(),
-            Step::Run(0) => t("launcher.bench.step.warm").to_owned(),
-            Step::Run(n) => tf("launcher.bench.step.run", &[&n, &now.repeats]),
             Step::Flying(0) => t("launcher.bench.step.warm").to_owned(),
             Step::Flying(n) => tf("launcher.bench.step.run", &[&n, &now.repeats]),
-            Step::Closing => t("launcher.bench.step.closing").to_owned(),
             Step::Tuning(n) => tf("launcher.tune.flight", &[&n, &tune::FLIGHTS]),
         }
     };

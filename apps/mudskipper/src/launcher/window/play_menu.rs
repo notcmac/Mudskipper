@@ -2,12 +2,11 @@
 //! its own beside PLAY until 2026-12-30) opens a small menu under PLAY, or over it where there
 //! is no room under it, modelled on the launch menu:
 //!
-//! - **Prepare and play**: the compile-before-play path for this start
-//!   (`window::compile_first`), whatever "Always compile pipelines before
-//!   playing" is set to; the setting is not changed.
-//! - **Play now**: this start skips the question and the pipelines left
-//!   (`PLAY_NOW`, as the question's Play now); they are made as it goes, so
-//!   it may hitch and stutter while they build.
+//! - **Prepare and play**: every pipeline is compiled before this start,
+//!   whatever "Always compile pipelines before playing" is set to; the
+//!   setting is not changed.
+//! - **Play now**: this start skips the pipelines left (`PLAY_NOW`); they are
+//!   made as it goes, so it may hitch and stutter while they build.
 //! - **Play without mods**: this start loads no mods, VISE plugins or
 //!   scripts (`CMAC_NO_MODS=1`), for this start only; nothing is moved or
 //!   saved.

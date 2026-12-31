@@ -312,7 +312,7 @@ pub(super) fn shaders(
     }
     let started = Instant::now();
     let missing = super::to_compile(cmac, c, home);
-    let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).0.max(0.01)).round() as u64;
+    let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).max(0.01)).round() as u64;
     let mut eta = compile::StageEta::new(own, true, following);
     let mut detail = t("launcher.pop.job.checking").to_owned();
     // How much it had said at the last look, and how many looks it has said nothing for (looks,

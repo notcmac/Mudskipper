@@ -490,7 +490,6 @@ pub fn decompress(packed: &[u8], raw_len: usize) -> Option<Vec<u8>> {
 /// Writes one session file (one part).
 pub struct SessionWriter {
     file: BufWriter<File>,
-    path: PathBuf,
     bytes: u64,
 }
 
@@ -503,11 +502,7 @@ impl SessionWriter {
         let mut file = BufWriter::with_capacity(256 << 10, File::create(path)?);
         let h = header.encode();
         file.write_all(&h)?;
-        Ok(SessionWriter { file, path: path.to_owned(), bytes: h.len() as u64 })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
+        Ok(SessionWriter { file, bytes: h.len() as u64 })
     }
 
     /// Bytes written to this file so far.

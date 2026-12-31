@@ -272,7 +272,7 @@ fn global_api() {
     setting("MUD_TEST", "2");
     log_event(2, "mudskipper_gpu::draw", 0xABCD, "LATE FIND: slot=3");
     flush();
-    let snap = snapshot().unwrap();
+    let snap = recorder().unwrap().snapshot();
     assert_eq!(snap.note(id.0), Some("look here"));
     assert_eq!(snap.frames.len(), 120);
     stop();

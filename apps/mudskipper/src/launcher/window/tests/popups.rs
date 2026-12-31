@@ -258,7 +258,7 @@ fn every_box_is_drawn_whole() {
         shell::backdrop(ui);
         let mut at = 60;
         for (tone, title, text) in [
-            (Tone::Busy, "", t("launcher.checks.page.looking")),
+            (Tone::Busy, "", t("launcher.checks.page.checking_text")),
             (Tone::Warn, "", t("launcher.checks.page.busy")),
             (Tone::Warn, t("launcher.pop.trust.title"), t("launcher.hub.trust")),
             (Tone::Bad, t("launcher.pop.failed.mods"), t("launcher.pop.reason")),

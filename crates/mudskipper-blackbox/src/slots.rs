@@ -139,7 +139,6 @@ pub struct SlotEvents {
     shown: Box<[AtomicU32]>,
     second: AtomicU64,
     counts: [AtomicU64; COUNTERS],
-    begins_total: AtomicU64,
     /// Added to the clock (tests move time on with it).
     skew: AtomicU64,
 }
@@ -157,15 +156,8 @@ impl SlotEvents {
             shown: (0..SLOTS).map(|_| AtomicU32::new(0)).collect(),
             second: AtomicU64::new(0),
             counts: [const { AtomicU64::new(0) }; COUNTERS],
-            begins_total: AtomicU64::new(0),
             skew: AtomicU64::new(0),
         }
-    }
-
-    /// Stand-ins begun (slots entering one) since the start: the frame
-    /// record's `stand_in_begins` column takes its differences.
-    pub fn begins_total(&self) -> u64 {
-        self.begins_total.load(Relaxed)
     }
 
     /// The recorder's clock (plus the tests' skew).
@@ -238,7 +230,6 @@ impl SlotEvents {
             return EventId(0);
         }
         self.count(C_BEGINS);
-        self.begins_total.fetch_add(1, Relaxed);
         let worth = had || kind == payload::stand_in::HELD;
         let record = worth && self.take(U_BEGIN, BEGIN_CAP);
         let new = OPEN
@@ -371,38 +362,6 @@ pub const fn exit_flush(lazy: bool, set_up: bool) -> ExitFlush {
         (false, _) => ExitFlush::Make,
         (true, true) => ExitFlush::Flush,
         (true, false) => ExitFlush::Skip,
-    }
-}
-
-/// [`SlotEvents::given`] on the global black box (a no-op while it is off).
-pub fn stand_in_given(slot: u32, (kind, at, had): (u64, u64, bool), reason: u64, fmt_dim: u64) -> EventId {
-    match (crate::recorder(), global()) {
-        (Some(r), Some(g)) => g.given(r, slot, (kind, at, had), reason, fmt_dim),
-        _ => EventId(0),
-    }
-}
-
-/// [`SlotEvents::still`] on the global black box.
-pub fn stand_in_still(slot: u32) -> EventId {
-    match (crate::recorder(), global()) {
-        (Some(r), Some(g)) => g.still(r, slot),
-        _ => EventId(0),
-    }
-}
-
-/// [`SlotEvents::left`] on the global black box.
-pub fn stand_in_left(slot: u32, at: u64, frames: u64, aux: u16) -> EventId {
-    match (crate::recorder(), global()) {
-        (Some(r), Some(g)) => g.left(r, slot, at, frames, aux),
-        _ => EventId(0),
-    }
-}
-
-/// [`SlotEvents::shown_other`] on the global black box.
-pub fn shown_other(slot: u32, asked: u64, shown: u64, kin: u64) -> EventId {
-    match (crate::recorder(), global()) {
-        (Some(r), Some(g)) => g.shown_other(r, slot, asked, shown, kin),
-        _ => EventId(0),
     }
 }
 

@@ -4,8 +4,8 @@
 //!
 //! The values are the source's, under the names cmac gives the same rows
 //! (`cmac-game` `settings.rs`). What the source sets on a row cmac does not
-//! have is in [`NOT_CARRIED`], so that nothing is left out unsaid; the two
-//! levels of the sun's shadows no preset sets here are in [`KEPT_LOW`]. Cmac's own
+//! have is not carried; the two levels of the sun's shadows no preset sets
+//! here are in [`KEPT_LOW`]. Cmac's own
 //! presets (low, medium, console, high) are not in here and are as they were.
 //! Mudskipper's own engine has none of these: the launcher offers them only
 //! where cmac plays.
@@ -56,21 +56,6 @@ pub fn by_key(key: &str) -> Option<&'static Preset> {
 pub fn by_value(value: usize) -> Option<&'static Preset> {
     ALL.get(value.checked_sub(FIRST)?)
 }
-
-/// What the source sets and cmac has no row for: the source's key, its value
-/// and why it is not carried.
-pub const NOT_CARRIED: &[(&str, &str, &str)] = &[
-    ("low_memory", "on in low_spec_8gb, else auto", "cmac has no low-memory mode row"),
-    ("vram_limit", "85 in low_spec_8gb, else off", "cmac has no limit in percent of the card; its card budget is in MB"),
-    ("aniso_16", "on", "cmac has no row for it"),
-    ("hair_tile_shadows", "on", "cmac has no row for it"),
-    ("water_disturber_order", "on", "cmac has no row for it"),
-    ("ui_half", "default", "cmac has no row for it"),
-    ("rr_mode", "default", "cmac has no Ray Reconstruction size of its own: it follows the upscaler's mode"),
-    ("rr_rt_blend", "off", "cmac has no such blend, so it is off already"),
-    ("fg_backend", "auto", "cmac's row has no auto: the player's choice stays"),
-    ("mfg_unlocker", "auto", "cmac's row has no auto: the player's choice stays"),
-];
 
 /// The one level of the game's all five set, beside [Preset::levels]: the source
 /// holds tree tessellation off throughout, for it makes trees flicker.

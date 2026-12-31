@@ -28,9 +28,6 @@ use super::{Severity, Verdict, View};
 use crate::payload::{unpack_u16x4, unpack_u32x2};
 use crate::schema::{Col, EventKind, EventRec, FrameRec};
 
-/// The share of a slow frame's excess the memory classes must explain for
-/// it to be memory-led.
-pub const MEMORY_LED_SHARE: f64 = 0.5;
 /// Churn's weight: µs a MiB uploaded (a guess; the verdict shows the raw
 /// numbers so a reader can re-weigh them).
 pub const CHURN_US_PER_MIB: u64 = 100;

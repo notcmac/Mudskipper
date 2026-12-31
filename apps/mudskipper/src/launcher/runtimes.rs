@@ -1,6 +1,5 @@
-//! The Runtimes page's list: what each engine and card needs beside or inside
-//! `mudskipper.exe` on this PC, and whether it is there (2026-12-10, the launcher rework;
-//! the page is called Components where a player sees it).
+//! What each engine and card needs beside or inside `mudskipper.exe` on this
+//! PC, and whether it is there (2026-12-10, the launcher rework).
 //!
 //! What is on the list was read from the two engines' code:
 //!
@@ -43,16 +42,13 @@
 //! answer the game's storage calls themselves), `dxil.dll` (a developer's
 //! check), Aftermath and PIX (diagnostics).
 //!
-//! Nothing is downloaded here. Since 2026-12-18 (the launcher revamp) its page is folded
-//! into Ready Check, whose Components card (`super::addons`) verifies, installs and
-//! removes the components; this look still colours the checks under PLAY.
+//! Nothing is downloaded or shown here: Ready Check's Components card
+//! (`super::addons`) verifies, installs and removes the components, and this
+//! look colours the checks under PLAY.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-use mudskipper_core::i18n::{format as tf, text as t};
 use windows_sys::Win32::Foundation::HWND;
 
 use super::choices::{Choices, Maker};
@@ -64,8 +60,6 @@ const DLSS_G: &str = "nvngx_dlssg.dll";
 /// (`cmac-gpu` `ffx.rs`); Mudskipper's engine loads those two itself.
 const FSR: [&str; 3] =
     ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"];
-/// The FidelityFX SDK release packed in this program (`build.rs`'s `fsr_pack`).
-const FSR_RELEASE: &str = "2.4.0";
 const CORE: &str = "D3D12Core.dll";
 const SDL: &str = "SDL3.dll";
 /// The Visual C++ runtime's files the engines and AMD's and NVIDIA's files use.
@@ -94,26 +88,7 @@ pub(super) enum Id {
     VcRuntime,
 }
 
-impl Id {
-    /// Its name: a product's own, or ours in the display language (the
-    /// tests'; the page that showed it is folded into Ready Check).
-    #[cfg(test)]
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Id::Cmac => t("launcher.runtimes.name.cmac"),
-            Id::Agility => "Direct3D 12 Agility SDK",
-            Id::Dlss => "NVIDIA DLSS",
-            Id::DlssFrameGen => "NVIDIA DLSS Frame Generation",
-            Id::FidelityFx => "AMD FidelityFX",
-            Id::Sdl => "SDL3",
-            Id::Reflex => "NVIDIA Reflex",
-            Id::AntiLag => "AMD Anti-Lag 2",
-            Id::VcRuntime => t("launcher.runtimes.name.vc"),
-        }
-    }
-}
-
-/// A row's state, as its chip says it.
+/// A row's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
     /// Its files are there.
@@ -146,73 +121,15 @@ pub(super) enum Level {
     Problem,
 }
 
-/// Where an item is. (Since 2026-12-18 only the tests read where: the page
-/// that showed it is folded into Ready Check, whose Components card has its
-/// own look, `super::addons`.)
+/// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) enum Place {
-    /// Packed in this program.
-    Inside,
-    /// In this folder.
-    Folder(PathBuf),
-    /// Not there: it goes in this folder.
-    GoesIn(PathBuf),
-    /// Part of the card's driver.
-    Driver,
-    /// Part of Windows (System32).
-    Windows,
-}
-
-/// One row of the list. (Its tag, place, folder and "Add files" are read by
-/// the tests alone since 2026-12-18, as [`Place`].)
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Item {
     pub(super) id: Id,
-    /// Read from its file, where it has one ("310.9.16").
-    pub(super) version: Option<String>,
-    /// The catalog key of what it is for, in a few words.
-    tag: &'static str,
     pub(super) state: State,
     pub(super) need: Need,
-    pub(super) place: Place,
-    /// Its files that are not there (shown only then).
-    pub(super) missing: Vec<&'static str>,
-    /// The catalog key of what the game does without it and what to do, and
-    /// what goes into its `{0}`.
-    why: (&'static str, String),
-    /// "Add files..." was offered (the folded page's).
-    pub(super) add: bool,
-    /// Its own folder, where it has one.
-    pub(super) folder: Option<PathBuf>,
 }
 
 impl Item {
-    /// Its name with its version ("NVIDIA DLSS 310.9.16").
-    #[cfg(test)]
-    pub(super) fn title(&self) -> String {
-        match &self.version {
-            Some(version) => format!("{} {version}", self.id.name()),
-            None => self.id.name().to_owned(),
-        }
-    }
-
-    /// For a row that is not ready: the files missing and, in a plain
-    /// sentence, what the game does without them and what to do. `None` for
-    /// a ready one (the page stays clean).
-    #[cfg(test)]
-    pub(super) fn detail(&self) -> Option<String> {
-        if matches!(self.state, State::Ready | State::BuiltIn) {
-            return None;
-        }
-        let why = tf(self.why.0, &[&self.why.1]);
-        if self.missing.is_empty() {
-            return Some(why);
-        }
-        Some(format!("{} {why}", tf("launcher.runtimes.detail.missing", &[&self.missing.join(", ")])))
-    }
-
     /// Its colour.
     pub(super) fn level(&self) -> Level {
         match (self.state, self.need) {
@@ -232,11 +149,8 @@ struct Found {
     inside: bool,
     /// All its files are there (also where it is inside).
     there: bool,
-    version: Option<String>,
     /// The folder it is in, or goes in.
     folder: Option<PathBuf>,
-    /// Its files that are not there.
-    missing: Vec<&'static str>,
 }
 
 /// What a look found on this PC.
@@ -266,68 +180,38 @@ fn build(f: &Facts) -> Vec<Item> {
     let (rtx, amd) = (f.maker == Maker::NvidiaRtx, f.maker == Maker::Amd);
     // Cmac plays where it is found (one engine for every card since 2026-12-22).
     let cmac_plays = f.engine.there;
-    let row = |id: Id, found: &Found, need: Need, tag: &'static str, why: &'static str| {
+    let row = |id: Id, found: &Found, need: Need| {
         let state = match (found.inside, found.there, need) {
             (true, ..) => State::BuiltIn,
             (_, true, _) => State::Ready,
             (.., Need::Optional) => State::Optional,
             _ => State::Missing,
         };
-        let place = match (&found.folder, state) {
-            (_, State::BuiltIn) => Place::Inside,
-            (Some(dir), State::Ready) => Place::Folder(dir.clone()),
-            (Some(dir), _) => Place::GoesIn(dir.clone()),
-            (None, _) => Place::Inside,
-        };
-        Item {
-            id,
-            version: found.version.clone(),
-            tag,
-            state,
-            need,
-            place,
-            missing: found.missing.clone(),
-            why: (why, String::new()),
-            add: false,
-            folder: found.folder.clone().filter(|dir| dir.is_dir()),
-        }
+        Item { id, state, need }
     };
     let mut items = Vec::new();
-    items.push(row(Id::Cmac, &f.engine, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
+    items.push(row(Id::Cmac, &f.engine, Need::Required));
     if cmac_plays {
-        items.push(row(Id::Agility, &f.agility, Need::Required, "launcher.runtimes.use.direct3d", "launcher.runtimes.why.agility"));
+        items.push(row(Id::Agility, &f.agility, Need::Required));
     }
     if rtx {
         // FSR upscales and makes the frames where the files are not there
         // (`cmac::cmac_env`): worth fixing where DLSS is chosen, no more.
         let need = if f.dlss_chosen { Need::Recommended } else { Need::Optional };
-        let mut item = row(Id::Dlss, &f.dlss, need, "launcher.runtimes.use.upscaling", "launcher.runtimes.why.dlss");
-        item.add = !f.dlss.there;
-        items.push(item);
+        items.push(row(Id::Dlss, &f.dlss, need));
         if f.card_runs_dlss_g {
-            let mut item = row(Id::DlssFrameGen, &f.dlss_g, need, "launcher.runtimes.use.framegen", "launcher.runtimes.why.dlss_fg");
-            item.add = !f.dlss_g.there;
-            items.push(item);
+            items.push(row(Id::DlssFrameGen, &f.dlss_g, need));
         }
     }
     // On an RTX card FSR stands behind DLSS; on every other it is the upscaler.
-    let fsr_tag = if rtx { "launcher.runtimes.use.fsr_backup" } else { "launcher.runtimes.use.fsr" };
-    items.push(row(Id::FidelityFx, &f.fsr, Need::Required, fsr_tag, "launcher.runtimes.why.fsr"));
+    items.push(row(Id::FidelityFx, &f.fsr, Need::Required));
     if cmac_plays {
-        items.push(row(Id::Sdl, &f.sdl, Need::Optional, "launcher.runtimes.use.controllers", "launcher.runtimes.why.sdl"));
+        items.push(row(Id::Sdl, &f.sdl, Need::Optional));
     }
     if rtx || amd {
-        let id = if rtx { Id::Reflex } else { Id::AntiLag };
-        let mut item = row(id, &f.driver, Need::Optional, "launcher.runtimes.use.latency", "launcher.runtimes.why.driver");
-        (item.place, item.folder) = (Place::Driver, None);
-        // (A driver's file name tells a player nothing: the row says to
-        // install the driver.)
-        item.missing.clear();
-        items.push(item);
+        items.push(row(if rtx { Id::Reflex } else { Id::AntiLag }, &f.driver, Need::Optional));
     }
-    let mut item = row(Id::VcRuntime, &f.vc, Need::Required, "launcher.runtimes.use.windows", "launcher.runtimes.why.vc");
-    (item.place, item.folder) = (Place::Windows, None);
-    items.push(item);
+    items.push(row(Id::VcRuntime, &f.vc, Need::Required));
     items
 }
 
@@ -338,64 +222,9 @@ fn count(items: &[Item]) -> Summary {
     Summary { known: true, problems: of(Level::Problem), recommended: of(Level::Recommended) }
 }
 
-/// The file version in a program file's bytes (a DLL's version resource):
-/// its `VS_FIXEDFILEINFO`, found by its signature with the structure version
-/// 1.0 behind it. As cmac reads `nvngx_dlssg.dll`'s (`cmac-gpu` `dlssfg.rs`
-/// `file_version`: the signature alone is also in some files' code).
-fn file_version(bytes: &[u8]) -> Option<[u16; 4]> {
-    let start = [0xFEEF_04BD_u32.to_le_bytes(), 0x0001_0000_u32.to_le_bytes()].concat();
-    let at = memchr::memmem::find(bytes, &start)?;
-    let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-    let (most, least) = (u32_at(at + 8)?, u32_at(at + 12)?);
-    Some([(most >> 16) as u16, most as u16, (least >> 16) as u16, least as u16])
-}
-
-/// A file version as the page shows it: its first `parts` numbers, without
-/// zeros at the end past the second ("310.9.16", "14.51").
-fn dotted(version: [u16; 4], parts: usize) -> String {
-    let mut shown = &version[..parts.clamp(2, 4)];
-    while shown.len() > 2 && shown.last() == Some(&0) {
-        shown = &shown[..shown.len() - 1];
-    }
-    shown.iter().map(u16::to_string).collect::<Vec<_>>().join(".")
-}
-
-/// The file version of the program file at `path`: looked for in its last
-/// megabytes, where the resources are, then in all of it (not the whole of
-/// a 60 MB model at every look).
-fn version_of(path: &Path) -> Option<[u16; 4]> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
-    const TAIL: u64 = 4 << 20;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut bytes = Vec::new();
-    if len > TAIL {
-        file.seek(SeekFrom::Start(len - TAIL)).ok()?;
-        file.read_to_end(&mut bytes).ok()?;
-        if let Some(version) = file_version(&bytes) {
-            return Some(version);
-        }
-        // (No pack of ours holds a file near this size.)
-        if len > 512 << 20 {
-            return None;
-        }
-        file.seek(SeekFrom::Start(0)).ok()?;
-        bytes.clear();
-    }
-    file.read_to_end(&mut bytes).ok()?;
-    file_version(&bytes)
-}
-
-/// `files` in `dir`: there or missing, with the first one's version.
-fn in_folder(dir: &Path, files: &[&'static str], parts: usize) -> Found {
-    let missing: Vec<&'static str> = files.iter().copied().filter(|f| !dir.join(f).is_file()).collect();
-    Found {
-        inside: false,
-        there: missing.is_empty(),
-        version: files.first().and_then(|f| version_of(&dir.join(f))).map(|v| dotted(v, parts)),
-        folder: Some(dir.to_path_buf()),
-        missing,
-    }
+/// `files` in `dir`: all there, or not.
+fn in_folder(dir: &Path, files: &[&str]) -> Found {
+    Found { inside: false, there: files.iter().all(|f| dir.join(f).is_file()), folder: Some(dir.to_path_buf()) }
 }
 
 /// The folder of cmac at `exe` where it has what it needs beside it, as
@@ -416,25 +245,24 @@ fn cmac_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>
         return there(dir);
     }
     if carried.0 {
-        let version = Some(env!("CARGO_PKG_VERSION").to_owned());
-        return Found { inside: true, there: true, version, folder: carried.1, missing: Vec::new() };
+        return Found { inside: true, there: true, folder: carried.1 };
     }
     let beside = here.join("cmac");
     let tree = here.join("..").join("..").join("nvidia").join("cmac").join("target").join("release");
     match [beside.clone(), tree].iter().find_map(|dir| cmac_folder(&dir.join("cmac.exe"))) {
         Some(dir) => there(dir),
-        None => Found { folder: Some(beside), missing: vec!["cmac.exe"], ..Found::default() },
+        None => Found { folder: Some(beside), ..Found::default() },
     }
 }
 
 /// One of cmac's own files beside it (`D3D12\D3D12Core.dll`, `SDL3.dll`):
 /// inside where cmac is, else as its folder has it.
-fn beside_cmac(engine: &Found, file: &'static str, under: &str) -> Found {
+fn beside_cmac(engine: &Found, file: &str, under: &str) -> Found {
     let dir = engine.folder.as_ref().map(|dir| if under.is_empty() { dir.clone() } else { dir.join(under) });
-    let mut found = dir.as_deref().map(|dir| in_folder(dir, &[file], 3)).unwrap_or_default();
+    let mut found = dir.as_deref().map(|dir| in_folder(dir, &[file])).unwrap_or_default();
     if engine.inside {
         // Cmac's pack always holds both (`build.rs`'s `cmac_pack`).
-        (found.inside, found.there, found.missing) = (true, true, Vec::new());
+        (found.inside, found.there) = (true, true);
     }
     found
 }
@@ -445,12 +273,12 @@ fn beside_cmac(engine: &Found, file: &'static str, under: &str) -> Found {
 fn fsr_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)) -> Found {
     let beside = here.join("fidelityfx");
     if let Some(dir) = named.or(beside.join(FSR[1]).is_file().then_some(beside.as_path())) {
-        return Found { version: None, ..in_folder(dir, &FSR, 3) };
+        return in_folder(dir, &FSR);
     }
     if carried.0 {
-        return Found { inside: true, there: true, version: Some(FSR_RELEASE.to_owned()), folder: carried.1, missing: Vec::new() };
+        return Found { inside: true, there: true, folder: carried.1 };
     }
-    Found { version: None, ..in_folder(&beside, &FSR, 3) }
+    in_folder(&beside, &FSR)
 }
 
 /// The DLSS folder a run reads (`cmac::dlss_folder`): `MUD_DLSS_DIR` typed
@@ -478,9 +306,9 @@ fn gather(c: &Choices) -> Facts {
     let cmac_plays = engine.there;
     let agility = if cmac_plays { beside_cmac(&engine, CORE, "D3D12") } else { Found::default() };
     let rtx = c.maker == Maker::NvidiaRtx;
-    let dlss_in = |file: &'static str| {
+    let dlss_in = |file: &str| {
         let Some(dir) = dlss_dir(c).filter(|_| rtx) else { return Found::default() };
-        let mut found = in_folder(&dir, &[file], 3);
+        let mut found = in_folder(&dir, &[file]);
         // The launcher's own, unpacked from this program.
         found.inside = found.there && dlss_pack.0 && dlss_pack.1.as_deref() == Some(dir.as_path());
         found
@@ -488,14 +316,14 @@ fn gather(c: &Choices) -> Facts {
     let card = crate::launcher::pc::pc().card.as_ref().map(|(_, name, _)| name.as_str());
     let sdl = if cmac_plays { beside_cmac(&engine, SDL, "") } else { Found::default() };
     let driver = match c.maker {
-        Maker::NvidiaRtx => in_folder(&system32(), &["nvapi64.dll"], 3),
-        Maker::Amd => in_folder(&system32(), &["amdxc64.dll"], 3),
+        Maker::NvidiaRtx => in_folder(&system32(), &["nvapi64.dll"]),
+        Maker::Amd => in_folder(&system32(), &["amdxc64.dll"]),
         Maker::Other => Found::default(),
     };
-    let mut vc = in_folder(&system32(), &VC, 2);
+    let mut vc = in_folder(&system32(), &VC);
     // The packed engine gets this program's copies where Windows lacks them.
     if !vc.there && engine.inside && super::cmac::pack::carries_vcrt() {
-        (vc.inside, vc.there, vc.missing) = (true, true, Vec::new());
+        (vc.inside, vc.there) = (true, true);
     }
     Facts {
         maker: c.maker,
@@ -506,31 +334,19 @@ fn gather(c: &Choices) -> Facts {
         dlss_g: dlss_in(DLSS_G),
         fsr: fsr_found(&here, named("MUD_FIDELITYFX_DIR").as_deref(), fsr_pack),
         sdl,
-        // (A driver's version says nothing of Reflex or Anti-Lag 2.)
-        driver: Found { version: None, ..driver },
+        driver,
         vc,
         engine,
     }
 }
 
 /// The last look's rows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct List {
+struct List {
     /// False until the first look is done.
-    pub(super) known: bool,
-    /// A look is running (the page's pulse).
-    pub(super) looking: bool,
-    pub(super) items: Vec<Item>,
-}
-
-impl List {
-    /// The header's "5 of 6 ready": the rows that are ready or built in, of
-    /// those the game wants (an optional one that is not there is in neither).
-    #[cfg(test)]
-    pub(super) fn ready(&self) -> (usize, usize) {
-        let ready = self.items.iter().filter(|i| i.level() == Level::Good).count();
-        (ready, self.items.iter().filter(|i| i.level() != Level::Quiet).count())
-    }
+    known: bool,
+    /// A look is running.
+    looking: bool,
+    items: Vec<Item>,
 }
 
 /// What a look depends on: another one is due when it changes.
@@ -565,49 +381,22 @@ pub(super) fn summary() -> Summary {
     if cache.list.known { count(&cache.list.items) } else { Summary::default() }
 }
 
-/// The last look's rows; never blocks (the tests').
-#[cfg(test)]
-pub(super) fn list() -> List {
-    cache().list.clone()
-}
-
 /// The colour of the row `id` as the last look found it; `None` before the
 /// first look, or where the list has no such row (another card's or
 /// engine's, or the look for new choices is not done). Never blocks.
 // (2026-12-10, the launcher rework, the shell's joins: under PLAY the
 // "Engine" and "DLSS files" or "FSR files" chips take their colour from
-// this page's rows, so they say what the page says; the DLSS chip looked
-// at the files on its own before and could disagree with it.)
+// these rows.)
 pub(super) fn level_of(id: Id) -> Option<Level> {
     let cache = cache();
     let list = &cache.list;
     list.items.iter().find(|i| i.id == id).filter(|_| list.known).map(Item::level)
 }
 
-/// The window the looks tell ([`look`] was given it as the window opened),
-/// for [`follow`], which the page calls without one.
-static WINDOW: AtomicUsize = AtomicUsize::new(0);
-
-/// Looks again where the choices `c` are for another engine, another DLSS
-/// choice or other typed settings than the last look's (the page calls this
-/// as it draws, so the rows it shows are the next run's). Nothing where
-/// they are the same, and nothing before the first [`look`]. (The tests';
-/// the page that called it as it drew is folded into Ready Check.)
-#[cfg(test)]
-pub(super) fn follow(c: &Choices) {
-    let window = WINDOW.load(Ordering::Relaxed);
-    if window != 0 {
-        look(window as HWND, c, false);
-    }
-}
-
 /// Looks on a worker thread (once, or again where `again`), and posts
 /// `super::window::REFRESH` to `window` when the look is done. A look is
 /// also made again where the card's engine or the DLSS choice changed.
 pub(super) fn look(window: HWND, c: &Choices, again: bool) {
-    if !window.is_null() {
-        WINDOW.store(window as usize, Ordering::Relaxed);
-    }
     let key: Key = (c.maker, c.uses_dlss(), c.extra.clone());
     {
         let mut cache = cache();
@@ -642,79 +431,53 @@ pub(super) fn look(window: HWND, c: &Choices, again: bool) {
     }
 }
 
-/// What a look would have found on sample PCs, for the tests and for the
-/// page's pictures (tests only).
 #[cfg(test)]
-pub(super) mod samples {
+mod tests {
     use super::*;
 
-    pub(super) fn there(dir: &str) -> Found {
+    fn there(dir: &str) -> Found {
         Found { there: true, folder: Some(PathBuf::from(dir)), ..Found::default() }
     }
 
-    pub(super) fn inside(version: &str) -> Found {
-        Found { inside: true, there: true, version: Some(version.to_owned()), ..Found::default() }
+    fn inside() -> Found {
+        Found { inside: true, there: true, ..Found::default() }
     }
 
-    pub(super) fn lacking(dir: &str, files: &[&'static str]) -> Found {
-        Found { folder: Some(PathBuf::from(dir)), missing: files.to_vec(), ..Found::default() }
+    fn lacking(dir: &str) -> Found {
+        Found { folder: Some(PathBuf::from(dir)), ..Found::default() }
     }
 
     /// An NVIDIA RTX 40 card with cmac and everything in the exe.
-    pub(super) fn nvidia() -> Facts {
+    fn nvidia() -> Facts {
         Facts {
             maker: Maker::NvidiaRtx,
             dlss_chosen: true,
             card_runs_dlss_g: true,
-            engine: inside("1.3.0"),
-            agility: inside("1.620.2"),
-            dlss: inside("310.9.16"),
-            dlss_g: inside("310.9.16"),
-            fsr: inside(FSR_RELEASE),
-            sdl: inside("3.4.20"),
+            engine: inside(),
+            agility: inside(),
+            dlss: inside(),
+            dlss_g: inside(),
+            fsr: inside(),
+            sdl: inside(),
             driver: there("s"),
-            vc: Found { version: Some("14.51".into()), ..there("s") },
+            vc: there("s"),
         }
     }
 
     /// An AMD card with cmac and everything in the exe (one engine for every
     /// card since 2026-12-22).
-    pub(super) fn amd() -> Facts {
+    fn amd() -> Facts {
         Facts { maker: Maker::Amd, dlss_chosen: false, card_runs_dlss_g: false, dlss: Found::default(), dlss_g: Found::default(), ..nvidia() }
     }
 
     /// Cmac on any other card than NVIDIA's or AMD's, everything in the exe.
-    /// (CMAC on an AMD card, `cmac_plus`, went with CMAC for AMD on
-    /// 2026-12-11.)
-    pub(super) fn other_card() -> Facts {
+    fn other_card() -> Facts {
         Facts { maker: Maker::Other, dlss: Found::default(), dlss_g: Found::default(), dlss_chosen: false, ..nvidia() }
-    }
-
-}
-
-#[cfg(test)]
-mod tests {
-    use super::samples::{amd, lacking, nvidia, other_card, there};
-    use super::*;
-
-    /// The page follows the choices only once a look has been given the
-    /// window: before that nothing is looked at (the tests have no window).
-    #[test]
-    fn nothing_is_followed_before_the_first_look() {
-        follow(&Choices::default());
-        assert_eq!(WINDOW.load(Ordering::Relaxed), 0);
-        assert!(!list().looking);
     }
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
-    }
-
-    /// A `VS_FIXEDFILEINFO` up to its file version.
-    fn fixed(structure: u32, version: [u16; 4]) -> Vec<u8> {
-        let [a, b, c, d] = version.map(u32::from);
-        [0xFEEF_04BD, structure, (a << 16) | b, (c << 16) | d].into_iter().flat_map(u32::to_le_bytes).collect()
     }
 
     fn ids(items: &[Item]) -> Vec<Id> {
@@ -737,74 +500,34 @@ mod tests {
     fn all_in_the_exe_is_built_in_and_nothing_to_fix() {
         let items = build(&nvidia());
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 0 });
-        assert!(items[..6].iter().all(|i| i.state == State::BuiltIn && i.place == Place::Inside && i.detail().is_none() && !i.add));
-        assert_eq!((items[6].state, &items[6].place), (State::Ready, &Place::Driver));
-        assert_eq!((items[7].state, &items[7].place, items[7].folder.as_ref()), (State::Ready, &Place::Windows, None));
-        assert_eq!(items[2].title(), "NVIDIA DLSS 310.9.16");
-        let list = List { known: true, items, ..List::default() };
-        assert_eq!(list.ready(), (8, 8));
+        assert!(items[..6].iter().all(|i| i.state == State::BuiltIn));
+        assert_eq!((items[6].state, items[7].state), (State::Ready, State::Ready));
     }
 
     #[test]
     fn missing_needed_is_a_problem_and_missing_optional_at_most_recommended() {
-        // No DLSS files on an RTX card: FSR plays, worth fixing, and a folder can be added.
-        let f = Facts { dlss: lacking("dlss", &[DLSS]), dlss_g: lacking("dlss", &[DLSS_G]), ..nvidia() };
+        // No DLSS files on an RTX card: FSR plays, worth fixing.
+        let f = Facts { dlss: lacking("dlss"), dlss_g: lacking("dlss"), ..nvidia() };
         let items = build(&f);
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 2 });
-        let dlss = &items[2];
-        assert_eq!((dlss.state, dlss.level(), dlss.add), (State::Missing, Level::Recommended, true));
-        assert_eq!(dlss.place, Place::GoesIn("dlss".into()));
-        assert!(dlss.detail().unwrap().contains(DLSS));
-        assert_eq!(List { known: true, items, ..List::default() }.ready(), (6, 8));
+        assert_eq!((items[2].state, items[2].level()), (State::Missing, Level::Recommended));
         // FSR chosen on that card: the same rows, nothing asked of the player.
         let items = build(&Facts { dlss_chosen: false, ..f.clone() });
-        assert_eq!((items[2].state, items[2].level(), items[2].add), (State::Optional, Level::Quiet, true));
+        assert_eq!((items[2].state, items[2].level()), (State::Optional, Level::Quiet));
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 0 });
         // The C++ runtime and the engine are needed: red.
-        let items = build(&Facts { vc: lacking("s", &["msvcp140.dll"]), ..amd() });
+        let items = build(&Facts { vc: lacking("s"), ..amd() });
         assert_eq!(count(&items), Summary { known: true, problems: 1, recommended: 0 });
-        assert_eq!((items[5].level(), items[5].add, &items[5].place), (Level::Problem, false, &Place::Windows));
+        assert_eq!(items[5].level(), Level::Problem);
         // Cmac not found: the game cannot start, and cmac's own files have no rows.
-        let items = build(&Facts { engine: lacking("cmac", &["cmac.exe"]), ..nvidia() });
+        let items = build(&Facts { engine: lacking("cmac"), ..nvidia() });
         assert_eq!(ids(&items), [Id::Cmac, Id::Dlss, Id::DlssFrameGen, Id::FidelityFx, Id::Reflex, Id::VcRuntime]);
         assert_eq!(count(&items).problems, 1);
         // No driver library, no controllers' file: optional, counted nowhere.
-        let beside = Facts { engine: there("cmac"), sdl: lacking("cmac", &[SDL]), driver: lacking("s", &["nvapi64.dll"]), ..nvidia() };
+        let beside = Facts { engine: there("cmac"), sdl: lacking("cmac"), driver: lacking("s"), ..nvidia() };
         let items = build(&beside);
         assert_eq!((items[5].state, items[6].state), (State::Optional, State::Optional));
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 0 });
-        assert_eq!(List { known: true, items, ..List::default() }.ready(), (6, 6));
-    }
-
-    #[test]
-    fn a_drivers_row_names_no_file() {
-        let item = build(&Facts { driver: lacking("s", &["amdxc64.dll"]), ..amd() }).remove(4);
-        assert_eq!((item.id, item.state, item.missing.is_empty()), (Id::AntiLag, State::Optional, true));
-    }
-
-    #[test]
-    fn a_file_version_is_read_and_shown_short() {
-        let mut file = fixed(0x00D8_850F, [442, 0, 18432, 0]);
-        file.extend([0xCC; 3]);
-        file.extend(fixed(0x0001_0000, [310, 9, 16, 0]));
-        assert_eq!(file_version(&file), Some([310, 9, 16, 0]));
-        assert_eq!(file_version(b"MZ, and nothing of a version"), None);
-        assert_eq!(file_version(&fixed(0x0001_0000, [1, 2, 3, 4])[..12]), None);
-        assert_eq!(dotted([310, 9, 16, 0], 3), "310.9.16");
-        assert_eq!(dotted([1, 620, 2, 0], 3), "1.620.2");
-        assert_eq!(dotted([14, 51, 36247, 0], 2), "14.51");
-        assert_eq!(dotted([3, 0, 0, 0], 3), "3.0");
-        // From a file: its end first, then all of it.
-        let dir = tempfile::tempdir().unwrap();
-        let big = dir.path().join("big.dll");
-        let mut bytes = fixed(0x0001_0000, [2, 14, 16, 0]);
-        bytes.resize(5 << 20, 0);
-        std::fs::write(&big, &bytes).unwrap();
-        assert_eq!(version_of(&big), Some([2, 14, 16, 0]));
-        bytes.extend(fixed(0x0001_0000, [3, 4, 20, 0]));
-        std::fs::write(&big, &bytes).unwrap();
-        assert_eq!(version_of(&big), Some([3, 4, 20, 0]));
-        assert_eq!(version_of(&dir.path().join("none.dll")), None);
     }
 
     #[test]
@@ -813,7 +536,7 @@ mod tests {
         let here = dir.path().join("game");
         // Nothing: it would go beside the program.
         let none = cmac_found(&here, None, (false, None));
-        assert_eq!((none.there, none.folder.clone(), none.missing.clone()), (false, Some(here.join("cmac")), vec!["cmac.exe"]));
+        assert_eq!((none.there, none.folder), (false, Some(here.join("cmac"))));
         // A cmac folder beside the program, complete only with its runtime and shaders.
         touch(&here.join("cmac").join("cmac.exe"));
         assert!(!cmac_found(&here, None, (false, None)).there);
@@ -823,13 +546,12 @@ mod tests {
         assert_eq!((beside.inside, beside.there, beside.folder.clone()), (false, true, Some(here.join("cmac"))));
         // Its own files beside it: the runtime there, SDL3 not.
         assert!(beside_cmac(&beside, CORE, "D3D12").there);
-        let sdl = beside_cmac(&beside, SDL, "");
-        assert_eq!((sdl.there, sdl.missing), (false, vec![SDL]));
+        assert!(!beside_cmac(&beside, SDL, "").there);
         // The one in the exe goes before it, unpacked yet or not.
         let packed = cmac_found(&here, None, (true, None));
         assert_eq!((packed.inside, packed.there, packed.folder.clone()), (true, true, None));
         let sdl = beside_cmac(&packed, SDL, "");
-        assert_eq!((sdl.inside, sdl.there, sdl.missing.is_empty()), (true, true, true));
+        assert_eq!((sdl.inside, sdl.there), (true, true));
         // And a named one before both.
         let named = dir.path().join("own").join("cmac.exe");
         touch(&named);
@@ -843,11 +565,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let here = dir.path();
         let packed = fsr_found(here, None, (true, Some(here.join("unpacked"))));
-        assert_eq!((packed.inside, packed.there, packed.version.as_deref()), (true, true, Some(FSR_RELEASE)));
+        assert_eq!((packed.inside, packed.there), (true, true));
         // A folder beside the program with the upscaler is taken, whole or not.
         touch(&here.join("fidelityfx").join(FSR[1]));
         let beside = fsr_found(here, None, (true, None));
-        assert_eq!((beside.inside, beside.there, beside.missing), (false, false, vec![FSR[0], FSR[2]]));
+        assert_eq!((beside.inside, beside.there), (false, false));
         // A named folder before both.
         let named = here.join("named");
         for file in FSR {
@@ -855,56 +577,6 @@ mod tests {
         }
         let found = fsr_found(here, Some(&named), (true, None));
         assert_eq!((found.there, found.folder), (true, Some(named)));
-    }
-
-    /// Every text the list can show is in the English catalog (and so, by
-    /// `mudskipper-core`'s test, in all nine).
-    #[test]
-    fn every_text_of_the_list_is_in_the_catalogs() {
-        use mudskipper_core::i18n::english;
-        let lists = [build(&nvidia()), build(&amd())];
-        for item in lists.iter().flatten() {
-            assert!(english(item.tag).is_some(), "{}", item.tag);
-            assert!(english(item.why.0).is_some(), "{}", item.why.0);
-        }
-        for key in [
-            "launcher.runtimes.name.cmac",
-            "launcher.runtimes.name.vc",
-            "launcher.runtimes.state.ready",
-            "launcher.runtimes.state.missing",
-            "launcher.runtimes.state.built_in",
-            "launcher.runtimes.state.optional",
-            "launcher.runtimes.place.inside",
-            "launcher.runtimes.place.beside",
-            "launcher.runtimes.place.goes_in",
-            "launcher.runtimes.place.driver",
-            "launcher.runtimes.place.windows",
-            "launcher.runtimes.detail.missing",
-            "launcher.runtimes.why.agility_version",
-            "launcher.runtimes.why.dlss_fg",
-            "launcher.runtimes.why.sdl",
-            "launcher.runtimes.why.driver",
-            "launcher.runtimes.use.fsr",
-            "launcher.runtimes.use.fsr_backup",
-            "launcher.runtimes.pick.dlss",
-            "launcher.runtimes.pick.agility",
-            "launcher.runtimes.said.copied",
-            "launcher.runtimes.said.already",
-            "launcher.runtimes.said.not_there",
-            "launcher.runtimes.said.failed",
-            "launcher.runtimes.said.no_picker",
-            "launcher.runtimes.sub",
-            "launcher.runtimes.count",
-            "launcher.runtimes.all_ready",
-            "launcher.runtimes.to_fix",
-            "launcher.runtimes.checking",
-            "launcher.runtimes.checking_text",
-            "launcher.runtimes.check_again",
-            "launcher.runtimes.open_folder",
-            "launcher.runtimes.add_files",
-        ] {
-            assert!(english(key).is_some(), "{key}");
-        }
     }
 
     /// A look at this PC itself ends and tells of its engine and the C++ runtime.

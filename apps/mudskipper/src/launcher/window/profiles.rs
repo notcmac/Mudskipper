@@ -2427,7 +2427,6 @@ fn tune_now(window: HWND, c: &Choices) {
     let plan = Plan {
         how: How::Track(learning::TUNE_TRACK),
         repeats: learning::TUNE_REPEATS,
-        seconds: benchmark::SECONDS[0],
         warm: false,
         uncapped: true,
         variants: Vec::new(),
