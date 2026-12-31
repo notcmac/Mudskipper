@@ -24,10 +24,13 @@
 //! output size (a pass and its memory per frame), not done.
 //!
 //! Memory: one RGBA16F picture (N kept) and two R8_UINT masks (by frame, as the follow field's), all at the stash
-//! texture's size: at a 2560 x 1440 render 29.5 + 7.4 MB [estimate: 8 + 2 x 1 bytes a texel].
+//! texture's size: at a 2560 x 1440 render 29.5 + 7.4 MB [estimate: 8 + 2 x 1 bytes a texel], counted in
+//! `memory::made` when made and taken off by `memory::freed` when a retired set is let go.
 //!
-//! Built only by the warm-up ([`warm`]), never on the present path; with the switch off nothing is built, made or
-//! bound, and every slide is as before byte for byte.
+//! The passes are built only by the warm-up ([`warm`]), never on the present path. The textures need the stash's
+//! size, GDFG's, known only at the first slide and at each resize: they are made there (three plain creations, no
+//! compile); a size whose textures failed is not tried again until a new size. With the switch off nothing is built,
+//! made or bound, and every slide is as before byte for byte.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -201,6 +204,18 @@ struct Tex {
     mask: [ID3D12Resource; 2],
 }
 
+/// The bytes of one [`Tex`] set at a stash texture of `size` (pure): N kept (8 a texel) and two masks (1 each), as
+/// counted by `memory::made` and taken off by `memory::freed`.
+fn tex_bytes(size: [u32; 2]) -> u64 {
+    u64::from(size[0]) * u64::from(size[1]) * (8 + 2)
+}
+
+/// Whether a set for a stash texture of `size` is made now (pure): none held at that size, and no failure at that
+/// size already (a failed size is tried again only after a new size).
+fn make_now(held: Option<[u32; 2]>, failed: Option<[u32; 2]>, size: [u32; 2]) -> bool {
+    held != Some(size) && failed != Some(size)
+}
+
 /// A mask's key: its frame and the stash's used part it was made at.
 type Key = (u64, [u32; 2]);
 
@@ -218,6 +233,8 @@ struct Back {
     /// recording, not the settle, because a slide that fails can still leave its list running (the inline
     /// present-queue path, `Unsent::Unsignalled`) with `sent` one frame behind; see [`had_last`].
     kept_for: Option<Key>,
+    /// The stash size whose textures could not be made: not tried again until the size changes ([`make_now`]).
+    failed: Option<[u32; 2]>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `BACK`'s lock.
@@ -264,7 +281,7 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
         return done.is_ok();
     }
     let made = Passes::new(device)
-        .map(|passes| Back { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None, kept_for: None })
+        .map(|passes| Back { passes, tex: None, retired: Vec::new(), pending: None, sent: None, undo: None, kept_for: None, failed: None })
         .map_err(|e| tracing::warn!(error = %e, "mud-vision: the backward checks did not build; the slides go without them"));
     BACK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(made).is_ok()
 }
@@ -293,10 +310,29 @@ pub(crate) fn mask_for(
         ((stash.share[0] * size[0] as f32).round() as u32).clamp(1, size[0]),
         ((stash.share[1] * size[1] as f32).round() as u32).clamp(1, size[1]),
     ];
-    b.retired.retain(|(_, at)| n < at.saturating_add(RETIRE_FRAMES));
-    if b.tex.as_ref().is_none_or(|t| t.size != size) {
+    b.retired.retain(|(t, at)| {
+        let keep = n < at.saturating_add(RETIRE_FRAMES);
+        if !keep {
+            super::memory::freed(tex_bytes(t.size));
+        }
+        keep
+    });
+    // (The stash's size is GDFG's, known only at the first slide and at each resize, so the set is made here, counted
+    // in the memory book; a size whose set failed is not tried every frame, only again after a new size.)
+    let held = b.tex.as_ref().map(|t| t.size);
+    if held != Some(size) {
+        if !make_now(held, b.failed, size) {
+            return None;
+        }
         let p = &b.passes;
-        let made = Tex { size, kept: p.tex(size, KEPT_FORMAT)?, mask: [p.tex(size, MASK_FORMAT)?, p.tex(size, MASK_FORMAT)?] };
+        let made = (|| Some(Tex { size, kept: p.tex(size, KEPT_FORMAT)?, mask: [p.tex(size, MASK_FORMAT)?, p.tex(size, MASK_FORMAT)?] }))();
+        let Some(made) = made else {
+            b.failed = Some(size);
+            tracing::warn!(width = size[0], height = size[1], "mud-vision: the backward checks' textures were not made; the slides go without them until a new size");
+            return None;
+        };
+        b.failed = None;
+        super::memory::made(tex_bytes(size));
         if let Some(old) = b.tex.replace(made) {
             b.retired.push((old, n));
         }
@@ -700,6 +736,18 @@ mod tests {
         let s = panel();
         let m = twin::mask(&s.stash, &s.picture(0.0), None);
         assert!(m.px.iter().all(|p| p[0] == 0.0));
+    }
+
+    /// A failed set is not tried again at the same size (no creation every frame), only after a new size.
+    #[test]
+    fn a_failed_size_waits_for_a_new_size() {
+        let (a, b) = ([1280, 720], [1920, 1080]);
+        assert!(make_now(None, None, a));
+        assert!(!make_now(Some(a), None, a));
+        assert!(!make_now(None, Some(a), a), "failed at this size: not again");
+        assert!(make_now(None, Some(a), b), "a new size: tried again");
+        assert!(!make_now(Some(a), Some(b), a), "held at this size: nothing made");
+        assert_eq!(tex_bytes([2560, 1440]), 2560 * 1440 * 10);
     }
 
     #[test]

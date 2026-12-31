@@ -413,19 +413,50 @@ struct Passes {
     retired: Vec<(ID3D12Resource, u64)>,
     /// Slides recorded (for [`TILE_RETIRE`]).
     slides: u64,
-    /// The cut pass (STEADY2's CUTS), built the first time a slide asks for it; Err: it did not build (no cut pass).
+    /// The cut pass (STEADY2's CUTS), built with the passes when the switch is on ([`warm`]), else the first time a
+    /// slide asks for it (tests); Err: it did not build (no cut pass).
     cuts: Option<Result<Cuts, ()>>,
 }
 
 /// The cut pass (`cuts.hlsl`): its pipeline, a ring of verdict texels (R32G32B32A32_FLOAT, at rest in unordered
-/// access) and their read-back for the black box's counts (never waited for: read `LAG` slides on).
+/// access) and their read-back for the black box's counts (never waited for: a slot is read `LAG` slides on, and
+/// only once its own list has been seen run, [`SlotRan`]).
 struct Cuts {
     pipe: ID3D12PipelineState,
     tex: Vec<ID3D12Resource>,
     next: usize,
     back: Option<ID3D12Resource>,
     slot: u32,
-    written: [bool; CUT_BACK as usize],
+    /// Each read-back slot's copy in flight: set once the list that copies into it has run (or will never run).
+    ran: [Option<std::sync::Arc<std::sync::atomic::AtomicBool>>; CUT_BACK as usize],
+}
+
+/// A read-back slot's lease, held with the slide's list (`inputs::hold_until_run`): let go behind the list's own
+/// signal on its own queue's fence (`dlssfg`'s retiring), by the present queue once it ran unsignalled, or at once
+/// where the list was never sent. Its drop says the slot's copy has landed or never will: reading it then is safe.
+struct SlotRan(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for SlotRan {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// What the read of a slot `LAG` slides back does (pure): nothing written there, read it (its list has run), or skip
+/// it (its list not seen run yet: the queue is more than `LAG` slides behind; counted, never waited for).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotRead {
+    Empty,
+    Read,
+    Skip,
+}
+
+fn slot_read(ran: Option<bool>) -> SlotRead {
+    match ran {
+        None => SlotRead::Empty,
+        Some(true) => SlotRead::Read,
+        Some(false) => SlotRead::Skip,
+    }
 }
 
 /// The black box's counts since the start (1016 aux 1): verdicts read back, of them cuts, mode-0 slides recorded
@@ -433,11 +464,18 @@ struct Cuts {
 static CUTS_JUDGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CUTS_FOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static EDGE_SLIDES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Verdict slots skipped because their list was not yet seen run when they came up (1016 aux 1's note).
+static CUTS_UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// [verdicts read back, cuts among them, slides with EDGEMOTION] since the start.
 pub(crate) fn cut_counts() -> [u64; 3] {
     use std::sync::atomic::Ordering::Relaxed;
     [CUTS_JUDGED.load(Relaxed), CUTS_FOUND.load(Relaxed), EDGE_SLIDES.load(Relaxed)]
+}
+
+/// Verdict slots skipped since the start, their list not yet seen run ([`SlotRan`]).
+pub(crate) fn cut_unread() -> u64 {
+    CUTS_UNREAD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Counts one read-back verdict texel (x 1 a cut, w 1 + the points judged; all 0: its list never ran). Pure.
@@ -500,7 +538,7 @@ impl Cuts {
                 &mut back,
             );
             super::memory::made(u64::from(CUT_BACK) * CUT_BACK_STEP + CUT_RING as u64 * 65536);
-            Ok(Cuts { pipe, tex, next: 0, back, slot: 0, written: [false; CUT_BACK as usize] })
+            Ok(Cuts { pipe, tex, next: 0, back, slot: 0, ran: [const { None }; CUT_BACK as usize] })
         }
     }
 
@@ -511,14 +549,19 @@ impl Cuts {
         t
     }
 
-    /// The read-back slot for this slide, after the one `LAG` slides back is read (its list has surely run).
+    /// The read-back slot for this slide (its lease held with the list being recorded), after the one `LAG` slides
+    /// back is read where its list has been seen run; where not, it is skipped and counted ([`cut_unread`]).
     fn back_slot(&mut self) -> Option<u32> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let back = self.back.clone()?;
         let at = self.slot;
         self.slot = (at + 1) % CUT_BACK;
         let old = (at + CUT_BACK - LAG) % CUT_BACK;
-        if self.written[old as usize] {
-            self.written[old as usize] = false;
+        let read = slot_read(self.ran[old as usize].take().map(|r| r.load(Acquire)));
+        if read == SlotRead::Skip {
+            CUTS_UNREAD.fetch_add(1, Relaxed);
+        }
+        if read == SlotRead::Read {
             let (b, e) = (old as usize * CUT_BACK_STEP as usize, old as usize * CUT_BACK_STEP as usize + 16);
             let range = D3D12_RANGE { Begin: b, End: e };
             let mut data = std::ptr::null_mut();
@@ -542,7 +585,9 @@ impl Cuts {
                 }
             }
         }
-        self.written[at as usize] = true;
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::inputs::hold_until_run(Box::new(SlotRan(ran.clone())));
+        self.ran[at as usize] = Some(ran);
         Some(at)
     }
 }
@@ -553,7 +598,7 @@ unsafe impl Send for Passes {}
 static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
 
 impl Passes {
-    fn new(device: &ID3D12Device, tiles: bool) -> windows::core::Result<Passes> {
+    fn new(device: &ID3D12Device, tiles: bool, cuts: bool) -> windows::core::Result<Passes> {
         let code = crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
@@ -588,8 +633,20 @@ impl Passes {
             if tiles {
                 p.tiles_pipe();
             }
+            if cuts {
+                p.cuts_pass();
+            }
             Ok(p)
         }
+    }
+
+    /// The cut pass, built the first time (a failure said once, then None every time): by [`warm`] when the switch
+    /// is on, so never on the present path then; tests that ask for CUTS without the switch build it at their first slide.
+    fn cuts_pass(&mut self) -> Option<&mut Cuts> {
+        if self.cuts.is_none() {
+            self.cuts = Some(Cuts::new(&self.device, &self.root).map_err(|e| tracing::warn!(error = %e, "mud-vision: the cut pass did not build; no cut verdicts")));
+        }
+        self.cuts.as_mut().and_then(|r| r.as_mut().ok())
     }
 
     /// TILES' pipeline, built the first time (a failure said once, then None every time).
@@ -764,7 +821,8 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
     if let Some(done) = PASSES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return done.is_ok();
     }
-    let made = Passes::new(device, super::switches::config().tiles).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
+    let cfg = super::switches::config();
+    let made = Passes::new(device, cfg.tiles, cfg.cuts).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() && made.is_err() {
         super::switches::turn_off(super::OffReason::PassesFailed);
@@ -782,7 +840,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
         let made = crate::host::host().ok_or(()).and_then(|h| {
-            Passes::new(&h.device, i.extra.tiles).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
+            Passes::new(&h.device, i.extra.tiles, super::switches::config().cuts).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
         });
         if made.is_err() {
             super::switches::turn_off(super::OffReason::PassesFailed);
@@ -926,10 +984,8 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     if i.mode == MODE_NEXT && i.next.is_some() {
         steady2 = i.extra.steady2.unwrap_or_else(super::steady::flags2) & (flag2::CUTS | flag2::EDGEMOTION);
         if steady2 & flag2::CUTS != 0 && i.n_stash.is_some() {
-            if p.cuts.is_none() {
-                p.cuts = Some(Cuts::new(&p.device, &p.root).map_err(|e| tracing::warn!(error = %e, "mud-vision: the cut pass did not build; no cut verdicts")));
-            }
-            if let Some(Ok(c)) = p.cuts.as_mut() {
+            // (Built by `warm` with the switch on: never compiled here then.)
+            if let Some(c) = p.cuts_pass() {
                 let t = c.texel();
                 cut = Some((t, c.back_slot()));
             }
@@ -1178,6 +1234,19 @@ mod tests {
         for f in [include_str!("slide.hlsl"), include_str!("steady.hlsl")] {
             assert!(!f.contains("& stencil_mask)"));
         }
+    }
+
+    /// A verdict slot is read only once the lease held with its list has gone (no fence waited for).
+    #[test]
+    fn a_verdict_slot_is_read_only_once_its_list_ran() {
+        use std::sync::atomic::{AtomicBool, Ordering::Acquire};
+        assert_eq!(slot_read(None), SlotRead::Empty, "nothing copied there");
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let lease = SlotRan(ran.clone());
+        assert_eq!(slot_read(Some(ran.load(Acquire))), SlotRead::Skip, "its list not seen run: skipped, never waited for");
+        // (The lease goes behind the list's own signal, or at once where the list was never sent.)
+        drop(lease);
+        assert_eq!(slot_read(Some(ran.load(Acquire))), SlotRead::Read);
     }
 
     /// A read-back verdict texel: counted when its list ran (w 1 + the points judged), a cut when x is 1.
