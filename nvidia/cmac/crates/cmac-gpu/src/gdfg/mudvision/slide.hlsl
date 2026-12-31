@@ -24,6 +24,28 @@
 
 #define MV_DEPTH_TOL 0.1
 
+// `CMAC_AMD_MUDVISION_TILES` (slide.rs, tiles.hlsl): N+1's tiles at t17, GDFG's `tiles` (gdfg.hlsl:112-128) over
+// N+1's motion and depth as mode 0 reads them: one texel for each 32 x 32 output-pixel tile, xy the largest motion
+// of 8 x 8 points of it, zw its farthest surface's motion (backward, N+1 to N, in shares, as `cand`). The steady2
+// word is stencil_mask's upper half (the classes are 8 bits; the root signature has no word left): its bit
+// MV_S2_TILES says the tiles are bound (mode 0 only). Then mode 0 (GDFG's starts, gdfg.hlsl:391-445) also starts
+// from the 3 x 3 tiles' largest motions around x's tile, and where a tile within two moves more than a tile a frame
+// from the 5 x 5 ring's too, every start with 6 steps, not 3 (a fast thin limb or wire whose motion no start had:
+// missed in N+1, so drawn twice); and the background carried on (nothing landed, or a revealed landing with no N
+// point at its depth around) moves by x's tile's farthest surface's motion (GDFG's BACKFILL vb, gdfg.hlsl:636-646),
+// not the farthest of the 4 points 8 pixels away (all of them a subject wider than 16 pixels). Unset: as before.
+#define MV_S2_TILES (1u << 17)
+#define MV_TILE_PX 32.0
+Texture2D<float4> MvTiles : register(t17);
+bool mv_tiles_on() { return mode == 0u && (stencil_mask & MV_S2_TILES) != 0u; }
+// The tile of uv (output pixels / MV_TILE_PX), and a tile's texel (clamped to the grid).
+int2 mv_tile_of(float2 uv) { return int2(floor(saturate(uv) * out_size / MV_TILE_PX)); }
+float4 mv_tile_at(int2 t) {
+    uint tw, th;
+    MvTiles.GetDimensions(tw, th);
+    return MvTiles.Load(int3(clamp(t, int2(0, 0), int2(tw, th) - 1), 0));
+}
+
 float mv_maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
 
 // N's HUD-less picture sampled bicubic at uv (Catmull-Rom from 9 bilinear taps, as the gap frames).
@@ -73,6 +95,28 @@ float2 mv_own_motion(float2 uv) {
     return clamp(v, -0.5, 0.5);
 }
 
+// Mode 0, one start v0 (a backward motion in shares): its fixed-point steps (3, or 6 when `wide`), and where it lands
+// (within a pixel and a twentieth of the step), the nearer N+1 surface taken (the first of equals kept).
+void mv_next_start(float2 x, float s, float2 v0, bool wide, inout bool found, inout float bn, inout float2 bq, inout float2 bm) {
+    float2 q = x - s * v0;
+    float2 m = mv_next_motion(q);
+    [unroll] for (int it = 0; it < 6; it++) {
+        if (it < 3 || wide) {
+            q = x - s * m;
+            m = mv_next_motion(q);
+        }
+    }
+    float e = length((q + s * m - x) * out_size);
+    bool inside = all(q >= 0.0) && all(q <= 1.0);
+    float n = mv_next_near(q);
+    if (inside && e < 1.0 + 0.05 * length(s * m * out_size) && (!found || n > bn)) {
+        found = true;
+        bn = n;
+        bq = q;
+        bm = m;
+    }
+}
+
 // Mode 0. True: x lands on an N+1 surface seen in N; src where it was in N, n1 its nearness, land the N+1 point it
 // landed on. False: src the revealed point's source (around, or the background carried on); land x when nothing
 // landed. landed: a start landed (after DIL), seen in N or not; kept_far: it landed, N had covered it and the search
@@ -95,25 +139,35 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         float nk = mv_next_near(at);
         if (nk < far) { far = nk; bg = cand[k + 2]; }
     }
+    // (TILES: x's tile's farthest surface's motion is the background's; wide where a tile within two moves more than a
+    // tile a frame (GDFG's MUD_FRAMEGEN_WIDE_SEARCH).)
+    bool tl = mv_tiles_on();
+    bool wide = false;
+    int2 tc = mv_tile_of(x);
+    if (tl) {
+        bg = mv_tile_at(tc).zw;
+        float big = 0.0;
+        [loop] for (int j0 = -2; j0 <= 2; j0++)
+            [loop] for (int i0 = -2; i0 <= 2; i0++) big = max(big, length(mv_tile_at(tc + int2(i0, j0)).xy * out_size / MV_TILE_PX));
+        wide = big > 1.0;
+    }
     bool found = false;
     float bn = -3.4e38;
     float2 bq = x, bm = float2(0.0, 0.0);
-    [unroll] for (int c = 0; c < 7; c++) {
-        float2 q = x - s * cand[c];
-        float2 m = mv_next_motion(q);
-        [unroll] for (int it = 0; it < 3; it++) {
-            q = x - s * m;
-            m = mv_next_motion(q);
-        }
-        float e = length((q + s * m - x) * out_size);
-        bool inside = all(q >= 0.0) && all(q <= 1.0);
-        float n = mv_next_near(q);
-        if (inside && e < 1.0 + 0.05 * length(s * m * out_size) && (!found || n > bn)) {
-            found = true;
-            bn = n;
-            bq = q;
-            bm = m;
-        }
+    [unroll] for (int c = 0; c < 7; c++) mv_next_start(x, s, cand[c], wide, found, bn, bq, bm);
+    // (TILES: the 3 x 3 tiles' largest motions, then (wide) the 5 x 5 ring's; a start within half a render texel of x's
+    // own motion or of none adds nothing (GDFG's rule).)
+    if (tl) {
+        [unroll] for (int tr = 0; tr < 2; tr++)
+            [loop] for (int tj = -2; tj <= 2; tj++)
+                [loop] for (int ti = -2; ti <= 2; ti++) {
+                    bool ring = abs(ti) == 2 || abs(tj) == 2;
+                    if (ring == (tr == 1) && (!ring || wide)) {
+                        float2 v0 = mv_tile_at(tc + int2(ti, tj)).xy;
+                        if (length((v0 - cand[0]) * render_size) >= 0.5 && length(v0 * render_size) >= 0.5)
+                            mv_next_start(x, s, v0, wide, found, bn, bq, bm);
+                    }
+                }
     }
     // (STEADY's DIL: onto a thin surface of N+1 around the landing, steady.hlsl.)
     if (mv_has(MV_FLAG_STEADY_DIL)) mv_steady_land(x, s, found, bq, bm, bn);

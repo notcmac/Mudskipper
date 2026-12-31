@@ -29,7 +29,8 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("inputcam.hlsl"),
     include_str!("follow.hlsl"),
     include_str!("steady.hlsl"),
-    include_str!("slide.hlsl")
+    include_str!("slide.hlsl"),
+    include_str!("tiles.hlsl")
 );
 
 pub(crate) struct SlideInputs<'a> {
@@ -67,6 +68,32 @@ pub(crate) struct Extra<'a> {
     /// STEADY's STEP: the camera step N -> N+1 over N-1 -> N (`steady::step_of`), mode 0 only; sent in cam_override's
     /// first word (unused in mode 0). None: STEP dropped for this slide (the stash motion as it is).
     pub step: Option<f32>,
+    /// `CMAC_AMD_MUDVISION_TILES` (`switches::Config::tiles`): N+1's tiles made by this pass's own tiles pass
+    /// (`tiles.hlsl`) ahead of the slide on the same list, bound at t17, the steady2 word's [`S2_TILES`] set; mode 0
+    /// with N+1's motion only. False: nothing made or bound, mode 0 as before.
+    pub tiles: bool,
+}
+
+/// The steady2 word's TILES bit (`slide.hlsl`'s `MV_S2_TILES`), in `MvConst.stencil_mask`'s upper half (the stencil
+/// classes are 8 bits; the root signature has no word left: 62 constants and 2 tables are its 64).
+pub(crate) const S2_TILES: u32 = 1 << 17;
+/// `slide.hlsl`'s `MV_TILE_PX`: the tiles' side in output pixels (GDFG's and the gap frames' 32).
+pub(crate) const TILE_PX: u32 = 32;
+/// The tiles' texture (one texel a tile: the largest motion, the farthest surface's).
+const TILE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+/// Slides recorded after a tiles' texture is let go (a new picture size) before it is released: the lists that read it
+/// have surely run by then (the timer reads its pairs `LAG` slides on).
+const TILE_RETIRE: u32 = 64;
+
+/// A tiles' texture's bytes (16 a texel).
+fn tile_bytes_of(t: &ID3D12Resource) -> u64 {
+    let (size, _) = size_of_tex(t);
+    u64::from(size[0]) * u64::from(size[1]) * 16
+}
+
+/// The tiles across and down for a picture of `out` (pure).
+pub(crate) fn tile_grid(out: [u32; 2]) -> [u32; 2] {
+    [out[0].div_ceil(TILE_PX).max(1), out[1].div_ceil(TILE_PX).max(1)]
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -95,11 +122,11 @@ const UI_TOL: f32 = 0.02;
 const STENCIL_ALL: u32 = 0xFF;
 /// Root constants (`common.hlsl`, see "L00 changes" 2).
 const CONSTANTS: usize = 62;
-/// Descriptors a set takes: 16 shader resources, then 2 unordered-access views.
-const SRVS: u32 = 16;
+/// Descriptors a set takes: 18 shader resources (t16 spare, t17 TILES' tiles), then 2 unordered-access views.
+const SRVS: u32 = 18;
 const PER: u32 = SRVS + 2;
 /// Sets of descriptors in our heap, used in turn (lists recorded before may not have run yet).
-const SETS: u32 = 64;
+const SETS: u32 = 96;
 /// Timestamp pairs in the ring, how many slides on a pair is read, and the samples kept.
 const PAIRS: u32 = 64;
 const LAG: u32 = 16;
@@ -337,6 +364,15 @@ struct Passes {
     /// Formats asked whether a shader can store to them.
     stores: Vec<(i32, bool)>,
     timer: Option<Timer>,
+    /// TILES' pass (`mv_tiles` in [`SOURCE`], the slide's root signature): built with the passes when the switch is on
+    /// ([`warm`]), else the first time a slide asks for it; Err once it failed (no tiles, the slides as before).
+    tiles_pipe: Option<Result<ID3D12PipelineState, ()>>,
+    /// The tiles' texture and its grid (at rest in a compute shader's read).
+    tile_tex: Option<(ID3D12Resource, [u32; 2])>,
+    /// Tiles' textures let go at a new picture size, with the slide count they were let go at.
+    retired: Vec<(ID3D12Resource, u64)>,
+    /// Slides recorded (for [`TILE_RETIRE`]).
+    slides: u64,
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `PASSES`' lock.
@@ -345,7 +381,7 @@ unsafe impl Send for Passes {}
 static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
 
 impl Passes {
-    fn new(device: &ID3D12Device) -> windows::core::Result<Passes> {
+    fn new(device: &ID3D12Device, tiles: bool) -> windows::core::Result<Passes> {
         let code = crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
@@ -362,8 +398,93 @@ impl Passes {
                 NodeMask: 0,
             })?;
             let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            Ok(Passes { device: device.clone(), root, pipe, heap, step, next: 0, stores: Vec::new(), timer: Timer::new(device) })
+            let mut p = Passes {
+                device: device.clone(),
+                root,
+                pipe,
+                heap,
+                step,
+                next: 0,
+                stores: Vec::new(),
+                timer: Timer::new(device),
+                tiles_pipe: None,
+                tile_tex: None,
+                retired: Vec::new(),
+                slides: 0,
+            };
+            if tiles {
+                p.tiles_pipe();
+            }
+            Ok(p)
         }
+    }
+
+    /// TILES' pipeline, built the first time (a failure said once, then None every time).
+    fn tiles_pipe(&mut self) -> Option<ID3D12PipelineState> {
+        if self.tiles_pipe.is_none() {
+            let made = crate::host::compile(SOURCE, s!("mv_tiles"), s!("cs_5_1")).and_then(|code| {
+                // SAFETY: the slide's root signature (the same RS string); a plain creation.
+                unsafe {
+                    self.device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&self.root),
+                        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                        ..Default::default()
+                    })
+                }
+            });
+            self.tiles_pipe = Some(made.map_err(|e| tracing::warn!(error = %e, "mud-vision: the tiles pass did not build; slide 2 without tiles")));
+        }
+        self.tiles_pipe.as_ref().and_then(|r| r.as_ref().ok()).cloned()
+    }
+
+    /// The tiles' texture for a picture of `out` (at rest in a compute shader's read); a texture of another grid is
+    /// retired, released [`TILE_RETIRE`] slides on.
+    fn tiles_for(&mut self, out: [u32; 2]) -> Option<ID3D12Resource> {
+        let grid = tile_grid(out);
+        let slides = self.slides;
+        self.retired.retain(|(t, at)| {
+            let keep = slides < at.saturating_add(u64::from(TILE_RETIRE));
+            if !keep {
+                super::memory::freed(tile_bytes_of(t));
+            }
+            keep
+        });
+        if let Some((t, g)) = &self.tile_tex
+            && *g == grid
+        {
+            return Some(t.clone());
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(grid[0]),
+            Height: grid[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: TILE_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation of a texture of ours.
+        unsafe {
+            self.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    None,
+                    &mut made,
+                )
+                .ok()?;
+        }
+        let made = made?;
+        super::memory::made(tile_bytes_of(&made));
+        if let Some((old, _)) = self.tile_tex.replace((made.clone(), grid)) {
+            self.retired.push((old, slides));
+        }
+        Some(made)
     }
 
     /// Whether a shader can store to a texture of `format`.
@@ -468,7 +589,7 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
     if let Some(done) = PASSES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return done.is_ok();
     }
-    let made = Passes::new(device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
+    let made = Passes::new(device, super::switches::config().tiles).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() && made.is_err() {
         super::switches::turn_off(super::OffReason::PassesFailed);
@@ -486,7 +607,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
         let made = crate::host::host().ok_or(()).and_then(|h| {
-            Passes::new(&h.device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
+            Passes::new(&h.device, i.extra.tiles).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
         });
         if made.is_err() {
             super::switches::turn_off(super::OffReason::PassesFailed);
@@ -595,6 +716,19 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         }
         flags |= steady;
     }
+    p.slides += 1;
+    // (TILES: N+1's tiles made by our tiles pass just ahead of the slide, read at t17; mode 0 with N+1's motion only.
+    // The pass or its texture not had: the bit unset, the slide as before.)
+    let tiles: Option<(ID3D12PipelineState, ID3D12Resource)> = if i.extra.tiles && i.mode == MODE_NEXT && i.next.is_some() {
+        p.tiles_pipe().and_then(|pipe| p.tiles_for(out_size).map(|tex| (pipe, tex)))
+    } else {
+        None
+    };
+    let mut steady2 = 0;
+    if let Some((_, tex)) = &tiles {
+        srvs[17] = Some((tex, TILE_FORMAT));
+        steady2 |= S2_TILES;
+    }
     let consts = Consts {
         cam_override: cam.unwrap_or(UNIT),
         shadow_n1,
@@ -607,7 +741,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         render_size: render,
         motion_scale: scale,
         input_rot: i.extra.rot.unwrap_or([0.0; 2]),
-        stencil_mask: STENCIL_ALL,
+        stencil_mask: STENCIL_ALL | steady2,
         stash_share,
     }
     .pack();
@@ -626,13 +760,22 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         *LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(consts);
     }
     let table = p.table(&srvs, (i.out.0, od.Format), flags & flag::FILL != 0);
+    // (The tiles pass's set: the slide's inputs without t17, u0 the tiles.)
+    let tiles_table = tiles.as_ref().map(|(_, tex)| {
+        let mut ins = srvs;
+        ins[17] = None;
+        p.table(&ins, (tex, TILE_FORMAT), false)
+    });
     let list = i.list;
-    // SAFETY: an open list; our heap, root signature and pipeline; the inputs moved to a shader's read and put
-    // back, `out` to unordered access and back.
+    // SAFETY: an open list; our heap, root signature and pipelines; the inputs moved to a shader's read and put
+    // back, `out` to unordered access and back, the tiles to unordered access for their pass and back to a read.
     unsafe {
         let mut before: Vec<_> = moved.iter().map(|(t, s)| tr(t, *s, READ)).collect();
         if i.out.1 != UAV {
             before.push(tr(i.out.0, i.out.1, UAV));
+        }
+        if let Some((_, tex)) = &tiles {
+            before.push(tr(tex, READ, UAV));
         }
         if !before.is_empty() {
             list.ResourceBarrier(&before);
@@ -640,8 +783,16 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         let stamp = p.timer.as_mut().map(|t| t.begin(list));
         list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
         list.SetComputeRootSignature(&p.root);
-        list.SetPipelineState(&p.pipe);
         list.SetComputeRoot32BitConstants(0, CONSTANTS as u32, consts.as_ptr().cast(), 0);
+        if let (Some((pipe, tex)), Some(t)) = (&tiles, tiles_table) {
+            let grid = tile_grid(out_size);
+            list.SetPipelineState(pipe);
+            list.SetComputeRootDescriptorTable(1, t);
+            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: t.ptr + u64::from(SRVS * p.step) });
+            list.Dispatch(grid[0].div_ceil(8), grid[1].div_ceil(8), 1);
+            list.ResourceBarrier(&[tr(tex, UAV, READ)]);
+        }
+        list.SetPipelineState(&p.pipe);
         list.SetComputeRootDescriptorTable(1, table);
         list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(SRVS * p.step) });
         list.Dispatch(out_size[0].div_ceil(8), out_size[1].div_ceil(8), 1);
@@ -701,6 +852,24 @@ mod tests {
     fn source_compiles() {
         let code = crate::host::compile(super::SOURCE, s!("slide"), s!("cs_5_1")).expect("slide shader");
         assert!(!code.is_empty());
+        let tiles = crate::host::compile(super::SOURCE, s!("mv_tiles"), s!("cs_5_1")).expect("tiles pass");
+        assert!(!tiles.is_empty());
+    }
+
+    /// TILES' bit, tile size and slot are the shader's (and the twin's); the steady2 word never meets the classes.
+    #[test]
+    fn tiles_bits_and_slot_match_the_shader() {
+        let src = include_str!("slide.hlsl");
+        assert!(src.contains("#define MV_S2_TILES (1u << 17)") && S2_TILES == 1 << 17);
+        assert_eq!(crate::gdfg::mudvision::twin::S2_TILES, S2_TILES);
+        assert!(src.contains("#define MV_TILE_PX 32.0") && TILE_PX == 32);
+        assert!(src.contains("Texture2D<float4> MvTiles : register(t17);") && SRVS == 18);
+        assert!(include_str!("common.hlsl").contains("DescriptorTable(SRV(t0, numDescriptors=18))"));
+        assert!(include_str!("tiles.hlsl").contains("void mv_tiles(uint3 id : SV_DispatchThreadID)"));
+        assert_eq!(S2_TILES & STENCIL_ALL, 0);
+        assert_eq!(tile_grid([3840, 2160]), [120, 68]);
+        assert_eq!(tile_grid([2560, 1440]), [80, 45]);
+        assert_eq!(tile_grid([1, 1]), [1, 1]);
     }
 
     /// The constants land where `common.hlsl`'s packing puts them: 3 matrices (48 words), then a, mode, flags,
@@ -1071,7 +1240,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None, tiles: false },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());
