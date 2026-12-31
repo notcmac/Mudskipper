@@ -81,16 +81,8 @@ pub(crate) mod flag {
     /// that surface's landing (thin pine needles over far sand: the reveal search pasted sand dots between them on
     /// slide 2). Bit 16, the free bit below CHASE.
     pub const NEEDLE: u32 = 1 << 16;
-    /// With CHASE: where a covered landing's band is wide (a |bm| over 3 render texels), the background mirrored about
-    /// the edge the walk found (refined to a sixteenth of a texel, a texel out) instead of the edge's one texel stretched
-    /// over the band (the user's 2026-12-30 clip of the player running in a circle: horizontal stripes of the shirt's
-    /// and the skin's colour where a limb swung away, a second arm on slide 2). The gap slides' reveal walk the same
-    /// (`gapframe.rs` ext.w bit 16). And a band longer than the walk's 64 texels walked whole in 64 longer steps (a
-    /// chased pickup's road, about 135 texels a frame: cut short, the band's far end took the car itself, a copy of
-    /// its tailgate below it on slide 2). Bit 15, the free bit below NEEDLE.
-    pub const FILL: u32 = 1 << 15;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | FILL;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -100,8 +92,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 27] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle", "fill"];
-    const BITS: [u32; 27] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE, flag::FILL];
+    const WORDS: [&str; 26] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle"];
+    const BITS: [u32; 26] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -220,8 +212,6 @@ mod tests {
         assert_ne!(flag::ALL & flag::CHASE, 0, "chase on by default");
         assert_eq!(parse(Some("needle"), true), flag::NEEDLE);
         assert_ne!(flag::ALL & flag::NEEDLE, 0, "needle on by default");
-        assert_eq!(parse(Some("fill"), true), flag::FILL);
-        assert_ne!(flag::ALL & flag::FILL, 0, "fill on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -267,12 +257,9 @@ mod tests {
         assert_eq!(flag::CHASE, 1 << 17);
         assert!(src.contains("#define MV_FLAG_STEADY_NEEDLE (1u << 16)") && src.contains("#define MV_STEADY_NEEDLE_GAP 2"));
         assert_eq!(flag::NEEDLE, 1 << 16);
-        assert!(src.contains("#define MV_FLAG_STEADY_FILL (1u << 15)") && src.contains("#define MV_STEADY_FILL_NARROW 3.0"));
-        assert!(src.contains("#define MV_STEADY_FILL_MARGIN 1.0") && src.contains("#define MV_STEADY_FILL_REFINE 4"));
-        assert_eq!(flag::FILL, 1 << 15);
         // (follow.hlsl comes before steady.hlsl: its CHASE and STEP bits are written out.)
         assert!(include_str!("follow.hlsl").contains("((1u << 17) | (1u << 19))") && flag::CHASE == 1 << 17 && flag::STEP == 1 << 19);
-        let bits = [flag::FILL, flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        let bits = [flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -2222,288 +2209,5 @@ mod tests {
         let (t, _) = needles(4.0, 4.0, 8.0, true);
         let t = t.unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::NEEDLE)));
-    }
-    // ---- FILL (the user's 2026-12-30 clips: the player running in a circle under a turning camera, horizontal stripes
-    // of the shirt's and the skin's colour where a limb swung away; a chased pickup, vertical stripes of road below the
-    // rear bumper and a copy of the tailgate below it on slide 2). Made 2-D scenes in render texels, the picture 2x,
-    // the road's colour hash noise of its world point (a picture pixel's cell), N's picture and the truth at a both
-    // 2 x 2 samples a pixel. Through mode 0 (N's own depth held and not) and the gap path, FILL off (as 87b63618) and on.
-
-    /// A surface: nearness, motion (render texels a frame, N to N+1), its body at its world point (texels at N) and
-    /// its colour there.
-    #[derive(Clone, Copy)]
-    struct Fs {
-        near: f32,
-        vel: [f32; 2],
-        body: fn([f32; 2]) -> bool,
-        tex: fn([f32; 2]) -> f32,
-    }
-
-    fn everywhere(_: [f32; 2]) -> bool {
-        true
-    }
-    /// Hash noise of the world point's picture-pixel cell, 0.2 to 0.6.
-    fn noise(w: [f32; 2]) -> f32 {
-        let (x, y) = ((w[0] * 2.0).floor() as i32 as u32, (w[1] * 2.0).floor() as i32 as u32);
-        let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ 0x2545_F491;
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2C1B_3C6D);
-        h ^= h >> 12;
-        0.2 + 0.4 * (h & 0xFFFF) as f32 / 65535.0
-    }
-    fn shirt(_: [f32; 2]) -> f32 {
-        0.9
-    }
-    fn skin(_: [f32; 2]) -> f32 {
-        0.95
-    }
-
-    struct Made {
-        render: [u32; 2],
-        surfs: Vec<Fs>,
-    }
-
-    /// The fill scenes' measures over the revealed band (picture pixels whose truth at a is the road and whose road
-    /// point N had under a nearer surface): (wrong: off the truth by over 0.05; striped: repeated with a period of 1 or
-    /// 2 pixels along the motion line within 0.01 (a stretched texel); own: the subject's colour, over 0.7; band).
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct Fm {
-        wrong: usize,
-        striped: usize,
-        own: usize,
-        band: usize,
-    }
-
-    impl Made {
-        fn out(&self) -> [u32; 2] {
-            [self.render[0] * 2, self.render[1] * 2]
-        }
-        /// The nearest surface at p (texels) at time t, and its colour.
-        fn top(&self, p: [f32; 2], t: f32) -> (usize, f32) {
-            let mut best = (0, f32::MIN, 0.0);
-            for (k, s) in self.surfs.iter().enumerate() {
-                let w = [p[0] - s.vel[0] * t, p[1] - s.vel[1] * t];
-                if (s.body)(w) && s.near > best.1 {
-                    best = (k, s.near, (s.tex)(w));
-                }
-            }
-            (best.0, best.2)
-        }
-        fn picture(&self, t: f32) -> Img {
-            let [w, h] = self.out();
-            Img::new(w, h, |x, y| {
-                let mut c = 0.0;
-                for (i, j) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                    c += self.top([(x as f32 + i) * 0.5, (y as f32 + j) * 0.5], t).1;
-                }
-                [c / 4.0, c / 4.0, c / 4.0, 1.0]
-            })
-        }
-        fn raw(&self, tx: i32, ty: i32, t: f32) -> usize {
-            let (tx, ty) = (tx.clamp(0, self.render[0] as i32 - 1), ty.clamp(0, self.render[1] as i32 - 1));
-            self.top([tx as f32 + 0.5, ty as f32 + 0.5], t).0
-        }
-        /// N's stash: the nearest of 3 x 3 (motion in shares, nearness).
-        fn stash_px(&self, tx: u32, ty: u32) -> [f32; 4] {
-            let mut k = self.raw(tx as i32, ty as i32, 0.0);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let j = self.raw(tx as i32 + dx, ty as i32 + dy, 0.0);
-                    if self.surfs[j].near > self.surfs[k].near {
-                        k = j;
-                    }
-                }
-            }
-            let s = self.surfs[k];
-            [s.vel[0] / self.render[0] as f32, s.vel[1] / self.render[1] as f32, s.near, 0.0]
-        }
-        fn mode0(&self, a: f32, flags: u32, held: bool) -> Img {
-            let [rw, rh] = self.render;
-            let n = self.picture(0.0);
-            let stash = Img::new(rw, rh, |x, y| self.stash_px(x, y));
-            let motion = Img::new(rw, rh, |x, y| {
-                let v = self.surfs[self.raw(x as i32, y as i32, 1.0)].vel;
-                [-v[0], -v[1], 0.0, 0.0]
-            });
-            let depth = Img::new(rw, rh, |x, y| [self.surfs[self.raw(x as i32, y as i32, 1.0)].near, 0.0, 0.0, 0.0]);
-            let own = Img::new(rw, rh, |x, y| [self.surfs[self.raw(x as i32, y as i32, 0.0)].near, 0.0, 0.0, 0.0]);
-            let mut c = Consts::plain(self.out(), a, 0, flags);
-            c.render_size = [rw as f32, rh as f32];
-            c.motion_scale = [1.0 / rw as f32, 1.0 / rh as f32];
-            let i = Inputs {
-                n: &n,
-                fin: &n,
-                stash: Some(&stash),
-                next_motion: Some(&motion),
-                next_depth: Some(&depth),
-                n_depth: if held { Some(&own) } else { None },
-                c,
-                ..Default::default()
-            };
-            i.slide()
-        }
-        fn gap(&self, s: f32, fill: bool) -> Img {
-            use crate::gdfg::mudvision::edges::twin as et;
-            let [rw, rh] = self.render;
-            let [w, h] = self.out();
-            let n = self.picture(0.0);
-            let stash = et::Img::new(rw as usize, rh as usize, |x, y| self.stash_px(x as u32, y as u32));
-            let pic = et::Img::new(w as usize, h as usize, |x, y| n.at(x as u32, y as u32));
-            let got = et::slide(&stash, &pic, s, et::Parts { fill, ..et::ALL });
-            Img::new(w, h, |x, y| got.px[(y * w + x) as usize])
-        }
-        fn measure(&self, got: &Img, a: f32) -> Fm {
-            let [w, h] = self.out();
-            let truth = self.picture(a);
-            let road = self.surfs[0].vel;
-            let horizontal = road[0].abs() >= road[1].abs();
-            let in_band = |x: u32, y: u32| {
-                let p = [(x as f32 + 0.5) * 0.5, (y as f32 + 0.5) * 0.5];
-                self.top(p, a).0 == 0 && self.top([p[0] - road[0] * a, p[1] - road[1] * a], 0.0).0 != 0
-            };
-            let v = |x: i32, y: i32| got.at(x as u32, y as u32)[0];
-            let mut m = Fm { wrong: 0, striped: 0, own: 0, band: 0 };
-            for y in 0..h {
-                for x in 0..w {
-                    if !in_band(x, y) {
-                        continue;
-                    }
-                    m.band += 1;
-                    let (g, t) = (got.at(x, y)[0], truth.at(x, y)[0]);
-                    if (g - t).abs() > 0.05 {
-                        m.wrong += 1;
-                    }
-                    if g > 0.7 {
-                        m.own += 1;
-                    }
-                    // (A stretch: one texel of N spread along the line, its 2 pixels again and again (period 1 or 2):
-                    // this pixel and the pixels 2 and 4 on, either way or both sides, within 0.01 of it. Hash noise, a
-                    // shifted copy and a mirror repeat that rarely.)
-                    let d = if horizontal { [1, 0] } else { [0, 1] };
-                    let (x, y) = (x as i32, y as i32);
-                    let near = |k: i32| {
-                        let (qx, qy) = (x + k * d[0], y + k * d[1]);
-                        qx >= 0 && qy >= 0 && qx < w as i32 && qy < h as i32 && (v(qx, qy) - g).abs() <= 0.01
-                    };
-                    if (near(2) && near(4)) || (near(-2) && near(-4)) || (near(-2) && near(2)) {
-                        m.striped += 1;
-                    }
-                }
-            }
-            m
-        }
-    }
-
-    /// RUN: the player's torso (0.5, still, texels x 40-70) and arm (0.55, x 70-82 at N, swinging back 10 texels a
-    /// frame over the torso) over the road streaming right 8 texels a frame (a turning camera).
-    fn run_scene() -> Made {
-        fn torso(w: [f32; 2]) -> bool {
-            (40.0..70.0).contains(&w[0])
-        }
-        fn arm(w: [f32; 2]) -> bool {
-            (70.0..82.0).contains(&w[0])
-        }
-        Made {
-            render: [160, 8],
-            surfs: vec![
-                Fs { near: 0.1, vel: [8.0, 0.0], body: everywhere, tex: noise },
-                Fs { near: 0.5, vel: [0.0, 0.0], body: torso, tex: shirt },
-                Fs { near: 0.55, vel: [-10.0, 0.0], body: arm, tex: skin },
-            ],
-        }
-    }
-
-    /// DRIVE: a chased car's body (0.5, still, texels x 20-80, y 30-60) over the road streaming down 12 texels a frame;
-    /// the band below its rear revealed.
-    fn drive_scene() -> Made {
-        fn body(w: [f32; 2]) -> bool {
-            (20.0..80.0).contains(&w[0]) && (30.0..60.0).contains(&w[1])
-        }
-        Made {
-            render: [100, 100],
-            surfs: vec![Fs { near: 0.1, vel: [0.0, 12.0], body: everywhere, tex: noise }, Fs { near: 0.5, vel: [0.0, 0.0], body, tex: shirt }],
-        }
-    }
-
-    /// LONG: the pickup of the 16:47:27 drive (quad 355): a tall still body across the picture (y 20-150) over the road moving
-    /// down 100 texels a frame; at a = 0.75 the band's road points lie up to 75 texels under the body, past the walk's
-    /// 64: cut short, the far end took `was` carried on, the body itself (the tailgate's copy).
-    fn long_scene() -> Made {
-        fn body(w: [f32; 2]) -> bool {
-            (20.0..150.0).contains(&w[1])
-        }
-        Made {
-            render: [40, 260],
-            surfs: vec![Fs { near: 0.1, vel: [0.0, 100.0], body: everywhere, tex: noise }, Fs { near: 0.5, vel: [0.0, 0.0], body, tex: shirt }],
-        }
-    }
-
-    const FILL_ON: u32 = BASE | flag::ALL;
-    const FILL_OFF: u32 = BASE | (flag::ALL & !flag::FILL);
-
-    /// The striped band behind a swinging arm and below a chased car's rear: mode 0 and the gap path, a = 0.25, 0.5,
-    /// 0.75. Wide bands (a |bm| over 3 texels) were stripes of one texel (most of the band); with FILL the road's
-    /// texture mirrored about the edge, never the subject's colour. A narrow band keeps the stretch, as before.
-    #[test]
-    fn a_wide_reveal_band_is_no_stretched_stripes() {
-        for (name, scene) in [("run", run_scene()), ("drive", drive_scene())] {
-            let l = scene.surfs[0].vel[0].abs().max(scene.surfs[0].vel[1].abs());
-            for a in [0.25f32, 0.5, 0.75] {
-                let mut paths: Vec<(&str, Img, Img)> = Vec::new();
-                for held in [true, false] {
-                    paths.push((if held { "mode 0 held" } else { "mode 0 unheld" }, scene.mode0(a, FILL_OFF, held), scene.mode0(a, FILL_ON, held)));
-                }
-                paths.push(("gap", scene.gap(a, false), scene.gap(a, true)));
-                for (path, off, on) in paths {
-                    let (b, f) = (scene.measure(&off, a), scene.measure(&on, a));
-                    eprintln!("fill {name} {path} a {a}: (wrong, striped, own, band) {:?} -> {:?}", (b.wrong, b.striped, b.own, b.band), (f.wrong, f.striped, f.own, f.band));
-                    if a * l > 3.0 {
-                        assert!(b.striped * 5 >= b.band, "{name} {path} a {a}: the base stripes the band ({b:?})");
-                        assert!(f.striped * 8 <= f.band && f.striped * 4 <= b.striped, "{name} {path} a {a}: stripes with FILL ({f:?} against {b:?})");
-                        assert_eq!(f.own, 0, "{name} {path} a {a}: the subject's colour in the band ({f:?})");
-                    } else {
-                        assert_eq!(off, on, "{name} {path} a {a}: a narrow band as before");
-                    }
-                }
-            }
-        }
-    }
-
-    /// The tailgate's copy: a band longer than the walk's 64 texels (LONG at a = 0.75) took `was` carried on, the body
-    /// itself; with FILL walked whole, never the subject's colour.
-    #[test]
-    fn a_long_band_below_a_chased_car_takes_no_copy_of_it() {
-        let scene = long_scene();
-        for a in [0.5f32, 0.75] {
-            let mut paths: Vec<(&str, Img, Img)> = Vec::new();
-            for held in [true, false] {
-                paths.push((if held { "mode 0 held" } else { "mode 0 unheld" }, scene.mode0(a, FILL_OFF, held), scene.mode0(a, FILL_ON, held)));
-            }
-            paths.push(("gap", scene.gap(a, false), scene.gap(a, true)));
-            for (path, off, on) in paths {
-                let (b, f) = (scene.measure(&off, a), scene.measure(&on, a));
-                eprintln!("fill long {path} a {a}: (wrong, striped, own, band) {:?} -> {:?}", (b.wrong, b.striped, b.own, b.band), (f.wrong, f.striped, f.own, f.band));
-                if a > 0.7 && path != "gap" {
-                    assert!(b.own > 0, "{path} a {a}: the base copies the body ({b:?})");
-                }
-                assert_eq!(f.own, 0, "{path} a {a}: the body copied with FILL ({f:?})");
-            }
-        }
-    }
-
-    /// FILL leaves still views and narrow chases byte for byte: the chase scenes' slides (T1's road at 4 texels a
-    /// frame) are FILL's narrow bands.
-    #[test]
-    fn fill_leaves_narrow_bands_and_still_views() {
-        let layers = [Layer { near: 0.1, vel: 4.0, span: None, tex: ramp }, Layer { near: 0.3, vel: 0.0, span: Some((40.0, 56.0)), tex: car }];
-        let still = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.3, vel: -4.0, span: Some((40.0, 56.0)), tex: car }];
-        for l in [&layers, &still] {
-            for class in [false, true] {
-                let w = layered_wide(l, class);
-                for a in [0.25f32, 0.5, 0.75] {
-                    assert_eq!(w.slide(a, FILL_ON), w.slide(a, FILL_OFF), "class {class} a {a}");
-                }
-            }
-        }
     }
 }

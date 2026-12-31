@@ -58,7 +58,6 @@ pub(crate) mod flag {
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
     pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
-    pub const STEADY_FILL: u32 = crate::gdfg::mudvision::steady::flag::FILL;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -81,12 +80,6 @@ const STEADY_BEHIND_SHARE: f32 = 0.25;
 /// than this, at most that many.
 const STEADY_CHASE_MOVER: f32 = 2.0;
 const STEADY_CHASE_MOST: i32 = 64;
-/// `steady.hlsl`'s `MV_STEADY_FILL_NARROW`, `MV_STEADY_FILL_MARGIN` and `MV_STEADY_FILL_REFINE`: FILL mirrors the
-/// background about the walk's edge where a |bm| is over the first (render texels), that many texels out, the edge
-/// refined by that many halvings.
-const STEADY_FILL_NARROW: f32 = 3.0;
-const STEADY_FILL_MARGIN: f32 = 1.0;
-const STEADY_FILL_REFINE: i32 = 4;
 /// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
 const STEADY_NEEDLE_GAP: i32 = 2;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
@@ -611,44 +604,13 @@ impl Inputs<'_> {
             return None;
         }
         let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
-        let need = (self.c.a * l).ceil() as i32 + 2;
-        let fill = self.c.has(flag::STEADY_FILL);
-        // (FILL: a band longer than STEADY_CHASE_MOST texels walked whole in that many longer steps.)
-        let h = if fill && need > STEADY_CHASE_MOST { need as f32 / STEADY_CHASE_MOST as f32 } else { 1.0 };
-        let most = need.min(STEADY_CHASE_MOST);
-        let along = |d: f32| [was[0] + d * stp[0], was[1] + d * stp[1]];
-        // (`mv_steady_chase_at`: in the picture and at the landing's depth.)
-        let ok = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(t);
+        let most = ((self.c.a * l).ceil() as i32 + 2).min(STEADY_CHASE_MOST);
         for k in 1..=most {
-            let t = along(k as f32 * h);
+            let t = [was[0] + k as f32 * stp[0], was[1] + k as f32 * stp[1]];
             if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
                 return None;
             }
             if at_depth(t) {
-                // (FILL: the edge between steps k - 1 (covered) and k (free) to a sixteenth of a texel, the mirror
-                // about it.)
-                if fill && self.c.a * l > STEADY_FILL_NARROW {
-                    let (mut lo, mut hi) = ((k - 1) as f32 * h, k as f32 * h);
-                    for _ in 0..STEADY_FILL_REFINE + 8 {
-                        if hi - lo > 1.0 / 16.0 + 1e-4 {
-                            let mid = 0.5 * (lo + hi);
-                            if ok(along(mid)) {
-                                hi = mid;
-                            } else {
-                                lo = mid;
-                            }
-                        }
-                    }
-                    let m = along(2.0 * hi + STEADY_FILL_MARGIN);
-                    let e = along(hi + STEADY_FILL_MARGIN);
-                    let side = |d: f32| [m[0] + d * stp[0], m[1] + d * stp[1]];
-                    if ok(m) && ok(side(-1.0)) && ok(side(1.0)) {
-                        return Some(m);
-                    }
-                    if ok(e) {
-                        return Some(e);
-                    }
-                }
                 return Some(t);
             }
         }
