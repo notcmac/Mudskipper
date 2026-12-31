@@ -160,8 +160,6 @@ const CUSTOM_MENU: &[(Id, u8, &str)] = &[
     (Id::Row(What::Sharpen), 1, "look.section.upscaler"),
     // Frame generation, then what holds the input delay down.
     (Id::Row(What::FramegenLevel), 2, "look.section.generation"),
-    // (Mud-Vision, an AMD card's only: `entries`.)
-    (Id::Key(MUD_VISION), 2, "look.section.generation"),
     (Id::Row(What::Reflex), 3, "look.section.latency"),
     (Id::Row(What::AntiLag), 3, "look.section.latency"),
     // Ray tracing.
@@ -571,6 +569,7 @@ pub(in super::super) const KEYS: &[KeyRow] = &[
     // only (`entries`). Since 2026-12-30 it stands in GDFG's place, as in F1: the
     // default, not set, is GDFG under F1's name for it, Default. Handed to the engine only
     // where GDFG generates (`cmac::cmac_env`, as F1's `frame_generator = mud-vision`).
+    // (No row of its own since 2026-12-31: Mud-Vision stands in the frame generation row.)
     KeyRow {
         key: MUD_VISION,
         label: "setting.frame_generator.label",
@@ -648,11 +647,6 @@ pub(in super::super) fn entries(c: &Choices, cmac: bool) -> Vec<Entry> {
     // Upscaling and frame generation.
     if cmac {
         add(Group::Upscaling, &[Row(What::Fsr), Row(What::FsrVersion), Row(What::Sharpen), Row(What::FramegenLevel), Row(What::Cap)]);
-        // Mud-Vision, GDFG's mode (2026-12-29): the frame generator on an AMD card only, never
-        // NVIDIA's or Intel's.
-        if super::super::super::choices::mud_vision_offered(c.maker) {
-            add(Group::Upscaling, &[Key(MUD_VISION)]);
-        }
         if rtx {
             add(Group::Upscaling, &[Row(What::Reflex), Row(What::Neural)]);
             // DLSS 5's eight live controls under it, only while it is on.
@@ -1894,8 +1888,9 @@ mod tests {
         assert_ne!(label(id), "look.start.no_letterbox.label");
     }
 
-    /// 2026-12-29: Mud-Vision's frame generator row on an AMD card only, GDFG the default, its
-    /// choice kept as `CMAC_AMD_MUDVISION=1` in the Extra settings and taken back out with GDFG.
+    /// Mud-Vision stands in the frame generation row of an AMD card (2026-12-31), with no row of
+    /// its own; GDFG the default. Its choice is kept as `CMAC_AMD_MUDVISION=1` in the Extra
+    /// settings and taken back out with GDFG.
     #[test]
     fn mud_visions_row_is_amd_only_with_gdfg_the_default() {
         let id = Id::Key(MUD_VISION);
@@ -1904,10 +1899,7 @@ mod tests {
             assert!(entries(&c, true).iter().all(|e| e.id != id), "{maker:?}: never offered");
         }
         let c = Choices { maker: Maker::Amd, fsr: 1, framegen: true, ..Choices::default() };
-        assert!(entries(&c, false).iter().all(|e| e.id != id), "a row where Mudskipper plays");
-        assert_eq!(entries(&c, true).iter().filter(|e| e.group == Group::Upscaling && e.id == id).count(), 1);
-        assert_eq!(heading(&Entry { id, group: Group::Upscaling, sub: None }), (1, "look.section.generation"));
-        assert_eq!(custom_place(id).map(|p| p.1), Some("look.section.generation"));
+        assert!(entries(&c, true).iter().chain(&entries(&c, false)).all(|e| e.id != id), "a second row for one choice");
         let (names, shown) = options(id, &c);
         // (2026-12-30: Mud-Vision in GDFG's place; the default, GDFG, under F1's name for it.)
         assert_eq!((names.len(), names[1].as_str(), shown), (2, "Mud-Vision", 0));

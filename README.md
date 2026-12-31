@@ -44,7 +44,7 @@ It doesn't come with the game. If you don't own it, this is a very pretty launch
 | | NVIDIA GeForce RTX | AMD Radeon |
 |---|---|---|
 | **Upscaling** | DLSS | FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000 |
-| **Extra frames** | DLSS frame generation on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision (experimental) or Intel XeSS if you pick one of them |
+| **Extra frames** | DLSS frame generation on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision (experimental) if you pick it |
 | **Quicker controls** | Reflex | Anti-Lag 2 (it steps aside while frame generation runs, except with Mud-Vision) |
 | **Reflections** | Ray Reconstruction with Beer RR | the game's own ray tracing |
 | **Who tested it** | us, on an RTX 5070 Ti | Mud, on an RX 7900 XTX: version 2.2.4 and a development build after it. This exact version: not yet |

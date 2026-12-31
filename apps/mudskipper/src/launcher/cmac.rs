@@ -1086,7 +1086,7 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         parts.xess = pack::xess_folder_of(home);
     }
     let xess_from = if xess_packed { "Intel XeSS, the files packed in mudskipper.exe" } else { "Intel XeSS, installed in Ready Check" };
-    if c.xess_fg_most() >= 2 {
+    if c.xess_fg_most() >= 2 || amd {
         let generator = if xess_main && parts.xess.is_some() {
             format!("Intel XeSS {}x ({xess_from}); GDFG off", c.xess_fg_times())
         } else if xess_main {
@@ -1512,7 +1512,10 @@ fn menu_component_choices(c: &Choices, parts: &Components, upscales: bool, by_dl
     };
     // (As the frame generation row's other generator, 2026-12-29: within what the card is
     // offered, 2x on AMD.)
-    let xess = if c.xess_fg_main() { XESS_FG[usize::from(c.xess_fg_times() - 1).min(XESS_FG.len() - 1)].0 } else { XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0 };
+    let xess = if c.maker == Maker::Amd {
+        // (None there, whatever was kept: Mud-Vision is the row's other generator, 2026-12-31.)
+        "0"
+    } else if c.xess_fg_main() { XESS_FG[usize::from(c.xess_fg_times() - 1).min(XESS_FG.len() - 1)].0 } else { XESS_FG[c.xess_fg.min(XESS_FG.len() - 1)].0 };
     if parts.xess.is_some() || c.xess_fg != 0 {
         let on = parts.xess.is_some() && upscales && xess != "0";
         hand("xess_fg", if on { xess } else { "0" }, "CMAC_XESS_FG", on, if on { "XeSS frame generation chosen" } else { "XeSS frame generation off, not installed, or not upscaling" });
@@ -5403,7 +5406,7 @@ mod tests {
     // on 2026-12-11.)
 
     /// The launcher's cache line on NVIDIA reads cmac's own cache (2026-12-08,
-    /// the user's (words left out) with cmac's full): cold with nothing, to
+    /// the user's "cache is cold" with cmac's full): cold with nothing, to
     /// make while pipelines are left, warm when finished passes cover the list.
     #[test]
     fn the_cache_line_reads_cmacs_own_cache() {
@@ -6388,13 +6391,11 @@ mod tests {
         assert!(!env.contains_key("CMAC_FSR_VERSION"));
     }
 
-    /// 2026-12-29: Intel XeSS frame generation as the frame generation row's other
-    /// generator on an AMD card, one generator at a time. XeSS chosen: GDFG off, `CMAC_XESS_FG`
-    /// at 2 (Intel's cap on another maker's card, whatever was kept) and the packed files'
-    /// folder named; GDFG or Off chosen: `CMAC_XESS_FG=0`. Never FSR's. An NVIDIA card's
-    /// switches are what they were, and an AMD card's saved XeSS upscaler is FSR.
+    /// One frame generator at a time on an AMD card: GDFG or Mud-Vision, never Intel's XeSS
+    /// (2026-12-31), not even one kept from before: `CMAC_XESS_FG=0`. Never FSR's. An NVIDIA
+    /// card's switches are what they were, and an AMD card's saved XeSS upscaler is FSR.
     #[test]
-    fn an_amd_card_runs_one_frame_generator_xess_or_gdfg() {
+    fn an_amd_card_never_runs_xess_frame_generation() {
         let dir = std::env::temp_dir();
         let cmac = Cmac { exe: dir.join("cmac.exe"), shaders: dir.join("shaders") };
         let run = |c: &Choices| {
@@ -6403,17 +6404,16 @@ mod tests {
             cmac_env(&c, &cmac, &dir, &dir.join("fsr"))
         };
         let value = |menu: &[ForMenu], k: &str| menu.iter().find(|m| m.key == k).map(|m| (m.value.clone(), m.switch));
-        // XeSS chosen (a 4x kept from F1 plays 2x on AMD).
+        // An XeSS kept from before: GDFG plays.
         for xess_fg in [1, 3] {
             let c = Choices { maker: Maker::Amd, fsr: 2, framegen: true, framegen_times: 4, xess_fg, xess_sr: true, ..Choices::default() };
             let (env, said, menu) = run(&c);
-            assert_eq!(value(&menu, "frame_generation"), Some(("off".into(), "CMAC_FRAME_GENERATION")), "GDFG off");
-            assert_eq!(value(&menu, "frame_generator"), None);
-            assert_eq!(value(&menu, "xess_fg"), Some(("2".into(), "CMAC_XESS_FG")));
-            assert!(!env.contains_key("CMAC_XESS_FG"), "handed by the menu's start row only");
-            assert_eq!(env.get("CMAC_XESS_PATH").map(PathBuf::from), Some(dir.join("xess-files").join("packed")));
+            assert_eq!(value(&menu, "frame_generation"), Some(("4x".into(), "CMAC_FRAME_GENERATION")));
+            assert_eq!(value(&menu, "xess_fg"), Some(("0".into(), "")));
+            assert_eq!(env.get("CMAC_XESS_FG").map(String::as_str), Some("0"));
+            assert!(!env.contains_key("CMAC_XESS_PATH"));
             assert_eq!(value(&menu, "upscaler").map(|v| v.0), Some("fsr".into()), "no XeSS upscaler on AMD");
-            assert!(said.iter().any(|l| l.starts_with("frame generator: Intel XeSS 2x")), "{said:?}");
+            assert!(said.iter().any(|l| l.starts_with("frame generator: GDFG")), "{said:?}");
         }
         // GDFG chosen, and Off.
         for framegen in [true, false] {
@@ -6445,7 +6445,7 @@ mod tests {
     /// choice in GDFG's place: on an AMD card with GDFG generating, F1's `frame_generator` is handed
     /// as `mud-vision` (the engine sets its master, the present queue and its slides) and the
     /// launcher sets no switch itself; not chosen (or 0), F1's default, which is GDFG there; with Off
-    /// or XeSS chosen nothing; never on an NVIDIA or Intel card, whatever the Extra settings hold.
+    /// nothing; never on an NVIDIA or Intel card, whatever the Extra settings hold.
     #[test]
     fn mud_vision_is_f1s_choice_in_gdfgs_place_on_amd_only() {
         let dir = std::env::temp_dir();
@@ -6457,7 +6457,7 @@ mod tests {
         let (env, said, menu) = cmac_env(&amd, &cmac, &dir, &dir.join("fsr"));
         assert!(!env.contains_key(switch), "the engine sets it from F1's choice");
         assert_eq!(value(&menu, "frame_generator"), Some(("mud-vision".into(), "CMAC_FRAME_GENERATOR")), "Mud-Vision in GDFG's place");
-        assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("3x".into()), "the row's choice, though Mud-Vision's slides do not go by it");
+        assert_eq!(value(&menu, "frame_generation").map(|v| v.0), Some("3x".into()), "the row's count, which Mud-Vision's slides go by");
         assert!(said.iter().any(|l| l.contains("Mud-Vision mode")), "{said:?}");
         // Not chosen (nothing typed, or 0): F1's default, GDFG there; no switch.
         for extra in [String::new(), format!("{switch}=0")] {
@@ -6469,7 +6469,6 @@ mod tests {
         for c in [
             Choices { framegen: false, ..amd.clone() },
             Choices { fsr: 0, ..amd.clone() },
-            Choices { xess_fg: 1, ..amd.clone() },
         ] {
             let (env, said, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
             assert!(!env.contains_key(switch), "{c:?}");
@@ -6501,7 +6500,6 @@ mod tests {
         for c in [
             Choices { framegen: true, extra: format!("{switch}=1;CMAC_FRAME_GENERATION=off"), ..amd.clone() },
             Choices { fsr: 0, ..flight.clone() },
-            Choices { xess_fg: 1, ..flight.clone() },
         ] {
             let (env, _, menu) = cmac_env(&c, &cmac, &dir, &dir.join("fsr"));
             assert!(!env.contains_key(switch), "{c:?}");

@@ -1001,10 +1001,15 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             // (To 4x on a card without DLSS's frame generation, 2026-12-23.)
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times_in_effect() - 1) } else { 0 };
             let (mut names, at): (Vec<String>, usize) = fixed(&FRAMEGEN_LEVELS[..usize::from(c.framegen_times_most())], at);
-            // Intel XeSS frame generation after GDFG's on an AMD or Intel card (2026-12-29):
-            // 2x on AMD, to 4x on Intel ([`Choices::xess_fg_most`]); one generator
+            // Intel XeSS frame generation after GDFG's on an Intel card (2026-12-29), to 4x
+            // ([`Choices::xess_fg_most`]); one generator
             // at a time ([`choose`]).
             let gdfg = names.len();
+            // Mud-Vision after them on an AMD card, at the same counts (2026-12-31).
+            if super::choices::mud_vision_offered(c.maker) {
+                names.extend((2..=c.framegen_times_most()).map(|n| format!("Mud-Vision {n}x")));
+                return (names, if at > 0 && c.mud_vision_chosen() { at + gdfg - 1 } else { at });
+            }
             names.extend((2..=c.xess_fg_most()).map(|n| tf("launcher.framegen_level.xess", &[&format!("{n}x")])));
             let at = if c.xess_fg_main() && c.fsr != 0 { gdfg + usize::from(c.xess_fg_times() - 2) } else { at };
             (names, at)
@@ -1102,6 +1107,24 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             // where XeSS is chosen and XeSS off where GDFG or Off is.
             let gdfg = usize::from(c.framegen_times_most());
             let xess_most = usize::from(c.xess_fg_most());
+            // Mud-Vision's after GDFG's on an AMD card: the same counts, made its way.
+            if super::choices::mud_vision_offered(c.maker) {
+                let mud = at >= gdfg;
+                let at = if mud { (at - gdfg + 1).min(gdfg - 1) } else { at };
+                c.xess_fg = 0;
+                c.framegen = at > 0;
+                if at > 0 {
+                    c.framegen_times = (at + 1) as u8;
+                }
+                if mud != c.mud_vision_chosen() {
+                    c.extra = if mud {
+                        super::choices::with_line(&c.extra, super::choices::MUD_VISION, "1")
+                    } else {
+                        super::choices::without_line(&c.extra, super::choices::MUD_VISION)
+                    };
+                }
+                return;
+            }
             if xess_most >= 2 && at >= gdfg {
                 c.framegen = false;
                 c.xess_fg = (at - gdfg + 2).min(xess_most) - 1;
@@ -4840,44 +4863,44 @@ mod tests {
         assert_eq!(values(What::FramegenLevel, &c).1, 0);
         let amd = Choices { maker: Maker::Amd, fsr: 1, framegen: true, framegen_times: 6, ..Choices::default() };
         let (names, at) = values(What::FramegenLevel, &amd);
-        // (Intel XeSS frame generation after GDFG's on an AMD card, 2026-12-29.)
-        assert_eq!((names.as_slice(), at), (["Off", "2x", "3x", "4x", "Intel XeSS 2x"].map(str::to_owned).as_slice(), 3));
+        // (Mud-Vision after GDFG's on an AMD card, 2026-12-31.)
+        assert_eq!((names.as_slice(), at), (["Off", "2x", "3x", "4x", "Mud-Vision 2x", "Mud-Vision 3x", "Mud-Vision 4x"].map(str::to_owned).as_slice(), 3));
         let (names, at) = values(What::FramegenTimes, &amd);
         assert_eq!(names, ["2x", "3x", "4x"]);
         assert_eq!(at, 2, "a 6x kept from the other engine shows as 4x here");
     }
 
-    /// 2026-12-29: Intel XeSS frame generation as the frame generation row's
-    /// other generator on an AMD card, 2x only (Intel caps other makers' cards there), GDFG
-    /// the default; one at a time. NVIDIA's row and an older NVIDIA card's are as before.
+    /// Mud-Vision after GDFG's counts in the frame generation row of an AMD card, at the same
+    /// counts (2026-12-31, in the place of Intel's XeSS); GDFG the default, one at a time.
+    /// NVIDIA's row and an older NVIDIA card's are as before.
     #[test]
-    fn an_amd_card_offers_xess_frame_generation_beside_gdfg() {
+    fn an_amd_card_offers_mud_vision_beside_gdfg() {
         let mut amd = Choices { maker: Maker::Amd, fsr: 1, ..Choices::default() };
-        assert_eq!(amd.xess_fg, 0, "GDFG stays the default generator");
         let (names, at) = values(What::FramegenLevel, &amd);
-        assert_eq!((names.last().map(String::as_str), names.len(), at), (Some("Intel XeSS 2x"), 5, 0));
-        // XeSS picked: GDFG off.
-        amd.framegen = true;
-        choose(What::FramegenLevel, 4, &mut amd);
-        assert_eq!((amd.framegen, amd.xess_fg, amd.xess_fg_main(), amd.xess_fg_times()), (false, 1, true, 2));
-        assert_eq!(values(What::FramegenLevel, &amd).1, 4);
-        // A place past the list: still 2x, never 3x or 4x on AMD.
-        choose(What::FramegenLevel, 9, &mut amd);
-        assert_eq!((amd.xess_fg, amd.xess_fg_times()), (1, 2));
-        // GDFG picked: XeSS off.
-        choose(What::FramegenLevel, 2, &mut amd);
-        assert_eq!((amd.framegen, amd.framegen_times, amd.xess_fg, amd.xess_fg_main()), (true, 3, 0, false));
-        choose(What::FramegenLevel, 4, &mut amd);
+        assert_eq!((names.len(), names[4..].join(","), at), (7, "Mud-Vision 2x,Mud-Vision 3x,Mud-Vision 4x".to_owned(), 0));
+        assert!(!names.iter().any(|n| n.contains("XeSS")));
+        // Every place, picked and shown again; the Extra box is told of each change of generator.
+        for (at, times, mud) in [(1, 2, false), (4, 2, true), (5, 3, true), (6, 4, true), (2, 3, false), (6, 4, true)] {
+            let changes = mud != amd.mud_vision_chosen();
+            assert_eq!(pick(What::FramegenLevel, at, &mut amd).is_some(), changes, "{at}");
+            assert_eq!((amd.framegen, amd.framegen_times, amd.mud_vision_main()), (true, times, mud), "{at}");
+            assert_eq!(values(What::FramegenLevel, &amd).1, at);
+        }
+        // A place past the list is the last one.
+        choose(What::FramegenLevel, 12, &mut amd);
+        assert_eq!(values(What::FramegenLevel, &amd).1, 6);
         choose(What::FramegenLevel, 0, &mut amd);
-        assert_eq!((amd.framegen, amd.xess_fg), (false, 0), "Off is neither");
-        // An old save with both: XeSS shown, and a 4x of F1's shown as the 2x it plays.
-        let both = Choices { framegen: true, xess_fg: 3, ..amd.clone() };
-        assert_eq!((values(What::FramegenLevel, &both).1, both.xess_fg_times()), (4, 2));
-        // NVIDIA, and an older NVIDIA card (no Intel card in a test): no XeSS in the row,
+        assert_eq!((amd.framegen, amd.mud_vision_chosen(), values(What::FramegenLevel, &amd).1), (false, false, 0), "Off is neither");
+        // An XeSS kept from before counts for nothing, and the next pick clears it.
+        let mut kept = Choices { framegen: true, framegen_times: 2, xess_fg: 3, ..amd.clone() };
+        assert_eq!((values(What::FramegenLevel, &kept).1, kept.xess_fg_main()), (1, false));
+        choose(What::FramegenLevel, 5, &mut kept);
+        assert_eq!((kept.xess_fg, kept.mud_vision_main()), (0, true));
+        // NVIDIA, and an older NVIDIA card (no Intel card in a test): neither in the row,
         // and its own XeSS row left to it.
         for maker in [Maker::NvidiaRtx, Maker::Other] {
             let mut c = Choices { maker, fsr: 1, xess_fg: 2, ..Choices::default() };
-            assert!(!values(What::FramegenLevel, &c).0.iter().any(|n| n.contains("XeSS")), "{maker:?}");
+            assert!(!values(What::FramegenLevel, &c).0.iter().any(|n| n.contains("XeSS") || n.contains("Mud")), "{maker:?}");
             assert!(!c.xess_fg_main());
             choose(What::FramegenLevel, 1, &mut c);
             assert_eq!((c.framegen, c.xess_fg), (true, 2), "{maker:?}: its XeSS row untouched");
