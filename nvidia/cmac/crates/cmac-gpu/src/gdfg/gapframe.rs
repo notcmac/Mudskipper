@@ -226,6 +226,9 @@ struct Passes {
     /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_tiles`, `follow_grow`, `follow_field`,
     /// `follow_spread`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
     follow: Option<[ID3D12PipelineState; 5]>,
+    /// Shader resources a set: 5 (GDFG's gap passes, as they were), the edge passes 6 (t5: Mud-Vision's BACK mask,
+    /// R8_UINT, `super::mudvision::back`; a null view where none). The unordered-access view follows them.
+    srvs: u32,
 }
 
 /// The follow passes' textures for a stash texture of `size` (as the mended stash's: the render size inside it
@@ -317,6 +320,11 @@ impl Passes {
 
     /// The passes of `source` (this file's [`SOURCE`], or Mud-Vision's [`camera_source`] made from it).
     fn of(device: &ID3D12Device, source: &str) -> windows::core::Result<Passes> {
+        Self::of_with(device, source, PER - 1)
+    }
+
+    /// [`Passes::of`] with `srvs` shader resources a set: 5, or the edge passes' 6 (t5: Mud-Vision's BACK mask).
+    fn of_with(device: &ID3D12Device, source: &str, srvs: u32) -> windows::core::Result<Passes> {
         let tiles_code = crate::host::compile(source, s!("tiles"), s!("cs_5_1"))?;
         let ahead_code = crate::host::compile(source, s!("ahead"), s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
@@ -332,7 +340,7 @@ impl Passes {
             let (tiles, ahead) = (pipe(&tiles_code)?, pipe(&ahead_code)?);
             let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                NumDescriptors: SETS * PER,
+                NumDescriptors: SETS * (srvs + 1),
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
@@ -350,6 +358,7 @@ impl Passes {
                 mend: None,
                 mend_tex: None,
                 follow: None,
+                srvs,
             })
         }
     }
@@ -411,7 +420,18 @@ impl Passes {
     /// One pass's descriptors (`srvs`, then `uav`) in the next set; the
     /// table's first.
     fn table(&mut self, srvs: [Option<(&ID3D12Resource, DXGI_FORMAT)>; 5], uav: (&ID3D12Resource, DXGI_FORMAT)) -> D3D12_GPU_DESCRIPTOR_HANDLE {
-        let at = self.next * PER;
+        self.table6(srvs, None, uav)
+    }
+
+    /// [`Passes::table`] with the edge passes' t5 (`sixth`, an R8_UINT texture; not written for the plain passes,
+    /// whose sets are [`PER`] as before).
+    fn table6(
+        &mut self,
+        srvs: [Option<(&ID3D12Resource, DXGI_FORMAT)>; 5],
+        sixth: Option<&ID3D12Resource>,
+        uav: (&ID3D12Resource, DXGI_FORMAT),
+    ) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        let at = self.next * (self.srvs + 1);
         self.next = (self.next + 1) % SETS;
         // SAFETY: our heap; views of live resources (or none).
         unsafe {
@@ -430,12 +450,23 @@ impl Passes {
                 };
                 self.device.CreateShaderResourceView(srv.map(|(r, _)| r), Some(&desc), cpu_at(k as u32));
             }
+            if self.srvs > 5 {
+                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: crate::gdfg::mudvision::back::MASK_FORMAT,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 },
+                    },
+                };
+                self.device.CreateShaderResourceView(sixth, Some(&desc), cpu_at(5));
+            }
             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                 Format: readable(uav.1),
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
             };
-            self.device.CreateUnorderedAccessView(uav.0, None, Some(&desc), cpu_at(5));
+            self.device.CreateUnorderedAccessView(uav.0, None, Some(&desc), cpu_at(self.srvs));
             D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(at * self.step) }
         }
     }
@@ -482,7 +513,7 @@ impl Passes {
             list.SetPipelineState(pipe);
             list.SetComputeRoot32BitConstants(0, 16, consts.as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, table);
-            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(5 * self.step) });
+            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(self.srvs * self.step) });
             if let Some(words) = camera {
                 list.SetComputeRoot32BitConstants(3, CAMERA_WORDS, words.as_ptr().cast(), 0);
             }
@@ -811,8 +842,9 @@ pub(crate) fn record_with_camera(r: &Request, camera: Option<&CameraOverride>) -
 /// step, 4 STEADY's sharp), and what a point no surface lands on takes; and the shadows' step on the chosen point
 /// before its colour is read ([`FOLLOW_HLSL`]), then the sharpening of that sample (`mudvision::steady`); and the
 /// gap-ahead rules' helpers before the ahead pass (`mudvision::gapahead`: ext.w bits 16 class, 32 reactive, 64 thin,
-/// 128 thin's point read), their hold after the reveal, their point read and pull after the sharpening.
-const EDGE_EDITS: [(&str, &str); 5] = [
+/// 128 thin's point read), their hold after the reveal, their point read and pull after the sharpening. The last
+/// two: Mud-Vision's BACK mask at t5 (`mudvision::back`, ext.w bit 512; the edge passes' sets hold 6 shader resources).
+const EDGE_EDITS: [(&str, &str); 7] = [
     (
         "float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }\n",
         r#"float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
@@ -880,7 +912,12 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
         r#"    // (Shadows follow their caster: ext.w bit 2.)
     // (Onto the ground only: both points' motion the ground's, never a mover's or its soft edge.)
     float2 mv_fq, mv_fg;
-    if ((mv_bits & 2u) != 0u && mv_follow_q(bp, s, mv_fq, mv_fg) && mv_same(at_b(mv_fq).xy, mv_fg, rs) && mv_same(at_b(bp).xy, mv_fg, rs)) bp = mv_fq;
+    // (BACK, ext.w bit 512: N's point screen-fixed by N-1 against N (STATIC, T5, `mudvision/back.hlsl`): N's own,
+    // unmoved, and no shadow step on it; not where the follow field moves x (a moving caster's shadow, whose step
+    // is its caster's, not none).)
+    bool mv_held = (mv_bits & 512u) != 0u && (mv_back_at(x) & 1u) != 0u && !((mv_bits & 2u) != 0u && mv_follow_q(x, s, mv_fq, mv_fg));
+    if (mv_held) bp = x;
+    if (!mv_held && (mv_bits & 2u) != 0u && mv_follow_q(bp, s, mv_fq, mv_fg) && mv_same(at_b(mv_fq).xy, mv_fg, rs) && mv_same(at_b(bp).xy, mv_fg, rs)) bp = mv_fq;
     float3 o = cubic(T2, bp);
     // (STEADY's sharp: ext.w bit 4.)
     if ((mv_bits & 4u) != 0u) o = mv_sharp(T2, bp, o);
@@ -1024,6 +1061,24 @@ bool mv_whole_at(float2 uv) {
 }
 
 // The gap frame: this frame carried on by s (prm.w) of a frame along its own
+"#,
+    ),
+    // (Mud-Vision's BACK: the edge passes' sets hold a sixth shader resource, the mask at t5.)
+    ("DescriptorTable(SRV(t0, numDescriptors=5))", "DescriptorTable(SRV(t0, numDescriptors=6))"),
+    (
+        "Texture2D<float4> T4 : register(t4);\n",
+        r#"Texture2D<float4> T4 : register(t4);
+// Mud-Vision's BACK (`mudvision/back.hlsl`): N's backward mask (R8_UINT; 1 STATIC, 2 UNLIKE, 4 GHOST, 8 darker and
+// 16 lighter past N-1's 3 x 3: SHADE) at the stash texture's size, its used part the stash's share (prm.xy in the
+// ahead pass); a null view (0) where none is bound.
+Texture2D<uint> T5 : register(t5);
+uint mv_back_at(float2 uv) {
+    uint bw, bh;
+    T5.GetDimensions(bw, bh);
+    if (bw == 0u) return 0u;
+    int2 q = clamp(int2(floor(saturate(uv) * prm.xy * float2(bw, bh))), int2(0, 0), int2(bw, bh) - 1);
+    return T5.Load(int3(q, 0)).r;
+}
 "#,
     ),
 ];
@@ -1373,8 +1428,13 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
                 float last = mv_light_last(el);
                 float lighter = side == 0 ? now : last;
                 float darker = side == 0 ? last : now;
-                if (darker < MV_SHADOW_MOVED * lighter) moved++;
-                else if (darker > MV_SHADOW_STILL * lighter) still++;
+                // (Mud-Vision's BACK, prm.y 1: fgshadow v4's jitter-proof change detector at e (the mask's SHADE
+                // bits, T5): the shadow moved over e only where e's light left the range of the last frame's 3 x 3
+                // there, lighter behind the shadow (16), darker ahead (8); unchanged within the jitter, still.)
+                uint mv_sh = prm.y > 0.5 ? T5.Load(int3(clamp(int2(floor(e)), int2(0, 0), m), 0)).r : 24u;
+                bool mv_changed = (mv_sh & (side == 0 ? 16u : 8u)) != 0u;
+                if (darker < MV_SHADOW_MOVED * lighter && mv_changed) moved++;
+                else if (darker > MV_SHADOW_STILL * lighter || (mv_sh & 24u) == 0u) still++;
             }
         }
         if (side == 0) back = lo;
@@ -1457,7 +1517,7 @@ fn edges_source(base: &str) -> Option<String> {
 impl Passes {
     /// The edge passes of `source` ([`edges_source`]'s): the gap passes and the mending pass.
     fn of_edges(device: &ID3D12Device, source: &str) -> windows::core::Result<Passes> {
-        let mut p = Self::of(device, source)?;
+        let mut p = Self::of_with(device, source, 6)?;
         let pipe = |entry: windows::core::PCSTR| -> windows::core::Result<ID3D12PipelineState> {
             let code = crate::host::compile(source, entry, s!("cs_5_1"))?;
             // SAFETY: a plain creation with the passes' own root signature (the same text's).
@@ -1582,6 +1642,7 @@ impl Follow {
         depth: [f32; 2],
         hudless: (&ID3D12Resource, DXGI_FORMAT),
         n: u64,
+        back: Option<&ID3D12Resource>,
     ) -> Option<ID3D12Resource> {
         const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -1654,11 +1715,13 @@ impl Follow {
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(&grown, UAV, READ)]) };
         stamp(list, 2);
-        let table = p.table([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), Some((&last, LIGHT_FORMAT)), Some((&grown, F32X4)), None], (&out, FIELD_FORMAT));
+        let table = p.table6([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), Some((&last, LIGHT_FORMAT)), Some((&grown, F32X4)), None], back, (&out, FIELD_FORMAT));
         let had = if had_last { 1.0 } else { 0.0 };
         // (prm.x: STEADY's CHASE, the evidence under a still caster in its frame.)
         let chase = if crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0 { 1.0 } else { 0.0 };
-        p.dispatch_with(list, &field, table, used, [chase, 0.0, had, scale], ext, None);
+        // (prm.y: Mud-Vision's BACK mask in T5, its SHADE bits gate the edges' votes.)
+        let gated = if back.is_some() { 1.0 } else { 0.0 };
+        p.dispatch_with(list, &field, table, used, [chase, gated, had, scale], ext, None);
         // SAFETY: an open list; the field written before the spread reads and writes it in place.
         unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
         stamp(list, 3);
@@ -1703,7 +1766,8 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
 /// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp,
 /// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal), and `rules`, the gap-ahead rules' bits
 /// (`mudvision::gapahead::ahead_bits`: 16 class, 32 reactive, 64 thin, 128 thin's point read), with 256 when any is on and the
-/// mending pass dilates the stash once more (`edges.dilate`: the rules' rim is 2 texels then).
+/// mending pass dilates the stash once more (`edges.dilate`: the rules' rim is 2 texels then). (512, BACK's mask in T5,
+/// is added by `record_edges`.)
 fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool, rules: u32) -> f32 {
     let base = u32::from(edges.reveal) + 2 * u32::from(follow) + 4 * u32::from(sharp) + 8 * u32::from(chase && edges.reveal);
     let rules = rules & crate::gdfg::mudvision::gapahead::bit::EVERY;
@@ -1722,11 +1786,14 @@ fn edge_mend_bits(edges: crate::gdfg::mudvision::switches::Edges, chase: bool) -
 /// `edges.holes` or `edges.dilate`. With `follow` (frame N's id; `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`) and no UI
 /// layer, N's follow field ([`FOLLOW_HLSL`], made once per frame) moves shadows with their caster. False: not
 /// made, as [`record`].
+/// With `back` (frame N's id; `CMAC_AMD_MUDVISION_BACK`), N's backward mask (`mudvision::back`, made once per
+/// frame) holds what N-1 against N calls screen-fixed, and gates the follow field's votes.
 pub(crate) fn record_edges(
     r: &Request,
     camera: Option<&CameraOverride>,
     edges: crate::gdfg::mudvision::switches::Edges,
     follow: Option<u64>,
+    back: Option<u64>,
 ) -> bool {
     let slot = if camera.is_some() { &EDGE_CAMERA_PASSES } else { &EDGE_PASSES };
     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -1776,8 +1843,11 @@ pub(crate) fn record_edges(
         }
         // (Shadows: N's follow field, one per frame for both paths, in T4 where the UI layer would be: none here.
         // Made first: it sets its own heap, ours is set after.)
+        // (Mud-Vision's BACK: N's backward mask, one per frame for both paths, made before the follow field reads it;
+        // it sets its own heap too.)
+        let mask = back.and_then(|n| crate::gdfg::mudvision::back::mask_for(list, stash, r.hudless, n));
         let field = match follow {
-            Some(n) if r.ui.is_none() => mudvision_follow_field(list, stash, r.hudless, n),
+            Some(n) if r.ui.is_none() => mudvision_follow_field(list, stash, r.hudless, n, mask.as_ref()),
             _ => None,
         };
         let moved: Vec<(&ID3D12Resource, D3D12_RESOURCE_STATES)> =
@@ -1801,7 +1871,8 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, rules);
+        // (ext.w bit 512: BACK's mask in T5; the gap-ahead rules hold 16 to 256.)
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, rules) + if mask.is_some() { 512.0 } else { 0.0 };
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.
@@ -1810,7 +1881,7 @@ pub(crate) fn record_edges(
             // SAFETY: a live resource's description.
             (u, unsafe { u.GetDesc() }.Format)
         });
-        let table = p.table(
+        let table = p.table6(
             [
                 stash_in,
                 Some((&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT)),
@@ -1818,6 +1889,7 @@ pub(crate) fn record_edges(
                 Some((r.frame.0, fd.Format)),
                 ui.or(field.as_ref().map(|f| (f, FIELD_FORMAT))),
             ],
+            mask.as_ref(),
             (r.out.0, od.Format),
         );
         p.dispatch_with(
@@ -1844,6 +1916,9 @@ pub(crate) fn record_edges(
         if field.is_some() {
             FOLLOW_GAP_SLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        if mask.is_some() {
+            crate::gdfg::mudvision::back::count_slide(false);
+        }
         true
     })
     .unwrap_or(false)
@@ -1852,12 +1927,14 @@ pub(crate) fn record_edges(
 /// Mud-Vision's follow field of frame `n` ([`Follow::field`]), the one both slide paths read: from N's stash
 /// (readable: inside `with_stash`) and its HUD-less picture in `state` (moved to a shader's read and back). Sets
 /// [`FOLLOW`]'s descriptor heap on `list` (the caller's pass sets its own after). None: not warmed (never built
-/// here, on the present path), or no textures: the slide is made without the shadows' step.
+/// here, on the present path), or no textures: the slide is made without the shadows' step. `back`: N's BACK mask
+/// (`mudvision::back`, in a shader's read), whose change detector gates the edges' votes; None: as before.
 pub(crate) fn mudvision_follow_field(
     list: &ID3D12GraphicsCommandList,
     stash: &super::StashRead,
     hudless: (&ID3D12Resource, D3D12_RESOURCE_STATES),
     n: u64,
+    back: Option<&ID3D12Resource>,
 ) -> Option<ID3D12Resource> {
     const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     let mut slot = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
@@ -1875,7 +1952,7 @@ pub(crate) fn mudvision_follow_field(
         // SAFETY: an open list; the picture moved to a shader's read and back.
         unsafe { list.ResourceBarrier(&[tr(hudless.0, hudless.1, READ)]) };
     }
-    let field = f.field(list, &stash.tex, used, depth, (hudless.0, hd.Format), n);
+    let field = f.field(list, &stash.tex, used, depth, (hudless.0, hd.Format), n, back);
     if moved {
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(hudless.0, READ, hudless.1)]) };
@@ -2093,14 +2170,14 @@ mod tests {
                 let all = crate::gdfg::mudvision::switches::Edges::ALL;
                 // (As the warm-up: the shadows' own passes, never built on the slide's path.)
                 assert!(fill_outside(&FOLLOW, || build_follow(device)), "the follow passes build");
-                let _ = record_edges(&earlier, camera.as_ref(), edges.unwrap_or(all), follow.then_some(2 * game));
+                let _ = record_edges(&earlier, camera.as_ref(), edges.unwrap_or(all), follow.then_some(2 * game), None);
                 // (As `present::record_slide`: the slide made, its list sent below with the rest.)
                 mudvision_follow_settle(true);
                 last_held = Some(last);
             }
             let made = match edges {
                 Some(e) => {
-                    let made = record_edges(&request, camera.as_ref(), e, follow.then_some(2 * game + 1));
+                    let made = record_edges(&request, camera.as_ref(), e, follow.then_some(2 * game + 1), None);
                     if shadow.is_some() {
                         mudvision_follow_settle(made);
                     }
@@ -2444,10 +2521,10 @@ mod tests {
                     // (Frame 2r + 1 from the last picture, untimed, then frame 2r + 2 from this one, timed, with
                     // the last frame's light as sent.)
                     f.stamps = None;
-                    f.field(&list, &st, used, depth, (&pic[0], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 1).expect("the last frame's field");
+                    f.field(&list, &st, used, depth, (&pic[0], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 1, None).expect("the last frame's field");
                     (f.pending, f.sent) = (None, Some((2 * r + 1, used)));
                     f.stamps = queries.clone();
-                    out = Some(f.field(&list, &st, used, depth, (&pic[1], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 2).expect("the field"));
+                    out = Some(f.field(&list, &st, used, depth, (&pic[1], DXGI_FORMAT_R8G8B8A8_UNORM), 2 * r + 2, None).expect("the field"));
                     (f.pending, f.sent) = (None, Some((2 * r + 2, used)));
                     list.ResolveQueryData(queries.as_ref().unwrap(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, &stamps, 0);
                     run(&list);

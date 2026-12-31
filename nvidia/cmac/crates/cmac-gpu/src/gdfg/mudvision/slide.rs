@@ -71,6 +71,9 @@ pub(crate) struct Extra<'a> {
     /// shader's read; mode 0 only, bound at t15. Dropped (NEXT off for this slide) without N's stash, where its used
     /// part is not N+1's `render`, where its depth form is not N's stash's, or where the shadow mask takes t15.
     pub next_stash: Option<crate::gdfg::StashRead>,
+    /// BACK's mask of N (`super::back::mask_for`, t16), in a shader's read; used only with N's stash. None: the
+    /// steady2 word's BACK bit unset, the slide as before.
+    pub back: Option<&'a ID3D12Resource>,
 }
 
 /// Whether N+1's stash (its used `share` of a `tex` sized texture, its depth `form`: larger near, log) may stand for N+1's
@@ -107,8 +110,8 @@ const UI_TOL: f32 = 0.02;
 const STENCIL_ALL: u32 = 0xFF;
 /// Root constants (`common.hlsl`, see "L00 changes" 2).
 const CONSTANTS: usize = 62;
-/// Descriptors a set takes: 16 shader resources, then 2 unordered-access views.
-const SRVS: u32 = 16;
+/// Descriptors a set takes: 17 shader resources (t16 BACK's mask), then 2 unordered-access views.
+const SRVS: u32 = 17;
 const PER: u32 = SRVS + 2;
 /// Sets of descriptors in our heap, used in turn (lists recorded before may not have run yet).
 const SETS: u32 = 64;
@@ -393,7 +396,7 @@ impl Passes {
         fits
     }
 
-    /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and a null u1) in the next set; the table's first.
+    /// The slide's descriptors (`srvs` t0-t16, then `out` u0 and a null u1) in the next set; the table's first.
     /// The descriptor set of one slide; `fill`: u1 is the revealed fill's counter (`fill::write_count_uav`), else null.
     fn table(
         &mut self,
@@ -409,7 +412,9 @@ impl Passes {
             let gpu = self.heap.GetGPUDescriptorHandleForHeapStart();
             let cpu_at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + ((at + k) * self.step) as usize };
             for (k, srv) in srvs.iter().enumerate() {
-                let format = srv.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |(_, f)| readable(f));
+                // (t16 is read as uint: its null view so too.)
+                let none = if k == 16 { super::back::MASK_FORMAT } else { DXGI_FORMAT_R8G8B8A8_UNORM };
+                let format = srv.map_or(none, |(_, f)| readable(f));
                 let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                     Format: format,
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -622,6 +627,12 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         }
         flags |= steady;
     }
+    // (BACK's mask at t16, only with N's stash (its used share addresses it); the steady2 word's bit says so.)
+    let mut steady2 = 0;
+    if let Some(b) = i.extra.back.filter(|_| flags & flag::STASH != 0) {
+        srvs[16] = Some((b, super::back::MASK_FORMAT));
+        steady2 |= super::back::S2_BACK;
+    }
     let consts = Consts {
         cam_override: cam.unwrap_or(UNIT),
         shadow_n1,
@@ -634,7 +645,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         render_size: render,
         motion_scale: scale,
         input_rot: i.extra.rot.unwrap_or([0.0; 2]),
-        stencil_mask: STENCIL_ALL,
+        stencil_mask: STENCIL_ALL | steady2,
         stash_share,
     }
     .pack();
@@ -1098,7 +1109,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None, next_stash: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None, next_stash: None, back: None },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());

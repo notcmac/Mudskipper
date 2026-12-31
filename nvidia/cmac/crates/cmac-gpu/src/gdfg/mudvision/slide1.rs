@@ -132,8 +132,10 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, n: FrameId, src: &super::
     // follow their caster, `CMAC_AMD_MUDVISION_SHADOW_FOLLOW`, only with an edge part on: N's follow field.)
     let edges = super::switches::config().edges;
     let follow = super::switches::config().shadow_follow.then_some(n.0);
+    // (`CMAC_AMD_MUDVISION_BACK`: N's backward mask, the one slide 2 reads too.)
+    let back = super::switches::config().back.then_some(n.0);
     let made = if edges.any() {
-        gapframe::record_edges(&request, camera.as_ref(), edges, follow)
+        gapframe::record_edges(&request, camera.as_ref(), edges, follow, back)
     } else {
         gapframe::record_with_camera(&request, camera.as_ref())
     };

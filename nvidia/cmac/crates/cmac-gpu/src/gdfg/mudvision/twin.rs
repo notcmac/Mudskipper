@@ -356,6 +356,9 @@ pub(crate) struct Inputs<'a> {
     /// The follow fragment (`mv_follow_src`: N's point moved with its shadow's caster), when FOLLOW is set; None:
     /// the point unchanged.
     pub follow: Option<&'a dyn Fn([f32; 2]) -> [f32; 2]>,
+    /// t16: BACK's mask of N (`back::twin::mask`: its bits in channel 0), the stash's size; read with the steady2 word's
+    /// BACK bit in `stencil_mask` (`back::S2_BACK`). None: 0 everywhere.
+    pub back: Option<&'a Img>,
 }
 
 /// Where one point's colour came from (for tests to check the path, not only the colour).
@@ -475,6 +478,16 @@ impl Inputs<'_> {
         let u = sat2(uv);
         let q = [((u[0] * used[0]).floor() as i32).clamp(0, used[0] as i32 - 1), ((u[1] * used[1]).floor() as i32).clamp(0, used[1] as i32 - 1)];
         t.load(q)
+    }
+
+    /// `mv_back_at`: BACK's mask bits at uv (the stash's used share of the mask's size), with the steady2 word's BACK
+    /// bit; else 0.
+    pub fn back_at(&self, uv: [f32; 2]) -> u32 {
+        let Some(t) = self.back.filter(|_| self.c.stencil_mask & crate::gdfg::mudvision::back::S2_BACK != 0) else { return 0 };
+        let share = unpack_share(pack_share(self.c.stash_share));
+        let u = sat2(uv);
+        let q = [((u[0] * share[0] * t.w as f32).floor() as i32).clamp(0, t.w as i32 - 1), ((u[1] * share[1] * t.h as f32).floor() as i32).clamp(0, t.h as i32 - 1)];
+        t.load(q)[0] as u32
     }
 
     /// `mv_own_motion`: N's own motion at uv (mode 1 the stash's; mode 2 the camera override's for the unclassed).
@@ -985,6 +998,10 @@ impl Inputs<'_> {
                 covered = false;
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
+            // (BACK's GHOST: N's colour at src moved with another surface: revealed. Last: nothing above clears it.)
+            if !covered && self.back_at(src) & crate::gdfg::mudvision::back::bit::GHOST != 0 {
+                covered = true;
+            }
             if !covered {
                 // (STEADY's PATH: the source on the surface's curved, nearness-timed path; 0 where it does not apply.)
                 let src = if self.c.has(flag::STEADY_PATH) {
@@ -1016,7 +1033,7 @@ impl Inputs<'_> {
             while r <= 32 {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
-                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) {
+                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) && self.back_at(t) & crate::gdfg::mudvision::back::bit::GHOST == 0 {
                         // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
                         // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
                         let other = self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
@@ -1081,7 +1098,12 @@ impl Inputs<'_> {
         // (`mv_input_rotate`: the input camera's uv offset.)
         let r = self.c.input_rot;
         let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
-        let (found, own_src, n1, landed, kept_far) = if self.c.mode == 0 {
+        // (BACK's STATIC: N's own point, unmoved; not where the follow moves x.)
+        let moves = |p: [f32; 2]| matches!(self.follow, Some(f) if self.c.has(flag::FOLLOW) && f(p) != p);
+        let held = self.back_at(x) & crate::gdfg::mudvision::back::bit::STATIC != 0 && !moves(x);
+        let (found, own_src, n1, landed, kept_far) = if held {
+            (true, x, 0.0, true, false)
+        } else if self.c.mode == 0 {
             let n = self.find_next_full(xs);
             (n.seen, n.src, n.n1, n.landed, n.kept_far)
         } else {
@@ -1089,7 +1111,7 @@ impl Inputs<'_> {
             (f, s, 0.0, f, false)
         };
         let src = match self.follow {
-            Some(f) if self.c.has(flag::FOLLOW) => f(own_src),
+            Some(f) if self.c.has(flag::FOLLOW) && !held => f(own_src),
             _ => own_src,
         };
         let followed = src != own_src;
@@ -1112,6 +1134,7 @@ impl Inputs<'_> {
         }
         if self.c.has(flag::SHADOW)
             && !followed
+            && !held
             && let Some(f) = self.shadow
         {
             // (slide.hlsl: `mv_shadow_adjust_at` at the landing when mode 0 found it, else `mv_shadow_adjust`
@@ -1173,6 +1196,7 @@ impl Default for Inputs<'_> {
             fill: None,
             shadow: None,
             follow: None,
+            back: None,
         }
     }
 }
@@ -1942,6 +1966,7 @@ mod tests {
                         n_depth: None,
                         step: None,
                         next_stash: e.map(copy),
+                        back: None,
                     },
                 });
                 if case.stash {

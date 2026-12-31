@@ -490,6 +490,20 @@ fn follow_line() -> Option<[u64; 3]> {
     d
 }
 
+/// 1012 aux for the backward checks' line (`CMAC_AMD_MUDVISION_BACK`, `super::back`): [masks made (one per frame),
+/// slides along N's own motion that read one, slides along N+1's motion that read one, frames].
+const SHADOW_BACK: u16 = 2;
+/// The backward checks' counts as last said ([masks, N+1 slides, gap slides]).
+static BACK_SAID: Mutex<[u64; 3]> = Mutex::new([0; 3]);
+
+fn back_line() -> Option<[u64; 3]> {
+    let now = super::back::counts();
+    let mut said = BACK_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let d = follow_delta(now, *said);
+    *said = now;
+    d
+}
+
 /// Slide 1's even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): its counts as last said.
 static EVEN_SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
@@ -1279,6 +1293,8 @@ fn passes_warm(host: &Host) -> bool {
             let gap = crate::gdfg::gapframe::mudvision_warm(&device, false)
                 && (!camera || crate::gdfg::gapframe::mudvision_warm(&device, true));
             let slide = super::slide::warm(&device);
+            // (BACK's passes: a build that fails leaves the slides without the mask, never off.)
+            let _ = super::back::warm(&device);
             WARM.store(if gap && slide { WARM_DONE } else { WARM_FAILED }, Release);
         });
         if spawned.is_err() {
@@ -1712,6 +1728,10 @@ pub(crate) fn record_slide(list: &ID3D12GraphicsCommandList, src: &SlideSources,
     if switches::config().shadow_follow {
         crate::gdfg::gapframe::mudvision_follow_settle(made);
     }
+    // (BACK's mask and N kept, made in this slide: as the follow field.)
+    if switches::config().back {
+        super::back::settle(made);
+    }
     MADE.with(|m| m.set(Some(made)));
     made
 }
@@ -1777,8 +1797,11 @@ fn record_next(
     // (No reflection layer here: the slide pass picks N+1's own layer itself, `slide::reflect_layer`.)
     let rot = if cfg.input_cam { input_turn(c.n, c.a, src.size) } else { None };
     // (Shadows follow their caster: N's follow field, made once per frame, shared with the gap path's slides.)
+    // (BACK: N's backward mask, made once per frame before the follow field, which reads it; shared with the gap
+    // path's slides.)
+    let back = stash.as_ref().and_then(|s| super::back::mask_for(list, s, hudless, c.n.0));
     let follow = if cfg.shadow_follow {
-        stash.as_ref().and_then(|s| crate::gdfg::gapframe::mudvision_follow_field(list, s, hudless, c.n.0))
+        stash.as_ref().and_then(|s| crate::gdfg::gapframe::mudvision_follow_field(list, s, hudless, c.n.0, back.as_ref()))
     } else {
         None
     };
@@ -1821,6 +1844,7 @@ fn record_next(
             n_depth: own.as_ref().map(|o| o.depth()),
             step: super::steady::step_of(c.n),
             next_stash,
+            back: back.as_ref(),
         },
     };
     let made = super::slide::record(&inputs);
@@ -1829,6 +1853,9 @@ fn record_next(
     }
     if made && follow.is_some() {
         FOLLOW_COUNTS.lock().unwrap_or_else(|e| e.into_inner())[0] += 1;
+    }
+    if made && back.is_some() {
+        super::back::count_slide(true);
     }
     if made
         && super::capture::wanted()
@@ -1918,6 +1945,9 @@ pub(crate) fn say() {
     }
     if let Some([fields, gap, next]) = follow_line() {
         events::emit(events::SHADOW, SHADOW_FOLLOW, [fields, gap, next, l.spacing[3]]);
+    }
+    if let Some([masks, next, gap]) = back_line() {
+        events::emit(events::SHADOW, SHADOW_BACK, [masks, gap, next, l.spacing[3]]);
     }
     if l.pace.iter().any(|&v| v != 0) {
         // (aux 1: fence mode; 2: the card grid.)
