@@ -1,6 +1,9 @@
 <h1 align="center">Mudskipper 3.0</h1>
 
-<p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source. Made by <b>Mud</b> (Radeon) and <b>Cmac</b> (GeForce).</p>
+<p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source.</p>
+
+<h3 align="center">A joint project by <a href="https://github.com/OnlyMud">Mud</a> and <a href="https://github.com/notcmac">Cmac</a></h3>
+<p align="center">Mud builds the AMD Radeon side, Cmac builds the NVIDIA GeForce side. Both share one launcher and one engine.</p>
 
 <p align="center">
   <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-3.0-play.png" alt="The launcher's Play page, ready to play" width="820">
@@ -124,7 +127,7 @@ Mudskipper is open source under the GPL, and it is meant to be built on. Fork it
 
 ## Credits
 
-Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other people's work:
+Mudskipper is a joint project by **[Mud](https://github.com/OnlyMud)** (AMD Radeon) and **[Cmac](https://github.com/notcmac)** (NVIDIA GeForce), built on top of a great deal of other people's work:
 
 - **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors (GPL-3.0-or-later): the open-source engine the CMAC Engine starts from.
 - **VIctory** by Marvisak and its contributors, and **fxceless/victory-fork**: the open-source line Mudskipper's first engine (AMD, retired in 2026) grew from. Neither repository is online any more; the credit and their licence (GPL-3.0-or-later) stay.
