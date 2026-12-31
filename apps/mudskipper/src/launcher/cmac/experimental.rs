@@ -207,6 +207,24 @@ pub(crate) const PLAYER: &[Field] = &[
     ),
 ];
 
+/// The picture's effects by their Extra names (2026-12-31): the player's own. No preset sets one,
+/// takes one off or is changed by one. (Film grain and lens flares are F1's alone.)
+pub(crate) const EFFECTS: [&str; 8] = [
+    "CMAC_MOTION_BLUR",
+    "CMAC_DEPTH_OF_FIELD",
+    "CMAC_AIM_VIGNETTE",
+    "CMAC_DARK_EDGES",
+    "CMAC_HEAT_HAZE",
+    "ini.vignette",
+    "ini.motion_blur_limit",
+    "ini.motion_blur_scale",
+];
+
+/// Whether `f` is one of [`EFFECTS`].
+pub(crate) fn is_effect(f: &Field) -> bool {
+    EFFECTS.iter().any(|key| key.strip_prefix(PREFIX) == Some(f.key))
+}
+
 /// The field of `key`.
 pub(crate) fn field(key: &str) -> Option<&'static Field> {
     ALL.iter().chain(PICTURE).chain(PLAYER).find(|f| f.key == key)

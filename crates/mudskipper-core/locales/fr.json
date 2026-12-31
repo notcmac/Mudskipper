@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Tout est préparé encore une fois pour le jeu. Cela peut prendre 10 à 15 minutes ou plus.",
     "launcher.pop.rebuild.title": "Préparer de nouveau les shaders ?",
     "launcher.pop.reset_all.go": "Tout réinitialiser",
-    "launcher.pop.reset_all.text": "Tout revient à sa valeur par défaut. Vos profils enregistrés, vos sauvegardes et le dossier du jeu restent.",
+    "launcher.pop.reset_all.text": "Tout revient à sa valeur par défaut. Les effets d'écran, vos profils enregistrés, vos sauvegardes et le dossier du jeu restent.",
     "launcher.pop.reset_all.title": "Réinitialiser tous les réglages ?",
     "launcher.pop.restart.failed": "Windows n'a pas redémarré",
     "launcher.pop.restart.text": "Le changement prend effet après un redémarrage. Enregistrez d'abord votre travail dans les autres programmes.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "Mode PS5 Pro",
     "launcher.preset.low.about": "Mode Xbox Series S",
     "launcher.preset.medium.about": "Mode Xbox Series X",
-    "launcher.preset.potato.about": "Tout désactivé ou au minimum, génération d’images jusqu’à 4x",
+    "launcher.preset.potato.about": "Tout sauf les effets d’écran désactivé ou au minimum, génération d’images jusqu’à 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Tout désactivé ou au minimum, avec la génération d’images jusqu’à 4x (2x sur les cartes RTX 40 avec la génération d’images DLSS) : le plus d’images possible sur un PC modeste.",
+    "launcher.setup.preset.potato": "Tout sauf les effets d’écran désactivé ou au minimum, avec la génération d’images jusqu’à 4x (2x sur les cartes RTX 40 avec la génération d’images DLSS) : le plus d’images possible sur un PC modeste.",
     "launcher.setup.preset.ultra": "Qualité avec lumière, brouillard, eau, cheveux et miroirs plus fins, et plus de détails au loin sur les cartes de plus de 10 Go. Nécessite une carte graphique puissante."
   }
 }

@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Tudo é preparado para o jogo mais uma vez. Isso pode levar de 10 a 15 minutos ou mais.",
     "launcher.pop.rebuild.title": "Preparar os shaders de novo?",
     "launcher.pop.reset_all.go": "Redefinir tudo",
-    "launcher.pop.reset_all.text": "Tudo volta ao padrão. Seus perfis salvos, seus saves e a pasta do jogo ficam.",
+    "launcher.pop.reset_all.text": "Tudo volta ao padrão. Os efeitos de tela, seus perfis salvos, seus saves e a pasta do jogo ficam.",
     "launcher.pop.reset_all.title": "Redefinir todas as configurações?",
     "launcher.pop.restart.failed": "O Windows não reiniciou",
     "launcher.pop.restart.text": "A mudança vale depois de reiniciar. Salve antes o seu trabalho nos outros programas.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "Modo PS5 Pro",
     "launcher.preset.low.about": "Modo Xbox Series S",
     "launcher.preset.medium.about": "Modo Xbox Series X",
-    "launcher.preset.potato.about": "Tudo desligado ou no mínimo, geração de quadros até 4x",
+    "launcher.preset.potato.about": "Tudo menos os efeitos de tela desligado ou no mínimo, geração de quadros até 4x",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Tudo desligado ou no mínimo, com a geração de quadros até 4x (2x em placas RTX 40 com a geração de quadros DLSS): o máximo de quadros num PC fraco.",
+    "launcher.setup.preset.potato": "Tudo menos os efeitos de tela desligado ou no mínimo, com a geração de quadros até 4x (2x em placas RTX 40 com a geração de quadros DLSS): o máximo de quadros num PC fraco.",
     "launcher.setup.preset.ultra": "Qualidade com luz, névoa, água, cabelo e espelhos mais finos, e mais detalhe ao longe em placas com mais de 10 GB. Precisa de uma placa de vídeo forte."
   }
 }

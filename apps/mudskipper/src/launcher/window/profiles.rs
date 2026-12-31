@@ -3,6 +3,7 @@
 //! extension, queue save changes or inject free-form launch overrides.
 use super::super::cmac;
 use super::super::choices::{DRAW, RT_MEDIUM, rt_level_on};
+use super::super::cmac::experimental::EFFECTS;
 use super::super::{more_better, settings_file};
 use super::*;
 use kit::{INK, Icon, mix, with_alpha};
@@ -225,7 +226,7 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 // over the game's own levels taken off, the card's own upscaler (DLSS on an
 // NVIDIA RTX card, FSR elsewhere) and its own frame generation (DLSS's or GDFG;
 // never FSR's: `cmac::frame_generator`). Then:
-// - Potato: every graphics setting off or at its lowest ([`potato`]), with frame
+// - Potato: every graphics setting off or at its lowest ([`potato`]) but the effects, with frame
 //   generation on at 4x;
 // - Low: the Series S console mode (`--console series-s`), FSR or DLSS Performance, rays at Low
 //   and [`PERFORMANCE_KEYS`] (2026-12-29: it was Balanced's picture on the Series S);
@@ -236,22 +237,17 @@ pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
 //   every level, without frame generation ([`best_picture`]). (2026-12-26: the upscaler's mode goes
 //   by the preset's name, and Balanced, Quality and Best
 //   picture have Beer RR and Crisp: [`fine_reflections`].) The output, the window and the game's place are never a
-//   preset's.
+//   preset's, nor since 2026-12-31 the picture's effects (`cmac::experimental::EFFECTS`).
 
 /// The Extra settings a preset takes off: each puts something over the game's
-/// own picture (a level of detail, a distance, a density, an effect, the ray
+/// own picture (a level of detail, a distance, a density, the ray
 /// tracing's tuning, the DLSS model). Not set is the engine's own.
-const LAYERED: [&str; 19] = [
+const LAYERED: [&str; 14] = [
     "CMAC_TEXTURE_DETAIL",
     "CMAC_DRAW_SCALE",
     "CMAC_CROWD_DENSITY",
     "CMAC_TRAFFIC_DENSITY",
-    "CMAC_MOTION_BLUR",
-    "CMAC_DEPTH_OF_FIELD",
     "CMAC_DLSS_PRESET",
-    "CMAC_AIM_VIGNETTE",
-    "CMAC_DARK_EDGES",
-    "CMAC_HEAT_HAZE",
     "CMAC_SHARPENER",
     "CMAC_RT_QUALITY",
     "CMAC_RT_GI_ULTRA",
@@ -265,17 +261,8 @@ const LAYERED: [&str; 19] = [
 
 /// Potato's Extra settings: the lowest of each row, but crowds and traffic at
 /// 10% (none at all leaves streets and missions empty that need them).
-const POTATO_KEYS: [(&str, &str); 9] = [
-    ("CMAC_TEXTURE_DETAIL", "2"),
-    ("CMAC_DRAW_SCALE", "0.2"),
-    ("CMAC_CROWD_DENSITY", "0.1"),
-    ("CMAC_TRAFFIC_DENSITY", "0.1"),
-    ("CMAC_MOTION_BLUR", "0"),
-    ("CMAC_DEPTH_OF_FIELD", "0"),
-    ("CMAC_AIM_VIGNETTE", "0"),
-    ("CMAC_DARK_EDGES", "0"),
-    ("CMAC_HEAT_HAZE", "0"),
-];
+const POTATO_KEYS: [(&str, &str); 4] =
+    [("CMAC_TEXTURE_DETAIL", "2"), ("CMAC_DRAW_SCALE", "0.2"), ("CMAC_CROWD_DENSITY", "0.1"), ("CMAC_TRAFFIC_DENSITY", "0.1")];
 
 /// Potato's levels of the game's own settings: every one of them off or at its lowest
 /// (2026-12-24), but those of
@@ -396,21 +383,19 @@ const PERFORMANCE: usize = 3;
 const LOW_RT: usize = 1;
 /// What Performance has below Balanced beside its upscaler and rays (2026-12-29: the
 /// two felt the same): textures a step down, the sun's shadow maps at medium (the game's own is
-/// high), no motion blur and no depth of field.
-const PERFORMANCE_KEYS: [(&str, &str); 4] =
-    [("CMAC_TEXTURE_DETAIL", "1"), ("CMAC_MOTION_BLUR", "0"), ("CMAC_DEPTH_OF_FIELD", "0"), ("ini.directional_shadow_quality", "medium")];
+/// high).
+const PERFORMANCE_KEYS: [(&str, &str); 2] = [("CMAC_TEXTURE_DETAIL", "1"), ("ini.directional_shadow_quality", "medium")];
 
 /// The rows of the picture and of the engine's speed kept in Extra as F1's own (`cmac::test_build`,
 /// `cmac::experimental::PLAYER`) that no profile carries, with an older launcher's sharpness. A
 /// preset takes them off with the rest ([`LAYERED`]), also what was changed in F1 and followed from
 /// there (2026-12-29); one of them set after it is a change of the preset ([`same_layers`]).
-const START_LAYERED: [&str; 17] = [
+const START_LAYERED: [&str; 16] = [
     "start.aniso16",
     "start.texture_sharpness",
     cmac::test_build::OLD_SHARPNESS,
     "start.full_reflections",
     "start.hair_tile_shadows",
-    "ini.vignette",
     "ini.rain_fix",
     "start.thin_scheduler",
     // (Settings' row of `thin_threads`.)
@@ -448,6 +433,17 @@ fn other_layers(c: &Choices, index: usize) -> String {
 /// What a preset takes off in Extra beside the levels a profile carries, for [`Undo`].
 fn layers() -> impl Iterator<Item = &'static str> {
     LAYERED.into_iter().chain(START_LAYERED).chain(["ini.ray_reconstruction"])
+}
+
+/// What `c` holds of each of [`EFFECTS`], empty where nothing is set.
+fn effects(c: &Choices) -> [String; EFFECTS.len()] {
+    EFFECTS.map(|k| extra(c, k).unwrap_or("").to_owned())
+}
+
+/// Whether the effects are the player's alone in what is in use: not in a saved profile, which
+/// carries some of them.
+pub(super) fn effects_apart(c: &Choices) -> bool {
+    LIST.with_borrow(|l| selected(l, c) <= CUSTOM)
 }
 
 thread_local! {
@@ -597,14 +593,14 @@ fn console_base(c: &mut Choices) {
     for key in LAYERED.into_iter().chain(START_LAYERED) {
         set(c, key, "");
     }
-    // (The frame pacing's sync interval is no picture: it stays as it is.)
-    for f in carried().filter(|f| f.key != "sync_interval") {
+    // (The frame pacing's sync interval is no picture, the effects are the player's: they stay.)
+    for f in carried().filter(|f| f.key != "sync_interval" && !cmac::experimental::is_effect(f)) {
         set(c, &pro_key(f.key), "");
     }
     more_better::set_ray_reconstruction_whole(c, false);
 }
 
-/// Potato: every graphics setting off or at its lowest, frame generation 4x.
+/// Potato: every graphics setting off or at its lowest but the effects, frame generation 4x.
 fn potato(c: &mut Choices) {
     c.series_s = true;
     c.fsr = ULTRA_PERFORMANCE;
@@ -1073,6 +1069,9 @@ struct Undo {
     pro: Vec<String>,
     /// What [`layers`] held (2026-12-29): no profile's picture has all of them.
     layers: Vec<String>,
+    /// The effects as they were, where the action changed one (2026-12-31). `None`: one changed
+    /// since stays.
+    effects: Option<[String; EFFECTS.len()]>,
     /// What was there before one of the graphics presets, where one was chosen
     /// (2026-12-22, `Choices::before_preset`).
     before: String,
@@ -1101,6 +1100,7 @@ impl Undo {
             picture: Picture::capture(c),
             pro: PRO.iter().map(|(k, _)| extra(c, &pro_key(k)).unwrap_or("").to_owned()).collect(),
             layers: layers().map(|k| extra(c, k).unwrap_or("").to_owned()).collect(),
+            effects: Some(effects(c)),
             before: c.before_preset.clone(),
             base: None,
             older: String::new(),
@@ -1117,6 +1117,7 @@ impl Undo {
     /// `before` it, where it made `after`.
     fn of(before: &Choices, after: &Choices) -> Undo {
         Undo {
+            effects: Some(effects(before)).filter(|was| *was != effects(after)),
             neural: (after.neural != before.neural).then_some(before.neural),
             neural_more: (after.neural_more != before.neural_more).then_some(before.neural_more),
             int8: (after.int8 != before.int8).then_some(before.int8),
@@ -1127,7 +1128,13 @@ impl Undo {
     }
 
     fn apply(&self, c: &mut Choices) {
+        let effects = self.effects.clone().unwrap_or_else(|| effects(c));
         self.picture.apply(c);
+        for (k, v) in EFFECTS.iter().zip(&effects) {
+            if extra(c, k).unwrap_or("") != v {
+                set(c, k, v);
+            }
+        }
         c.before_preset.clone_from(&self.before);
         for ((k, _), v) in PRO.iter().zip(&self.pro) {
             set(c, &pro_key(k), v);
@@ -2532,7 +2539,7 @@ mod tests {
                 preset(&mut plain, n);
                 // The same, whatever was there before; never the player's own beside it.
                 assert_eq!(Picture::capture(&c), Picture::capture(&plain), "{maker:?} {n}");
-                assert_eq!((extra(&c, "SECRET"), extra(&c, "CMAC_VSYNC")), (Some("1"), Some("1")), "{maker:?} {n}: the player's own stay");
+                assert_eq!((extra(&c, "SECRET"), extra(&c, "CMAC_VSYNC"), extra(&c, "CMAC_HEAT_HAZE")), (Some("1"), Some("1"), Some("0")), "{maker:?} {n}: the player's own stay");
                 assert_eq!(extra(&c, "ini.sync_interval"), (n != ULTRA).then_some("1"), "{maker:?} {n}");
                 // (Potato on an AMD card sharpened at 0.5, 2026-12-29.)
                 let sharpen = if maker == Maker::Amd && n == POTATO { AMD_POTATO_SHARPEN } else { 0 };
@@ -2540,7 +2547,7 @@ mod tests {
                 assert_eq!((selected(&list, &c), look_word(&c)), (n, IDS[n]), "{maker:?} {n}");
                 // (The frame cap is the player's: kept, and no part of what makes the preset.)
                 assert_eq!(c.cap, "16.667", "{maker:?} {n}");
-                for key in ["CMAC_HEAT_HAZE", "CMAC_RT_QUALITY", "CMAC_DLSS_PRESET", "start.aniso16", "start.texture_sharpness", "CMAC_MIP_BIAS"]
+                for key in ["CMAC_RT_QUALITY", "CMAC_DLSS_PRESET", "start.aniso16", "start.texture_sharpness", "CMAC_MIP_BIAS"]
                     .into_iter()
                     .filter(|k| (n != POTATO || POTATO_KEYS.iter().all(|(p, _)| p != k)) && ((n != ULTRA && n != HIGH) || *k != "CMAC_RT_QUALITY"))
                 {
@@ -2549,7 +2556,7 @@ mod tests {
             }
             // The three consoles: their own console mode, the game's own levels, rays at the
             // console's own, no frame generation, Reflex on.
-            // (2026-12-29: Performance at DLSS or FSR Performance with rays at Low and its four
+            // (2026-12-29: Performance at DLSS or FSR Performance with rays at Low and its two
             // lighter settings; Balanced and Quality with rays at Medium, High on an RTX card.)
             for (n, series_s, fsr) in [(LOW, true, PERFORMANCE), (MEDIUM, false, BALANCED), (HIGH, false, QUALITY)] {
                 let mut c = layered(maker);
@@ -2620,9 +2627,7 @@ mod tests {
             let least = match key {
                 "CMAC_CROWD_DENSITY" | "CMAC_TRAFFIC_DENSITY" => "0.1",
                 "CMAC_TEXTURE_DETAIL" => "2",
-                "CMAC_DRAW_SCALE" => row.values[0].0,
-                // (The switches: off.)
-                _ => "0",
+                _ => row.values[0].0,
             };
             assert_eq!(value, least, "{key}");
         }
@@ -3205,7 +3210,7 @@ mod tests {
         for n in [MEDIUM, HIGH] {
             let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
             preset(&mut c, n);
-            for (key, value) in [("ini.vignette", "off"), ("start.aniso16", "0")] {
+            for (key, value) in [("ini.rain_fix", "off"), ("start.aniso16", "0")] {
                 set(&mut c, key, value);
             }
             let kept = c.clone();
@@ -3216,12 +3221,12 @@ mod tests {
             // Kept for the next start of the launcher.
             let file = fs::read_to_string(root.join(BASE_FILE)).unwrap();
             assert_eq!((base_of(&l, &file).as_deref(), picked_before(&file), file.lines().nth(2)), (Some(IDS[n]), None, Some(l.older.as_str())), "{n}");
-            assert!(l.older.contains("ini.vignette=off") && l.older.contains("start.aniso16=0"), "{}", l.older);
+            assert!(l.older.contains("ini.rain_fix=off") && l.older.contains("start.aniso16=0"), "{}", l.older);
             // Changed since then.
-            for (key, value) in [("ini.vignette", ""), ("start.full_reflections", "1"), ("ini.mirror_quality", "medium")] {
+            for (key, value) in [("ini.rain_fix", ""), ("start.full_reflections", "1"), ("ini.mirror_quality", "medium")] {
                 let mut own = c.clone();
                 set(&mut own, key, value);
-                assert_eq!(in_use(&l, &own), (n, key != "ini.vignette"), "{n}: {key}");
+                assert_eq!(in_use(&l, &own), (n, key != "ini.rain_fix"), "{n}: {key}");
             }
             LIST.with_borrow_mut(|list| *list = l);
             picked(root, &mut c, Action::Use(n), n);
@@ -3229,12 +3234,12 @@ mod tests {
             assert_eq!(fs::read_to_string(root.join(BASE_FILE)).unwrap(), format!("{}\n{PRESETS_OF}\n", IDS[n]));
             assert!(undone(root, &mut c));
             LIST.with_borrow(|l| assert_eq!(in_use(l, &c), (n, false), "{n}: Undo"));
-            assert_eq!((extra(&c, "ini.vignette"), extra(&c, "start.aniso16")), (Some("off"), Some("0")), "{n}");
+            assert_eq!((extra(&c, "ini.rain_fix"), extra(&c, "start.aniso16")), (Some("off"), Some("0")), "{n}");
         }
         // One this launcher kept: a row set beside it is a change, today as after the next update.
         let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         preset(&mut c, MEDIUM);
-        set(&mut c, "ini.vignette", "off");
+        set(&mut c, "ini.rain_fix", "off");
         let mut l = List { base: key_at(&List::default(), MEDIUM), ..List::default() };
         assert_eq!(looked_at(root, &mut l, &c, MEDIUM, LAYERS_OF), None);
         assert_eq!(in_use(&l, &c), (MEDIUM, true));
@@ -3524,8 +3529,7 @@ mod tests {
             // variable-rate shading off and the picture sharpened at 0.5: 2026-12-29.)
             let amd = card.maker() == Maker::Amd;
             for (key, value) in potato_keys(amd) {
-                let want = if key == "CMAC_MOTION_BLUR" { "off" } else { value };
-                assert_eq!(row(&h, &[key]), Some(want), "{card:?}: {key}");
+                assert_eq!(row(&h, &[key]), Some(value), "{card:?}: {key}");
             }
             for (key, value) in potato_levels(amd) {
                 assert_eq!(row(&h, &[key]), Some(value), "{card:?}: {key}");
@@ -4035,7 +4039,6 @@ mod tests {
         }
         let key = key.split_once(':').unwrap().1;
         match key {
-            "motion_blur" => Some("on".to_owned()),
             "texture_detail" => Some("full".to_owned()),
             "rt_local_shadows" => Some("low".to_owned()),
             "volumetrics_quality" | "water_quality" | "world_height_shadow_quality" => None,
@@ -4064,8 +4067,9 @@ mod tests {
     /// the next in four values or more of the engine's own settings files, counted in what a
     /// start really writes there, after every rule on the way (`NVIDIA_RT_SHADOWS`,
     /// `console_rays`), and by the value in effect: no row against `default` or against the
-    /// game's own value is no difference. Performance and Balanced on a card under 10.5 GB have
-    /// three, named below, and two switches.
+    /// game's own value is no difference. Performance and Balanced have fewer since the effects are
+    /// no preset's (2026-12-31): two, named below, on a card under 10.5 GB and three on an RTX card
+    /// above it, and a switch beside them.
     #[test]
     fn neighbouring_presets_differ_in_the_engines_settings_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -4092,10 +4096,13 @@ mod tests {
                     println!("{what}: file {} {file:?}; switches {switches:?}", file.len());
                     if small && n == MEDIUM {
                         // The one pair with fewer than four rows in the files: no rays in either, so
-                        // three rows, and two more settings that go to the engine as switches.
+                        // two rows, and one more setting that goes to the engine as a switch.
                         let names = |all: &[String]| all.iter().map(|l| l.split(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
-                        assert_eq!(names(&file), ["settings.ini:directional_shadow_quality", "settings.ini:motion_blur", "settings.ini:upscaler_mode"], "{what}");
-                        assert_eq!(names(&switches), ["CMAC_DEPTH_OF_FIELD", "CMAC_TEXTURE_DETAIL"], "{what}");
+                        assert_eq!(names(&file), ["settings.ini:directional_shadow_quality", "settings.ini:upscaler_mode"], "{what}");
+                        assert_eq!(names(&switches), ["CMAC_TEXTURE_DETAIL"], "{what}");
+                    } else if n == MEDIUM {
+                        // (An RTX card: three rows, and the textures' switch.)
+                        assert!(file.len() + switches.len() >= 4, "{what}: {file:?} {switches:?}");
                     } else {
                         assert!(file.len() >= 4, "{what}: {file:?}");
                     }
@@ -4122,7 +4129,7 @@ mod tests {
             cmac::started(&c, home.path());
             let first = rows_of(&title);
             let ini = title.join("settings.ini");
-            // F1 changes four of the preset's rows, one it says nothing of, and one of the player's.
+            // F1 changes two of the preset's rows, one it says nothing of, and two of the player's.
             let f1 = |text: String| {
                 let mut out: Vec<String> = text
                     .lines()
@@ -4140,12 +4147,12 @@ mod tests {
             assert!(!cmac::preset_picked(home.path(), true), "{card:?}");
             let (_, line) = cmac::started(&c, home.path());
             let now = rows_of(&title);
-            for key in ["upscaler_mode", "directional_shadow_quality", "motion_blur"] {
+            for key in ["upscaler_mode", "directional_shadow_quality"] {
                 let key = format!("settings.ini:{key}");
                 assert_eq!(now.get(&key), first.get(&key), "{card:?}: {key}");
             }
             assert_eq!(now["settings.ini:reflection_quality"], "default", "{card:?}: the game's own");
-            assert_eq!(now["settings.ini:vsync"], "f1s", "{card:?}: the player's own");
+            assert_eq!((now["settings.ini:vsync"].as_str(), now["settings.ini:motion_blur"].as_str()), ("f1s", "on"), "{card:?}: the player's own");
             assert!(line.starts_with("Performance (low), values handed to the engine: console=series-s ") && !line.contains('\n'), "{card:?}: {line}");
             assert!(line.contains(" rr_raw=default "), "{card:?}: {line}");
             assert!(line.contains(" directional_shadow_quality=medium ") && line.contains(" texture_detail=1 "), "{card:?}: {line}");
@@ -4233,7 +4240,17 @@ mod tests {
             "lock_shard",
             "inline_compute_v2",
         ];
-        const KEPT: [&str; 23] = [
+        const KEPT: [&str; 33] = [
+            "motion_blur",
+            "motion_blur_limit",
+            "motion_blur_scale",
+            "depth_of_field",
+            "vignette",
+            "aim_vignette",
+            "dark_edges",
+            "film_grain",
+            "lens_flares",
+            "heat_haze",
             "rt_nvapi_native",
             "lds_auto_trim",
             "shader_translator",
@@ -4355,6 +4372,7 @@ mod tests {
         // (Before any start of the launcher's it writes what it hands over, as ever: of the player's
         // rows, those it hands nothing for stay then.)
         const NOT_HANDED: [&str; 5] = ["sync_interval", "frame_warp", "scaling_mode", "stream_budget", "card_budget"];
+        let not_handed = |key: &str| NOT_HANDED.contains(&key) || EFFECT_ROWS.contains(&key);
         type Rows = std::collections::BTreeMap<String, String>;
         let (settings, menu) = f1_keys();
         let dir = tempfile::tempdir().unwrap();
@@ -4417,7 +4435,7 @@ mod tests {
                         let left: Vec<&str> = cmac::picked_rows().filter(|k| now.get(*k).is_some_and(|v| v == OLD)).collect();
                         assert!(left.is_empty(), "{what}: F1's old value left: {left:?}");
                         assert_eq!(picture(&now), clean, "{what}");
-                        for key in cmac::PLAYERS_ROWS.iter().filter(|k| from.is_some() || NOT_HANDED.contains(k)) {
+                        for key in cmac::PLAYERS_ROWS.iter().filter(|k| from.is_some() || not_handed(k)) {
                             assert_eq!(now.get(*key).map(String::as_str), Some(OLD), "{what}: {key}, the player's own");
                         }
                     }
@@ -4511,6 +4529,9 @@ mod tests {
                     cmac::started(&c, home.path());
                     assert_eq!(picture(&title), clean, "{what}");
                     assert_eq!((extra(&c, "start.yellow_cast"), rows_of(&title)["menu_style.ini:yellow_cast"].as_str()), (Some("50"), "50"), "{what}: the player's own");
+                    for key in ["vignette", "film_grain", "motion_blur"] {
+                        assert_eq!(rows_of(&title)[&format!("settings.ini:{key}")], "off", "{what}: {key}, the player's own");
+                    }
                     // Undo after that start: each is there again, in the launcher and in F1's files.
                     assert!(undone(home.path(), &mut c), "{what}");
                     for key in layers() {
@@ -4811,9 +4832,8 @@ mod tests {
             settle(root, &mut c, Action::Pick(CUSTOM + 1), None).unwrap();
             cmac::started(&c, root);
             let mut rows = rows_of(&title);
-            // (Two rows a saved profile leaves as they are when every file was written, too.)
-            const STAY: [&str; 2] = ["settings.ini:frame_generator", "settings.ini:motion_blur"];
-            rows.retain(|k, v| !STAY.contains(&k.as_str()) && v != "default" && !v.is_empty());
+            // (A row a saved profile leaves as it is when every file was written, too.)
+            rows.retain(|k, v| k != "settings.ini:frame_generator" && v != "default" && !v.is_empty());
             rows
         };
         for (before, n) in [(None, ULTRA), (None, POTATO), (Some(ULTRA), POTATO)] {
@@ -4865,7 +4885,7 @@ mod tests {
             let first = rows_of(&clean_title);
             for held in ["settings.ini", "menu_style.ini"] {
                 let (home, title) = played_home("");
-                fs::write(title.join("settings.ini"), "motion_blur = f1s\r\nreflection_test = f1s\r\nupscaler_mode = f1s\r\n").unwrap();
+                fs::write(title.join("settings.ini"), "mirror_quality = f1s\r\nreflection_test = f1s\r\nupscaler_mode = f1s\r\n").unwrap();
                 fs::write(title.join("menu_style.ini"), "full_reflections = f1s\r\nray_tracing = f1s\r\n").unwrap();
                 cmac::preset_picked(home.path(), true);
                 let file = title.join(held);
@@ -4924,38 +4944,147 @@ mod tests {
         }
     }
 
-    /// 2026-12-29: off in Potato and Performance, motion blur comes back when another preset is
-    /// picked; a plain start leaves an "off" of F1's alone, whether the launcher wrote one before
-    /// (its mark has the row) or never did.
+    /// F1's rows of the picture's effects.
+    const EFFECT_ROWS: [&str; 10] = [
+        "motion_blur",
+        "motion_blur_limit",
+        "motion_blur_scale",
+        "depth_of_field",
+        "vignette",
+        "aim_vignette",
+        "dark_edges",
+        "film_grain",
+        "lens_flares",
+        "heat_haze",
+    ];
+
+    /// 2026-12-31: the picture's effects are the player's. Turned off or on, each stays through a
+    /// pick of every preset on every card, in the launcher and in F1's files, and through Reset all
+    /// and Undo after it; and none makes the preset a changed one.
     #[test]
-    fn motion_blur_comes_back_by_a_pick_and_not_by_a_plain_start() {
+    fn no_preset_touches_an_effect() {
         let dir = tempfile::tempdir().unwrap();
-        let blur = |title: &Path| rows_of(title)["settings.ini:motion_blur"].clone();
-        for card in CARDS {
-            for low in [POTATO, LOW] {
-                let (home, title) = played_home("");
-                let mut c = card.choices(dir.path());
-                picked(home.path(), &mut c, Action::Pick(low), low);
-                cmac::started(&c, home.path());
-                assert_eq!(blur(&title), "off", "{card:?} {low}");
-                // The mark has `motion_blur = off`; the launcher hands no such row: Custom's settings.
-                let mut own = on(card, dir.path(), MEDIUM);
-                set(&mut own, "ini.mirror_quality", "low");
-                cmac::started(&own, home.path());
-                assert_eq!(blur(&title), "off", "{card:?} {low}: a plain start");
-                picked(home.path(), &mut c, Action::Pick(MEDIUM), MEDIUM);
-                cmac::started(&c, home.path());
-                assert_eq!(blur(&title), "default", "{card:?} {low}: Balanced picked");
-                // Handed again after it, it is written again.
-                set(&mut own, "CMAC_MOTION_BLUR", "0");
-                cmac::started(&own, home.path());
-                assert_eq!(blur(&title), "off", "{card:?} {low}: chosen by hand");
+        for (small, large) in SIZES {
+            SMALL_FOR_TEST.set(small);
+            LARGE_FOR_TEST.set(large);
+            for card in CARDS {
+                for on in [false, true] {
+                    let value = |key: &str| match key {
+                        "ini.vignette" => if on { "on" } else { "off" },
+                        "ini.motion_blur_limit" => if on { "32" } else { "4" },
+                        "ini.motion_blur_scale" => if on { "2" } else { "0.25" },
+                        _ => if on { "1" } else { "0" },
+                    };
+                    LIST.with_borrow_mut(|l| *l = List::default());
+                    let (home, title) = played_home("");
+                    let root = home.path();
+                    let mut c = card.choices(dir.path());
+                    for key in EFFECTS {
+                        set(&mut c, key, value(key));
+                    }
+                    let was = effects(&c);
+                    cmac::started(&c, root);
+                    // Each changed in F1 since.
+                    let ini = title.join("settings.ini");
+                    let text = fs::read_to_string(&ini).unwrap();
+                    let other = text.lines().filter(|l| !EFFECT_ROWS.contains(&l.split('=').next().unwrap().trim())).map(str::to_owned);
+                    let rows: Vec<String> = other.chain(EFFECT_ROWS.map(|key| format!("{key} = f1s"))).collect();
+                    fs::write(&ini, rows.join("\r\n") + "\r\n").unwrap();
+                    for n in 0..CUSTOM {
+                        let what = format!("{card:?} small={small} large={large} on={on} {}", IDS[n]);
+                        picked(root, &mut c, Action::Pick(n), n);
+                        assert_eq!(effects(&c), was, "{what}");
+                        LIST.with_borrow(|l| assert_eq!(in_use(l, &c), (n, false), "{what}"));
+                        assert_eq!(look_word(&c), IDS[n], "{what}");
+                        cmac::started(&c, root);
+                        let now = rows_of(&title);
+                        for key in EFFECT_ROWS {
+                            assert_eq!(now[&format!("settings.ini:{key}")], "f1s", "{what}: {key} in F1's file");
+                        }
+                        // Changed after the pick: still the preset, and neither button takes it back.
+                        let mut after = c.clone();
+                        for key in EFFECTS {
+                            set(&mut after, key, "");
+                        }
+                        let left = effects(&after);
+                        LIST.with_borrow(|l| assert_eq!(in_use(l, &after), (n, false), "{what}: changed after it"));
+                        reset_all(root, &mut after).unwrap();
+                        assert_eq!(effects(&after), left, "{what}: Reset all");
+                        assert!(undone(root, &mut after), "{what}");
+                        assert_eq!(effects(&after), left, "{what}: Undo");
+                    }
+                }
             }
-            // The mark has no such row: turned off in F1 by hand.
-            let (home, title) = played_home("motion_blur = off\r\n");
-            for n in [MEDIUM, HIGH, MEDIUM] {
-                cmac::started(&on(card, dir.path(), n), home.path());
-                assert_eq!(blur(&title), "off", "{card:?} {n}");
+        }
+        SMALL_FOR_TEST.set(false);
+        LARGE_FOR_TEST.set(false);
+        LIST.with_borrow_mut(|l| *l = List::default());
+    }
+
+    /// 2026-12-31: what an earlier launcher's Potato or Performance turned off stays off after the
+    /// update, and its player is still in that preset. A saved profile still brings back the blur it
+    /// carried, and its Undo what was there.
+    #[test]
+    fn effects_an_earlier_preset_turned_off_stay_off() {
+        for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
+            for (n, off) in [(POTATO, &EFFECTS[..5]), (LOW, &EFFECTS[..2])] {
+                let mut c = Choices { maker, ..Choices::default() };
+                preset(&mut c, n);
+                for key in off {
+                    set(&mut c, key, "0");
+                }
+                let l = List { base: key_at(&List::default(), n), ..List::default() };
+                assert_eq!(in_use(&l, &c), (n, false), "{maker:?} {n}");
+                let was = effects(&c);
+                for other in 0..CUSTOM {
+                    preset(&mut c, other);
+                    assert_eq!(effects(&c), was, "{maker:?} {n} > {other}");
+                }
+            }
+            // A saved profile with the blur off, over one with it on.
+            let on = Choices { maker, ..Choices::default() };
+            let mut off = on.clone();
+            set(&mut off, "CMAC_MOTION_BLUR", "0");
+            let mut c = on.clone();
+            Picture::capture(&off).apply(&mut c);
+            assert_eq!(extra(&c, "CMAC_MOTION_BLUR"), Some("0"), "{maker:?}");
+            Undo::of(&on, &c).apply(&mut c);
+            assert_eq!(extra(&c, "CMAC_MOTION_BLUR"), None, "{maker:?}: Undo");
+        }
+    }
+
+    /// 2026-12-31: an "off" of motion blur in F1's file, F1's own or one the launcher wrote before
+    /// (its mark has the row), stays through every pick and plain start; Settings' On and Off reach
+    /// the file, On over that "off" too.
+    #[test]
+    fn motion_blur_goes_by_the_player_and_not_by_a_pick() {
+        use settings::{Id, catalog};
+        let dir = tempfile::tempdir().unwrap();
+        let id = Id::Key("CMAC_MOTION_BLUR");
+        for card in CARDS {
+            for by_launcher in [false, true] {
+                let what = format!("{card:?} by the launcher: {by_launcher}");
+                let (home, title) = played_home(if by_launcher { "" } else { "motion_blur = off\r\n" });
+                let start = |c: &Choices| {
+                    cmac::started(c, home.path());
+                    rows_of(&title)["settings.ini:motion_blur"].clone()
+                };
+                let mut c = card.choices(dir.path());
+                if by_launcher {
+                    set(&mut c, "CMAC_MOTION_BLUR", "0");
+                    assert_eq!(start(&c), "off", "{what}");
+                    set(&mut c, "CMAC_MOTION_BLUR", "");
+                }
+                for n in 0..CUSTOM {
+                    picked(home.path(), &mut c, Action::Pick(n), n);
+                    assert_eq!((start(&c), start(&c)), ("off".to_owned(), "off".to_owned()), "{what}: {n}");
+                }
+                for (at, value) in [(1, "on"), (0, "off"), (1, "on")] {
+                    catalog::set(id, at, &mut c);
+                    assert_eq!((catalog::options(id, &c).1, start(&c).as_str()), (at, value), "{what}");
+                    picked(home.path(), &mut c, Action::Pick(POTATO), POTATO);
+                    assert_eq!((catalog::options(id, &c).1, start(&c).as_str()), (at, value), "{what}: Potato picked");
+                }
             }
         }
         forget_undo();

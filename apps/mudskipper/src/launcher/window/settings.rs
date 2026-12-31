@@ -490,15 +490,19 @@ pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
 
 /// Every setting of `group` the page shows (all there are where `None`) back to what it rests at
 /// ([`rest_at`]): the preset's or profile's in use, else this PC's default. "All" keeps the
-/// game's place, the saves choice and what else the Extra settings hold.
+/// game's place, the saves choice and what else the Extra settings hold. The picture's effects
+/// stay the player's (2026-12-31), but in a saved profile, which carries them.
 pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()> {
     let cmac = true;
     let mut d = catalog::defaults(c);
     let rest = profiles::rest(c, &catalog::own_defaults(c));
-    let all = match group {
+    let apart = profiles::effects_apart(c);
+    let stays = |e: &Entry| apart && catalog::is_effect(e.id);
+    let mut all = match group {
         Some(_) => entries_in(view_now(), c),
         None => catalog::entries(c, cmac),
     };
+    all.retain(|e| !stays(e));
     if group.is_none() {
         *c = d.clone();
     }
@@ -557,7 +561,7 @@ pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()>
     // (The preset or profile in use whole, with what no row of the page shows: at Reset all, and
     // once nothing is changed from it any more, as a row put back is written out where the preset
     // leaves it unsaid.)
-    if group.is_none() || (rest.is_some() && !catalog::entries(c, cmac).iter().any(|e| changed(e.id, c, &d, rest.as_ref()))) {
+    if group.is_none() || (rest.is_some() && !catalog::entries(c, cmac).iter().any(|e| !stays(e) && changed(e.id, c, &d, rest.as_ref()))) {
         profiles::put_back(c);
     }
     Ok(())
@@ -628,7 +632,10 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let terms = catalog::terms(&query);
     let every = entries_in(View::All, c);
     let (differs, words) = known(&every, c, enabled, came, !terms.is_empty());
-    let n_changed = differs.iter().filter(|&&b| b).count();
+    // (An effect of the picture is no change of a preset, 2026-12-31: only its own row says it.)
+    let apart = every.iter().zip(&differs).any(|(e, &d)| d && catalog::is_effect(e.id)) && profiles::effects_apart(c);
+    let counts = |e: &Entry, differs: bool| differs && !(apart && catalog::is_effect(e.id));
+    let n_changed = every.iter().zip(&differs).filter(|&(e, &d)| counts(e, d)).count();
     let changed_only = only && n_changed > 0;
     let filtering = changed_only || !terms.is_empty();
     let main = view_as == View::Main && !filtering;
@@ -657,7 +664,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         (every, differs)
     };
     // (With words to look for `all` is every setting, in the order of `words`.)
-    let shown = |n: usize| (!changed_only || differs[n]) && (terms.is_empty() || catalog::matches(&words[n], &terms));
+    let shown = |n: usize| (!changed_only || counts(&all[n], differs[n])) && (terms.is_empty() || catalog::matches(&words[n], &terms));
 
     // The settings, and what the one under the mouse or the keys does: beside them, or under
     // them where the page is narrow.
@@ -719,7 +726,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     // Every line drawn, for the one the keys are on.
     let mut lines: Vec<(Id, Rect)> = Vec::new();
     for (group, found) in lists {
-        let n_group = all.iter().zip(&differs).filter(|(e, differs)| e.group == group && **differs).count();
+        let n_group = all.iter().zip(&differs).filter(|&(e, &d)| e.group == group && counts(e, d)).count();
         let mut under = None;
         for (n, e) in found {
             // (Found by a search or the filter: under their tab's name.)
@@ -2035,6 +2042,50 @@ mod tests {
         let c = Choices { maker: Maker::Amd, ..Choices::default() };
         assert!(profiles::rest(&c, &catalog::own_defaults(&c)).is_none());
         profiles::use_for_test(None, None);
+    }
+
+    /// 2026-12-31: the picture's effects stay as the player has them at a group's Reset and at Reset
+    /// all, in every preset and in Custom, and hold up neither; a saved profile in use takes back
+    /// those it carries.
+    #[test]
+    fn a_reset_leaves_the_effects_to_the_player() {
+        // (Every setting shown: the dark edges stand only there.)
+        LOOK.with_borrow_mut(|l| *l = Look { advanced: true, ..Look::default() });
+        let effects = ["CMAC_MOTION_BLUR", "CMAC_DEPTH_OF_FIELD", "CMAC_HEAT_HAZE", "CMAC_AIM_VIGNETTE", "CMAC_DARK_EDGES"].map(Id::Key);
+        for maker in [Maker::NvidiaRtx, Maker::Amd] {
+            for n in 0..=profiles::CUSTOM {
+                let mut c = catalog::own_defaults(&Choices { maker, ..Choices::default() });
+                profiles::preset(&mut c, n.min(profiles::ULTRA));
+                let d = catalog::defaults(&c);
+                let rest = catalog::own_defaults(&c);
+                let off = |c: &Choices| effects.iter().filter(|&&id| catalog::options(id, c).1 == 0).count();
+                assert!(effects.iter().all(|&id| catalog::is_effect(id) && !changed(id, &c, &d, Some(&rest))), "{maker:?} {n}");
+                let mut mine = c.clone();
+                for id in effects {
+                    catalog::set(id, 0, &mut mine);
+                    assert!(changed(id, &mine, &d, Some(&rest)), "{maker:?} {n}: {id:?}, its own row says it");
+                }
+                mine.draw = 3;
+                for group in [Some(Group::Quality), None] {
+                    let what = format!("{maker:?} {n} {group:?}");
+                    profiles::use_for_test(Some(n), None);
+                    let mut now = mine.clone();
+                    reset(&mut now, group).unwrap();
+                    assert_eq!(off(&now), effects.len(), "{what}");
+                    assert_ne!(now.draw, 3, "{what}");
+                    if n < profiles::CUSTOM {
+                        assert_eq!((now.draw, profiles::in_use_now(&now).1), (c.draw, false), "{what}: the preset again");
+                    }
+                    // The same with a saved profile of the settings before.
+                    profiles::use_for_test(None, Some((&c, "Mine")));
+                    let mut now = mine.clone();
+                    reset(&mut now, group).unwrap();
+                    assert_eq!((off(&now), now.draw, profiles::in_use_now(&now).1), (0, c.draw, false), "{what}: saved");
+                }
+            }
+        }
+        profiles::use_for_test(None, None);
+        LOOK.with_borrow_mut(|l| *l = Look::default());
     }
 
     /// 2026-12-30: Best picture's levels stand over a graphics preset that takes them off as it is

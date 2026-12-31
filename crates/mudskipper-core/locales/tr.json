@@ -1380,7 +1380,7 @@
     "launcher.pop.rebuild.text": "Oyun için her şey bir kez daha hazırlanır. Bu 10 ila 15 dakika veya daha uzun sürebilir.",
     "launcher.pop.rebuild.title": "Gölgelendiriciler yeniden hazırlansın mı?",
     "launcher.pop.reset_all.go": "Hepsini sıfırla",
-    "launcher.pop.reset_all.text": "Her şey varsayılana döner. Kayıtlı profillerin, oyun kayıtların ve oyun klasörü kalır.",
+    "launcher.pop.reset_all.text": "Her şey varsayılana döner. Ekran efektleri, kayıtlı profillerin, oyun kayıtların ve oyun klasörü kalır.",
     "launcher.pop.reset_all.title": "Bütün ayarlar sıfırlansın mı?",
     "launcher.pop.restart.failed": "Windows yeniden başlatılmadı",
     "launcher.pop.restart.text": "Değişiklik yeniden başlatınca geçerli olur. Önce diğer programlardaki işini kaydet.",
@@ -2918,9 +2918,9 @@
     "launcher.preset.high.about": "PS5 Pro modu",
     "launcher.preset.low.about": "Xbox Series S modu",
     "launcher.preset.medium.about": "Xbox Series X modu",
-    "launcher.preset.potato.about": "Her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar",
+    "launcher.preset.potato.about": "Ekran efektleri dışında her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar",
     "launcher.preset.ultra.about": "PS5 Pro (More Better)",
-    "launcher.setup.preset.potato": "Her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar (DLSS kare üretimli RTX 40 kartlarda 2x): zayıf bir bilgisayarda en fazla kare.",
+    "launcher.setup.preset.potato": "Ekran efektleri dışında her şey kapalı ya da en düşükte, kare üretimi 4x'e kadar (DLSS kare üretimli RTX 40 kartlarda 2x): zayıf bir bilgisayarda en fazla kare.",
     "launcher.setup.preset.ultra": "Kalite'ye ek olarak daha ince ışık, sis, su, saç ve aynalar; 10 GB'tan fazla belleği olan kartlarda uzakta daha çok ayrıntı. Güçlü bir ekran kartı ister."
   }
 }
