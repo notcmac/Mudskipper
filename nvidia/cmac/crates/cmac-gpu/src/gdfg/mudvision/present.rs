@@ -1990,6 +1990,7 @@ fn record_next(
             step: super::steady::step_of(c.n),
             next_stash,
             back: back.as_ref(),
+            tiles: cfg.tiles,
         },
     };
     let made = super::slide::record(&inputs);

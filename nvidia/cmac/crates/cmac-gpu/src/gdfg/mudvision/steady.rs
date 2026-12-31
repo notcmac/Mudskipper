@@ -2316,6 +2316,9 @@ mod tests {
         s: Scene,
         w: u32,
         h: u32,
+        /// N+1's tiles (`twin::Inputs::make_tiles`), and whether the slides read them (TILES).
+        grid: Img,
+        tiles: bool,
     }
 
     impl Made {
@@ -2349,11 +2352,23 @@ mod tests {
             });
             let depth = Img::new(w, h, |x, y| [raw(x as i32, y as i32, 1.0).near, 0.0, 0.0, 0.0]);
             let own = Img::new(w, h, |x, y| [raw(x as i32, y as i32, 0.0).near, 0.0, 0.0, 0.0]);
-            Made { s: Scene { n, stash, motion, depth, n_depth: Some(own) }, w, h }
+            let s = Scene { n, stash, motion, depth, n_depth: Some(own) };
+            // (N+1's tiles, as the tiles pass makes them: they read only N+1's motion and depth.)
+            let grid = Inputs { n: &s.n, fin: &s.n, next_motion: Some(&s.motion), next_depth: Some(&s.depth), c: Consts::plain([w, h], 0.5, 0, BASE), ..Default::default() }.make_tiles();
+            Made { s, w, h, grid, tiles: false }
         }
         /// Slide pixel (x, y) at a (mode 0).
         fn at(&self, x: u32, y: u32, a: f32, flags: u32) -> f32 {
-            let i = Inputs {
+            self.inputs(a, flags, &|i| i.point([x as i32, y as i32]).rgb[0])
+        }
+        /// The whole slide at a (mode 0), the first channel.
+        fn slide(&self, a: f32, flags: u32) -> Img {
+            self.inputs(a, flags, &|i| i.slide())
+        }
+        /// The twin's inputs at a; with `tiles` N+1's tiles bound and the steady2 word's TILES bit set (as
+        /// `slide::record` with `CMAC_AMD_MUDVISION_TILES`).
+        fn inputs<T>(&self, a: f32, flags: u32, f: &dyn Fn(&Inputs) -> T) -> T {
+            let mut i = Inputs {
                 n: &self.s.n,
                 fin: &self.s.n,
                 stash: Some(&self.s.stash),
@@ -2363,7 +2378,16 @@ mod tests {
                 c: Consts::plain([self.w, self.h], a, 0, flags),
                 ..Default::default()
             };
-            i.point([x as i32, y as i32]).rgb[0]
+            if self.tiles {
+                i.c.stencil_mask |= twin::S2_TILES;
+                i.tiles = Some(&self.grid);
+            }
+            f(&i)
+        }
+        /// The same scene with TILES on (`on`) or off.
+        fn with_tiles(mut self, on: bool) -> Made {
+            self.tiles = on;
+            self
         }
     }
 
@@ -2987,5 +3011,187 @@ mod tests {
         eprintln!("NEXT guarded: window wrong ALL {}, ALL+NEXT {}; tyre smear {}, {}; classed car rear copy {}, {}", win[0], win[1], tyre[0], tyre[1], rear[0], rear[1]);
         assert_eq!((win[0], tyre[0], rear[0]), (0, 0, 0));
         assert_eq!((win[1], tyre[1], rear[1]), (0, 0, 0), "NEXT broke a guarded scene");
+    }
+
+    // ---- TILES (`CMAC_AMD_MUDVISION_TILES`, slide.rs, tiles.hlsl): GDFG's tiles over N+1's motion and depth, its
+    // tile-maximum starts and wide search in mode 0, and x's tile's farthest surface as the background carried on.
+
+    /// A fast thin bar (4 pixels wide, near 0.5, colour 1, classed or not) crossing a still textured wall (near 0.1) at
+    /// `v` pixels a frame, from x0 in N.
+    fn fast_bar(v: f32, x0: f32, class: f32) -> Made {
+        let at = move |x: f32, _y: f32, t: f32| -> Vec<Sf> {
+            let mut s = vec![Sf { near: 0.1, next: [0.0; 2], last: [0.0; 2], class: 0.0, col: 0.2 + 0.1 * (0.3 * x).sin() }];
+            if (x0 + v * t..x0 + 4.0 + v * t).contains(&x) {
+                s.push(Sf { near: 0.5, next: [v, 0.0], last: [v, 0.0], class, col: 1.0 });
+            }
+            s
+        };
+        Made::new(256, 16, &at, &|_, _, c| c)
+    }
+
+    /// Of a slide of [`fast_bar`] at a: (the bar's pixels at a not drawn bright, bright pixels off the bar at a).
+    fn bar_wrong(s: &Img, v: f32, x0: f32, a: f32) -> (usize, usize) {
+        let (mut missed, mut doubled) = (0, 0);
+        for y in 0..s.h {
+            for x in 0..s.w {
+                let on = (x0 + v * a..x0 + 4.0 + v * a).contains(&(x as f32 + 0.5));
+                let bright = s.at(x, y)[0] > 0.6;
+                missed += usize::from(on && !bright);
+                doubled += usize::from(!on && bright);
+            }
+        }
+        (missed, doubled)
+    }
+
+    /// TILES' starts (GDFG's tile maxima and wide search, gdfg.hlsl:391-445), slide 2: a fast thin bar (a limb, a pole
+    /// under a pan, a wire) moving 40 or 100 pixels a frame. No start of the seven had its motion (x's own and the
+    /// points 8 pixels around are the wall's, N's own motion at x the wall's too), so every slide pixel landed on the
+    /// wall: the bar gone from the slides (and so drawn at two places a cycle: N's and N+1's). The tiles' largest
+    /// motion lands it; at 100 a frame, a quarter of the way, its N+1 place is three tiles off (past GDFG's 5 x 5 too):
+    /// counted, not asked.
+    #[test]
+    fn a_fast_thin_bar_is_drawn_where_it_is_in_slide_2() {
+        let mut rows = Vec::new();
+        for (v, x0) in [(40.0f32, 100.0f32), (100.0, 60.0), (-40.0, 140.0)] {
+            for class in [0.0f32, 8.0] {
+                let m = fast_bar(v, x0, class);
+                let on = fast_bar(v, x0, class).with_tiles(true);
+                for a in [0.25f32, 0.5, 0.75] {
+                    let before = bar_wrong(&m.slide(a, BASE | flag::ALL), v, x0, a);
+                    let after = bar_wrong(&on.slide(a, BASE | flag::ALL), v, x0, a);
+                    rows.push((v, class, a, before, after));
+                    // (Within GDFG's reach: the N+1 place within two tiles of x's.)
+                    let reach = ((x0 + 4.0 * 0.5 + v * a) / 32.0).floor() - ((x0 + 4.0 * 0.5 + v) / 32.0).floor();
+                    if reach.abs() <= 2.0 {
+                        assert_eq!(after, (0, 0), "v {v} class {class} a {a}: (missed, doubled) {after:?} (before {before:?})");
+                    }
+                    assert!(after.0 <= before.0 && after.1 <= before.1, "v {v} class {class} a {a}: worse {after:?} (before {before:?})");
+                }
+            }
+        }
+        eprintln!("fast bar (v, class, a, (missed, doubled) before, after): {rows:?}");
+        assert!(rows.iter().all(|r| r.3.0 > 0), "the bar was missed before: {rows:?}");
+    }
+
+    /// A wide mover (60 pixels, every row, near 0.5) crossing a still textured wall at 24 pixels a frame, from 40 in N.
+    fn wide_mover() -> Made {
+        let at = |x: f32, _y: f32, t: f32| -> Vec<Sf> {
+            let mut s = vec![Sf { near: 0.1, next: [0.0; 2], last: [0.0; 2], class: 0.0, col: wall(x) }];
+            if (40.0 + 24.0 * t..100.0 + 24.0 * t).contains(&x) {
+                s.push(Sf { near: 0.5, next: [24.0, 0.0], last: [24.0, 0.0], class: 0.0, col: 0.9 });
+            }
+            s
+        };
+        Made::new(192, 24, &at, &|_, _, c| c)
+    }
+    fn wall(x: f32) -> f32 {
+        0.3 + 0.2 * (0.5 * x).sin()
+    }
+
+    /// TILES' background (GDFG's BACKFILL vb, gdfg.hlsl:636-646), slide 2: the wall ahead of a wide mover at a, which
+    /// the mover covers in N+1 (nothing lands there; the wall carried on). The farthest of the 4 points 8 pixels around
+    /// was the mover itself wherever both sides are under it in N+1 (a subject wider than 16 pixels), so the wall was
+    /// carried at the mover's motion: shifted by a of it (6 pixels at a quarter). x's tile's farthest surface is the
+    /// wall: in place. Of the band's pixels, those off the wall's truth by more than 0.05.
+    #[test]
+    fn the_wall_ahead_of_a_wide_mover_is_not_shifted_in_slide_2() {
+        let (m, on) = (wide_mover(), wide_mover().with_tiles(true));
+        let mut rows = Vec::new();
+        for a in [0.25f32, 0.5, 0.75] {
+            let count = |s: &Img| {
+                let (mut wrong, mut k) = (0, 0);
+                for y in 0..s.h {
+                    for x in 0..s.w {
+                        let xc = x as f32 + 0.5;
+                        if (100.0 + 24.0 * a..124.0).contains(&xc) {
+                            k += 1;
+                            wrong += usize::from((s.at(x, y)[0] - wall(xc)).abs() > 0.05);
+                        }
+                    }
+                }
+                (wrong, k)
+            };
+            let (before, after) = (count(&m.slide(a, BASE | flag::ALL)), count(&on.slide(a, BASE | flag::ALL)));
+            rows.push((a, before, after));
+            assert_eq!(after.0, 0, "a {a}: the wall shifted {after:?} (before {before:?})");
+        }
+        eprintln!("wide mover's band (a, (wrong, band) before, after): {rows:?}");
+        assert!(rows.iter().any(|r| r.1.0 > 0), "the wall was shifted before: {rows:?}");
+    }
+
+    /// TILES leave a still view and a uniform pan byte for byte (every tile start is x's own motion or none, and the
+    /// tile's farthest surface moves as the 4 points around).
+    #[test]
+    fn tiles_leave_a_still_view_and_a_pan_as_they_were() {
+        let box_at = |pan: f32| {
+            move |x: f32, y: f32, _t: f32| -> Vec<Sf> {
+                let mut s = vec![Sf { near: 0.1, next: [pan, 0.0], last: [pan, 0.0], class: 0.0, col: wall(x) + 0.1 * (0.7 * y).sin() }];
+                if pan == 0.0 && (30.0..50.0).contains(&x) && (4.0..12.0).contains(&y) {
+                    s.push(Sf { near: 0.5, next: [0.0; 2], last: [0.0; 2], class: 8.0, col: 0.9 });
+                }
+                s
+            }
+        };
+        for pan in [0.0f32, 8.0, -12.0] {
+            let f = box_at(pan);
+            let m = Made::new(96, 24, &f, &|_, _, c| c);
+            let on = Made::new(96, 24, &f, &|_, _, c| c).with_tiles(true);
+            for a in [0.25f32, 0.5, 0.75] {
+                for flags in [0, flag::ALL] {
+                    assert_eq!(m.slide(a, BASE | flags), on.slide(a, BASE | flags), "pan {pan} a {a} flags {flags:#x}");
+                }
+            }
+        }
+    }
+
+    /// TILES keep batch 1's chase-camera fixes: no band pixel takes the car's colour, no tailgate below it.
+    #[test]
+    fn tiles_keep_the_chase_band_and_tailgate_fixes() {
+        let mut rows = Vec::new();
+        let mut scenes = Vec::new();
+        for v in [12.0f32, 70.0, -12.0, -70.0] {
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], near: 0.5, v, road_near: far_road }, 6..26));
+        }
+        for v in [8.0f32, 12.0] {
+            scenes.push((Drive { w: 32, h: 120, car: [6.0, 26.0, 30.0, 60.0], near: 0.3, v, road_near: near_road }, 6..26));
+        }
+        for (d, cols) in &scenes {
+            let m = (d.made(1.0).with_tiles(true), d.made(0.0).with_tiles(true));
+            for a in [0.25f32, 0.5, 0.75] {
+                let after = d.score(&m, a, flag::ALL, cols.clone());
+                rows.push((d.v, a, after));
+                assert_eq!(after.0, 0, "v {} a {a}: band pixels with the car's colour {after:?}", d.v);
+            }
+        }
+        eprintln!("chase with tiles (v, a, (car colour, own, band)): {rows:?}");
+    }
+
+    /// TILES and the swinging arm (batch 1's CLASSMOVE scene; the ground at 60 a frame, so wide): no more doubled.
+    #[test]
+    fn tiles_double_no_more_of_a_swinging_arm() {
+        let mut rows = Vec::new();
+        for (next, last) in [(-10.0f32, -10.0f32), (-10.0, 10.0)] {
+            let (m, k) = (limb(next, last, 1.0), limb(next, last, 0.0));
+            let (mt, kt) = (limb(next, last, 1.0).with_tiles(true), limb(next, last, 0.0).with_tiles(true));
+            for a in [0.25f32, 0.5, 0.75] {
+                let count = |m: &Made, k: &Made| {
+                    let (s, z) = (m.slide(a, BASE | flag::ALL), k.slide(a, BASE | flag::ALL));
+                    let mut ghost = 0;
+                    for y in 0..72u32 {
+                        for x in 90..200u32 {
+                            let xc = x as f32 + 0.5;
+                            if !(100.0 + next * a..160.0 + next * a).contains(&xc) && s.at(x, y)[0] - z.at(x, y)[0] > 0.25 {
+                                ghost += 1;
+                            }
+                        }
+                    }
+                    ghost
+                };
+                let (before, after) = (count(&m, &k), count(&mt, &kt));
+                rows.push((next, last, a, before, after));
+                assert!(after <= before, "next {next} last {last} a {a}: doubled {after} (before {before})");
+            }
+        }
+        eprintln!("swinging arm with tiles (next, last, a, doubled before, after): {rows:?}");
     }
 }

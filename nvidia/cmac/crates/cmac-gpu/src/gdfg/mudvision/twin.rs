@@ -142,6 +142,11 @@ const STEADY_MASK_LEVEL: f32 = 2.0 / 7.0;
 /// The shader's "far" and "none yet" bounds (`3.4e38` in `mv_find_next`/`mv_find_own`).
 const BIG: f32 = 3.4e38;
 
+/// `slide.hlsl`'s `MV_S2_TILES` (`slide::S2_TILES`): the steady2 word's TILES bit, in `stencil_mask`'s upper half.
+pub(crate) const S2_TILES: u32 = 1 << 17;
+/// `slide.hlsl`'s `MV_TILE_PX`: the tiles' side in output pixels.
+const TILE_PX: f32 = 32.0;
+
 /// `slide.hlsl`'s `MV_DEPTH_TOL`: how much nearer N's surface may be before a landing counts as covered in N.
 pub(crate) const DEPTH_TOL: f32 = 0.1;
 /// Root constants (`common.hlsl`, "L00 changes" 2).
@@ -342,6 +347,7 @@ fn clamp_half(v: [f32; 2]) -> [f32; 2] {
 }
 
 /// The shader's inputs (the SRVs it reads; a missing one reads 0, as a null descriptor).
+#[derive(Clone, Copy)]
 pub(crate) struct Inputs<'a> {
     /// t0: N's HUD-less picture (N's final where none is given), out size.
     pub n: &'a Img,
@@ -361,6 +367,9 @@ pub(crate) struct Inputs<'a> {
     pub next_stash: Option<&'a Img>,
     /// t13: N+1's reflection layer (`mv_reflect`), read when REFLECT is set; none reads 0 (no change).
     pub reflect: Option<&'a Img>,
+    /// t17: N+1's tiles (`tiles.hlsl`; [`Inputs::make_tiles`]), read with the steady2 word's [`S2_TILES`] in mode 0;
+    /// none reads 0.
+    pub tiles: Option<&'a Img>,
     pub c: Consts,
     /// The fill fragment (`mv_fill`), asked when FILL is set and the point did not land; None: not filled.
     pub fill: Option<&'a dyn Fn([i32; 2]) -> Option<[f32; 3]>>,
@@ -997,6 +1006,51 @@ impl Inputs<'_> {
         }
     }
 
+    /// `mv_tiles_on`: mode 0 with the steady2 word's TILES bit.
+    fn tiles_on(&self) -> bool {
+        self.c.mode == 0 && self.c.stencil_mask & S2_TILES != 0
+    }
+    /// `mv_tile_of`: the tile of uv.
+    fn tile_of(&self, uv: [f32; 2]) -> [i32; 2] {
+        let (u, o) = (sat2(uv), self.c.out_size);
+        [(u[0] * o[0] / TILE_PX).floor() as i32, (u[1] * o[1] / TILE_PX).floor() as i32]
+    }
+    /// `mv_tile_at`: a tile's texel, clamped to the grid (none bound: 0).
+    fn tile_at(&self, t: [i32; 2]) -> [f32; 4] {
+        self.tiles.map_or([0.0; 4], |g| g.load([t[0].clamp(0, g.w as i32 - 1), t[1].clamp(0, g.h as i32 - 1)]))
+    }
+
+    /// `tiles.hlsl`'s `mv_tiles`: N+1's tiles for these inputs (one texel a 32 x 32 tile of the picture: xy the largest
+    /// motion of 8 x 8 points of it by render texels, zw the farthest surface's motion; backward, in shares).
+    pub fn make_tiles(&self) -> Img {
+        let o = self.c.out_size;
+        let r = self.c.render_size;
+        let grid = [(o[0] / TILE_PX).ceil() as u32, (o[1] / TILE_PX).ceil() as u32];
+        let tsz = [TILE_PX / o[0], TILE_PX / o[1]];
+        Img::new(grid[0], grid[1], |tx, ty| {
+            let (mut best, mut far) = (-1.0f32, BIG);
+            let (mut bv, mut fv) = ([0.0f32; 2], [0.0f32; 2]);
+            for y in 0..8 {
+                for x in 0..8 {
+                    let pu = [(tx as f32 + (x as f32 + 0.5) / 8.0) * tsz[0], (ty as f32 + (y as f32 + 0.5) / 8.0) * tsz[1]];
+                    let m = self.next_motion(pu);
+                    let mt = [m[0] * r[0], m[1] * r[1]];
+                    let l = mt[0] * mt[0] + mt[1] * mt[1];
+                    if l > best {
+                        best = l;
+                        bv = m;
+                    }
+                    let nk = self.next_near(pu);
+                    if nk < far {
+                        far = nk;
+                        fv = m;
+                    }
+                }
+            }
+            [bv[0], bv[1], fv[0], fv[1]]
+        })
+    }
+
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
         let o = self.c.out_size;
         let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
@@ -1033,11 +1087,29 @@ impl Inputs<'_> {
                 bg = cand[k + 2];
             }
         }
+        // (TILES: x's tile's farthest surface's motion is the background's; wide where a tile within two moves more
+        // than a tile a frame.)
+        let tl = self.tiles_on();
+        let tc = self.tile_of(x);
+        let mut wide = false;
+        if tl {
+            let t = self.tile_at(tc);
+            bg = [t[2], t[3]];
+            let o = self.c.out_size;
+            let mut big = 0.0f32;
+            for j in -2..=2 {
+                for i in -2..=2 {
+                    let t = self.tile_at([tc[0] + i, tc[1] + j]);
+                    big = big.max(((t[0] * o[0] / TILE_PX).powi(2) + (t[1] * o[1] / TILE_PX).powi(2)).sqrt());
+                }
+            }
+            wide = big > 1.0;
+        }
         let (mut found, mut bn, mut bq, mut bm) = (false, -BIG, x, [0.0f32; 2]);
-        for c in cand {
-            let mut q = [x[0] - s * c[0], x[1] - s * c[1]];
+        let mut start = |v0: [f32; 2]| {
+            let mut q = [x[0] - s * v0[0], x[1] - s * v0[1]];
             let mut m = self.next_motion(q);
-            for _ in 0..3 {
+            for _ in 0..if wide { 6 } else { 3 } {
                 q = [x[0] - s * m[0], x[1] - s * m[1]];
                 m = self.next_motion(q);
             }
@@ -1047,6 +1119,30 @@ impl Inputs<'_> {
                 bn = n;
                 bq = q;
                 bm = m;
+            }
+        };
+        for c in cand {
+            start(c);
+        }
+        // (TILES: the 3 x 3 tiles' largest motions, then (wide) the 5 x 5 ring's; none within half a render texel of x's
+        // own motion or of none.)
+        if tl {
+            let r = self.c.render_size;
+            let len = |v: [f32; 2]| ((v[0] * r[0]).powi(2) + (v[1] * r[1]).powi(2)).sqrt();
+            for ring in [false, true] {
+                for j in -2..=2i32 {
+                    for i in -2..=2i32 {
+                        let on_ring = i.abs() == 2 || j.abs() == 2;
+                        if on_ring != ring || (on_ring && !wide) {
+                            continue;
+                        }
+                        let t = self.tile_at([tc[0] + i, tc[1] + j]);
+                        let v0 = [t[0], t[1]];
+                        if len([v0[0] - cand[0][0], v0[1] - cand[0][1]]) >= 0.5 && len(v0) >= 0.5 {
+                            start(v0);
+                        }
+                    }
+                }
             }
         }
         // (STEADY's DIL: onto a thin surface of N+1 around the landing.)
@@ -1310,6 +1406,7 @@ impl Default for Inputs<'_> {
             n_depth: None,
             next_stash: None,
             reflect: None,
+            tiles: None,
             c: Consts::plain([1, 1], 0.5, 0, 0),
             fill: None,
             shadow: None,
@@ -1664,6 +1761,53 @@ mod tests {
         }
     }
 
+    /// `mv_tiles` (GDFG's `tiles`): per 32 x 32 tile, the largest motion of its 8 x 8 points (by render texels) and the
+    /// farthest surface's; a part tile past the picture's edge reads its last texels.
+    #[test]
+    fn the_tiles_hold_the_largest_and_the_farthest_motion() {
+        let (w, h) = (80u32, 32u32);
+        // (Render texels 2x: 40 x 16. The wall 1 texel a frame left; a near spot 6 right in tile 1; a far patch 3 up
+        // in tile 0; nearness larger near.)
+        let mo = Img::new(w / 2, h / 2, |x, y| {
+            if (20..22).contains(&x) && (4..6).contains(&y) {
+                [6.0, 0.0, 0.0, 0.0]
+            } else if x < 4 && y < 4 {
+                [0.0, -3.0, 0.0, 0.0]
+            } else {
+                [-1.0, 0.0, 0.0, 0.0]
+            }
+        });
+        let dp = Img::new(w / 2, h / 2, |x, y| {
+            let n = if (20..22).contains(&x) && (4..6).contains(&y) {
+                0.6
+            } else if x < 4 && y < 4 {
+                0.05
+            } else {
+                0.2
+            };
+            [n, 0.0, 0.0, 0.0]
+        });
+        let n = Img::fill(w, h, [0.0; 4]);
+        let mut c = Consts::plain([w, h], 0.5, 0, flag::INVERTED);
+        c.render_size = [(w / 2) as f32, (h / 2) as f32];
+        c.motion_scale = [1.0 / (w / 2) as f32, 1.0 / (h / 2) as f32];
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), next_depth: Some(&dp), c, ..Default::default() };
+        let t = i.make_tiles();
+        assert_eq!((t.w, t.h), (3, 1));
+        let sh = |v: [f32; 2]| [v[0] * (1.0 / 40.0f32), v[1] * (1.0 / 16.0f32)];
+        assert_eq!(t.at(0, 0), [sh([0.0, -3.0])[0], sh([0.0, -3.0])[1], sh([0.0, -3.0])[0], sh([0.0, -3.0])[1]]);
+        assert_eq!(t.at(1, 0), [sh([6.0, 0.0])[0], 0.0, sh([-1.0, 0.0])[0], 0.0]);
+        // (The part tile: x 64-79 of the picture, its points past 80 clamped to the last texel.)
+        assert_eq!(t.at(2, 0), [sh([-1.0, 0.0])[0], 0.0, sh([-1.0, 0.0])[0], 0.0]);
+        // (Mode 0 without the steady2 bit never reads them; with it and none bound they read 0.)
+        assert!(!i.tiles_on());
+        let mut on = i;
+        on.c.stencil_mask |= S2_TILES;
+        assert!(on.tiles_on() && on.tile_at([0, 0]) == [0.0; 4]);
+        on.c.mode = 1;
+        assert!(!on.tiles_on());
+    }
+
     #[test]
     fn bad_motion_reads_as_none() {
         let n = ramp();
@@ -1818,6 +1962,8 @@ mod tests {
         reflect: bool,
         /// STEADY's NEXT: N+1's stash made by GDFG's pass (as `inputs::record_copy`) and bound at t15.
         next: bool,
+        /// TILES: N+1's tiles made by the tiles pass and read by mode 0.
+        tiles: bool,
     }
 
     /// The stash as read back, with what `with_stash` said of it.
@@ -2085,6 +2231,7 @@ mod tests {
                         step: None,
                         next_stash: e.map(copy),
                         back: None,
+                        tiles: case.tiles,
                     },
                 });
                 if case.stash {
@@ -2185,6 +2332,13 @@ mod tests {
             c,
             ..Default::default()
         };
+        // (TILES, mode 0 only, as `slide::record`: the tiles made from the same inputs, the steady2 bit set.)
+        if case.tiles && case.mode == 0 {
+            let mut i = i;
+            i.c.stencil_mask |= S2_TILES;
+            let tiles = i.make_tiles();
+            return Inputs { tiles: Some(&tiles), ..i }.slide();
+        }
         i.slide()
     }
 
@@ -2222,7 +2376,7 @@ mod tests {
         let dp_n = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         let n_stash = StashBack { img: gdfg_stash(&mv_n, &dp_n, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
         let next = StashBack { img: gdfg_stash(&motion, &depth, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
-        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true };
+        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false };
         let (with, without) = (twin_of(case, Some(&n_stash), Some(&next)), twin_of(case, Some(&n_stash), None));
         let changed = with.px.iter().zip(&without.px).filter(|(a, b)| a != b).count();
         assert!(changed > 0, "NEXT changes nothing in the card scene");
@@ -2234,15 +2388,20 @@ mod tests {
     #[test]
     fn the_twin_matches_the_card() {
         let cases = [
-            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false },
-            Case { mode: 0, stash: true, a: 0.0, reflect: false, next: false },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: false },
-            Case { mode: 0, stash: false, a: 0.5, reflect: false, next: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: true, next: false },
-            Case { mode: 1, stash: true, a: 0.5, reflect: false, next: false },
-            Case { mode: 2, stash: true, a: 0.5, reflect: false, next: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: true },
+            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
+            Case { mode: 0, stash: true, a: 0.0, reflect: false, next: false, tiles: false },
+            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: false, tiles: false },
+            Case { mode: 0, stash: false, a: 0.5, reflect: false, next: false, tiles: false },
+            Case { mode: 0, stash: true, a: 0.5, reflect: true, next: false, tiles: false },
+            Case { mode: 1, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
+            Case { mode: 2, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
+            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false },
+            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: true, tiles: false },
+            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: true },
+            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: false, tiles: true },
+            Case { mode: 0, stash: false, a: 0.5, reflect: false, next: false, tiles: true },
+            // (TILES in another mode: nothing made or read.)
+            Case { mode: 1, stash: true, a: 0.5, reflect: false, next: false, tiles: true },
         ];
         for (k, case) in cases.into_iter().enumerate() {
             let Some((got, stash, next)) = card(case, 930_000 + 4 * k as u64) else {
