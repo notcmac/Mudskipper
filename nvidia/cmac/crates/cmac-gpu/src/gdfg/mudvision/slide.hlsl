@@ -24,6 +24,8 @@
 // Mode 0 with STEADY2 (stencil_mask's high bits, common.hlsl): CUTS, N unmoved where the card's own cut verdict for
 // N -> N+1 (cuts.hlsl, t18) says a cut; EDGEMOTION, where every start leaves the picture the edge's motion only where
 // N moved that way too (GDFG's FG3e, edgemotion.hlsl), never the held subject's colour in the bottom band.
+// Mode 0 with `CMAC_AMD_MUDVISION_TWOSIDED` (twosided.hlsl): GDFG's two-sided test (surface, class, motion) in place
+// of the one-sided covered test.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -242,9 +244,13 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         float2 was = bq + bm;
         // (Covered in N: N's surface there nearer than this one.)
         bool covered = mv_has(MV_FLAG_STASH) && mv_near_stash(mv_stash_at(was).z) > bn * (1.0 + MV_DEPTH_TOL) + 1e-6;
-        // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
+        // (TWOSIDED, twosided.hlsl: GDFG's two-sided test in its place: covered unless the same surface, class and motion.)
+        bool by_cam = false;
+        if (mv_has(MV_FLAG_STASH) && mv_has2(MV_TWO_ON)) covered = !mv_two_same(bq, bm, bn, was, by_cam);
+        // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered. Not
+        // where TWOSIDED's cameras said the landing is N's surface there: a receding ground's motion changes over a frame.)
         bool behind = mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_BEHIND);
-        if (!covered && behind && mv_steady_behind(was, bm, bn)) covered = true;
+        if (!covered && behind && !by_cam && mv_steady_behind(was, bm, bn)) covered = true;
         // (STEADY's GLASS: N's own depth from before the glass, like N+1's, says what N covered.)
         if (covered && mv_has(MV_FLAG_STEADY_GLASS) && mv_steady_glass(was, bm, bn)) covered = false;
         // (STEADY's HALO: covered only by the stash's 3 x 3, its surface moving with the landed one within 15 %.)
@@ -259,8 +265,9 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         if (covered && mv_has(MV_FLAG_STEADY_STAY) && mv_steady_stay(bq, bm, bn, was)) covered = false;
         // (STEADY's MOTION, last: N's surface at `was` (or a texel around) moved unlike the landing,
         // N's at bq like it: covered. After the rules above, which read the stash at `was` alone: at a subject's edge
-        // its 3 x 3 has the ground's motion, and GLASS would let the tailgate through again.)
-        if (!covered && mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_MOTION) && mv_steady_motion(bq, bm, bn, was)) covered = true;
+        // its 3 x 3 has the ground's motion, and GLASS would let the tailgate through again. Not where TWOSIDED's cameras
+        // said the landing is N's surface: its motion test there is the 0.35 rule, as perspective changes the 30 %.)
+        if (!covered && !by_cam && mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_MOTION) && mv_steady_motion(bq, bm, bn, was)) covered = true;
         // (BACK's GHOST: N's colour at was moved with another surface than its motion says (a mover's soft edge left
         // with the road's motion): not the landed surface seen there; revealed. Last: nothing above clears it.)
         if (!covered && mv_has(MV_FLAG_STASH) && (mv_back_at(was) & MV_BACK_GHOST) != 0u) covered = true;

@@ -147,6 +147,12 @@ const STEADY_PATH_SURF: f32 = 0.12;
 const STEADY_PATH_MIN: f32 = 0.5;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
+/// `twosided.hlsl`'s STEADY2 bits and `MV_TWO_SURFACE`, `MV_TWO_CAM_TOL`, `MV_TWO_CAM_TEXELS`, `MV_TWO_OWN_TOL`.
+use crate::gdfg::mudvision::twosided::bit as two;
+pub(crate) const TWO_SURFACE: f32 = 0.12;
+pub(crate) const TWO_CAM_TOL: f32 = 0.04;
+pub(crate) const TWO_CAM_TEXELS: f32 = 1.0;
+pub(crate) const TWO_OWN_TOL: f32 = 0.02;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
 const STEADY_MASK_LEVEL: f32 = 2.0 / 7.0;
 
@@ -248,10 +254,35 @@ pub(crate) struct Consts {
     pub motion_scale: [f32; 2],
     pub input_rot: [f32; 2],
     pub stencil_mask: u32,
-    /// STEADY2 (`steady::flag2`; bits 8 and up), packed into `stencil_mask`'s high 24 bits.
+    /// STEADY2 (`steady::flag2`, `twosided::bit`, `back::S2_BACK`, `S2_TILES`; bits 8 and up), packed into `stencil_mask`'s
+    /// high 24 bits.
     pub steady2: u32,
     /// The stash's used share; packed into `pad`.
     pub stash_share: [f32; 2],
+}
+
+thread_local! {
+    /// Tests only: STEADY2 bits added to every slide whose flags hold all of STEADY's default parts (`with_two`).
+    static FORCE2: std::cell::Cell<(u32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// Runs `f` with `bits` added to STEADY2 of every slide made with all of STEADY's default parts on (`steady::flag::ALL`):
+/// TWOSIDED on by default beside them, while the slides made to show the problem before (fewer parts) stay as they
+/// were. For running the existing scenes with TWOSIDED on.
+pub(crate) fn with_two<R>(bits: u32, f: impl FnOnce() -> R) -> R {
+    forced(bits, false, f)
+}
+
+/// As [`with_two`], on every slide whatever its flags (to weigh one part against the rest with TWOSIDED on).
+pub(crate) fn with_two_everywhere<R>(bits: u32, f: impl FnOnce() -> R) -> R {
+    forced(bits, true, f)
+}
+
+fn forced<R>(bits: u32, everywhere: bool, f: impl FnOnce() -> R) -> R {
+    let was = FORCE2.with(|c| c.replace((bits, everywhere)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    FORCE2.with(|c| c.set(was));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 impl Consts {
@@ -308,9 +339,12 @@ impl Consts {
     fn has(&self, bit: u32) -> bool {
         self.flags & bit != 0
     }
-    /// `mv_has2`: a STEADY2 bit.
+    /// `mv_has2`: a STEADY2 bit (with `with_two`'s on a slide with all of STEADY's default parts).
     fn has2(&self, bit: u32) -> bool {
-        self.steady2 & bit != 0
+        let all = crate::gdfg::mudvision::steady::flag::ALL;
+        let (bits, everywhere) = FORCE2.with(|c| c.get());
+        let forced = if everywhere || self.flags & all == all { bits } else { 0 };
+        (self.steady2 | forced) & bit != 0
     }
     /// `MV_STENCIL`: the stencil classes.
     fn stencil(&self) -> u32 {
@@ -1156,6 +1190,96 @@ impl Inputs<'_> {
         x
     }
 
+    /// `mv_two_own`: N's own phase-82 depth bound (a part that reads it on, as slide.rs binds it).
+    fn two_own(&self) -> bool {
+        self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE)
+    }
+
+    /// `mv_two_own_lin`: N's own phase-82 nearness at uv, bilinear over its render texels.
+    fn two_own_lin(&self, uv: [f32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let u = sat2(uv);
+        let p = [u[0] * r[0] - 0.5, u[1] * r[1] - 0.5];
+        let i = [p[0].floor() as i32, p[1].floor() as i32];
+        let f = [p[0] - i[0] as f32, p[1] - i[1] as f32];
+        let at = |dx: i32, dy: i32| self.steady_own_near_at([i[0] + dx, i[1] + dy]);
+        let (a0, a1, b0, b1) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        let (top, bot) = (a0 + (a1 - a0) * f[0], b0 + (b1 - b0) * f[0]);
+        top + (bot - top) * f[1]
+    }
+
+    /// `mv_two_cam`: cam_same at the landing bq's N+1 texel (its centre, raw depth and motion): 1, 0, or -1 unknown.
+    fn two_cam(&self, bq: [f32; 2], own: bool) -> f32 {
+        if !self.c.has2(two::CAM) {
+            return -1.0;
+        }
+        let r = self.c.render_size;
+        let px = self.next_px(bq);
+        let c = [(px[0] as f32 + 0.5) / r[0], (px[1] as f32 + 0.5) / r[1]];
+        let d = self.next_depth.map_or(0.0, |t| t.load(px)[0]);
+        let mt = self.next_motion.map_or([0.0; 4], |t| t.load(px));
+        let m = [mt[0] * self.c.motion_scale[0], mt[1] * self.c.motion_scale[1]];
+        if d.is_nan() || !(self.near_next(d) > 1e-6) || m.iter().any(|v| !v.is_finite()) {
+            return -1.0;
+        }
+        let m = clamp_half(m);
+        let h = mul_sent(&self.c.cam_override, [c[0] * 2.0 - 1.0, 1.0 - c[1] * 2.0, d, 1.0]);
+        if !(h[3] > 1e-8) {
+            return -1.0;
+        }
+        let t = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let q = [t[0] * 0.5 + 0.5, 0.5 - t[1] * 0.5];
+        let e = (((q[0] - c[0] - m[0]) * r[0]).powi(2) + ((q[1] - c[1] - m[1]) * r[1]).powi(2)).sqrt();
+        if q.iter().any(|v| v.is_nan() || !(0.0..=1.0).contains(v)) || e > TWO_CAM_TEXELS {
+            return -1.0;
+        }
+        let kp = self.near_next(t[2]);
+        let kn = if own { self.two_own_lin(q) } else { self.near_stash(self.stash_at(q)[2]) };
+        if (kp - kn).abs() <= TWO_CAM_TOL * kp.max(kn) + 1e-7 { 1.0 } else { 0.0 }
+    }
+
+    /// `mv_two_own_texel`: the stash's surface at uv is the texel's own by N's own depth (or taken as it is).
+    fn two_own_texel(&self, uv: [f32; 2], own: bool) -> bool {
+        if !own {
+            return true;
+        }
+        let (ks, ko) = (self.near_stash(self.stash_at(uv)[2]), self.steady_own_near(uv));
+        (ks - ko).abs() <= TWO_OWN_TOL * ks.max(ko) + 1e-7
+    }
+
+    /// `mv_two_same`: the landing (bq, bm, bn) is the surface N had at `was` by depth (the cameras, or 12 % on the near side),
+    /// class (where known) and motion (where N at bq moved like it): (seen, the cameras said so).
+    fn two_same(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> (bool, bool) {
+        let own = self.two_own();
+        let sw = self.stash_at(was);
+        let kn = if own { self.steady_own_near(was) } else { self.near_stash(sw[2]) };
+        let cs = self.two_cam(bq, own);
+        let mut same = if cs >= 0.0 { cs > 0.5 } else { kn <= bn * (1.0 + TWO_SURFACE) + 1e-7 };
+        let like = self.steady_same_motion(bq, bm);
+        if same && like && self.two_own_texel(was, own) && self.two_own_texel(bq, own) {
+            same = class_of(sw[3]) & self.c.stencil_mask & 0xFF == class_of(self.stash_at(bq)[3]) & self.c.stencil_mask & 0xFF;
+        }
+        if same && like {
+            // (Where the cameras said so, moving a mover's distance: GDFG's 0.35 edge guard in place of its 30 %.)
+            let r = self.c.render_size;
+            let g = [-bm[0] * r[0], -bm[1] * r[1]];
+            let lg = (g[0] * g[0] + g[1] * g[1]).sqrt();
+            let way = cs > 0.5 && lg > STEADY_CHASE_MOVER;
+            let ground_way = |p: [f32; 2]| {
+                let sv = self.steady_v(self.stash_at(p));
+                let v = [sv[0] * r[0], sv[1] * r[1]];
+                let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+            };
+            let o = [1.0 / r[0], 1.0 / r[1]];
+            same = [was, [was[0] + o[0], was[1]], [was[0] - o[0], was[1]], [was[0], was[1] + o[1]], [was[0], was[1] - o[1]]]
+                .iter()
+                .all(|&p| if way { ground_way(p) } else { self.steady_same_motion(p, bm) });
+        }
+        (same, cs > 0.5)
+    }
+
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
         let o = self.c.out_size;
         let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
@@ -1286,9 +1410,17 @@ impl Inputs<'_> {
             // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
             let mut covered = self.near_stash(self.stash_at(src)[2]) > limit;
-            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
+            // (TWOSIDED: GDFG's two-sided test in its place.)
+            let mut by_cam = false;
+            if self.c.has2(two::ON) {
+                let (same, cam) = self.two_same(bq, bm, bn, src);
+                covered = !same;
+                by_cam = cam;
+            }
+            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered;
+            // not where TWOSIDED's cameras said it is N's surface there.)
             let behind = self.c.has(flag::STEADY_BEHIND);
-            if !covered && behind && self.steady_behind(src, bm, bn) {
+            if !covered && behind && !by_cam && self.steady_behind(src, bm, bn) {
                 covered = true;
             }
             // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
@@ -1316,7 +1448,7 @@ impl Inputs<'_> {
             }
             // (STEADY's MOTION, last (the rules above read the stash at `was` alone, fooled at a subject's edge): N's surface
             // at `was` (or a texel around) moved unlike the landing, N's at bq like it.)
-            if !covered && self.c.has(flag::STEADY_MOTION) && self.steady_motion(bq, bm, bn, src) {
+            if !covered && !by_cam && self.c.has(flag::STEADY_MOTION) && self.steady_motion(bq, bm, bn, src) {
                 covered = true;
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
@@ -2383,6 +2515,7 @@ mod tests {
                         next_stash: e.map(copy),
                         back: None,
                         tiles: case.tiles,
+                        two_cam: None,
                         steady2: Some(case.steady2),
                     },
                 });

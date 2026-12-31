@@ -247,6 +247,34 @@ fn f64s(v: [f32; 3]) -> [f64; 3] {
 /// test serves both depth directions (a point's homogeneous weight is its depth plus the first term). None
 /// where the projection makes none (a zero scale or second depth term, a value not finite). Pure.
 pub(crate) fn reprojection(from: &Camera, to: &Camera) -> Option<[[f32; 4]; 4]> {
+    let (vu, sign) = view_of(from, to)?;
+    let [tx, ty] = to.scale.map(f64::from);
+    // `to`'s view point -> its clip x, y, w (no offset); row 2 the weight h, kept from the start.
+    let project: M4 = [[tx, 0.0, 0.0, 0.0], [0.0, ty, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]];
+    let mut m = mul(&project, &vu);
+    m[2] = [0.0, 0.0, 1.0, f64::from(from.depth[0])];
+    let out: [[f32; 4]; 4] = std::array::from_fn(|r| std::array::from_fn(|c| (m[r][c] * sign) as f32));
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// TWOSIDED's matrix (`twosided.hlsl` `mv_two_cam`): as [`reprojection`], but row 2 gives `to`'s device depth times
+/// the weight (row 3), so that z / w is the point's depth in `to` (as [`crate::fgcamera::by_cameras`]' second value).
+/// The point lies ahead of `to` where row 3 is > 0. Pure.
+pub(crate) fn depth_reprojection(from: &Camera, to: &Camera) -> Option<[[f32; 4]; 4]> {
+    let (vu, sign) = view_of(from, to)?;
+    let [tx, ty] = to.scale.map(f64::from);
+    let [ta, tb] = to.depth.map(f64::from);
+    // (A view point at z has the depth (z a + b) / -z, and w = -z: row 2 = a z + b, in the weighted coordinates.)
+    let project: M4 = [[tx, 0.0, 0.0, 0.0], [0.0, ty, 0.0, 0.0], [0.0, 0.0, ta, tb], [0.0, 0.0, -1.0, 0.0]];
+    let m = mul(&project, &vu);
+    let out: [[f32; 4]; 4] = std::array::from_fn(|r| std::array::from_fn(|c| (m[r][c] * sign) as f32));
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// `from`'s picture point, the column (clip x, clip y, device depth, 1), to `to`'s view point times its weight
+/// h = d + a (row 3: h), and the sign of `from`'s second depth term (the scale that makes h > 0 ahead of `from`).
+/// None where the projection makes none (a zero scale or second depth term).
+fn view_of(from: &Camera, to: &Camera) -> Option<(M4, f64)> {
     let [a, b] = from.depth.map(f64::from);
     let [sx, sy] = from.scale.map(f64::from);
     let [tx, ty] = to.scale.map(f64::from);
@@ -270,13 +298,7 @@ pub(crate) fn reprojection(from: &Camera, to: &Camera) -> Option<[[f32; 4]; 4]> 
         view[r][3] = dot3(rt[r], gap);
     }
     view[3][3] = 1.0;
-    // `to`'s view point -> its clip x, y, w (no offset); row 2 the weight h, kept from the start.
-    let project: M4 = [[tx, 0.0, 0.0, 0.0], [0.0, ty, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]];
-    let mut m = mul(&project, &mul(&view, &unproject));
-    m[2] = [0.0, 0.0, 1.0, a];
-    let sign = b.signum();
-    let out: [[f32; 4]; 4] = std::array::from_fn(|r| std::array::from_fn(|c| (m[r][c] * sign) as f32));
-    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+    Some((mul(&view, &unproject), b.signum()))
 }
 
 /// The shader's use of a [`reprojection`] matrix, on the CPU (tests): where the point at `p` (shares of the

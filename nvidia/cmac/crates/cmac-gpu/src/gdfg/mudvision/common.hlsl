@@ -18,8 +18,9 @@
 // cam_override (mode 2): N's clip position (uv as NDC, N's raw depth, 1) to the clip position it has at a = 1.
 // stencil_mask: the stencil classes in its low 8 bits (MV_STENCIL); STEADY2, the second flag word, in its high 24
 // (every bit of `flags` is taken and the root signature is full: 62 constants + 2 tables). STEADY2's bits, one word
-// for every part, each its own: 8 CUTS, 9 EDGEMOTION, 10 CUTS_OWN (MV_STEADY2_*, steady.rs `flag2`), 16 BACK
-// (MV_S2_BACK, back.rs), 17 TILES (MV_S2_TILES, slide.rs). Read with `mv_has2`.
+// for every part, each its own: 8 CUTS, 9 EDGEMOTION, 10 CUTS_OWN (MV_STEADY2_*, steady.rs `flag2`), 11 TWOSIDED's
+// ON and 12 its CAM (MV_TWO_*, twosided.rs `bit`), 16 BACK (MV_S2_BACK, back.rs), 17 TILES (MV_S2_TILES, slide.rs).
+// Read with `mv_has2`; a class test reads MV_STENCIL, never the whole word.
 // pad (L12): the stash's used share of its texture, x in the low 16 bits and y in the high, unorm16.
 cbuffer MvConst : register(b0) {
     float4x4 cam_override; float4x4 shadow_n1; float4x4 shadow_n;
@@ -48,7 +49,8 @@ RWTexture2D<float4> MvOut : register(u0);
 SamplerState MvLin : register(s0);
 
 bool mv_has(uint bit) { return (flags & bit) != 0u; }
-// STEADY2 (steady.rs `flag2`): CUTS (bit 8), EDGEMOTION (bit 9), CUTS_OWN (bit 10, t5 bound for the cut pass).
+// STEADY2 (steady.rs `flag2`): CUTS (bit 8), EDGEMOTION (bit 9), CUTS_OWN (bit 10, t5 bound for the cut pass); the
+// other parts' bits are defined where they are read (see the constants' header above).
 #define MV_STENCIL (stencil_mask & 0xFFu)
 #define MV_STEADY2_CUTS (1u << 8)
 #define MV_STEADY2_EDGEMOTION (1u << 9)

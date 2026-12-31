@@ -2009,6 +2009,7 @@ fn record_next(
             back: back.as_ref(),
             tiles: cfg.tiles,
             steady2: None,
+            two_cam: super::twosided::camera_of(c.n),
         },
     };
     let made = super::slide::record(&inputs);

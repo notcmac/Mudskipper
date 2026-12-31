@@ -3331,4 +3331,343 @@ mod tests {
         }
         eprintln!("swinging arm with tiles (next, last, a, doubled before, after): {rows:?}");
     }
+
+    // ---- TWOSIDED (GDFG's two-sided same-surface test, gdfg.hlsl 230-290 and 468-488; twosided.hlsl), 2026-12-31.
+
+    use crate::fgcamera::Camera;
+    use crate::gdfg::mudvision::twosided::bit as two;
+
+    const GW: u32 = 64;
+    const GH: u32 = 48;
+    const GROUND_SKY: f32 = 0.8;
+
+    /// A camera 1.5 over the ground (y 0) at (x, z), looking down -z turned `yaw`; reversed infinite depth (near 0.1:
+    /// depth 0.1 / distance), as the title's.
+    fn ground_cam(p: [f32; 3]) -> Camera {
+        let (s, c) = p[2].sin_cos();
+        Camera {
+            position: [p[0], 1.5, p[1]],
+            right: [c, 0.0, -s],
+            up: [0.0, 1.0, 0.0],
+            back: [s, 0.0, c],
+            scale: [1.0, 1.5],
+            offset: [0.0; 2],
+            depth: [0.0, 0.1],
+            viewport: [GW as f32, GH as f32],
+        }
+    }
+    /// The ground point camera `c` sees at uv and its view distance; None: the sky.
+    fn ground_hit(c: &Camera, uv: [f32; 2]) -> Option<([f32; 3], f32)> {
+        let v = [(uv[0] * 2.0 - 1.0) / c.scale[0], (1.0 - uv[1] * 2.0) / c.scale[1], -1.0];
+        let d: [f32; 3] = std::array::from_fn(|i| v[0] * c.right[i] + v[1] * c.up[i] + v[2] * c.back[i]);
+        if d[1] > -1e-3 {
+            return None;
+        }
+        let t = -c.position[1] / d[1];
+        Some((std::array::from_fn(|i| c.position[i] + t * d[i]), t))
+    }
+    /// Where camera `c` sees the world point p: uv; None behind it.
+    fn ground_seen(c: &Camera, p: [f32; 3]) -> Option<[f32; 2]> {
+        let r: [f32; 3] = std::array::from_fn(|i| p[i] - c.position[i]);
+        let dot = |a: [f32; 3]| a[0] * r[0] + a[1] * r[1] + a[2] * r[2];
+        let b = [dot(c.right), dot(c.up), dot(c.back)];
+        if b[2] >= -1e-6 {
+            return None;
+        }
+        let ndc = [b[0] * c.scale[0] / -b[2], b[1] * c.scale[1] / -b[2]];
+        Some([ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5])
+    }
+    fn ground_col(p: [f32; 3]) -> f32 {
+        0.4 + 0.2 * (3.1 * p[0]).sin() + 0.2 * (2.3 * p[2]).sin()
+    }
+
+    /// A drive over textured ground with real cameras: N-1, N and N+1 at `at` (x, z, yaw), the picture and the
+    /// render grid GW x GH. N's picture the ground's colour at each pixel centre; N's stash the nearest of its 3 x 3
+    /// (GDFG's) with its motion N-1 -> N; N+1's motion (to N) and depth, and N's own depth, raw. Depth larger near.
+    struct Ground {
+        n: Img,
+        stash: Img,
+        motion: Img,
+        depth: Img,
+        own: Img,
+        at: [[f32; 3]; 3],
+    }
+
+    fn ground(at: [[f32; 3]; 3]) -> Ground {
+        let cams = at.map(ground_cam);
+        let uv = |x: i32, y: i32| [(x.clamp(0, GW as i32 - 1) as f32 + 0.5) / GW as f32, (y.clamp(0, GH as i32 - 1) as f32 + 0.5) / GH as f32];
+        let near = |h: Option<([f32; 3], f32)>| h.map_or(0.0, |(_, t)| 0.1 / t);
+        let n = Img::new(GW, GH, |x, y| {
+            let v = ground_hit(&cams[1], uv(x as i32, y as i32)).map_or(GROUND_SKY, |(p, _)| ground_col(p));
+            [v, v, v, 1.0]
+        });
+        let stash = Img::new(GW, GH, |x, y| {
+            let mut best = ground_hit(&cams[1], uv(x as i32, y as i32));
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let h = ground_hit(&cams[1], uv(x as i32 + dx, y as i32 + dy));
+                    if near(h) > near(best) {
+                        best = h;
+                    }
+                }
+            }
+            match best {
+                Some((p, t)) => {
+                    let (now, last) = (ground_seen(&cams[1], p).unwrap(), ground_seen(&cams[0], p));
+                    let v = last.map_or([0.0; 2], |l| [now[0] - l[0], now[1] - l[1]]);
+                    [v[0], v[1], 0.1 / t, 0.0]
+                }
+                None => [0.0; 4],
+            }
+        });
+        let motion = Img::new(GW, GH, |x, y| {
+            let u = uv(x as i32, y as i32);
+            match ground_hit(&cams[2], u).and_then(|(p, _)| ground_seen(&cams[1], p)) {
+                Some(w) => [(w[0] - u[0]) * GW as f32, (w[1] - u[1]) * GH as f32, 0.0, 0.0],
+                None => [0.0; 4],
+            }
+        });
+        let depth = Img::new(GW, GH, |x, y| [near(ground_hit(&cams[2], uv(x as i32, y as i32))), 0.0, 0.0, 0.0]);
+        let own = Img::new(GW, GH, |x, y| [near(ground_hit(&cams[1], uv(x as i32, y as i32))), 0.0, 0.0, 0.0]);
+        Ground { n, stash, motion, depth, own, at }
+    }
+
+    impl Ground {
+        /// Slide 2's picture at a with `flags` and STEADY2 `steady2` (with its CAM bit, N+1 -> N's matrix as
+        /// `twosided::camera_of` makes it). A steady drive: no STEP ratio (slide.rs drops the bit).
+        fn slide(&self, a: f32, flags: u32, steady2: u32) -> Img {
+            self.slide_of(&self.stash, a, flags, steady2)
+        }
+        fn inputs<'a>(&'a self, stash: &'a Img, a: f32, flags: u32, steady2: u32) -> Inputs<'a> {
+            let mut c = Consts::plain([GW, GH], a, 0, BASE | (flags & !flag::STEP));
+            if steady2 & two::CAM != 0 {
+                let [_, this, next] = self.at.map(ground_cam);
+                let m = crate::gdfg::mudvision::slide1::depth_reprojection(&next, &this).expect("cameras");
+                c.cam_override = crate::gdfg::mudvision::twosided::pack_camera(true, Some(m), None).1.expect("matrix");
+            }
+            c.steady2 = steady2;
+            Inputs { n: &self.n, fin: &self.n, stash: Some(stash), next_motion: Some(&self.motion), next_depth: Some(&self.depth), n_depth: Some(&self.own), c, ..Default::default() }
+        }
+        fn slide_of(&self, stash: &Img, a: f32, flags: u32, steady2: u32) -> Img {
+            self.inputs(stash, a, flags, steady2).slide()
+        }
+        /// Ground pixels of the slide at a off the reference by more than 0.02, of those whose landing N's picture shows
+        /// (its point in N 2 pixels in): (wrong, counted). The reference is the same slide with no landing covered (N's
+        /// stash as far as the sky): the open ground hides nothing, so each landing is its own surface in N, and only a
+        /// covered verdict (a wrong source) counts, not the method's own straight-line path.
+        fn wrong(&self, s: &Img, a: f32) -> (usize, usize) {
+            let open = Img::new(GW, GH, |x, y| {
+                let v = self.stash.at(x, y);
+                [v[0], v[1], 0.0, v[3]]
+            });
+            let i = self.inputs(&open, a, flag::ALL & !flag::MOTION, 0);
+            let reference = i.slide();
+            let m = [2.0 / GW as f32, 2.0 / GH as f32];
+            let (mut bad, mut k) = (0, 0);
+            for y in 0..GH {
+                for x in 4..GW - 4 {
+                    let n = i.find_next_full([(x as f32 + 0.5) / GW as f32, (y as f32 + 0.5) / GH as f32]);
+                    let q = n.src;
+                    if !n.seen || n.n1 <= 0.0 || q[0] < m[0] || q[1] < m[1] || q[0] > 1.0 - m[0] || q[1] > 1.0 - m[1] {
+                        continue;
+                    }
+                    k += 1;
+                    if (s.at(x, y)[0] - reference.at(x, y)[0]).abs() > 0.02 {
+                        bad += 1;
+                    }
+                }
+            }
+            (bad, k)
+        }
+    }
+
+    /// The cameras of a straight drive at `v` metres a frame (backward when positive: the camera recedes from the
+    /// ground it looks at, a reverse or a rear view), turning `turn` radians a frame.
+    fn drive_at(v: f32, turn: f32) -> [[f32; 3]; 3] {
+        [[0.0, -v, -turn], [0.0, 0.0, 0.0], [0.0, v, turn]]
+    }
+
+    /// (a) cam_same, slide 2: a camera backing away from the ground it looks at (0.6 and 1.0 m a frame). Under about
+    /// 6 m the ground is over 10 % nearer in N than at its N+1 landing: the one-sided test calls it covered, STILL
+    /// (its motion changes over 8 pixels and from N-1 -> N to N -> N+1) and the rest let it through, and CHASE took a
+    /// point at the landing's depth along its motion line: the ground 0.6 m on, pasted in a band. With the cameras
+    /// the two-sided test knows the ground is itself (the depth they give it, within 4 %): seen, carried as it is.
+    /// Without them (`nocam`) the 12 % rule is no better than the one-sided one.
+    #[test]
+    fn a_backing_camera_carries_the_ground_as_itself_in_slide_2() {
+        let mut rows = Vec::new();
+        for (v, turn) in [(0.6f32, 0.0f32), (1.0, 0.0), (0.6, 0.01)] {
+            let g = ground(drive_at(v, turn));
+            for a in [0.25f32, 0.5, 0.75] {
+                let before = g.wrong(&g.slide(a, flag::ALL, 0), a);
+                let nocam = g.wrong(&g.slide(a, flag::ALL, two::ON), a);
+                let after = g.wrong(&g.slide(a, flag::ALL, two::ON | two::CAM), a);
+                rows.push((v, turn, a, before, nocam, after));
+            }
+        }
+        eprintln!("backing (v, turn, a, (wrong, counted) before, nocam, after): {rows:?}");
+        for &(v, turn, a, before, _, after) in &rows {
+            assert!(after.0 * 50 <= after.1, "v {v} turn {turn} a {a}: {after:?} (before {before:?})");
+            assert!(after.0 <= before.0, "v {v} turn {turn} a {a}: worse {after:?} > {before:?}");
+        }
+        assert!(rows.iter().all(|r| r.3.0 * 10 > r.3.1), "the band before: {rows:?}");
+    }
+
+    /// cam_same, slide 2: driving forward (the ground nearing the camera, over 12 % a frame below about 6 m) the
+    /// two-sided test leaves the ground as the one-sided one did: seen, carried as itself, with the cameras or
+    /// without them.
+    #[test]
+    fn a_forward_drive_keeps_the_ground_with_or_without_the_cameras() {
+        let mut rows = Vec::new();
+        for (v, turn) in [(-0.6f32, 0.0f32), (-1.0, 0.0), (-0.6, 0.01)] {
+            let g = ground(drive_at(v, turn));
+            for a in [0.25f32, 0.5, 0.75] {
+                let before = g.wrong(&g.slide(a, flag::ALL, 0), a);
+                let nocam = g.wrong(&g.slide(a, flag::ALL, two::ON), a);
+                let after = g.wrong(&g.slide(a, flag::ALL, two::ON | two::CAM), a);
+                rows.push((v, turn, a, before, nocam, after));
+            }
+        }
+        eprintln!("forward (v, turn, a, (wrong, counted) before, nocam, after): {rows:?}");
+        for &(v, turn, a, before, nocam, after) in &rows {
+            assert!(after.0 <= before.0 && nocam.0 <= before.0, "v {v} turn {turn} a {a}: {before:?} {nocam:?} {after:?}");
+        }
+    }
+
+    /// Every scene test above with TWOSIDED on beside all of STEADY's parts (`twin::with_two`; NEEDLE's keep test, one part
+    /// off against on, `with_two_everywhere`; the slides that show
+    /// the problem before, with fewer parts, as they were): each still holds.
+    #[test]
+    fn every_steady_scene_holds_with_twosided_on() {
+        let tests: [(&str, fn()); 44] = [
+            ("wire", a_thin_wire_stays_whole_in_the_slides),
+            ("water", water_moves_with_its_surface_not_pasted_from_around),
+            ("fast box", a_fast_box_keeps_its_soft_edges_and_leaves_no_ghost),
+            ("mover reveals", a_mover_still_reveals_the_floor_with_every_part_on),
+            ("detail", the_slides_keep_the_real_frames_detail),
+            ("whole pixel", a_whole_pixel_move_is_left_as_it_was),
+            ("left pole", a_car_that_left_a_still_pole_leaves_no_band_beside_it),
+            ("thick pole", under_parallax_the_wall_beside_a_thick_pole_moves_as_the_wall),
+            ("thin pole", under_parallax_the_wall_beside_a_thin_pole_moves_as_the_wall),
+            ("wire side", a_wire_on_the_grids_side_is_thin),
+            ("road ahead", the_road_ahead_of_a_fast_car_is_not_torn),
+            ("masks water", what_the_masks_call_water_is_never_revealed),
+            ("masks mover", with_the_masks_an_unmasked_mover_still_reveals),
+            ("car rear", a_car_leaves_no_copy_of_its_rear_behind_it),
+            ("window", a_moving_cars_window_stays_its_window),
+            ("own wire", with_ns_own_depth_a_thin_wire_stays_whole),
+            ("own water", with_ns_own_depth_water_moves_with_its_surface),
+            ("own fast box", with_ns_own_depth_a_fast_box_leaves_no_ghost),
+            ("own layered", with_ns_own_depth_the_layered_scenes_hold),
+            ("receding", a_receding_classed_car_keeps_its_own_pixels),
+            ("treetop", a_treetop_against_the_sky_has_no_halo_in_slide_2),
+            ("leaf gaps", leaf_gaps_over_a_moving_road_take_the_road_beside_them),
+            ("starting off", a_classed_car_starting_off_leaves_no_copy_of_its_rear),
+            ("tyre band", a_fast_cars_low_tyre_band_leaves_no_smear_on_the_road),
+            ("surface guard", a_slightly_nearer_surface_moving_with_the_road_is_never_covered),
+            ("drop wire", a_diagonal_drop_wire_under_parallax_stays_whole),
+            ("far car", a_far_car_driving_away_leaves_no_copy_of_its_rear),
+            ("uneven pace", a_receding_car_at_an_uneven_pace_is_not_shredded),
+            ("bush", a_bush_beside_the_road_under_parallax_has_no_far_speckles),
+            ("canopy billboard", a_lit_canopy_against_a_bright_billboard_has_no_billboard_speckles),
+            ("surface keeps", surface_keeps_the_reveals_that_find_the_landed_surface),
+            ("still canopy", a_still_canopy_against_the_sky_has_no_sky_dots),
+            ("car roof", a_car_roof_against_a_bright_wall_in_a_pan_has_no_chips),
+            ("stay keeps", stay_keeps_every_reveal_of_a_mover),
+            ("chase T1", a_chased_cars_rear_road_never_runs_back_in_slide_2),
+            ("chase T2", chase_leaves_the_still_views_movers_in_slide_2),
+            ("chase T3", chase_pastes_no_more_ground_between_needles),
+            ("needles", pine_needles_over_sand_keep_no_sand_dots),
+            ("needle keeps", needle_keeps_every_reveal_of_a_mover),
+            ("chase band", a_chased_cars_band_never_takes_the_cars_colour_in_slide_2),
+            ("tailgate", a_chased_cars_tailgate_is_not_pasted_below_it_in_slide_2),
+            ("still view", the_ported_rules_leave_the_still_view_as_it_was),
+            ("arm", a_swinging_arm_is_not_drawn_where_it_used_to_be_in_slide_2),
+            ("backing", a_backing_camera_carries_the_ground_as_itself_in_slide_2),
+        ];
+        let mut failed = Vec::new();
+        for (name, t) in tests {
+            // (A test that holds a slide equal with one part off: TWOSIDED on both sides, not only where every part is.)
+            let both = |t: fn()| if name == "needle keeps" { twin::with_two_everywhere(two::ON, t) } else { twin::with_two(two::ON, t) };
+            if std::panic::catch_unwind(|| both(t)).is_err() {
+                failed.push(name);
+            }
+        }
+        assert!(failed.is_empty(), "with TWOSIDED on these fail: {failed:?}");
+    }
+
+    /// Whether GLASS, HALO, BEHIND, REVEAL and STILL still change anything with TWOSIDED on (could it replace them?):
+    /// over a set of the scenes above, slides 2 at a 0.25, 0.5, 0.75, the pixels (any channel off by over 0.02) that
+    /// differ with the part off, without TWOSIDED and with it. A table in the test's output (measured, not judged).
+    #[test]
+    fn what_glass_halo_behind_reveal_and_still_still_change_with_twosided_on() {
+        type Slide = Box<dyn Fn(f32, u32, bool) -> Img>;
+        let twin_two = |two_on: bool, f: &dyn Fn() -> Img| if two_on { twin::with_two_everywhere(two::ON, f) } else { f() };
+        let made_img = |m: &Made, a: f32, flags: u32| {
+            Img::new(m.w, m.h, |x, y| {
+                let v = m.at(x, y, a, BASE | flags);
+                [v, v, v, 1.0]
+            })
+        };
+        let classed_car = {
+            let layers = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car }];
+            let mut s = layered(&layers);
+            s.stash = Img::new(RW, RH, |x, y| {
+                let mut v = s.stash.at(x, y);
+                if v[2] == 0.3 {
+                    v[3] = 8.0;
+                }
+                v
+            });
+            s
+        };
+        let left_pole = layered(&[
+            Layer { near: 0.1, vel: 0.0, span: None, tex: road },
+            Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car },
+            Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole },
+        ]);
+        let drive_band = Drive { w: 32, h: 160, car: [6.0, 26.0, 30.0, 60.0], near: 0.5, v: 12.0, road_near: far_road }.made(1.0);
+        let drive_tail = Drive { w: 32, h: 120, car: [6.0, 26.0, 30.0, 60.0], near: 0.3, v: 8.0, road_near: near_road }.made(1.0);
+        let arm = limb(-10.0, -10.0, 1.0);
+        let backing = ground(drive_at(0.6, 0.0));
+        let forward = ground(drive_at(-0.6, 0.0));
+        let scenes: Vec<(&str, Slide)> = vec![
+            ("wire pan 1", Box::new(move |a, f, t| twin_two(t, &|| wire(1.0).slide(a, BASE | f)))),
+            ("water", Box::new(move |a, f, t| twin_two(t, &|| water(false).slide(a, BASE | f)))),
+            ("fast box", Box::new(move |a, f, t| twin_two(t, &|| fast_box().scene.slide(a, BASE | f)))),
+            ("glass car", Box::new(move |a, f, t| twin_two(t, &|| glass_car().slide(a, BASE | f)))),
+            ("left pole", Box::new(move |a, f, t| twin_two(t, &|| left_pole.slide(a, BASE | f)))),
+            ("classed car", Box::new(move |a, f, t| twin_two(t, &|| classed_car.slide(a, BASE | f)))),
+            ("treetop", Box::new(move |a, f, t| twin_two(t, &|| treetop().slide(a, BASE | f)))),
+            ("leaf gaps", Box::new(move |a, f, t| twin_two(t, &|| leaves().slide(a, BASE | f)))),
+            ("chase band", Box::new(move |a, f, t| twin_two(t, &|| made_img(&drive_band, a, f)))),
+            ("tailgate", Box::new(move |a, f, t| twin_two(t, &|| made_img(&drive_tail, a, f)))),
+            ("swinging arm", Box::new(move |a, f, t| twin_two(t, &|| made_img(&arm, a, f)))),
+            ("backing ground", Box::new(move |a, f, t| backing.slide(a, f, if t { two::ON | two::CAM } else { 0 }))),
+            ("forward ground", Box::new(move |a, f, t| forward.slide(a, f, if t { two::ON | two::CAM } else { 0 }))),
+        ];
+        let parts = [("GLASS", flag::GLASS), ("HALO", flag::HALO), ("BEHIND", flag::BEHIND), ("REVEAL", flag::REVEAL), ("STILL", flag::STILL)];
+        let differ_px = |p: &Img, q: &Img| p.px.iter().zip(&q.px).filter(|(u, v)| (0..3).any(|c| (u[c] - v[c]).abs() > 0.02)).count();
+        let mut table = Vec::new();
+        for (name, s) in &scenes {
+            let mut row = Vec::new();
+            for (part, b) in parts {
+                let mut counts = [0usize; 2];
+                for (k, t) in [false, true].into_iter().enumerate() {
+                    for a in [0.25f32, 0.5, 0.75] {
+                        counts[k] += differ_px(&s(a, flag::ALL, t), &s(a, flag::ALL & !b, t));
+                    }
+                }
+                row.push((part, counts));
+            }
+            // (And what TWOSIDED itself changes in the scene.)
+            let own: usize = [0.25f32, 0.5, 0.75].iter().map(|&a| differ_px(&s(a, flag::ALL, false), &s(a, flag::ALL, true))).sum();
+            table.push((*name, row, own));
+        }
+        eprintln!("part changes (scene, [(part, [pixels without TWOSIDED, with it])], pixels TWOSIDED changes):");
+        for r in &table {
+            eprintln!("  {r:?}");
+        }
+        assert_eq!(table.len(), scenes.len());
+    }
 }
