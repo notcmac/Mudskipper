@@ -16,6 +16,7 @@ pub(crate) mod edges;
 pub(crate) mod events;
 pub(crate) mod fill;
 pub(crate) mod frame;
+pub(crate) mod gapahead;
 pub(crate) mod gates;
 pub(crate) mod inputcam;
 pub(crate) mod inputs;
