@@ -58,6 +58,7 @@ pub(crate) mod flag {
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
     pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
+    pub const STEADY_PATH: u32 = crate::gdfg::mudvision::steady::flag::PATH;
 }
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
@@ -82,6 +83,13 @@ const STEADY_CHASE_MOVER: f32 = 2.0;
 const STEADY_CHASE_MOST: i32 = 64;
 /// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
 const STEADY_NEEDLE_GAP: i32 = 2;
+/// `steady.hlsl`'s `MV_STEADY_PATH_*`: PATH's curve and whole offset caps (render texels), the nearness ratio and
+/// surface tolerance it holds to, and the least landing motion (texels) it acts on.
+const STEADY_PATH_CURVE: f32 = 3.0;
+const STEADY_PATH_MOST: f32 = 8.0;
+const STEADY_PATH_RATIO: f32 = 2.0;
+const STEADY_PATH_SURF: f32 = 0.12;
+const STEADY_PATH_MIN: f32 = 0.5;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
@@ -759,6 +767,71 @@ impl Inputs<'_> {
         })
     }
 
+    /// `mv_steady_same_motion`: GDFG's same_motion on render texels (2 texels and 30 % of the faster).
+    fn steady_same_motion(&self, u: [f32; 2], v: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let (ur, vr) = ([u[0] * r[0], u[1] * r[1]], [v[0] * r[0], v[1] * r[1]]);
+        let len = |p: [f32; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        len([ur[0] - vr[0], ur[1] - vr[1]]) <= 2.0 + 0.3 * len(ur).max(len(vr))
+    }
+
+    /// `mv_steady_path_on`: the stash point at uv the same surface as `st` (nearness `ns`).
+    fn steady_path_on(&self, uv: [f32; 2], st: [f32; 4], ns: f32) -> bool {
+        let sq = self.stash_at(uv);
+        let nq = self.near_stash(sq[2]);
+        uv.iter().all(|v| (0.0..=1.0).contains(v))
+            && (nq - ns).abs() <= STEADY_PATH_SURF * nq.max(ns) + 1e-7
+            && self.steady_same_motion([sq[0], sq[1]], [st[0], st[1]])
+    }
+
+    /// `mv_steady_path`: PATH's source offset (shares) for a landing seen in N at `was` (bm N+1's backward motion, bn
+    /// its nearness): GDFG's path_k across the motion plus the nearness timing, capped, held on the surface.
+    pub fn steady_path(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> [f32; 2] {
+        let a = self.c.a;
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let v1 = [-bm[0], -bm[1]];
+        let u0 = self.steady_v(st);
+        let vr = [v1[0] * r[0], v1[1] * r[1]];
+        let lv = (vr[0] * vr[0] + vr[1] * vr[1]).sqrt();
+        if !(a > 0.0 && a < 1.0 && lv >= STEADY_PATH_MIN && self.steady_same_motion(u0, v1)) {
+            return [0.0, 0.0];
+        }
+        let t = a * (1.0 - a);
+        let dir = [vr[0] / lv, vr[1] / lv];
+        let dr = [0.5 * (v1[0] - u0[0]) * r[0], 0.5 * (v1[1] - u0[1]) * r[1]];
+        let along = dr[0] * dir[0] + dr[1] * dir[1];
+        let mut kr = [(dr[0] - along * dir[0]) * t, (dr[1] - along * dir[1]) * t];
+        let lk = (kr[0] * kr[0] + kr[1] * kr[1]).sqrt();
+        if lk > STEADY_PATH_CURVE {
+            kr = [kr[0] * (STEADY_PATH_CURVE / lk), kr[1] * (STEADY_PATH_CURVE / lk)];
+        }
+        let own = self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE);
+        let n0 = if own { self.steady_own_near(was) } else { self.near_stash(st[2]) };
+        let n1 = bn;
+        if n0 > 0.0 && n1 > 0.0 && n0.max(n1) <= STEADY_PATH_RATIO * n0.min(n1) {
+            let w = t * (n1 - n0) / ((1.0 - a) * n1 + a * n0);
+            kr = [kr[0] + w * vr[0], kr[1] + w * vr[1]];
+        }
+        let lt = (kr[0] * kr[0] + kr[1] * kr[1]).sqrt();
+        if lt > STEADY_PATH_MOST {
+            kr = [kr[0] * (STEADY_PATH_MOST / lt), kr[1] * (STEADY_PATH_MOST / lt)];
+        }
+        let k = [kr[0] / r[0], kr[1] / r[1]];
+        if k == [0.0, 0.0] {
+            return k;
+        }
+        let ns = self.near_stash(st[2]);
+        if self.steady_path_on([was[0] + k[0], was[1] + k[1]], st, ns) {
+            k
+        } else if self.steady_path_on([was[0] + 0.5 * k[0], was[1] + 0.5 * k[1]], st, ns) {
+            [0.5 * k[0], 0.5 * k[1]]
+        } else {
+            [0.0, 0.0]
+        }
+    }
+
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
         let o = self.c.out_size;
         let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
@@ -867,6 +940,13 @@ impl Inputs<'_> {
             }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
             if !covered {
+                // (STEADY's PATH: the source on the surface's curved, nearness-timed path; 0 where it does not apply.)
+                let src = if self.c.has(flag::STEADY_PATH) {
+                    let k = self.steady_path(src, bm, bn);
+                    if k != [0.0, 0.0] { [src[0] + k[0], src[1] + k[1]] } else { src }
+                } else {
+                    src
+                };
                 return Next { seen: true, src, n1, landed: true, kept_far: false };
             }
             // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)

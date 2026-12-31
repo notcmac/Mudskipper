@@ -22,7 +22,9 @@
 //! covered landing whose N surface is still beside it in N+1, moving with it there, not revealed: no sky dots along a
 //! treetop or a car roof where the jitter put N's texel on the leaf and N+1's on the sky), `chase` (a chase camera's
 //! subject over streaming ground), `needle` (with N's own depth: a landing in a jitter puncture of a nearer surface N
-//! had, or on one no start found, is that surface's: no sand dots between pine needles).
+//! had, or on one no start found, is that surface's: no sand dots between pine needles), `path` (a landing seen in N
+//! read on its own path, curved across its motion by N-1 -> N against N -> N+1 and spaced by nearness, GDFG's `path_k`
+//! and perspective timing: the near road ahead on slide 2 where its perspective puts it, not on the straight line).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
 //! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
@@ -81,8 +83,13 @@ pub(crate) mod flag {
     /// that surface's landing (thin pine needles over far sand: the reveal search pasted sand dots between them on
     /// slide 2). Bit 16, the free bit below CHASE.
     pub const NEEDLE: u32 = 1 << 16;
+    /// A landing seen in N read on the surface's own path (GDFG's `path_k` and perspective timing, a Mud-Vision copy):
+    /// curved across its motion by N-1 -> N against N -> N+1, and spaced by nearness (a surface nearing the camera
+    /// speeds up on the screen), not moved linearly in a (the road ahead's hold/jump feel). Bit 11, the lowest bit
+    /// above the lanes' (`slide::flag`, 1 to 1024).
+    pub const PATH: u32 = 1 << 11;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | PATH;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -92,8 +99,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 26] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle"];
-    const BITS: [u32; 26] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE];
+    const WORDS: [&str; 27] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle", "path"];
+    const BITS: [u32; 27] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE, flag::PATH];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -212,6 +219,8 @@ mod tests {
         assert_ne!(flag::ALL & flag::CHASE, 0, "chase on by default");
         assert_eq!(parse(Some("needle"), true), flag::NEEDLE);
         assert_ne!(flag::ALL & flag::NEEDLE, 0, "needle on by default");
+        assert_eq!(parse(Some("path"), true), flag::PATH);
+        assert_ne!(flag::ALL & flag::PATH, 0, "path on by default");
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -259,7 +268,10 @@ mod tests {
         assert_eq!(flag::NEEDLE, 1 << 16);
         // (follow.hlsl comes before steady.hlsl: its CHASE and STEP bits are written out.)
         assert!(include_str!("follow.hlsl").contains("((1u << 17) | (1u << 19))") && flag::CHASE == 1 << 17 && flag::STEP == 1 << 19);
-        let bits = [flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        assert!(src.contains("#define MV_FLAG_STEADY_PATH (1u << 11)") && flag::PATH == 1 << 11);
+        assert!(src.contains("#define MV_STEADY_PATH_CURVE 3.0") && src.contains("#define MV_STEADY_PATH_MOST 8.0") && src.contains("#define MV_STEADY_PATH_RATIO 2.0"));
+        assert!(src.contains("#define MV_STEADY_PATH_SURF 0.12") && src.contains("#define MV_STEADY_PATH_MIN 0.5"));
+        let bits = [flag::PATH, flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -2209,5 +2221,203 @@ mod tests {
         let (t, _) = needles(4.0, 4.0, 8.0, true);
         let t = t.unheld();
         assert_eq!(t.slide(0.75, BASE | flag::ALL), t.slide(0.75, BASE | (flag::ALL & !flag::NEEDLE)));
+    }
+
+    // ---- PATH (plan #8, GDFG's path_k and perspective timing): a landing seen in N read on its own path, curved by
+    // N-1 -> N against N -> N+1 and spaced by nearness. On a 128 x 64 picture (render 64 x 32, 2x), N's own depth
+    // held. Each test measures the source error (picture pixels) against the scene's exact path: before (PATH off,
+    // every other part on) and after.
+
+    const PW2: u32 = 128;
+    const PH2: u32 = 64;
+    const QW2: u32 = 64;
+    const QH2: u32 = 32;
+
+    /// A scene of `to(x, y, from, t)` (where the surface at picture point (x, y) at time `from` is at time t; 0 N, 1
+    /// N+1, -1 N-1) and `near(x, y, t)` (its nearness there), every texel one surface (`col` N's colour at a point).
+    struct Path {
+        n: Img,
+        stash: Img,
+        motion: Img,
+        depth: Img,
+        own: Img,
+    }
+    impl Path {
+        fn of(to: &dyn Fn(f32, f32, f32, f32) -> [f32; 2], near: &dyn Fn(f32, f32) -> f32, col: &dyn Fn(f32, f32) -> f32) -> Path {
+            let c = |t: u32| (t * 2 + 1) as f32;
+            let n = Img::new(PW2, PH2, |x, y| {
+                let v = col(x as f32 + 0.5, y as f32 + 0.5);
+                [v, v, v, 1.0]
+            });
+            let stash = Img::new(QW2, QH2, |tx, ty| {
+                let (x, y) = (c(tx), c(ty));
+                let p = to(x, y, 0.0, -1.0);
+                [(x - p[0]) / PW2 as f32, (y - p[1]) / PH2 as f32, near(x, y), 0.0]
+            });
+            let motion = Img::new(QW2, QH2, |tx, ty| {
+                let (x, y) = (c(tx), c(ty));
+                let p = to(x, y, 1.0, 0.0);
+                // (Render texels: half the picture pixels.)
+                [(p[0] - x) / 2.0, (p[1] - y) / 2.0, 0.0, 0.0]
+            });
+            let depth = Img::new(QW2, QH2, |tx, ty| [near(c(tx), c(ty)), 0.0, 0.0, 0.0]);
+            let own = Img::new(QW2, QH2, |tx, ty| [near(c(tx), c(ty)), 0.0, 0.0, 0.0]);
+            Path { n, stash, motion, depth, own }
+        }
+        fn inputs(&self, a: f32, flags: u32) -> Inputs<'_> {
+            let mut c = Consts::plain([PW2, PH2], a, 0, flags);
+            c.render_size = [QW2 as f32, QH2 as f32];
+            c.motion_scale = [1.0 / QW2 as f32, 1.0 / QH2 as f32];
+            Inputs { n: &self.n, fin: &self.n, stash: Some(&self.stash), next_motion: Some(&self.motion), next_depth: Some(&self.depth), n_depth: Some(&self.own), c, ..Default::default() }
+        }
+        /// Mean and largest source error (picture pixels) over the seen landings in the box, against `truth(x, y, a)`
+        /// (where the surface at picture point (x, y) at time a was in N), and how many were seen.
+        fn error(&self, a: f32, flags: u32, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, truth: &dyn Fn(f32, f32, f32) -> [f32; 2]) -> (f32, f32, usize) {
+            let i = self.inputs(a, flags);
+            let (mut sum, mut most, mut k) = (0.0f32, 0.0f32, 0usize);
+            for y in ys {
+                for x in xs.clone() {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let next = i.find_next_full([px / PW2 as f32, py / PH2 as f32]);
+                    if !next.seen {
+                        continue;
+                    }
+                    let t = truth(px, py, a);
+                    let e = ((next.src[0] * PW2 as f32 - t[0]).powi(2) + (next.src[1] * PH2 as f32 - t[1]).powi(2)).sqrt();
+                    sum += e;
+                    most = most.max(e);
+                    k += 1;
+                }
+            }
+            (sum / k.max(1) as f32, most, k)
+        }
+    }
+
+    const PATH_OFF: u32 = BASE | (flag::ALL & !flag::PATH);
+    const PATH_ON: u32 = BASE | flag::ALL;
+
+    /// The road ahead: the camera driving forward over flat ground (horizon 8 pixels above the picture, the vanishing
+    /// point at x 64), DZ a frame. A ground point's screen place is exact perspective; N+1's motion, N's stash (N-1 to
+    /// N) and both nearnesses (1 / distance) from it.
+    const ROAD_K: f32 = 144.0;
+    const ROAD_F: f32 = 72.0;
+    const ROAD_DZ: f32 = 0.6;
+    fn road_to(x: f32, y: f32, from: f32, t: f32) -> [f32; 2] {
+        let z = ROAD_K / (y + 8.0);
+        let side = (x - 64.0) * z / ROAD_F;
+        let z2 = z - (t - from) * ROAD_DZ;
+        [64.0 + ROAD_F * side / z2, ROAD_K / z2 - 8.0]
+    }
+    fn road_near(_: f32, y: f32) -> f32 {
+        (y + 8.0) / ROAD_K
+    }
+    fn road_col(x: f32, y: f32) -> f32 {
+        let z = ROAD_K / (y + 8.0);
+        0.4 + 0.2 * ((x - 64.0) * z / ROAD_F * 3.0).sin() * (z * 4.0).cos()
+    }
+
+    #[test]
+    fn the_road_ahead_is_spaced_by_nearness_in_slide_2() {
+        let s = Path::of(&road_to, &road_near, &road_col);
+        let truth = |x: f32, y: f32, a: f32| road_to(x, y, a, 0.0);
+        for a in [0.25f32, 0.5, 0.75] {
+            // (The near road, where it moves 8 to 16 pixels a frame and nears by 15 to 30 %.)
+            let (mb, xb, kb) = s.error(a, PATH_OFF, 8..120, 36..60, &truth);
+            let (ma, xa, ka) = s.error(a, PATH_ON, 8..120, 36..60, &truth);
+            eprintln!("road ahead a {a}: source error mean {mb:.3} -> {ma:.3} px, largest {xb:.3} -> {xa:.3} px (seen {kb} -> {ka})");
+            assert_eq!(kb, ka, "a {a}: PATH changes no verdict");
+            assert!(kb > 1500, "a {a}: the road lands ({kb})");
+            assert!(mb > 0.3, "a {a}: the straight line is off the road's path ({mb})");
+            assert!(ma < 0.6 * mb, "a {a}: spaced by nearness ({mb} -> {ma})");
+            assert!(xa < xb, "a {a}: the worst point nearer ({xb} -> {xa})");
+            // (The far road, under a pixel a frame: as before within a hair.)
+            let (fb, _, _) = s.error(a, PATH_OFF, 8..120, 2..12, &truth);
+            let (fa, _, _) = s.error(a, PATH_ON, 8..120, 2..12, &truth);
+            assert!(fa <= fb + 0.02, "a {a}: the far road no worse ({fb} -> {fa})");
+        }
+    }
+
+    /// A turn: every point's motion N-1 -> N is (8, 0) render texels, N -> N+1 (8, 4): the path's acceleration (0, 4) a
+    /// frame squared, one depth. The exact path from N: a b + a^2 c, b = (v0 + v1) / 2, c = (v1 - v0) / 2.
+    fn turn() -> (Path, impl Fn(f32, f32, f32) -> [f32; 2]) {
+        let (v0, v1) = ([16.0f32, 0.0], [16.0f32, 8.0]);
+        let b = [(v0[0] + v1[0]) / 2.0, (v0[1] + v1[1]) / 2.0];
+        let c = [(v1[0] - v0[0]) / 2.0, (v1[1] - v0[1]) / 2.0];
+        // (From time `from` to t along the parabola through N-1, N and N+1.)
+        let at = move |x: f32, y: f32, from: f32, t: f32| {
+            let p = |s: f32| [s * b[0] + s * s * c[0], s * b[1] + s * s * c[1]];
+            let (pf, pt) = (p(from), p(t));
+            [x - pf[0] + pt[0], y - pf[1] + pt[1]]
+        };
+        let s = Path::of(&at, &|_, _| 0.3, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        (s, move |x: f32, y: f32, a: f32| at(x, y, a, 0.0))
+    }
+
+    #[test]
+    fn a_turn_is_curved_in_slide_2() {
+        let (s, truth) = turn();
+        for a in [0.25f32, 0.5, 0.75] {
+            let (mb, _, kb) = s.error(a, PATH_OFF, 24..104, 16..48, &truth);
+            let (ma, _, ka) = s.error(a, PATH_ON, 24..104, 16..48, &truth);
+            eprintln!("turn a {a}: source error mean {mb:.3} -> {ma:.3} px (seen {kb} -> {ka})");
+            assert_eq!(kb, ka, "a {a}: PATH changes no verdict");
+            assert!(kb > 2000, "a {a}: the picture lands ({kb})");
+            assert!(mb > 0.5, "a {a}: the straight line cuts the turn ({mb})");
+            // (Only the part across the motion is taken: the part along it is the pace's, which an uneven pace fakes.)
+            assert!(ma < 0.6 * mb, "a {a}: curved ({mb} -> {ma})");
+        }
+    }
+
+    #[test]
+    fn path_leaves_a_still_view_and_an_even_straight_move_byte_for_byte() {
+        // (Still: no motion anywhere, the depths different.)
+        let still = Path::of(&|x, y, _, _| [x, y], &|x, _| 0.1 + x / 256.0, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        // (An even straight pan at one depth: 6 render texels a frame both frames.)
+        let pan = Path::of(&|x, y, from, t| [x + 12.0 * (t - from), y + 3.0 * (t - from)], &|_, _| 0.3, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        for s in [&still, &pan] {
+            for a in [0.25f32, 0.5, 0.75] {
+                assert_eq!(s.inputs(a, PATH_ON).slide(), s.inputs(a, PATH_OFF).slide(), "a {a}");
+            }
+        }
+        // (And never at a = 0 or 1 (the real frames' places), nor past them.)
+        let r = Path::of(&road_to, &road_near, &road_col);
+        for a in [0.0f32, 1.0, 1.25] {
+            assert_eq!(r.inputs(a, PATH_ON).slide(), r.inputs(a, PATH_OFF).slide(), "a {a}");
+        }
+    }
+
+    #[test]
+    fn path_pulls_no_still_subject_over_the_road_ahead() {
+        // (The chase camera: a still subject (nearness 0.7, colour 1) over the road ahead's bottom middle, picture
+        // x 48..80, y 40..60, at N-1, N and N+1 alike.)
+        let inside = |x: f32, y: f32| (48.0..80.0).contains(&x) && (40.0..60.0).contains(&y);
+        let to = |x: f32, y: f32, from: f32, t: f32| if inside(x, y) { [x, y] } else { road_to(x, y, from, t) };
+        let near = |x: f32, y: f32| if inside(x, y) { 0.7 } else { road_near(x, y) };
+        let col = |x: f32, y: f32| if inside(x, y) { 1.0 } else { road_col(x, y) };
+        let s = Path::of(&to, &near, &col);
+        for a in [0.25f32, 0.5, 0.75] {
+            let count = |flags: u32| {
+                let img = s.inputs(a, flags).slide();
+                let (mut out, mut lost) = (0, 0);
+                for y in 30..64 {
+                    for x in 30..98 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let v = img.at(x, y)[0];
+                        let clear = (-1..=1).all(|d| !inside(px + d as f32, py) && !inside(px, py + d as f32));
+                        if clear && v > 0.8 {
+                            out += 1;
+                        }
+                        if (-2..=2).all(|d| inside(px + d as f32, py) && inside(px, py + d as f32)) && v < 0.95 {
+                            lost += 1;
+                        }
+                    }
+                }
+                (out, lost)
+            };
+            let (b, f) = (count(PATH_OFF), count(PATH_ON));
+            eprintln!("subject over the road ahead a {a}: (subject on the road, road in the subject) {b:?} -> {f:?}");
+            assert!(f.0 <= b.0 && f.1 <= b.1, "a {a}: PATH pulled one side over the other ({b:?} -> {f:?})");
+            assert_eq!(f.1, 0, "a {a}: the subject whole");
+        }
     }
 }

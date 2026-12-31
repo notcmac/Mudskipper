@@ -126,6 +126,25 @@
 //   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
 //   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
 //   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
+// - PATH (bit 11; GDFG's `path_k` and MUD_FRAMEGEN_PERSPECTIVE, gdfg.hlsl:216-220 and 490-505, as a Mud-Vision copy):
+//   a landing seen in N moved linearly in a, from `was` (N) to the landing (N+1). Mud-Vision has the surface's
+//   motion N-1 -> N (the stash at `was`, STEP-scaled) and N -> N+1 (-bm) and both nearnesses, so the slide point is
+//   put on the surface's path: (1) curved, by GDFG's offset 0.5 (v1 - v0) a (1 - a), only its part ACROSS v1 (a turn;
+//   the part along v1 is the pace's or the depth's, and an uneven pace would fake it), at most
+//   MV_STEADY_PATH_CURVE render texels; (2) spaced by nearness (a surface nearing the camera speeds up on the
+//   screen: at a it is ((1 - a) z0 x0 + a z1 x1) / ((1 - a) z0 + a z1) of the way, z ~ 1 / nearness; N's nearness
+//   from N's own phase-82 depth where it is bound, else the stash), at most MV_STEADY_PATH_MOST texels in all. Only
+//   where both motions are one surface's (GDFG's same_motion: 2 texels and 30 % of the faster), the landing moves
+//   (half a texel), the nearnesses are within MV_STEADY_PATH_RATIO, and 0 < a < 1; the moved source must be the same
+//   surface in N's stash (nearness within MV_STEADY_PATH_SURF, same motion), else half the offset, else none (an
+//   edge keeps its linear place: no fringe of the other side pulled in). A still view (bm 0), a straight
+//   even move at one depth: offset exactly 0, the slide byte for byte as before.
+#define MV_FLAG_STEADY_PATH (1u << 11)
+#define MV_STEADY_PATH_CURVE 3.0
+#define MV_STEADY_PATH_MOST 8.0
+#define MV_STEADY_PATH_RATIO 2.0
+#define MV_STEADY_PATH_SURF 0.12
+#define MV_STEADY_PATH_MIN 0.5
 #define MV_FLAG_STEADY_NEEDLE (1u << 16)
 #define MV_STEADY_NEEDLE_GAP 2
 #define MV_FLAG_STEADY_CHASE (1u << 17)
@@ -472,4 +491,53 @@ float3 mv_steady_sharp(float2 uv, float3 c) {
     float3 t11 = max(MvN.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), last), 0)).rgb, 0.0);
     float3 lo = min(min(t00, t10), min(t01, t11)), hi = max(max(t00, t10), max(t01, t11));
     return clamp(c + MV_STEADY_SHARP * (c - b), lo, hi);
+}
+// PATH: GDFG's same_motion (gdfg.hlsl:288-290) on render texels: two motions in shares within 2 texels and 30 % of the
+// faster.
+bool mv_steady_same_motion(float2 u, float2 v) {
+    float2 ur = u * render_size, vr = v * render_size;
+    return length(ur - vr) <= 2.0 + 0.3 * max(length(ur), length(vr));
+}
+// PATH: the stash point at uv the same surface as st (N's stash at `was`, nearness ns): on the picture, its nearness
+// within MV_STEADY_PATH_SURF, its motion GDFG's same.
+bool mv_steady_path_on(float2 uv, float4 st, float ns) {
+    float4 sq = mv_stash_at(uv);
+    float nq = mv_near_stash(sq.z);
+    return all(uv >= 0.0) && all(uv <= 1.0) && abs(nq - ns) <= MV_STEADY_PATH_SURF * max(nq, ns) + 1e-7
+        && mv_steady_same_motion(sq.xy, st.xy);
+}
+// PATH: the offset (shares) of the source of a landing seen in N at `was` (bm N+1's backward motion there, bn its
+// nearness): the curve across the motion and the nearness timing, held on the surface; 0 where it does not apply.
+float2 mv_steady_path(float2 was, float2 bm, float bn) {
+    float2 kp = float2(0.0, 0.0);
+    float4 st = mv_stash_at(was);
+    float2 v1 = -bm;
+    float2 u0 = mv_steady_v(st);
+    float2 vr = v1 * render_size;
+    float lv = length(vr);
+    if (a > 0.0 && a < 1.0 && lv >= MV_STEADY_PATH_MIN && mv_steady_same_motion(u0, v1)) {
+        float t = a * (1.0 - a);
+        // (The curve: GDFG's path_k, its part across v1.)
+        float2 dir = vr / lv;
+        float2 dr = 0.5 * (v1 - u0) * render_size;
+        float2 kr = (dr - dot(dr, dir) * dir) * t;
+        float lk = length(kr);
+        if (lk > MV_STEADY_PATH_CURVE) kr *= MV_STEADY_PATH_CURVE / lk;
+        // (The timing: N's weight (1 - a) n1 / ((1 - a) n1 + a n0) in place of 1 - a, as an offset along v1.)
+        bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY | MV_FLAG_STEADY_NEEDLE);
+        float n0 = own ? mv_steady_own_near(was) : mv_near_stash(st.z);
+        float n1 = bn;
+        if (n0 > 0.0 && n1 > 0.0 && max(n0, n1) <= MV_STEADY_PATH_RATIO * min(n0, n1)) {
+            kr += t * (n1 - n0) / ((1.0 - a) * n1 + a * n0) * vr;
+        }
+        float lt = length(kr);
+        if (lt > MV_STEADY_PATH_MOST) kr *= MV_STEADY_PATH_MOST / lt;
+        float2 k = kr / render_size;
+        if (any(k != 0.0)) {
+            float ns = mv_near_stash(st.z);
+            if (mv_steady_path_on(was + k, st, ns)) kp = k;
+            else if (mv_steady_path_on(was + 0.5 * k, st, ns)) kp = 0.5 * k;
+        }
+    }
+    return kp;
 }

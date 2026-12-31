@@ -19,7 +19,8 @@
 // landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened; with N's own
 // phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass, a treetop's halo) not
 // revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth; one whose N surface
-// is another mover only slightly nearer (a tyre over its road) revealed (BEHIND).
+// is another mover only slightly nearer (a tyre over its road) revealed (BEHIND); a landing seen in N read on its
+// curved, nearness-timed path from N-1 -> N and N -> N+1 (PATH), not the straight line.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -163,6 +164,15 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         if (!covered) {
             src = was;
             seen = true;
+            // (STEADY's PATH: the source moved onto the surface's curved, nearness-timed path; 0 where it does not
+            // apply, the source as before. Both samples, as GDFG's offset: N's point and the N+1 landing.)
+            if (mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_PATH)) {
+                float2 kp = mv_steady_path(was, bm, bn);
+                if (any(kp != 0.0)) {
+                    src = was + kp;
+                    land = bq + kp;
+                }
+            }
         } else {
             float2 dirs[4] = { float2(-px.x, 0.0), float2(px.x, 0.0), float2(0.0, -px.y), float2(0.0, px.y) };
             bool near_found = false;
