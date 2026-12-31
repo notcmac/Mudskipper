@@ -12,13 +12,13 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>{{FPS_ON}} fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>{{FPS_OFF}} fps with the three off<br>slowest 1%: {{ON_LOW}} and {{OFF_LOW}}</sub></td>
-    <td align="center"><h2>{{GAIN_224}}</h2>against our own 2.2.4<br><sub>same PC, same route, same settings</sub></td>
+    <td align="center"><h2>52.5 fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>61.3 fps with the three off<br>slowest 1%: 35.5 and 40.0</sub></td>
+    <td align="center"><h2>+8%</h2>against our own 2.2.4<br><sub>same PC, same route, same settings</sub></td>
     <td align="center"><h2>1 download</h2>the setup, that's it<br><sub>it asks for no admin rights</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB, 1440p, Quality preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave {{PACING_ON}} fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
+<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB, 1440p, Quality preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave 52.4 fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
 
 <h3 align="center"><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download the setup</a></h3>
 
@@ -47,7 +47,7 @@ It doesn't come with the game. If you don't own it, this is a very pretty launch
 | **Extra frames** | DLSS frame generation on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision (experimental) or Intel XeSS if you pick one of them |
 | **Quicker controls** | Reflex | Anti-Lag 2 (it steps aside while frame generation runs, except with Mud-Vision) |
 | **Reflections** | Ray Reconstruction with Beer RR | the game's own ray tracing |
-| **Who tested it** | us, on an RTX 5070 Ti | {{AMD_TESTED: what was really run, by whom, on which card}} |
+| **Who tested it** | us, on an RTX 5070 Ti | Mud, on an RX 7900 XTX: version 2.2.4 and a development build after it. This exact version: not yet |
 
 Same launcher, same menus, same saves on both.
 

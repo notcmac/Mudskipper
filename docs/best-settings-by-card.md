@@ -39,7 +39,7 @@ cards (FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000).
 
 | Preset | Console | Upscaler | Ray tracing | Besides |
 |---|---|---|---|---|
-| **Potato** | Series S | Ultra Performance | Off | Everything off or at its lowest, frame generation 4x. On Radeon the textures stay at the Series S's own and the picture is sharpened |
+| **Potato** | Series S | Ultra Performance | Off | Everything off or at its lowest but the light, which is on Medium, frame generation 4x. On Radeon the textures stay at the Series S's own and the picture is sharpened |
 | **Performance** | Series S | Performance | Low | Textures 1 level down, sun shadows Medium, motion blur and depth of field off |
 | **Balanced** | Series X | Balanced | Medium (RTX: High) | Ray Reconstruction on fast RTX 40 and 50 cards |
 | **Quality** | PS5 Pro | Quality | Medium (RTX: High) | Ray Reconstruction as above, finer reflections with it; sun shadows Ultra on 16 GB or more |
