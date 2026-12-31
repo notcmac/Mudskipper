@@ -281,6 +281,12 @@ fn rest(generator: Generator, what: &str) {
     );
 }
 
+/// The list that makes `generator`'s frames did not run. The next one may (memory was short,
+/// say), so it rests as where memory is refused it, no more often in a row than there.
+fn list_did_not_run(generator: Generator) {
+    rest(generator, "a list of ours did not run");
+}
+
 /// Frame generation does without [`prepare`] only where the layer does not
 /// answer the title's upscaler.
 const NO_UPSCALER: &str =
@@ -422,7 +428,7 @@ pub fn status() -> String {
         Err(why) => return cmac_core::i18n::format("status.not_there", &[&why]),
     };
     if let Some(left) = rests(generator) {
-        let why = format!("{}: the card had no room for it, tried again in {} s", generator.name(), left.as_secs() + 1);
+        let why = format!("{}: the card could not do it, tried again in {} s", generator.name(), left.as_secs() + 1);
         return cmac_core::i18n::format("status.not_there", &[&why]);
     }
     // The layer's upscaler, whose dispatch gives the inputs: as the title
@@ -4442,6 +4448,20 @@ mod give_up_tests {
         assert_eq!(super::rests(Generator::Mvfg), None, "each by itself");
     }
 
+    /// One list that did not run is a pause; one that never runs is the end after the last pause.
+    #[test]
+    fn a_list_that_did_not_run_is_a_pause_and_not_tried_for_ever() {
+        // (No other test asks for this one, and it is offered in none.)
+        let given_up = || super::GAVE_UP[Generator::Ditto.index()].get();
+        for _ in 0..super::MOST_RESTS {
+            super::list_did_not_run(Generator::Ditto);
+            assert!(super::rests(Generator::Ditto).is_some());
+            assert_eq!(given_up(), None);
+        }
+        super::list_did_not_run(Generator::Ditto);
+        assert!(given_up().is_some_and(|why| why.starts_with("a list of ours did not run")));
+    }
+
     #[test]
     fn a_generator_is_given_up_at_the_eighth_failure_in_a_row() {
         assert_eq!(FAILURES_TO_GIVE_UP, 8);
@@ -5121,12 +5141,10 @@ pub(crate) fn present(
         None => {}
     }
     if !ran {
-        // Nothing of ours ran: the caller's copy shows the frame.
-        give_up(
-            generator,
-            format_args!("a list of ours did not run"),
-            || None,
-        );
+        // Nothing of ours ran: the caller's copy shows the frame. (A feature may have been
+        // made in that list: it is made anew after the pause.)
+        p.feature = None;
+        list_did_not_run(generator);
         return aside(p, failed);
     }
     if feature.is_none() || failure.is_some() {
