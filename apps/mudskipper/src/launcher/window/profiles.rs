@@ -3201,8 +3201,8 @@ mod tests {
     fn an_update_calls_no_untouched_preset_changed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        // (Not Best picture: its own settings changed since, so its player is asked.)
-        for n in [POTATO, MEDIUM, HIGH] {
+        // (Not Best picture nor Potato: their own settings changed since, so their players are asked.)
+        for n in [MEDIUM, HIGH] {
             let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
             preset(&mut c, n);
             for (key, value) in [("ini.vignette", "off"), ("start.aniso16", "0")] {
