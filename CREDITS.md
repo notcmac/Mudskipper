@@ -2,7 +2,7 @@
 
 Mudskipper is made by **Mud** and **Cmac**. It stands on a great deal of other people's work. This page lists the projects it builds on, the forks it carries work from, and the libraries it ships, so that each author can see what was taken and under which licence.
 
-Where code was taken, the commit that brought it in names the source commit and its author, and a comment beside the code names the project. The full record for the CMAC Engine, change by change, is in [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md).
+Where code was taken, the commit that brought it in names the source commit and its author, and some places in the code name the project in a comment. The full record for the CMAC Engine, change by change, is in [docs/where-the-code-came-from.md](docs/where-the-code-came-from.md).
 
 **The CMAC Engine**, the engine every card plays, is built on **larp** (GPL-3.0-or-later), with work carried from the forks below. The name is ours; the source, its authors and its licence are larp's, and every file taken from it keeps its notices. Since 2026-12-12 its folder (`nvidia/cmac`), its crates (`cmac-*`), its program (`cmac.exe`) and its switches (`CMAC_*`) carry the CMAC name too; each upstream sync first runs `cargo xtask engine-names` on the upstream checkout, so its changes still meet ours file for file, and the credits stay as they are.
 
@@ -42,7 +42,7 @@ If something of yours is here and is credited wrongly, or not at all, please ope
 
 | Project | Licence | What it is here |
 |---|---|---|
-| **larp** by larpcity and its contributors (its own forge: [git.larpcity.xyz/larpcity/larp](https://git.larpcity.xyz/larpcity/larp); mirror: [github.com/larpcity/larp](https://github.com/larpcity/larp); earlier at gamingwithhomie/larp) | GPL-3.0-or-later | The engine NVIDIA cards (and every card but AMD's) play. `nvidia/cmac` is our copy of it, kept in step with its main branch, its release lines for NVIDIA and AMD, and selected pull requests from its forge. We call our build the **CMAC Engine**. In 1.3.1 AMD cards could also play its AMD release line (`release/amd-v1.3.1`) as it ships, copied into this tree with our menus added and packed with the files of its official Windows AMD package; that went before 1.4, and AMD cards play Mudskipper's own engine. |
+| **larp** by larpcity and its contributors (its own forge: [git.larpcity.xyz/larpcity/larp](https://git.larpcity.xyz/larpcity/larp); mirror: [github.com/larpcity/larp](https://github.com/larpcity/larp); earlier at gamingwithhomie/larp) | GPL-3.0-or-later | The engine every card plays. `nvidia/cmac` is our copy of it, kept in step with its main branch, its release lines for NVIDIA and AMD, and selected pull requests from its forge. We call our build the **CMAC Engine**. In 1.3.1 AMD cards could also play its AMD release line (`release/amd-v1.3.1`) as it ships, copied into this tree with our menus added and packed with the files of its official Windows AMD package; that went before 1.4, and AMD cards played Mudskipper's own engine until 2.2. |
 | **VIctory** by Marvisak and its contributors | GPL-3.0-or-later | Where Mudskipper's own engine for AMD cards came from (retired on 2026-12-22): the loader, the runtime services, the Direct3D 12 back end and the shader recompiler. |
 | **fxceless/victory-fork** and the people whose pull requests it carries | GPL-3.0-or-later | The fork this line of work started from. Neither it nor VIctory is online any more; their credit and licence stay here. |
 
@@ -54,7 +54,7 @@ Each of these is a project in its own right. We took the parts named here, kept 
 |---|---|---|
 | **[vodka](https://github.com/skuza-oss/vodka)** by skuza and its contributors | GPL-3.0-or-later | Much of the CMAC Engine's speed and comfort work: frame pacing and submission in pieces; faster copies, descriptor and fed-heap paths; texture memory handling for 8 GB cards; the audio work; screen-effect toggles and world sliders; ray-tracing shader work and the shadow-atlas layout; deferred command lists and the cap on pipeline workers in play; explicit VSync; the game's reactive mask handed to DLSS (by Antigravity), AMD's RCAS and CAS sharpening of DLSS's picture (FidelityFX's algorithms, MIT, as vodka wrote them) and the mip bias that follows the upscaler's render size; the replacement-shader safeguard; the shader translator's optimiser passes (joined buffer reads, select and barrier folding, exact 16-bit rounding, mesh output counts and more); and, for the launcher, the ideas of PC checks, a components list, a console, update checks and plain crash messages. |
 | **[MiniXS](https://github.com/Androtim/MiniXS)** by Androtim and its contributors | GPL-3.0-or-later | Memory work (the allocator's tuning, the guarded free, letting translations' host code go, the alias pool packer, tight texture alignment), the striped write watch, save retries on a locked file, the storage workers' priority, mouse-wheel scope zoom, Xbox trigger rumble through SDL, and fixes reviewed and carried from its releases. |
-| **[larp-amd](https://github.com/iceboerg00/larp-amd)** by iceboerg00 and its contributors | GPL-3.0-or-later | larp on AMD cards: Radeon workarounds and fixes carried into the CMAC Engine on AMD (until it went from AMD cards in 1.4) and, by its own developer's hand, into Mudskipper's AMD engine. |
+| **[larp-amd](https://github.com/iceboerg00/larp-amd)** by iceboerg00 and its contributors | GPL-3.0-or-later | larp on AMD cards: Radeon workarounds and fixes carried into the CMAC Engine on AMD and, by its own developer's hand, into Mudskipper's own AMD engine, which was retired on 2026-12-22. |
 | **[Darner](https://github.com/tyr0nsur/Darner)** by tyr0nsur | GPL-3.0-or-later | NVIDIA speed work and the lighting stand-in used where ray tracing is off. |
 | **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)** by iamdarshg | GPL-3.0 | Its measured memory findings, carried into the CMAC Engine (2026-12-12, each behind a switch of its own, on by default since that evening): a new card copy of a buffer asks only whether the card has room, a page-pool mapping Windows will not commit whole is committed in pieces, and idle placed textures age by time as well as by frames. Its host RAM floor came earlier by way of larp. |
 | **GIMZZY** (GimzzyLarpSrc) | GPL-3.0-or-later | The audio suite (decode-ahead, pooled buffers, mixer priority, denormal flushing), sending a submission as it is prepared, and the placement mover. |
@@ -62,7 +62,7 @@ Each of these is a project in its own right. We took the parts named here, kept 
 | **OceanDrive** | GPL-3.0-or-later | Shader translator work carried by vodka, and the merge of a barrier call's same-sync global barriers (by way of vodka v0.6.0, 2026-12-11). |
 | **wizardslop** | GPL-3.0-or-later | Folding the engine's own sends into the title's submission. |
 | **rison1337**, **Xmarc** and **recompdev** (tequila) | GPL-3.0-or-later | The shoreline's blue-fringe fix, the hitch line and the translator threads' priority, by way of vodka v0.6.0 (2026-12-11). |
-| **[VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)** by outcome | as stated in its repository | The ultrawide edits, built in as an option that is off by default. |
+| **[VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)** by outcome | MIT | The ultrawide edits, built in as an option that is off by default. |
 | **[larp-weather-fix](https://github.com/sov87/larp-weather-fix)** by sov87 | as stated in its repository | Read beside upstream's own weather fix, which is the one we ship. |
 | **[DexNom/VIctory](https://github.com/DexNom/VIctory)** | GPL-3.0-or-later | Ray tracing fixes, cube gradients, sparse textures, the title profile and the PC FidelityFX bridge (Mudskipper's engine). |
 | **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**, with work by romainhedouin | GPL-3.0-or-later | The ambient light idea and pipeline workers (Mudskipper's engine). |
@@ -81,6 +81,7 @@ Many single fixes come from pull requests on larp's forge. Their authors are nam
 | Library | Licence | Where |
 |---|---|---|
 | **AMD FidelityFX SDK** 2.4.0 (FSR upscaling and frame generation) | MIT | `apps/mudskipper/bin/fidelityfx-2.4.0/`, AMD's signed files, unchanged |
+| **NVIDIA Image Scaling SDK** 1.0.3 | MIT | `nvidia/cmac/crates/cmac-gpu/src/nis/` |
 | **D3D12 Memory Allocator** by AMD GPUOpen | MIT | `nvidia/cmac/crates/cmac-gpu/d3d12ma/`; its free-list search carries a fix from AMD's **VulkanMemoryAllocator** (MIT, 59734bb, by way of LarpCity #3700; 2026-12-12) |
 | **libopus** 1.5.2 by Xiph.Org and contributors | BSD 3-Clause | `nvidia/cmac/third-party/opus-1.5.2/` |
 | **libdeflate** 1.27 by Eric Biggers | MIT | `nvidia/cmac/third-party/libdeflate-1.27/` (Mudskipper's retired AMD engine built it too, 2026-12-13 to 2026-12-22) |
@@ -176,7 +177,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 ## Weather names in the log · 2026-12-22
 
-- LARP More Better v0.8.1 (commit `82a3657`, GPL-3.0-or-later), `crates/larp-weather/src/brain.rs`: its list of the game's weather type names (`GAME_TYPE_NAMES`), which that project ported from **Beer** 0.13.0 by **Foxhound** (GPL-3.0-or-later as that port states it). CMAC's `cmac-hle/src/weather/names.rs` has the list so that the log's lines about the weather name a type instead of giving its hash. Only the names are taken: LARP More Better's varied weather itself is not in CMAC (see `nvidia/cmac/docs/weather.md`).
+- LARP More Better v0.8.1 (commit `82a3657`, GPL-3.0-or-later), `crates/larp-weather/src/brain.rs`: its list of the game's weather type names (`GAME_TYPE_NAMES`), which that project ported from **Beer** 0.13.0 by **Foxhound** (GPL-3.0-or-later as that port states it). CMAC's `cmac-hle/src/weather/names.rs` has the list so that the log's lines about the weather name a type instead of giving its hash. Varied weather itself came later, see the entry on it below.
 - vodka `2c10381` (skuza-oss/vodka, GPL-3.0-or-later), `apps/larp/src/rain.rs`: the rain option's lines for a hook that could not be placed and for a rain type the game shows no rain for follow the ones it has.
 
 ## F3 performance card · 2026-12-22
@@ -205,7 +206,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 ## Achievements · 2026-12-22
 
-- LARP More Better v0.8.1 (larp-more-better/larp-more-better, `82a3657`, GPL-3.0-or-later). The idea of an achievements summary on the launcher's start screen, near Play, is its Home trophies pill (`launcher/apps/larp-launcher/src/gui/achievements_view.rs`, `paint_home_trophy_pill`). Mudskipper's card on Home is drawn and counted by its own code (`apps/mudskipper/src/launcher/window/achievements.rs`, `page_home.rs`) from the file the NVIDIA engine already keeps (`nvidia/cmac/crates/cmac-hle/src/achievements.rs`, from LarpCity #3313 at `2566fff2` by zorde23 with vanya890, GPL-3.0-or-later). None of LARP More Better's code is in the card.
+- LARP More Better v0.8.1 (larp-more-better/larp-more-better, `82a3657`, GPL-3.0-or-later). The idea of an achievements summary on the launcher's start screen, near Play, is its Home trophies pill (`launcher/apps/larp-launcher/src/gui/achievements_view.rs`, `paint_home_trophy_pill`). Mudskipper's card on the Play page is drawn and counted by its own code (`apps/mudskipper/src/launcher/window/achievements.rs`, `page_home.rs`) from the file the NVIDIA engine already keeps (`nvidia/cmac/crates/cmac-hle/src/achievements.rs`, from LarpCity #3313 at `2566fff2` by zorde23 with vanya890, GPL-3.0-or-later). None of LARP More Better's code is in the card.
 - LARP More Better v0.8.1 (`82a3657af3d76bd4daaa305663344a59ff32d8b5`, GPL-3.0-or-later), `crates/larp-hle/src/achievements/catalog.rs`: the table of the game's 54 achievements with their scores, steps and which are secret, the entry for having them all, and the English names and descriptions, which that file calls clean-room English summaries: they are LARP More Better's words, not the game's. The table is `crates/mudskipper-menu/src/achievements.rs`, the words are the `achievement.*` texts in `locales/`; the translations into the other eight languages are Mudskipper's. The defaults of the pop-up, its sound and the progress notes, and the 4.5 seconds a pop-up stays, are its as well (`crates/larp-hle/src/achievements/`). The rule of what is announced, the store, the badges, the sound, the pop-up, the browser in the F1 menu and the launcher's page are Mudskipper's own code and drawings.
 
 ## Add to Steam · 2026-12-22
@@ -321,18 +322,9 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - LARP More Better v0.8.1 (larp-more-better/larp-more-better, `82a3657`, GPL-3.0-or-later): `apps/larp/src/hooks.rs` (`LARP_JOB_FUTEX`: the wake, the sleep and `mod worker_events`), `apps/larp/src/thread_policy.rs` and the count of the render half in `crates/larp-core/src/phase.rs`, all with their tests, and the longer list of kept answers of `crates/larp-gpu/src/shadow.rs` (`LARP_LOCK_SHARD`). In CMAC `apps/cmac/src/jobsleep.rs` with `jobsleep/`, and `cmac-gpu/src/shadow.rs`. On by default (`CMAC_JOB_FUTEX`, `CMAC_LOCK_SHARD`). CMAC's own are the short sleep of one worker of each pool, the comparison of the game's bytes before anything is written, the way back when only one place can be changed, and the counts of sleeps that ended by their time limit.
 
-## Inline compute binding from vodka v0.9.0 · 2026-12-22
-
-
 ## DLSS Super Resolution beside Ray Reconstruction · 2026-12-22
 
 - vodka v0.9.0 (skuza-oss/vodka, `e71f45a`, GPL-3.0-or-later), `crates/larp-gpu/src/dlss.rs` (the preset by mode and card, the brief hold of the last picture, the standby and when it is let go; with Tequila `94e3ef8` and Xmarc / @recompdev as vodka credits them), `rr.rs` and `sharpen.rs` (the plain upscale of menu frames, `167cc7d`; the sharpening textures let go, `15449c1`, PR #3741 by @NebulaeTUT), `overlay/advisor.rs` (the card's generation), `dlssfg.rs` (the reserved count) and `drivercache.rs` (the `auto` rule, `e55a8b2`; a moved cache folder, #3816 by @HombaGay420), with their tests: CMAC's `cmac-gpu/src/dlss/keep.rs`, `dlss/autopreset.rs`, `rr.rs`, `sharpen.rs`, `slfg.rs` and `drivercache.rs`. CMAC's own are that the plain upscale is made before the world shows, and the film of water on wet roads for Ray Reconstruction with raw reflections.
-
-
-## LARP More Better: Frame Warp by depth, grouped barriers, shared root signatures · 2026-12-22
-
-
-
 
 ## Card memory as one budget: vodka v0.9.0 and LARP More Better v0.8.1 · 2026-12-22
 
@@ -345,7 +337,11 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - From the same release: a kept table placed without being gone through (`w4.rs`, `draw.rs`), the kept tables of a stage's own slots (`draw.rs`), the wait of a list for a running heap pass (`draw.rs`, `list.rs`), the kept placed views, the one question whether an entry is busy and the rarer note of a view's use (`descriptor/stage.rs`), the second copies followed only when asked for (`resource.rs`), the hash of a view's shape by pairs of words (`descriptor.rs`), the uploads signalled apart from the title's lists (`queues.rs`, `host.rs`), and the memory textures are read into (`mips.rs`) with the zeroed rest of a short read (`dstorage.rs`). CMAC's are in `nvidia/cmac/crates/cmac-gpu/src/draw/elide.rs`, `draw/settle.rs`, `descriptor/stage/savings.rs`, `host/preludesplit.rs`, `lmbsmall.rs`, `twingate.rs`, `mips/readpool.rs` and `nvidia/cmac/crates/cmac-hle/src/modules/dstorage.rs`.
 
+## Inline compute binding from vodka v0.9.0 · 2026-12-22
+
 - **vodka v0.9.0** (skuza-oss/vodka, commit `e71f45ab581e2a6e4562e3dd4413ee72a29add5b`, GPL-3.0-or-later): `crates/larp-gpu/src/pipeline/inline_v2.rs`, `pipeline/inline_v2/dxil.rs`, `draw/inline_bind.rs` and the version 2 part of `InlinePlan` in `pipeline/host.rs`, which are CMAC's `cmac-gpu/src/pipeline/inline_v2.rs`, `pipeline/inline_v2/dxil.rs` and `draw/inline_bind.rs` (`CMAC_INLINE_COMPUTE_V2`, on by default here): compute programs read their promoted views' heap slots from their root constants. CMAC's own are the inline form as a second pipeline beside the stock one, its making before the world only, and the store of its code. Its graphics half (`LARP_INLINE_GRAPHICS_BIND`) is `pipeline/inline_v2/pairs.rs` (`CMAC_INLINE_GRAPHICS_BIND`, off by default), and its version 1, the module `inline_cs` of `crates/larp-gpu/src/pipeline.rs` with the version 1 part of `InlinePlan` (`LARP_INLINE_COMPUTE_BIND`), is `pipeline/inline_v1.rs` (`CMAC_INLINE_COMPUTE_BIND`, off by default).
+
+## LARP More Better: Frame Warp by depth, grouped barriers, shared root signatures · 2026-12-22
 
 - LARP More Better v0.8.1 (larp-more-better/larp-more-better, `82a3657`, GPL-3.0-or-later). CMAC's `cmac-gpu/src/framewarp/native.rs` and `native.hlsl` follow its `crates/larp-gpu/src/framewarp.rs`, `framewarp.hlsl` and the camera step of `framewarp/pose.rs`: the warp by depth in first person, and the turn without NVIDIA's file. `cmac-gpu/src/barriers/groups.rs` follows `record_buffers_and_textures` and `clamp_after` of its `barriers.rs` and the copy-back list of its `copyback.rs` and `copyback/readbacks.rs`. `cmac-gpu/src/barriers/held.rs` follows its held barriers in the same `barriers.rs` (`PendingBarriers`, `flush_for_dispatch`, `narrow_sync_after_for_dispatch`, `can_collapse_copy_wait`). `cmac-gpu/src/pipeline/canon.rs` follows its `pipeline/gfx_canon.rs` and `pipeline/cs_canon.rs`. CMAC's own are the prediction of the look, that the warp's interface stays in planes of its own, that everything is made before the world shows, that the copied buffers end in a state the next list can use, that the list itself records held barriers ahead of every command, the rule for which calls may be joined, and the root layouts for this engine's translators.
 
@@ -505,4 +501,90 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 
 - [Yotikz](https://github.com/Kosko4578/yotikz) 4.3 by yotikz_0 and its contributors (`743854c`, GPL-3.0-or-later), `crates/yotikz-gpu/src/cardmem.rs`: textures keep the detail their distance asks for while the player drives fast. In `nvidia/cmac/crates/cmac-gpu/src/finer.rs`, `cmac-game/src/hooks.rs` and `apps/cmac/src/hooks.rs` (`CMAC_TEXTURES_AT_SPEED`). Ours: the title's own rule holds while its streaming pool refuses loads.
 - [Darner](https://github.com/tyr0nsur/Darner) by tyr0nsur and its contributors (`b71ed859`, GPL-3.0-or-later), `native/crates/darner-pc/src/engine/finer.rs`: texture levels loaded for the size the picture is shown at. In the same files (`CMAC_TEXTURES_FOR_SCREEN`, off unless asked for).
-- [Tequila](https://github.com/recompdev/tequila) v0.7.0 by recompdev and its contributors (GPL-3.0-or-later), `launcher/src/splash.ts` and `logo3d.ts`: the launcher's opening, a logo as a solid of enamel and chrome that lands on the page. Written anew in `apps/mudskipper/src/launcher/window/film.rs` and `film/` with Mudskipper's own logo, name, colours and course.
+- [Tequila](https://github.com/recompdev/tequila) v0.7.0 by recompdev and its contributors (GPL-3.0-or-later), `launcher/src/splash.ts` and `logo3d.ts`: the launcher's opening in test builds of December 2026, a logo as a solid of enamel and chrome, written anew. It was taken out on 2026-12-28.
+
+## Parts taken for 3.0.0 · 2026-12-30
+
+Paths without a folder are in `nvidia/cmac`. "Idea" means that no code was taken. Everything here is under the GPL-3.0-or-later unless a line says otherwise. A project without a link had no page that could be opened on 2026-12-31.
+
+### [Clancy](https://github.com/ka1qux/clancy-larp) 3.1.6 by ka1qux and its contributors (`1de46de9`)
+
+- Breaking car glass on RTX 50: which program to leave out, and the rule for it (`render/pipelines.rs`, `card.rs`). Idea. In `crates/cmac-gpu/src/pipeline/make.rs`.
+- Card memory that Windows moved away comes back (`render/strayed.rs`, `stale.rs`, ideas from `hooks.rs` and `files_card.rs`, the shorter pause from the notes of 3.1.8). In `crates/cmac-gpu/src/residency/strayed.rs`. Off by default.
+- Every program that draws tattoos is waited for (`pipeline/make.rs`). In `crates/cmac-gpu/src/cullfirst.rs` and `pipeline/make.rs`.
+- Hotkeys a player can change (`gameinput/mouse.rs`). Idea. In `crates/cmac-hle/src/modules/gameinput/mouse/hotkeys.rs`.
+- Five guards for places where the game can end: the end of an upload list, a request emptied while it is waited for, a shader freed while it is drawn with, room for the world's objects, the size of an entry (`engine/uploads.rs`, `requests.rs`, `shared_shader.rs`, `object_room.rs`, `apps/clancy/src/dead_ends.rs`, `entry_type.rs`): the places, the bytes compared, test cases. In `apps/cmac/src/title_guards/upload_list.rs`, `emptied_request.rs`, `drawn_shader.rs`, `world_objects.rs`, `entry_size.rs`. Off by default.
+
+### [Mandy](https://github.com/MandyFR/mandy) by MandyFR, OreoFR and its contributors
+
+- Six guards, by way of its files of the same names (v2.2.5). The places and the logic; the code is ours. In `apps/cmac/src/title_guards/`:
+  - `many_doors.rs`, `no_model.rs`, `sound_effects.rs`, `lists_of_returns.rs`: first in COROQ v1.6.0 by EternalEXE
+  - `light_cache.rs`: first in WingVIn (Radicle, `rad:z3LpR11DDTA6XyYrPfBAXGt4DGCho`; `89fc708`)
+  - `cutscene_question.rs`: first in Darner
+- Eight earlier guards, the count of texture memory, the sun's shadow around new things, a lighter way with ray tracing off, saves at high frame rates, colours in reflections, small things near the player and the light as the phone comes out (`0fa67fee4`, `8422e6cfb`, `915223629`, `73db5649a`, `5f9fd953c`, `7957a8217`, `e4fb84fb6`, `458c4b2c0`, `9d6fede03`, `d3a24fcf9`, `8f69786b5`, `548c33e53`, `e82516455`, `8e5c53967`, `6fb21350d`, `6503aa4fb`, `d41df1c7c`, `487f7eecb`, and `title_faults.rs`), these by OreoFR. The findings and the places; the code is written anew. In `apps/cmac/src/title_guards/` (`endless_search.rs`, `early_mark.rs`, `texture_records.rs`, `broken_halves.rs`, `script_end.rs`, `empty_pool.rs`, `unmade_pass.rs`, `late_leave.rs`, `still_things.rs`, `no_rays.rs`, `patience.rs`, `steady_corners.rs`, `phone_light.rs`), `apps/cmac/src/mips/count.rs`, `crates/cmac-gpu/src/driverwork.rs`, `pipeline/host.rs` and `crates/cmac-loader/src/gone_things.rs`.
+- Three of the game's functions done sooner (`curves.rs`, `waits.rs`, `keys.rs`). In `apps/cmac/src/fast_title/`. Off by default. Mandy names larp-more-better v0.8.1 and COROQ for the idea behind `waits`.
+- Mandy is built on larp; its own credits name more people.
+
+### [Tequila](https://github.com/recompdev/tequila) by recompdev and its contributors
+
+- 0.8.2: compute work beside the drawing, ideas from `larp-gpu` (`allocators.rs`, `host.rs`, `list.rs`, `list/thin.rs`). Written new in `apps/cmac/src/subrender/schedule/overlap.rs`, `crates/cmac-gpu/src/asynccompute.rs` and `barriers/compute.rs`. Off by default.
+- 0.8.2, `rrraw.rs`: raw reflections accept a frame's rays that were numbered one picture earlier. In `crates/cmac-gpu/src/rrraw.rs`.
+- 0.8.0: the idea of a mod page in the launcher and the open form of its lists. Code and look are new. In `apps/mudskipper/src/launcher/market.rs` and `market/` (from the top of the repository).
+- `702ab48`: a picture that is read back lands only where the game asked for it. Idea. In `crates/cmac-gpu/src/resource/landing.rs`.
+
+### [LARP More Better](https://github.com/larp-more-better/larp-more-better) 0.9.1
+
+- The shortcut through the sun's shadow zones (`emit/by_hash/code.rs`, `hsm_cull_tests.rs`). Off by default.
+- Compute beside drawing (`async_lend.rs`, `async_order_ring.rs`): the places of the calls, the mark, the wait that can be left out, empty completions. In the files named under Tequila. Off by default.
+- 0.9.0, `audio_cmd_ring.rs`: eight places for the sound of a frame instead of two, the finding and the number. In `apps/cmac/src/title_guards/sound_places.rs`.
+
+### [Yotikz](https://github.com/Kosko4578/yotikz) by yotikz_0 and its contributors
+
+- Late texture reads at the game's own priority: idea from the notes of 4.5.7 and 4.5.8. In `crates/cmac-hle/src/modules/dstorage/late.rs`. Off by default.
+- NVIDIA's helper thread set aside while no frames are generated: one line of logic from 4.6.1. In `crates/cmac-gpu/src/aside.rs`. Off by default.
+
+### Darner by tyr0nsur and its contributors
+
+- The graphics card's tables worked out as the game fills them (`views.rs`, `recorder.rs`). Idea. In `crates/cmac-gpu/src/tabletold.rs`.
+- Scripts that use an object that is gone (`script_null.rs`), and a frame pool asked for before it is set up. In `crates/cmac-loader/src/script_null.rs` and `frame_pools.rs`. The second also after `larp-dilih`, a fork of larp by dilih (`62dfe406`).
+- A shader the driver never finishes (`20b353ba`, by trustno1-coder, by way of Tequila `70a3d42`). Idea. In `crates/cmac-gpu/src/pipeline/stuck.rs`.
+
+### [Revive](https://github.com/VictoryX-dev/Revive) (GPL-3.0)
+
+- Draw commands the game has not filled in yet, and leaving lone dispatches out (`vx-gpu/src/indirect.rs`, `draw.rs`, `a11e0fe1` to `33103b0c`). Idea. In `crates/cmac-gpu/src/indirect.rs`. Off by default.
+
+### [Suspect](https://github.com/DKSus17/Suspect) by DKSus17 (`53365dd5`), and those it carries
+
+- Five guards of PengVIn (GPL-3.0; Radicle, `rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b`; `event_pool.rs`, `vehicle_lod_distances.rs`, `x3d_fixes.rs`, `entity_components.rs`, `page_transitions.rs`; its `x3d_fixes.rs` names mythical-larp and VIne-xmem). In `apps/cmac/src/title_guards/` (`event_pool.rs`, `vehicle_distances.rs`, `interior_bounds.rs`, `entity_parts.rs`, `page_transitions.rs`, `site.rs`).
+- A clean end after a crash: DropItLikeItsHot by ParkerMcI (`crash_exit.rs`, `15c3e4a`). In `crates/cmac-loader/src/crash_exit.rs`.
+- The second place of the list of drawn objects: grosterr, vodka #96, by way of Darner (`3a2e403d`). In `apps/cmac/src/title_guards.rs` and `crates/cmac-game/src/hooks.rs`.
+
+### Others
+
+- COROQ 1.5.1 by EternalEXE, by way of Tequila 0.8.0 (`ray_scene.rs`): with ray tracing off, the scene for rays is not built. The finding and its measurements. In `apps/cmac/src/title_guards/no_rays.rs`.
+- vodka by skuza (0.8.1 `parachute_guard.rs`, 0.9.1 `script_guard.rs`), the LinkoArts fork of larp, and clancy-larp (`c1b11e4a1`, `14749f486`): scripts of missions that use an object that is gone. In `crates/cmac-loader/src/script_null.rs` and `script_guard.rs`.
+- [VISE](https://github.com/letilav0/VISE) 1.2.0 by letilav0, **MIT**, shipped with its script library; inside it ViceHook 0.9.1 research, **MIT**, Copyright (c) 2026 Ethan Aldrich. Both licence files are installed with it.
+- [RenoDX](https://github.com/clshortfuse/renodx) by clshortfuse, **MIT**, Copyright (c) 2025 Carlos Lopez Jr., by way of LARP More Better: its colour library (`shaders/hdr/renodx`, unchanged at `bfdb52d`, its licence beside it) is compiled into the HDR step, `shaders/hdr/join.hlsl` and `crates/lmb-shader/src/emit/join/hdr_join.ll`.
+- [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by outcome, **MIT**, Copyright (c) 2026 PicaroDL. In `crates/cmac-ultrawide`.
+- **NVIDIA Image Scaling SDK** 1.0.3, **MIT**, Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. In `crates/cmac-gpu/src/nis`, its licence beside it.
+- vodka 0.8.1 (`a093b0d`): a filter of the sound decoder in AVX2. In `crates/cmac-opus/src/silk_fir_avx2.h`.
+
+### Small stability fixes
+
+- Vodka Continued by ClemEsBot1 and its contributors:
+  - the shared pool's page mappings are kept until the card is done with them (`5b614d92`, ClemEsBot1). In `crates/cmac-gpu/src/poolheap.rs`.
+  - the two limits on how much one particle program may ask of the card, and which program (`2ceec4ff`, samblian). The code is ours. In `crates/cmac-gpu/src/indirect/cap.rs`.
+  - infinite reflection samples stay bright instead of turning black (`5f4b424e`, FIocker, after LARP More Better pull request 554 by Bionov). In `crates/cmac-gpu/src/rrraw/energy.rs`.
+- The noise of the material masks: Bionov, LARP More Better pull request 552, by way of Suspect 3.2.1. One line in `f0c91b4d2578f5bf.compute.hlsl`, in `shaders/replace` and `shaders/promoted`.
+- The game's idle threads raised a little, so that a busy processor does not starve the world's loader (`30f2e789`, grosterr, Darner's `placement.rs`). The rule only. In `crates/cmac-hle/src/modules/placement.rs`. Off by default.
+
+### Lamp shadows, in `shaders/replace`
+
+- The lighting's own shadow byte (`shadow_atlas_byte.hlsli` and the seven programs that include it): DexterZoo for [Jaxe](https://github.com/JaxeMaster/Jaxe) (pull request 364), by way of Vodka Continued (`fce3f097`).
+- The waits in `559d9f0184e15fe3`, `0e64f14fae060d04` and `96ccb14ef981fd85`: OreoFR (Mandy), ka1qux (Clancy `2f3f9f6`) and COROQ, by way of Suspect (`d0f71dd4`, `f5610643`).
+- The tile's place read from the lane that wrote it (`shadow_rays_tile_entry`): vodka #1601, after hodenbaer #2460, by way of Darner (`cd1ef4ba`).
+- A tile judged by all its pixels (`07c93bfb77fecebb`, `4e816e1ef600ddcf`): trustno1-coder, Darner (`78d4dee8`, #1033, and `cd1ef4ba`).
+
+### Mud-Vision
+
+- Frame generation for Radeon by **Mud**, written for Mudskipper on top of its own GDFG. In `crates/cmac-gpu/src/gdfg/mudvision`. Off by default.
