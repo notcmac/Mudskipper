@@ -867,7 +867,7 @@
     "launcher.framegen_times.help": "2x: one in-between frame after each of the game's (10 fps shown as 20). 3x: two, shown evenly a third of the game's frame time apart (10 fps shown as 30). 4x: three (10 fps shown as 40). The game's own frame rate stays as it is. Can be switched in game (F1).",
     "launcher.framegen_times.label": "Frames per game frame",
     "launcher.framegen_times.short": "How many frames are shown for each frame the game makes.",
-    "launcher.mud_vision.count": "Mud-Vision: up to 3 extra frames for each drawn one, depending on your screen. 2x, 3x or 4x does not change that. The frame cap counts only the drawn ones.",
+    "launcher.mud_vision.count": "Mud-Vision, extra frames for each drawn one: up to {0}, depending on your screen. The frame cap counts only the drawn ones.",
     "launcher.mud_vision.needs": "Mud-Vision works only while our frame generation makes the frames: turn on frame generation and an upscaler, not Intel XeSS.",
     "launcher.mud_vision.off": "The usual frame generation of an AMD card. Choose Mud-Vision for frame extrapolation.",
     "launcher.mud_vision.on": "Mud-Vision makes the generated frames: the real frame is shown at once and slides fill the gaps. Experimental.",

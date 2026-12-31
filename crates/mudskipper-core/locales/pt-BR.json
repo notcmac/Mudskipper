@@ -828,7 +828,7 @@
     "launcher.framegen_times.help": "2x: um quadro intermediário depois de cada quadro do jogo (10 fps exibidos como 20). 3x: dois, exibidos de forma uniforme, separados por um terço do tempo de quadro do jogo (10 fps exibidos como 30). 4x: três (10 fps exibidos como 40). A taxa de quadros do próprio jogo continua igual. Pode ser alternado no jogo (F1).",
     "launcher.framegen_times.label": "Quadros por quadro do jogo",
     "launcher.framegen_times.short": "Quantos quadros são mostrados para cada quadro que o jogo faz.",
-    "launcher.mud_vision.count": "Mud-Vision: até 3 quadros extras para cada quadro desenhado, conforme a sua tela. 2x, 3x ou 4x não muda isso. O limite de quadros conta só os desenhados.",
+    "launcher.mud_vision.count": "Mud-Vision, quadros extras para cada quadro desenhado: até {0}, conforme a sua tela. O limite de quadros conta só os desenhados.",
     "launcher.mud_vision.needs": "O Mud-Vision só funciona enquanto a nossa geração de quadros cria os quadros: ative a geração de quadros e um upscaler, não o Intel XeSS.",
     "launcher.mud_vision.off": "A geração de quadros usual de uma placa AMD. Escolha Mud-Vision para a extrapolação de quadros.",
     "launcher.mud_vision.on": "O Mud-Vision cria os quadros extras: o quadro real aparece na hora e quadros deslocados preenchem as lacunas. Experimental.",

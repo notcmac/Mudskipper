@@ -1315,8 +1315,8 @@ pub(in super::super) fn why(id: Id, c: &Choices) -> Option<String> {
         }
         // Intel XeSS frame generation chosen in the row (2026-12-29, an AMD or Intel card).
         Id::Row(What::FramegenLevel) if c.xess_fg_main() && c.fsr != 0 => tf("launcher.why.frames_xess", &[&(c.xess_fg_times() - 1)]),
-        // Mud-Vision's extra frames go by the screen's refresh rate, up to 3, not by the row's 2x to 4x.
-        Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) if c.mud_vision_main() => t("launcher.mud_vision.count").to_owned(),
+        // Mud-Vision's extra frames: the row's 2x to 4x is the most, the screen's refresh rate says how many of them.
+        Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) if c.mud_vision_main() => tf("launcher.mud_vision.count", &[&(c.framegen_times_in_effect() - 1)]),
         Id::Row(What::FramegenLevel) | Id::Row(What::Framegen) | Id::Row(What::FramegenTimes) => {
             if !(c.framegen && c.fsr != 0) {
                 said("launcher.why.frames_off")
@@ -1920,10 +1920,10 @@ mod tests {
         assert_eq!(options(id, &mv).1, 1);
         assert!(why(id, &mv).is_some_and(|w| w.contains("Mud-Vision")));
         assert!(why(id, &Choices { framegen: false, ..mv.clone() }).is_some_and(|w| w.contains("only while our frame generation")));
-        // How many frames it makes: not the row's count.
+        // How many frames it makes: the row's count at the most.
         let level = Id::Row(What::FramegenLevel);
-        for framegen_times in [2, 4] {
-            assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains("up to 3 extra frames")));
+        for framegen_times in [2, 3, 4] {
+            assert!(why(level, &Choices { framegen_times, ..mv.clone() }).is_some_and(|w| w.contains(&format!("up to {},", framegen_times - 1))));
         }
         assert!(why(level, &c).is_some_and(|w| w.starts_with("Generated frames for each drawn one: 1.")), "GDFG: the row's count");
         // The cap: the drawn frames alone with Mud-Vision, the frames shown with GDFG.

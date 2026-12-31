@@ -828,7 +828,7 @@
     "launcher.framegen_times.help": "2x: jedna klatka pośrednia po każdej klatce gry (10 fps wyświetlane jako 20). 3x: dwie, wyświetlane równomiernie co jedną trzecią czasu klatki gry (10 fps wyświetlane jako 30). 4x: trzy (10 fps wyświetlane jako 40). Własna liczba klatek gry pozostaje bez zmian. Można przełączać w grze (F1).",
     "launcher.framegen_times.label": "Klatki na klatkę gry",
     "launcher.framegen_times.short": "Ile klatek jest pokazywanych na każdą klatkę gry.",
-    "launcher.mud_vision.count": "Mud-Vision: do 3 dodatkowych klatek na każdą narysowaną, zależnie od ekranu. 2x, 3x ani 4x tego nie zmienia. Limit klatek liczy tylko klatki narysowane.",
+    "launcher.mud_vision.count": "Mud-Vision, dodatkowe klatki na każdą narysowaną: do {0}, zależnie od ekranu. Limit klatek liczy tylko klatki narysowane.",
     "launcher.mud_vision.needs": "Mud-Vision działa tylko wtedy, gdy klatki tworzy nasze generowanie klatek: włącz generowanie klatek i upscaler, nie Intel XeSS.",
     "launcher.mud_vision.off": "Zwykłe generowanie klatek karty AMD. Wybierz Mud-Vision, by użyć ekstrapolacji klatek.",
     "launcher.mud_vision.on": "Mud-Vision tworzy dodatkowe klatki: prawdziwa klatka jest pokazywana od razu, a przesunięte klatki wypełniają luki. Eksperymentalne.",

@@ -828,7 +828,7 @@
     "launcher.framegen_times.help": "2x: un fotograma intermedio tras cada uno del juego (10 fps se muestran como 20). 3x: dos, mostrados a intervalos iguales de un tercio del tiempo de fotograma del juego (10 fps se muestran como 30). 4x: tres (10 fps se muestran como 40). La tasa de fotogramas propia del juego no cambia. Se puede cambiar en el juego (F1).",
     "launcher.framegen_times.label": "Fotogramas por fotograma del juego",
     "launcher.framegen_times.short": "Cuántos fotogramas se muestran por cada uno que hace el juego.",
-    "launcher.mud_vision.count": "Mud-Vision: hasta 3 fotogramas extra por cada uno dibujado, según tu pantalla. 2x, 3x o 4x no lo cambia. El límite de fotogramas solo cuenta los dibujados.",
+    "launcher.mud_vision.count": "Mud-Vision, fotogramas extra por cada uno dibujado: hasta {0}, según tu pantalla. El límite de fotogramas solo cuenta los dibujados.",
     "launcher.mud_vision.needs": "Mud-Vision solo funciona mientras nuestra generación de fotogramas crea los fotogramas: activa la generación de fotogramas y un escalador, no Intel XeSS.",
     "launcher.mud_vision.off": "La generación de fotogramas habitual de una tarjeta AMD. Elige Mud-Vision para la extrapolación de fotogramas.",
     "launcher.mud_vision.on": "Mud-Vision crea los fotogramas extra: el fotograma real se muestra al instante y fotogramas desplazados llenan los huecos. Experimental.",

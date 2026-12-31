@@ -828,7 +828,7 @@
     "launcher.framegen_times.help": "2x：游戏每帧之后插入 1 个中间帧（10 fps 显示为 20）。3x：插入 2 个，以游戏帧时间的三分之一为间隔均匀显示（10 fps 显示为 30）。4x：插入 3 个（10 fps 显示为 40）。游戏自身的帧率保持不变。可在游戏中（F1）切换。",
     "launcher.framegen_times.label": "每个游戏帧的帧数",
     "launcher.framegen_times.short": "游戏每生成一帧，显示多少帧。",
-    "launcher.mud_vision.count": "Mud-Vision：每绘制一帧最多额外显示 3 帧，取决于你的屏幕。2x、3x 或 4x 不会改变这一点。帧率上限只计算绘制的帧。",
+    "launcher.mud_vision.count": "Mud-Vision：每绘制一帧最多额外显示 {0} 帧，取决于你的屏幕。帧率上限只计算绘制的帧。",
     "launcher.mud_vision.needs": "Mud-Vision 仅在由我们的帧生成来生成帧时有效：请开启帧生成和超分，不要使用 Intel XeSS。",
     "launcher.mud_vision.off": "AMD 显卡通常使用的帧生成。如需帧外推，请选择 Mud-Vision。",
     "launcher.mud_vision.on": "由 Mud-Vision 生成额外的帧：真实帧立即显示，平移帧填补空隙。实验性功能。",
