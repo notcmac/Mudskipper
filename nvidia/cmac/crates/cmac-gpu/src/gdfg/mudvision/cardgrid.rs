@@ -323,6 +323,8 @@ struct Gates {
     signalled: u64,
     /// Since when the first gate still held has been held (none: all let go), for the watchdog.
     held_since: Option<Instant>,
+    /// When the fence was last raised (a gate let go), for the pacer's catch-up ([`last_release`]).
+    released_at: Option<Instant>,
 }
 
 impl Gates {
@@ -330,6 +332,7 @@ impl Gates {
         let value = value.min(self.sent);
         if value > self.signalled {
             self.signalled = value;
+            self.released_at = Some(Instant::now());
             self.held_since = (self.signalled < self.sent).then(Instant::now);
             // SAFETY: our fence; a CPU signal, never lower than one made before.
             let _ = unsafe { self.fence.Signal(value) };
@@ -396,7 +399,7 @@ pub(crate) fn next_gate(device: &windows::Win32::Graphics::Direct3D12::ID3D12Dev
             use windows::Win32::Graphics::Direct3D12::D3D12_FENCE_FLAG_NONE;
             // SAFETY: plain object creation on the host's device.
             let fence = unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-            l.gates = Some(Gates { fence, sent: 0, signalled: 0, held_since: None });
+            l.gates = Some(Gates { fence, sent: 0, signalled: 0, held_since: None, released_at: None });
         }
         let g = l.gates.as_mut()?;
         if g.signalled >= g.sent {
@@ -423,6 +426,16 @@ pub(crate) fn release_unsent(value: u64) {
 pub(crate) fn all_let_go() -> bool {
     let held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     held.as_ref().and_then(|l| l.gates.as_ref()).is_none_or(|g| g.signalled >= g.sent)
+}
+
+/// When the last gate was let go, once every gate handed out has gone (none while one is held, or before any went).
+/// A gate goes `lead` before its slide's list runs, so this is about when the last slide reaches the screen less
+/// that lead: the pacer's catch-up (`present::catchup_at`, `CMAC_AMD_MUDVISION_CATCHUP`) spaces N's own picture
+/// from it, as the processor's grid does from the last slide's Present.
+pub(crate) fn last_release() -> Option<Instant> {
+    let held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let g = held.as_ref()?.gates.as_ref()?;
+    (g.signalled >= g.sent).then_some(g.released_at).flatten()
 }
 
 /// A reset (a remade chain, the generator changed, Mud-Vision's side dropped): every gate goes, nothing is kept.

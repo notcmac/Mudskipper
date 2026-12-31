@@ -16,6 +16,14 @@
 //! - N+1 early ([`Side::catch_up`]): the slides of N not yet shown are let go and N is closed (no late slide,
 //!   no kept picture of N after N+1); lists already sent stay. N+1's own picture goes one minimum step after
 //!   the last slide on a VRR or tearing display (`clock::kept_at`).
+//! - `CMAC_AMD_MUDVISION_CATCHUP` (1 under the master; GDFG's ready-first catch-up, `gdfg_side::shown_at` and its
+//!   HITCH): on a VRR or tearing display N's own picture also goes no sooner than one grid step after the last
+//!   picture of ours let go (the processor's grid: the last slide's or N-1's own Present; the card's grid: the last
+//!   gate let go, `cardgrid::last_release`), that step shortened by the time past half a step it waited, an eighth of
+//!   a step at most ([`catchup_at`]): after a hold, title frames that come bunched are spread out and come back toward
+//!   their making a little each frame instead of snapping onto it. On the processor's grid a slide the pacer reaches
+//!   so late that it would show over half a step after its target while another follows, or past two of the title's
+//!   intervals after N, is let go ([`Sched::drop_late`]). An even timeline is unchanged (`the_catch_up_*` tests).
 //! - N+1 late (past `clock::overdue_at`): one more slide on the grid at a time (`clock::late_slide`,
 //!   `CMAC_AMD_MUDVISION_LATE`).
 //! - Before each Present the pacer waits on the swap chain's frame-latency waitable object, 2 ms at most
@@ -107,6 +115,60 @@ const PACE_RING: u16 = 3;
 const PACE_SAFETY: u16 = 4;
 /// How often the pacer reads the swap chain's presentation mode (`PresentingMv::presentation_mode`).
 const MODE_EVERY: Duration = Duration::from_secs(1);
+/// The catch-up (`CMAC_AMD_MUDVISION_CATCHUP`, GDFG's `gdfg_side::shown_at`): the share of a step N's own picture may
+/// wait before its step is shortened (GDFG's `CMAC_GDFG_PACE_ROOM` default), and the most it is shortened, an eighth.
+const CATCHUP_ROOM: f32 = 0.5;
+const CATCHUP_MOST: u32 = 8;
+/// GDFG's HITCH (`gdfg_side`): past this many of the title's intervals after N, no slide of N is shown.
+const HITCH: u32 = 2;
+/// 1022 aux 5: the catch-up's line (`mudskipper-blackbox`'s `PACE_CATCHUP`).
+const PACE_CATCHUP: u16 = 5;
+
+/// When N's own picture, ready at `ready`, goes under the catch-up (pure; tested; GDFG's `gdfg_side::shown_at` for a
+/// frame's first picture): a grid step (`step`) after the last picture let go (`last`), or when ready if that is later.
+/// When its turn comes more than the room (`room` of a step) after it was ready, the step is shortened by that excess,
+/// an eighth of a step at most, so the pictures come back toward their making a little per frame instead of snapping
+/// onto it. No last picture or no step: when ready.
+fn catchup_at(ready: Instant, last: Option<Instant>, step: Option<Duration>, room: f32) -> Instant {
+    let (Some(last), Some(step)) = (last, step) else { return ready };
+    let due = last + step;
+    let catch = due.saturating_duration_since(ready).saturating_sub(step.mul_f32(room)).min(step / CATCHUP_MOST);
+    ready.max(due - catch)
+}
+
+/// The catch-up's view of the last frame shown: its grid step, whether its slides go on the card's grid, its own
+/// picture's Present, and (the processor's grid) when its last picture reaches the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PaceLast {
+    step: Duration,
+    card: bool,
+    since: Instant,
+    /// The processor's grid: N's own Present (its display time, as the grid's anchor takes it), then each slide's
+    /// display time (its target, or later when the pacer was late), so an even grid holds N+1 not at all.
+    at: Option<Instant>,
+}
+
+/// The last picture let go before N's own and the step after it, for the catch-up (pure; tested): on the processor's
+/// grid the frame before's last picture (own or slide); on the card's grid its last gate let go (`released`, known
+/// once every gate has gone, which the picture ring waits for), if after that frame's own picture. None: no grid
+/// before (no slide planned), or the card's gates still held or none of that frame's: no catch-up, as before.
+fn catchup_last(pace: Option<PaceLast>, released: Option<Instant>) -> Option<(Instant, Duration)> {
+    let p = pace?;
+    let at = if p.card { released.filter(|&r| r >= p.since)? } else { p.at? };
+    Some((at, p.step))
+}
+
+/// When N's own picture goes (pure; tested): `floor` (the early-N+1 rule, `clock::kept_at`); with the catch-up on, on a
+/// display that shows a picture when it is presented (VRR or tearing, as `kept_at`: with VSync the flip queue paces
+/// it), also no sooner than [`catchup_at`], ready at N's arrival or the last picture let go (the later; the picture
+/// ring sends nothing of N before its last gate went).
+fn kept_hold_to(floor: Instant, catchup: bool, d: &Display, arrived: Instant, pace: Option<PaceLast>, released: Option<Instant>) -> Instant {
+    if !catchup || !(d.vrr || d.tearing) {
+        return floor;
+    }
+    let Some((last, step)) = catchup_last(pace, released) else { return floor };
+    floor.max(catchup_at(arrived.max(last), Some(last), Some(step), CATCHUP_ROOM))
+}
 
 /// A slide of this N: when it should reach the screen, its fraction, and its motion source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +224,25 @@ impl Sched {
             }
         }
         skipped
+    }
+
+    /// The catch-up's late rule (`CMAC_AMD_MUDVISION_CATCHUP`, the processor's grid; GDFG's "drop late frames" and
+    /// HITCH): a slide that would reach the screen (at `now + lead` or its target, the later) more than `room` of a
+    /// `step` after its target while another slide follows, or past `hitch_end` at all, is let go, so the next takes
+    /// its own place on the grid instead of following a late one closely; how many were let go.
+    fn drop_late(&mut self, now: Instant, lead: Duration, step: Duration, room: f32, hitch_end: Instant) -> u32 {
+        let mut dropped = 0;
+        while let Some(up) = self.upcoming() {
+            let display = (now + lead).max(up.target);
+            let more = self.next + 1 < self.slides.len();
+            if (more && display > up.target + step.mul_f32(room)) || display > hitch_end {
+                self.next += 1;
+                dropped += 1;
+            } else {
+                break;
+            }
+        }
+        dropped
     }
 
     /// The pacer is done with the upcoming slide; `presented`: a Present was made for it (review 26: a slide
@@ -382,6 +463,13 @@ struct Window {
     /// (`PresentingMv::presentation_mode`: 0 not read, 1 composed, 2 overlay, 3 none, 4 composition failure).
     ring_kept_waits: u64,
     mode: u8,
+    /// 1022 aux 5 (the catch-up, `CMAC_AMD_MUDVISION_CATCHUP`): own pictures held by it (once per frame), the longest
+    /// such hold (µs), slides let go by its late rule (also in `dropped_early`), own pictures let go at N+1 while
+    /// held by it.
+    catchup_held: u64,
+    catchup_hold_max_us: u32,
+    late_dropped: u64,
+    catchup_kept_lost: u64,
 }
 
 /// The lines of one window: 1006, 1009, 1010, 1019's `p`, 1022 (`pace`) and 1023 (`anchor`).
@@ -401,6 +489,8 @@ struct Lines {
     /// 1022 aux 4 (the ring's safety): presentation mode, title presents queued behind an own picture, gates let go by
     /// the watchdog (filled in by `say`), the ring on.
     safety: [u64; 4],
+    /// 1022 aux 5 (the catch-up): own pictures held, the longest hold µs, late slides let go, own pictures lost.
+    catchup: [u64; 4],
 }
 
 impl Window {
@@ -451,6 +541,7 @@ impl Window {
             latency: [u64::from(title_lag[1]), u64::from(title_lag[2]), u64::from(title_wait[2]), w.title_waits_long],
             ring: [w.ring_queued, w.ring_lost, w.ring_gate_waits, w.ring_let_go],
             safety: [u64::from(w.mode), w.ring_kept_waits, 0, u64::from(ring_on())],
+            catchup: [w.catchup_held, u64::from(w.catchup_hold_max_us), w.late_dropped, w.catchup_kept_lost],
         })
     }
 }
@@ -611,6 +702,12 @@ struct Frame {
     card: bool,
     /// Our fence's value once N's own list has run (the card grid's anchor), once N is shown.
     kept_value: Option<u64>,
+    /// When the title presented N (the catch-up's "ready", with the last picture let go).
+    arrived: Instant,
+    /// N's grid step (its first slide's distance from N), once its slides are planned.
+    step: Option<Duration>,
+    /// N's own picture was held by the catch-up (counted once).
+    caught: bool,
 }
 
 /// The card grid could not run (no gate fence, a wait refused, no thread): the processor's grid for the rest of
@@ -755,6 +852,8 @@ struct State {
     gate_waiting: bool,
     /// When the presentation mode was read last ([`MODE_EVERY`]).
     mode_read: Option<Instant>,
+    /// The catch-up's view of the last frame shown ([`catchup_last`]).
+    pace: Option<PaceLast>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -1042,6 +1141,9 @@ impl Side {
                 anchor: None,
                 card: false,
                 kept_value: None,
+                arrived: now,
+                step: None,
+                caught: false,
             };
             if queue_it {
                 s.later.push_back(frame);
@@ -1069,6 +1171,10 @@ impl Side {
             }
             if let Some(f) = s.frame.as_mut() {
                 s.window.dropped_early += u64::from(f.sched.drop_rest());
+                // (Held by the catch-up when N+1 came: N's own picture is let go, as at the early-N+1 hold.)
+                if f.kept_pending && f.caught {
+                    s.window.catchup_kept_lost += 1;
+                }
                 close(f);
             }
         });
@@ -1096,6 +1202,7 @@ impl Side {
             s.lags.clear();
             s.last_slide = None;
             s.last_present = None;
+            s.pace = None;
         });
         set_current(None);
     }
@@ -1237,6 +1344,7 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
         f.times = Some(times);
         f.open = open;
         f.card = card;
+        f.step = plan.as_ref().and_then(|p| p.targets.first()).map(|t| t.saturating_duration_since(shown_n));
         match plan {
             Some(plan) => f.sched = Sched::from_plan(&plan),
             None if !warm => s.window.warming += 1,
@@ -1382,6 +1490,9 @@ fn frac_turn(now: Instant) -> Option<Duration> {
                     s.window.slide(step_err, if ours { abs_diff(at, armed.signal_at) } else { FRAC_TIMEOUT });
                 }
                 s.last_slide = Some((at, armed.target));
+                if let Some(p) = s.pace.as_mut() {
+                    p.at = Some(armed.target.max(at));
+                }
             });
             Some(Duration::ZERO)
         }
@@ -1440,14 +1551,33 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         if ring && gate_wait() {
             return Some(RING_LOOK);
         }
-        let hold_to = state(|s| clock::kept_at(&d, s.last_slide.map(|(at, _)| at), now));
+        // (The catch-up, `CMAC_AMD_MUDVISION_CATCHUP`: no sooner than a step after the last picture let go, less an
+        // eighth at most; counted once per frame where it holds longer than the early-N+1 rule.)
+        let catchup = switches::config().catchup;
+        let released = if catchup { super::cardgrid::last_release() } else { None };
+        let (hold_to, floor) = state(|s| {
+            let floor = clock::kept_at(&d, s.last_slide.map(|(at, _)| at), now);
+            let Some(f) = s.frame.as_mut() else { return (floor, floor) };
+            let to = kept_hold_to(floor, catchup, &d, f.arrived, s.pace, released);
+            if to > floor && to > now && !std::mem::replace(&mut f.caught, true) {
+                s.window.catchup_held += 1;
+                s.window.catchup_hold_max_us = s.window.catchup_hold_max_us.max(micros(to - now));
+            }
+            (to, floor)
+        });
+        // (1022 `kept_held` stays the early-N+1 rule's own count; the catch-up's is aux 5.)
+        let floor_holds = floor > now;
         let until = match step_for(now, hold_to) {
             Step::Sleep(w) => {
-                state(|s| count_held(s));
+                if floor_holds {
+                    state(|s| count_held(s));
+                }
                 return Some(w);
             }
             Step::WaitThenShow(at) => {
-                state(|s| count_held(s));
+                if floor_holds {
+                    state(|s| count_held(s));
+                }
                 Some(at)
             }
             Step::ShowNow => None,
@@ -1467,6 +1597,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
                 s.window.present(took, hold);
                 s.last_present = Some(entered);
                 s.last_slide = None;
+                s.pace = None;
             });
             plan_slides(p, host, entered);
             // N's list is behind our fence's last value: the grid moves onto its run on the card (review 24).
@@ -1479,6 +1610,8 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
             state(|s| {
                 let Some(f) = s.frame.as_mut() else { return };
                 f.kept_value = Some(value);
+                // (The catch-up's last frame: N, its own Present the last picture let go until a slide of it.)
+                s.pace = f.step.map(|step| PaceLast { step, card: f.card, since: entered, at: Some(entered) });
                 // (The card grid anchors on the card itself: no grid to move.)
                 if !f.sched.slides.is_empty() && !f.card {
                     f.anchor = Some(Anchor { fence: fence.clone(), value, since: entered });
@@ -1510,6 +1643,15 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         let times = f.times?;
         if !card {
             s.window.dropped_early += u64::from(f.sched.skip_stale(now, lead));
+            // (The catch-up's late rule: a slide over half a step late with another after it, or past HITCH.)
+            if cfg.catchup
+                && let Some(step) = f.step
+            {
+                let hitch_end = times.shown_n + times.real_interval_ema * HITCH;
+                let late = u64::from(f.sched.drop_late(now, lead, step, CATCHUP_ROOM, hitch_end));
+                s.window.dropped_early += late;
+                s.window.late_dropped += late;
+            }
         }
         if !card && f.sched.upcoming().is_none() && cfg.late && f.sched.late < MOST_LATE {
             // (Only once N+1 is overdue, review 21; one minimum step after the last slide and past the lead.)
@@ -1675,6 +1817,9 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
         }
         s.last_present = Some(entered);
         s.last_slide = Some((entered, slide.target));
+        if let Some(p) = s.pace.as_mut() {
+            p.at = Some(display_at.max(entered));
+        }
     });
     Some(Duration::ZERO)
 }
@@ -1931,6 +2076,10 @@ pub(crate) fn say() {
     safety[2] = super::cardgrid::take_watchdog();
     if safety.iter().any(|&v| v != 0) {
         events::emit(events::PACE, PACE_SAFETY, safety);
+    }
+    // 1022 aux 5: the catch-up's holds and the slides its late rule let go.
+    if l.catchup.iter().any(|&v| v != 0) {
+        events::emit(events::PACE, PACE_CATCHUP, l.catchup);
     }
 }
 
@@ -2210,6 +2359,9 @@ mod tests {
             anchor: None,
             card: false,
             kept_value: None,
+            arrived: Instant::now(),
+            step: None,
+            caught: false,
         };
         close(&mut f);
         assert!(!f.kept_pending);
@@ -2290,6 +2442,9 @@ mod tests {
             anchor: None,
             card: true,
             kept_value: None,
+            arrived: Instant::now(),
+            step: None,
+            caught: false,
         }
     }
 
@@ -2365,6 +2520,9 @@ mod tests {
             anchor: None,
             card: false,
             kept_value: None,
+            arrived: Instant::now(),
+            step: None,
+            caught: false,
         });
         count_held(&mut s);
         count_held(&mut s);
@@ -2486,5 +2644,169 @@ mod tests {
         let l = w.take(&cfg, 0).expect("lines");
         assert_eq!(l.anchor, [21_000, 25_000, 3, 2]);
         assert!(lag_done(5, 5) && lag_done(u64::MAX, 5) && !lag_done(4, 5));
+    }
+
+    /// GDFG's rule (`gdfg_side::shown_at` for a frame's first picture, its own test's numbers): a step after the last,
+    /// or when ready if later; waiting past the room shortens the step by an eighth at most; none before: when ready.
+    #[test]
+    fn the_catch_up_is_gdfgs_first_picture_rule() {
+        let t = Instant::now();
+        let step = Some(ms(8));
+        assert_eq!(catchup_at(t, None, step, 0.5), t);
+        assert_eq!(catchup_at(t, Some(t), None, 0.5), t);
+        assert_eq!(catchup_at(t + ms(10), Some(t), step, 0.5), t + ms(10));
+        // (Ready at t, due 8 ms on: past the room of 4 by 4, shortened by 1 ms, an eighth.)
+        assert_eq!(catchup_at(t, Some(t), step, 0.5), t + ms(7));
+        assert_eq!(catchup_at(t, Some(t), step, 0.0), t + ms(7));
+        // (Within the room: not moved; past it by less than an eighth: by that.)
+        assert_eq!(catchup_at(t + ms(5), Some(t), step, 0.5), t + ms(8));
+        assert_eq!(catchup_at(t + Duration::from_micros(3_500), Some(t), step, 0.5), t + Duration::from_micros(7_500));
+    }
+
+    /// The last picture: the processor's grid's own record; the card's last gate only once let go after its frame's
+    /// own picture; no grid before, nothing.
+    #[test]
+    fn the_catch_up_reads_the_right_last_picture() {
+        let t = Instant::now();
+        let cpu = PaceLast { step: ms(5), card: false, since: t, at: Some(t + ms(9)) };
+        assert_eq!(catchup_last(Some(cpu), Some(t + ms(30))), Some((t + ms(9), ms(5))), "the card's release not read");
+        let card = PaceLast { card: true, ..cpu };
+        assert_eq!(catchup_last(Some(card), Some(t + ms(14))), Some((t + ms(14), ms(5))));
+        assert_eq!(catchup_last(Some(card), None), None, "a gate still held: as before");
+        assert_eq!(catchup_last(Some(card), Some(t - ms(1))), None, "an older frame's gate");
+        assert_eq!(catchup_last(None, Some(t)), None);
+        // (Off, or a VSync screen whose flip queue paces N: the early-N+1 rule alone.)
+        let vrr = Display { refresh_hz: 360.0, vrr: true, vsync: false, tearing: true };
+        let vsync = Display { refresh_hz: 60.0, vrr: false, vsync: true, tearing: false };
+        let floor = t + ms(10);
+        assert_eq!(kept_hold_to(floor, false, &vrr, floor, Some(cpu), None), floor);
+        assert_eq!(kept_hold_to(floor, true, &vsync, floor, Some(cpu), None), floor);
+        // (Ready at 10, last at 9, step 5: due 14, 1.5 ms past the room of 2.5: an eighth early, 13.375.)
+        assert_eq!(kept_hold_to(floor, true, &vrr, floor, Some(cpu), None), t + ms(14) - ms(5) / 8);
+        // (Ready at 12, within the room: 14.)
+        assert_eq!(kept_hold_to(t + ms(12), true, &vrr, t + ms(12), Some(cpu), None), t + ms(14));
+        // (The ring on the card's grid: ready when the last gate went, so an eighth early.)
+        let gone = t + ms(14);
+        assert_eq!(kept_hold_to(t, true, &vrr, t, Some(card), Some(gone)), gone + ms(5) - ms(5) / 8);
+    }
+
+    /// The late rule: a slide over half a step late with another after it is let go for the next; the last one only
+    /// past HITCH.
+    #[test]
+    fn the_catch_up_lets_late_slides_go() {
+        let t0 = Instant::now();
+        let lead = ms(1);
+        let hitch = t0 + ms(40);
+        let mut s = Sched::from_plan(&plan_of(t0, &[4, 8, 12]));
+        assert_eq!(s.drop_late(t0 + ms(2), lead, ms(4), 0.5, hitch), 0, "on time");
+        assert_eq!(s.drop_late(t0 + ms(5), lead, ms(4), 0.5, hitch), 0, "2 ms late: within half a step");
+        assert_eq!(s.drop_late(t0 + Duration::from_micros(5_500), lead, ms(4), 0.5, hitch), 1, "2.5 ms late: let go");
+        assert_eq!(s.upcoming().map(|p| p.target), Some(t0 + ms(8)));
+        let mut s = Sched::from_plan(&plan_of(t0, &[12]));
+        assert_eq!(s.drop_late(t0 + ms(20), lead, ms(4), 0.5, hitch), 0, "the last one stays");
+        assert_eq!(s.drop_late(t0 + ms(40), lead, ms(4), 0.5, hitch), 1, "past HITCH");
+        assert_eq!(s.upcoming(), None);
+    }
+
+    /// 1022 aux 5: the catch-up's line.
+    #[test]
+    fn window_catchup_line() {
+        let cfg = switches::config_for(|_| None, false);
+        let mut w = Window { frames: 2, catchup_held: 3, catchup_hold_max_us: 1_250, late_dropped: 2, catchup_kept_lost: 1, ..Window::default() };
+        let l = w.take(&cfg, 0).expect("lines");
+        assert_eq!(l.catchup, [3, 1_250, 2, 1]);
+    }
+
+    /// The catch-up's timeline twin (the processor's grid, a 360 Hz VRR screen, up to 3 slides, a pacer on time): a
+    /// title present at each of `titles` (ms); N's own picture at its hold (`kept_at`, and the catch-up when on), N's
+    /// slides at their record points until N+1 comes (then let go), N let go at N+1 if still held. Returns the times
+    /// (ms) our pictures reach the screen (own: its Present; a slide: its target), which are own, and own ones lost.
+    fn fly_pace(titles: &[f64], catchup: bool) -> (Vec<f64>, Vec<bool>, u32) {
+        let t0 = Instant::now();
+        let at = |m: f64| t0 + Duration::from_secs_f64(m / 1000.0);
+        let back = |i: Instant| i.duration_since(t0).as_secs_f64() * 1000.0;
+        let d = Display { refresh_hz: 360.0, vrr: true, vsync: false, tearing: true };
+        let lead = Duration::from_micros(800);
+        let (mut shown, mut own, mut lost) = (Vec::new(), Vec::new(), 0);
+        let (mut interval, mut last_title, mut last_slide, mut pace) = (None, None::<Instant>, None, None);
+        for (i, &arrive) in titles.iter().enumerate() {
+            let arrived = at(arrive);
+            if let Some(l) = last_title {
+                interval = Some(ema(interval, arrived - l));
+            }
+            last_title = Some(arrived);
+            let next = titles.get(i + 1).map(|&m| at(m));
+            let hold = kept_hold_to(clock::kept_at(&d, last_slide, arrived), catchup, &d, arrived, pace, None);
+            if next.is_some_and(|n| n <= hold) {
+                lost += 1;
+                continue;
+            }
+            shown.push(back(hold));
+            own.push(true);
+            last_slide = None;
+            pace = None;
+            let Some(iv) = interval else { continue };
+            let times = FrameTimes { shown_n: hold, sim_step: iv, real_interval_ema: iv, motion_ready_at: None };
+            let plan = clock::plan(&times, &d, 3);
+            pace = plan.targets.first().map(|t| PaceLast { step: *t - hold, card: false, since: hold, at: Some(hold) });
+            for &t in &plan.targets {
+                let go = t - lead;
+                if next.is_some_and(|n| n <= go) {
+                    break;
+                }
+                shown.push(back(t));
+                own.push(false);
+                last_slide = Some(go);
+                if let Some(p) = pace.as_mut() {
+                    p.at = Some(t);
+                }
+            }
+        }
+        (shown, own, lost)
+    }
+
+    fn gaps(shown: &[f64]) -> Vec<f64> {
+        shown.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    /// An even timeline (50 fps): the catch-up changes nothing, picture for picture.
+    #[test]
+    fn the_catch_up_leaves_an_even_timeline_alone() {
+        let titles: Vec<f64> = (0..40).map(|i| f64::from(i) * 20.0).collect();
+        let off = fly_pace(&titles, false);
+        let on = fly_pace(&titles, true);
+        assert_eq!(off, on);
+        assert!(off.0.len() > 150 && off.2 == 0, "slides shown: {}", off.0.len());
+        let g = gaps(&on.0[1..]);
+        assert!(g.iter().all(|&s| (s - 5.0).abs() < 1e-6), "an even 5 ms grid: {g:?}");
+    }
+
+    /// A hold, then a jump (a 40 ms frame, then two title frames 4 ms apart, then 12 ms to the even beat again): without
+    /// the catch-up the bunched own pictures follow each other 4 ms apart and N+1 comes 2.28 ms after a slide (the
+    /// snap); with it every picture keeps at least 7/8 of the grid step it follows (the smallest, 4.2 ms after the jump:
+    /// 3.675 ms), each own picture waits 2.6 ms at most, none is lost, and the timeline is the off one again by 260 ms.
+    #[test]
+    fn the_catch_up_spreads_a_hold_then_jump() {
+        let mut titles: Vec<f64> = (0..10).map(|i| f64::from(i) * 20.0).collect();
+        titles.extend([220.0, 224.0, 228.0]);
+        titles.extend((0..12).map(|i| 240.0 + f64::from(i) * 20.0));
+        let (off, off_own, off_lost) = fly_pace(&titles, false);
+        let (on, on_own, on_lost) = fly_pace(&titles, true);
+        let min = |v: &[f64]| v.iter().cloned().fold(f64::MAX, f64::min);
+        let (g_off, g_on) = (gaps(&off), gaps(&on));
+        assert_eq!((off_lost, on_lost), (0, 0));
+        assert!(min(&g_off) < 2.3, "the snap: {:.3}", min(&g_off));
+        assert!(min(&g_on) >= 0.875 * 4.2 - 1e-6, "spread: {:.3}", min(&g_on));
+        // (Each own picture waits 2.6 ms at most after its title present: 2, 2.5 and 2.575 here.)
+        let own_on: Vec<f64> = on.iter().zip(&on_own).filter(|(_, o)| **o).map(|(t, _)| *t).collect();
+        for (t, a) in own_on.iter().zip(&titles) {
+            assert!(t - a >= -1e-9 && t - a <= 2.6, "own picture at {t:.3} for {a}");
+        }
+        assert_eq!(off_own.iter().filter(|o| **o).count(), titles.len(), "every own picture shown, off");
+        assert_eq!(on_own.iter().filter(|o| **o).count(), titles.len(), "every own picture shown, on");
+        let before = |v: &[f64]| v.iter().filter(|&&t| t < 220.0).cloned().collect::<Vec<_>>();
+        assert_eq!(before(&off), before(&on));
+        let tail = |v: &[f64]| v.iter().filter(|&&t| t >= 260.0).cloned().collect::<Vec<_>>();
+        assert_eq!(tail(&off), tail(&on), "back on the off timeline");
     }
 }

@@ -92,6 +92,11 @@ pub const RING_LOST_WARN_PCT: u64 = 2;
 /// queued behind a frame still to send its own picture, card grid gates let go by the watchdog (held past 500 ms),
 /// the ring on (1/0).
 pub const PACE_SAFETY: u16 = 4;
+/// 1022's `aux` for the catch-up's line (`CMAC_AMD_MUDVISION_CATCHUP`, 2026-12-31, GDFG's ready-first catch-up): own
+/// pictures held to a step after the last picture let go (less an eighth at most), the longest such hold (µs), slides
+/// let go by its late rule (over half a step late, or past two of the title's intervals; also in 1006's dropped), own
+/// pictures let go at N+1 while held by it.
+pub const PACE_CATCHUP: u16 = 5;
 
 /// The presentation mode of 1022 aux 4 in words.
 pub fn presentation_mode_text(mode: u64) -> &'static str {
@@ -455,8 +460,9 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
         of(view, EventKind::MudvisionSlide1).into_iter().partition(|e| e.aux != SLIDE1_EVEN);
     let (safety, rest): (Vec<&EventRec>, Vec<&EventRec>) =
         of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux == PACE_SAFETY);
+    let (catchup, rest): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux == PACE_CATCHUP);
     let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux != PACE_RING);
-    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() {
+    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() && catchup.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -485,6 +491,15 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
             sum(&even, 1),
             sum(&even, 2),
             sum(&even, 3)
+        ));
+    }
+    if !catchup.is_empty() {
+        what.push_str(&format!(
+            "; catch-up: own pictures held {} (longest {} µs), late slides let go {}, own pictures let go while held {}",
+            sum(&catchup, 0),
+            catchup.iter().map(|e| e.p[1]).max().unwrap_or(0),
+            sum(&catchup, 2),
+            sum(&catchup, 3)
         ));
     }
     let watchdog = sum(&safety, 2);
@@ -835,6 +850,19 @@ mod tests {
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("watchdog let every gate go 2 times"), "{}", v[0].title);
         assert_eq!(presentation_mode_text(0), "not read");
+        // The catch-up's line (1022 aux 5) is read apart too: its holds are not the pacer's kept held.
+        let e = [
+            ev(1, EventKind::MudvisionPace, PACE_CATCHUP, [12, 2_400, 3, 1]),
+            ev(2, EventKind::MudvisionPace, PACE_CATCHUP, [8, 3_100, 0, 0]),
+        ];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(
+            v[0].what.contains("catch-up: own pictures held 20 (longest 3100 µs), late slides let go 3, own pictures let go while held 1")
+                && v[0].what.contains("kept held 0"),
+            "{}",
+            v[0].what
+        );
     }
 
     #[test]
