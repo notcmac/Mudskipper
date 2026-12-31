@@ -44,8 +44,19 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> (bool, bool) {
 
 static ASKED: OnceLock<(bool, bool)> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    /// What a card test asks of `slide::record` on its own thread (`twin.rs`' `the_twin_matches_the_card`); None: the
+    /// run's.
+    pub(crate) static TEST_ASKED: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
+}
+
 /// The switch for this run (read once; said once in the log and the black box when it is set).
 pub(crate) fn asked() -> (bool, bool) {
+    #[cfg(test)]
+    if let Some(a) = TEST_ASKED.with(std::cell::Cell::get) {
+        return a;
+    }
     *ASKED.get_or_init(|| {
         let cfg = super::switches::config();
         let raw = std::env::var(TWOSIDED).ok();

@@ -611,6 +611,17 @@ fn card_cut_line() -> Option<[u64; 3]> {
     d
 }
 
+/// The cut verdicts not read since the last card cut line (`slide::cut_unread`), taken only when the line is said.
+static CUTS_UNREAD_SAID: Mutex<u64> = Mutex::new(0);
+
+fn card_cut_unread() -> u64 {
+    let now = super::slide::cut_unread();
+    let mut said = CUTS_UNREAD_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let d = now.saturating_sub(*said);
+    *said = now;
+    d
+}
+
 /// 1012 aux for the gap-ahead rules' line (`CMAC_AMD_MUDVISION_GAPAHEAD`, `super::gapahead`): [gap slides the edge
 /// passes made with any rule, with the reactive pull, with the point read, frames].
 const SHADOW_GAPAHEAD: u16 = 3;
@@ -2124,7 +2135,12 @@ pub(crate) fn say() {
     }
     // 1016 aux 1 (the card's own cut verdicts, `CMAC_AMD_MUDVISION_CUTS`; EDGEMOTION's slides): since the last line.
     if let Some(cl) = card_cut_line() {
-        events::emit(events::GATES, GATES_CARD_CUTS, [cl[0], cl[1], cl[2], l.spacing[3]]);
+        let p = [cl[0], cl[1], cl[2], l.spacing[3]];
+        // (Verdicts whose list was not yet seen run when their slot came up: skipped, never waited for; in the note.)
+        match card_cut_unread() {
+            0 => events::emit(events::GATES, GATES_CARD_CUTS, p),
+            u => events::emit_note(events::GATES, GATES_CARD_CUTS, p, &format!("unread_verdicts={u}")),
+        }
     }
     if let Some([fields, gap, next]) = follow_line() {
         events::emit(events::SHADOW, SHADOW_FOLLOW, [fields, gap, next, l.spacing[3]]);

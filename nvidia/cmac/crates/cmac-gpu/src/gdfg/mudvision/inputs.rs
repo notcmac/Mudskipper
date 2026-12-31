@@ -899,17 +899,25 @@ pub(crate) fn own_depth(n: FrameId) -> Result<OwnDepth, OwnRefused> {
 
 thread_local! {
     /// The leases of the slides recorded into the list now being recorded on this thread (`dlssfg`'s `run`).
-    static LEASES: std::cell::RefCell<Vec<Arc<OwnTex>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LEASES: std::cell::RefCell<Vec<Box<dyn std::any::Any + Send>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A slide bound `d` in the list being recorded: its slot is held until that list has run ([`take_leases`]).
 pub(crate) fn hold_for_list(d: OwnDepth) {
-    LEASES.with(|l| l.borrow_mut().push(d.lease));
+    hold_until_run(Box::new(d.lease));
+}
+
+/// Anything a slide recorded into the list being recorded needs kept until that list has run: dropped behind the
+/// list's own signal, kept by the present queue where it ran unsignalled, or dropped where it never ran
+/// ([`take_leases`]). The cut pass's read-back slots know their list has run so (`slide::Cuts`).
+pub(crate) fn hold_until_run(thing: Box<dyn std::any::Any + Send>) {
+    LEASES.with(|l| l.borrow_mut().push(thing));
 }
 
 /// `dlssfg`'s `run`, after recording a list of ours: the leases its slides took, for `Presenting::retire` behind the
 /// list's own signal (on its own queue's fence: no wait, no fence shared across queues), the present queue's keeping
-/// where it ran unsignalled, or let go where it never ran. None when none (always with the master or GLASS off).
+/// where it ran unsignalled, or let go where it never ran. None when none (always with the master off, or with GLASS
+/// and CUTS off).
 pub(crate) fn take_leases() -> Option<Box<dyn std::any::Any + Send>> {
     let v = LEASES.with(|l| std::mem::take(&mut *l.borrow_mut()));
     (!v.is_empty()).then(|| Box::new(v) as Box<dyn std::any::Any + Send>)

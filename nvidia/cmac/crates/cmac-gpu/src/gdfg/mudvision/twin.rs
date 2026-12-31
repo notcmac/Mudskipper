@@ -1108,6 +1108,20 @@ impl Inputs<'_> {
         })
     }
 
+    /// `cuts.hlsl`'s `mv_cut_motion`: N+1's raw motion copy at uv in shares (never N+1's stash: the cut pass binds only
+    /// t3-t5, so STEADY's NEXT does not reach it).
+    fn cut_motion(&self, uv: [f32; 2]) -> [f32; 2] {
+        let l = self.next_motion.map_or([0.0; 4], |t| t.load(self.next_px(uv)));
+        let s = self.c.motion_scale;
+        clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]))
+    }
+
+    /// `cuts.hlsl`'s `mv_cut_near`: N+1's nearness from its raw depth copy (never N+1's stash).
+    fn cut_near(&self, uv: [f32; 2]) -> f32 {
+        let d = self.next_depth.map_or(0.0, |t| t.load(self.next_px(uv))[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
     /// `cuts.hlsl`'s `mv_cuts`: the verdict texel [cut, N+1's mean motion, share failed, 1 + points judged], summed
     /// as the card does (each of 64 lanes over every 64th grid point, then the lanes in order).
     pub fn cut_verdict(&self) -> [f32; 4] {
@@ -1119,12 +1133,12 @@ impl Inputs<'_> {
             let mut g = li;
             while g < gx * gy {
                 let pt = [((g % gx) as f32 + 0.5) / gx as f32, ((g / gx) as f32 + 0.5) / gy as f32];
-                let m = self.next_motion(pt);
+                let m = self.cut_motion(pt);
                 lane[0] += (m[0] * m[0] + m[1] * m[1]).sqrt();
                 lane[1] += 1.0;
                 let q = [pt[0] + m[0], pt[1] + m[1]];
                 if own && q.iter().all(|v| (0.0..=1.0).contains(v)) {
-                    let (kn, ks) = (self.next_near(pt), self.steady_own_near(q));
+                    let (kn, ks) = (self.cut_near(pt), self.steady_own_near(q));
                     lane[3] += 1.0;
                     if (ks - kn).abs() > CUTS_SAME * ks.max(kn) + 1e-7 {
                         lane[2] += 1.0;
@@ -2230,6 +2244,24 @@ mod tests {
         steady: u32,
         /// BACK's mask ([`back_bits`]) bound at t16.
         back: bool,
+        /// TWOSIDED asked (`twosided::asked`'s on, through `TEST_ASKED`): its ON bit in STEADY2.
+        two: bool,
+        /// With `two`, N+1 -> N's camera given (`Extra::two_cam`, the unit matrix: no camera move): its CAM bit and the
+        /// matrix in cam_override.
+        two_cam: bool,
+        /// The floor panning in N+1's motion (24 pixels a frame, N's own still): at the picture's left edge every start
+        /// of slide 2 leaves the picture, where EDGEMOTION fires.
+        pan: bool,
+    }
+
+    /// The card cases' N+1 motion (texels in shares): [`motion_n1`], the floor panning with `pan` (not on a cut).
+    fn motion_of(x: u32, y: u32, case: Case) -> [f32; 2] {
+        if case.pan && !case.cut && !on_sq(x, y, 56) { [24.0 / CW as f32, 0.0] } else { motion_n1(x, y, case.cut) }
+    }
+
+    /// The camera a TWOSIDED card case gives (`Extra::two_cam`).
+    fn two_cam_of(case: Case) -> Option<[[f32; 4]; 4]> {
+        (case.two && case.two_cam).then_some(UNIT)
     }
 
     /// What `slide::record` makes of a case's STEADY2 (mode 0 with N+1's copies; CUTS only with N's stash; CUTS_OWN
@@ -2475,7 +2507,7 @@ mod tests {
                 Some((t, up))
             };
             let mut mask: Option<(ID3D12Resource, ID3D12Resource)> = None;
-            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y, case.cut).to_vec()), read)?;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_of(x, y, case).to_vec()), read)?;
             let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y, case.cut)]), read)?;
             let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
             let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
@@ -2539,6 +2571,7 @@ mod tests {
             let copy = |st: &crate::gdfg::StashRead| crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
             let flags = Some(case.steady | if case.next { crate::gdfg::mudvision::steady::flag::NEXT } else { 0 });
             crate::gdfg::mudvision::steady::TEST_FLAGS.with(|t| t.set(flags));
+            crate::gdfg::mudvision::twosided::TEST_ASKED.with(|t| t.set(Some((case.two, case.two))));
             let made = crate::gdfg::with_stash_pair(&list, game, if case.next { egame } else { 0 }, |st, e| {
                 let st = st?;
                 if case.next && e.is_none() {
@@ -2571,7 +2604,7 @@ mod tests {
                         next_stash: e.map(copy),
                         back: m.as_ref().map(|(t, _)| t),
                         tiles: case.tiles,
-                        two_cam: None,
+                        two_cam: two_cam_of(case),
                         steady2: Some(case.steady2),
                     },
                 });
@@ -2583,6 +2616,7 @@ mod tests {
                 Some(made)
             });
             crate::gdfg::mudvision::steady::TEST_FLAGS.with(|t| t.set(None));
+            crate::gdfg::mudvision::twosided::TEST_ASKED.with(|t| t.set(None));
             let Some(made) = made else {
                 // (N's stash taken by another test's since: made again.)
                 return Some(None);
@@ -2628,7 +2662,7 @@ mod tests {
         let fin = img_of_rgba8(&scene_rgba(true), CW, CH);
         let layer = img_of_rgba8(&layer_rgba(), CW, CH);
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y, case.cut);
+            let m = motion_of(x, y, case);
             [m[0], m[1], 0.0, 0.0]
         });
         let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, case.cut), 0.0, 0.0, 0.0]);
@@ -2666,16 +2700,21 @@ mod tests {
         use crate::gdfg::mudvision::steady::flag as steady;
         // (N's own depth as the card binds it (`depth_n`): for the cut pass (CUTS_OWN) or STEADY's parts that read it.)
         let own = Img::new(CW, CH, |x, y| [depth_n(x, y), 0.0, 0.0, 0.0]);
+        // (TWOSIDED as `slide::record` packs it: its bits, and the camera (or STEP's unit matrix) in cam_override.)
+        let mut two_bits = 0;
         if case.mode == 0 {
             flags |= case.steady & !steady::NEXT;
-            if case.steady & steady::STEP != 0 {
-                c.cam_override[0][0] = STEP_R;
+            let step = (case.steady & steady::STEP != 0).then_some(STEP_R);
+            let (bits, m) = crate::gdfg::mudvision::twosided::pack_camera(case.two, two_cam_of(case), step);
+            if let Some(m) = m {
+                c.cam_override = m;
             }
+            two_bits = bits;
         }
         // (BACK: the mask bound only with N's stash, as `slide::record` binds it.)
         let mask = stash.filter(|_| case.back).map(|s| Img::new(s.img.w, s.img.h, |x, y| [f32::from(back_bits(x, y)), 0.0, 0.0, 0.0]));
         c.flags = flags;
-        c.steady2 = steady2_of(case);
+        c.steady2 = steady2_of(case) | two_bits;
         if mask.is_some() {
             c.steady2 |= crate::gdfg::mudvision::back::S2_BACK;
         }
@@ -2710,13 +2749,13 @@ mod tests {
 
     /// N+1's stash as the card's GDFG pass made it (`card`) is `gdfg_stash` of the same motion and depth, to a half
     /// float's precision (the texels are UV offsets: scale 1).
-    fn next_stash_is_gdfgs(back: &StashBack) {
+    fn next_stash_is_gdfgs(back: &StashBack, cut: bool) {
         let card = &back.img;
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y, false);
+            let m = motion_n1(x, y, cut);
             [m[0], m[1], 0.0, 0.0]
         });
-        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, false), 0.0, 0.0, 0.0]);
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, cut), 0.0, 0.0, 0.0]);
         let want = gdfg_stash(&motion, &depth, [1.0, 1.0], back.near_larger, back.log_depth);
         for y in 0..CH {
             for x in 0..CW {
@@ -2742,7 +2781,7 @@ mod tests {
         let dp_n = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         let n_stash = StashBack { img: gdfg_stash(&mv_n, &dp_n, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
         let next = StashBack { img: gdfg_stash(&motion, &depth, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
-        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false, steady: 0, back: false };
+        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false, steady: 0, back: false, two: false, two_cam: false, pan: false };
         let (with, without) = (twin_of(case, Some(&n_stash), Some(&next)), twin_of(case, Some(&n_stash), None));
         let changed = with.px.iter().zip(&without.px).filter(|(a, b)| a != b).count();
         assert!(changed > 0, "NEXT changes nothing in the card scene");
@@ -2751,13 +2790,14 @@ mod tests {
     /// Every pixel of the card's slide against the twin's (RGBA8): mode 0 with and without N's stash (the seventh
     /// start at a = 0, the reveal at a = 0.25 and 0.5), with N+1's stash (STEADY's NEXT), reflections, the gap mode
     /// and the camera mode; STEADY's ALL with and without NEXT (PATH and the parts reading N's own depth); BACK's mask
-    /// bound (t16: STATIC held, GHOST), alone, under ALL and in the gap mode.
+    /// bound (t16: STATIC held, GHOST), alone, under ALL and in the gap mode; TWOSIDED with and without N+1 -> N's
+    /// camera; CUTS with TILES and with NEXT; EDGEMOTION where it fires (the panning floor's left edge).
     #[test]
     fn the_twin_matches_the_card() {
         const E: u32 = flag::STEADY2_EDGEMOTION;
         const C: u32 = flag::STEADY2_CUTS;
         const ALL: u32 = crate::gdfg::mudvision::steady::flag::ALL;
-        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false, steady: 0, back: false };
+        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false, steady: 0, back: false, two: false, two_cam: false, pan: false };
         let cases = [
             plain,
             Case { a: 0.0, ..plain },
@@ -2789,6 +2829,21 @@ mod tests {
             Case { steady: ALL, back: true, ..plain },
             Case { a: 0.25, next: true, steady: ALL, back: true, ..plain },
             Case { mode: 1, back: true, ..plain },
+            // (TWOSIDED: the two-sided test alone (the 12 % rule), with N+1 -> N's camera (the unit: the still floor's
+            // cameras known, the square's motion past a texel unknown), and with the camera under STEADY's ALL (STEP's
+            // ratio scaling the matrix, N's own depth read).)
+            Case { two: true, ..plain },
+            Case { two: true, two_cam: true, ..plain },
+            Case { a: 0.25, two: true, two_cam: true, steady: ALL, ..plain },
+            // (CUTS with TILES: the tiles pass, then the cut pass, then the slide, on one list.)
+            Case { steady2: C | E, tiles: true, ..plain },
+            Case { steady2: C | E, tiles: true, cut: true, ..plain },
+            // (EDGEMOTION firing: the floor panning in N+1's motion, N still: at the left edge every start leaves.)
+            Case { steady2: E, pan: true, ..plain },
+            Case { a: 0.25, steady2: E, pan: true, ..plain },
+            // (CUTS with STEADY's NEXT: the cut pass reads N+1's raw copies, the slide N+1's stash.)
+            Case { next: true, steady2: C, ..plain },
+            Case { next: true, steady2: C, cut: true, ..plain },
         ];
         for (k, case) in cases.into_iter().enumerate() {
             let Some((got, stash, next)) = card(case, 930_000 + 4 * k as u64) else {
@@ -2796,7 +2851,7 @@ mod tests {
             };
             assert_eq!(next.is_some(), case.next, "{case:?}: N+1's stash held");
             if let Some(e) = &next {
-                next_stash_is_gdfgs(e);
+                next_stash_is_gdfgs(e, case.cut);
             }
             let want = twin_of(case, stash.as_ref(), next.as_ref());
             if case.back {
@@ -2808,6 +2863,15 @@ mod tests {
                     got.at(58, 30),
                     want.at(58, 30)
                 );
+            }
+            // (The parts these cases are for change the twin's slide in the card scene, so the compare checks them.)
+            if case.pan && case.steady2 & E != 0 {
+                let plain = twin_of(Case { steady2: case.steady2 & !E, ..case }, stash.as_ref(), next.as_ref());
+                assert!(want.px.iter().zip(&plain.px).any(|(a, b)| a != b), "{case:?}: EDGEMOTION fires nowhere in the panning scene");
+            }
+            if case.two {
+                let plain = twin_of(Case { two: false, two_cam: false, ..case }, stash.as_ref(), next.as_ref());
+                eprintln!("{case:?}: TWOSIDED changes {} pixels", want.px.iter().zip(&plain.px).filter(|(a, b)| a != b).count());
             }
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
             let mut off = Vec::new();

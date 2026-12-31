@@ -219,7 +219,7 @@ pub(crate) fn flags() -> u32 {
 /// words, so STEADY2 rides in `stencil_mask`'s high 24 bits (the stencil classes are 8 bits: `MV_STENCIL`). Mode 0
 /// only; the gap slides take EDGEMOTION as `gapframe.rs`' ext.w bit 2048.
 pub(crate) mod flag2 {
-    /// `CMAC_AMD_MUDVISION_CUTS`: the slide's own cut verdict (`cuts.hlsl`, t16): slide 2 shows N on a cut.
+    /// `CMAC_AMD_MUDVISION_CUTS`: the slide's own cut verdict (`cuts.hlsl`, t18): slide 2 shows N on a cut.
     pub const CUTS: u32 = 1 << 8;
     /// `CMAC_AMD_MUDVISION_EDGEMOTION`: GDFG's FG3e edge motion (`edgemotion.hlsl`).
     pub const EDGEMOTION: u32 = 1 << 9;
