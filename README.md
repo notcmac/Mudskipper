@@ -12,13 +12,13 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>52.5 fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>61.3 fps with the three off<br>slowest 1%: 35.5 and 40.0</sub></td>
-    <td align="center"><h2>+8%</h2>against our own 2.2.4<br><sub>same PC, same route, same settings</sub></td>
+    <td align="center"><h2>54.1 fps</h2>with Beer RR, Ray Reconstruction and Crisp on<br><sub>64.4 fps with the three off<br>slowest 1%: 39.6 and 42.9</sub></td>
+    <td align="center"><h2>+9%</h2>against our own 2.2.4<br><sub>same PC, same route, same settings</sub></td>
     <td align="center"><h2>1 download</h2>the setup, that's it<br><sub>it asks for no admin rights</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB, 1440p, Quality preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave 52.4 fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
+<p align="center"><sub>RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB, 1440p, Quality preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off. Real frames, no made-up ones. Our smooth frame pacing is off in these flights; you'll have it on, which gave 53.9 fps with the three on. <a href="docs/how-we-measure.md">How we measure</a>.</sub></p>
 
 <h3 align="center"><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download the setup</a></h3>
 

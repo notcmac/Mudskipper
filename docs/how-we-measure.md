@@ -15,7 +15,7 @@ A frame rate without its settings is just a number somebody liked. So ours come 
 
 The launcher's **Benchmark** page flies a fixed route by itself, the same every time. Nobody holds a controller, so nobody has a lucky drive. The route we compare versions on goes through downtown, half at noon and half at ten in the evening (it's the one with "downtown" in its name). Mods and frame generation are off while it flies.
 
-Our own numbers are flown with smooth frame pacing off (`CMAC_FRAME_PACING=0`). It holds a frame that comes too early, so the picture runs evenly, and that hides what the engine can do. You have it on when you play, and on the Benchmark page too. One flight with it on, everything else as in our main number: 52.4 fps.
+Our own numbers are flown with smooth frame pacing off (`CMAC_FRAME_PACING=0`). It holds a frame that comes too early, so the picture runs evenly, and that hides what the engine can do. You have it on when you play, and on the Benchmark page too. One flight with it on, everything else as in our main number: 53.9 fps.
 
 When we compare two versions, we fly both on the same PC on the same day, in turns (old, new, new, old), at the same settings. Then we read both logs and check the game really ran with the same settings.
 
@@ -30,18 +30,18 @@ If we haven't measured it, we say so.
 
 ## The numbers for 3.0.0
 
-RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB. 2560x1440, **Quality** preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off, smooth frame pacing off, everyday programs open. The downtown route, all on the same night.
+RTX 5070 Ti, Ryzen 7 9800X3D, 32 GB. 2560x1440, **Quality** preset, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, frame generation off, smooth frame pacing off, everyday programs open. The downtown route, all on the same morning, the two versions in turns.
 
 | Version | Reflection extras | Average | 1% low |
 |---|---|---|---|
-| 2.2.4 | on | 48.4 fps | 32.9 |
-| **3.0.0** | on | **52.5 fps** | 35.5 |
-| 2.2.4 | off | 56.7 fps | 40.2 |
-| **3.0.0** | off | **61.3 fps** | 40.0 |
+| 2.2.4 | on | 49.4 fps | 34.1 |
+| **3.0.0** | on | **54.1 fps** | 39.6 |
+| 2.2.4 | off | 58.6 fps | 41.4 |
+| **3.0.0** | off | **64.4 fps** | 42.9 |
 
-That is 8% more on average either way. With the extras off the slowest 1% did not get better.
+That is 9% more on average with the extras on and 10% with them off. The slowest 1% got better with them on. With them off the difference is too small to call.
 
-Each line is one flight. Two more flights of 2.2.4 were slower (46.6 with the extras on, 54.9 with them off), but another program was busy on the PC meanwhile, so they do not count. "Reflection extras" are Beer RR, Ray Reconstruction and Crisp together.
+Each line is the mean of two flights: 49.3 and 49.6, 54.3 and 53.9, 57.9 and 59.2, 64.6 and 64.3. All 55 picture settings in the logs were the same in every pair. 3.0.0 flew with CMAC Native, its default on RTX cards; 2.2.4 has only the one engine. "Reflection extras" are Beer RR, Ray Reconstruction and Crisp together.
 
 ## Older versions
 
