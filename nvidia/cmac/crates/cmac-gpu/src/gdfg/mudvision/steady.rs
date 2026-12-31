@@ -214,6 +214,34 @@ pub(crate) fn flags() -> u32 {
     })
 }
 
+/// The second flag word, STEADY2 (`common.hlsl`'s `MV_STEADY2_*`): every one of `MvConst.flags`' 32 bits is taken
+/// (the lanes' 0-10, the waves' 11-12, STEADY's 13-31) and the root signature holds 62 constants + 2 tables = 64
+/// words, so STEADY2 rides in `stencil_mask`'s high 24 bits (the stencil classes are 8 bits: `MV_STENCIL`). Mode 0
+/// only; the gap slides take EDGEMOTION as `gapframe.rs`' ext.w bit 2048.
+pub(crate) mod flag2 {
+    /// `CMAC_AMD_MUDVISION_CUTS`: the slide's own cut verdict (`cuts.hlsl`, t16): slide 2 shows N on a cut.
+    pub const CUTS: u32 = 1 << 8;
+    /// `CMAC_AMD_MUDVISION_EDGEMOTION`: GDFG's FG3e edge motion (`edgemotion.hlsl`).
+    pub const EDGEMOTION: u32 = 1 << 9;
+    /// Set by `slide::record`, not a switch: N's own phase-82 depth (t5) is bound for the cut pass, which then judges
+    /// N's depth like with like (both copied before the glass and the water); without it no point is judged by depth.
+    pub const CUTS_OWN: u32 = 1 << 10;
+    /// The stencil classes' bits of `stencil_mask`.
+    pub const STENCIL: u32 = 0xFF;
+}
+
+/// STEADY2's switch bits for this run (pure): CUTS and EDGEMOTION as the switches say (already under the master and
+/// AMD only, `switches::config_for`).
+pub(crate) fn parse2(cuts: bool, edge_motion: bool) -> u32 {
+    (if cuts { flag2::CUTS } else { 0 }) | (if edge_motion { flag2::EDGEMOTION } else { 0 })
+}
+
+/// STEADY2's switch bits for this run (`switches::config`).
+pub(crate) fn flags2() -> u32 {
+    let cfg = super::switches::config();
+    parse2(cfg.cuts, cfg.edge_motion)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2357,17 +2385,23 @@ mod tests {
             let grid = Inputs { n: &s.n, fin: &s.n, next_motion: Some(&s.motion), next_depth: Some(&s.depth), c: Consts::plain([w, h], 0.5, 0, BASE), ..Default::default() }.make_tiles();
             Made { s, w, h, grid, tiles: false }
         }
-        /// Slide pixel (x, y) at a (mode 0).
+        /// Slide pixel (x, y) at a (mode 0), STEADY2 as the switches' defaults (EDGEMOTION).
         fn at(&self, x: u32, y: u32, a: f32, flags: u32) -> f32 {
-            self.inputs(a, flags, &|i| i.point([x as i32, y as i32]).rgb[0])
+            self.at_with(x, y, a, flags, twin::flag::STEADY2_EDGEMOTION)
         }
-        /// The whole slide at a (mode 0), the first channel.
+        /// [`Made::at`] with STEADY2 `steady2`.
+        fn at_with(&self, x: u32, y: u32, a: f32, flags: u32, steady2: u32) -> f32 {
+            self.inputs(a, flags, steady2).point([x as i32, y as i32]).rgb[0]
+        }
+        /// The whole slide at a (mode 0), the first channel, STEADY2 as the switches' defaults (EDGEMOTION).
         fn slide(&self, a: f32, flags: u32) -> Img {
-            self.inputs(a, flags, &|i| i.slide())
+            self.inputs(a, flags, twin::flag::STEADY2_EDGEMOTION).slide()
         }
-        /// The twin's inputs at a; with `tiles` N+1's tiles bound and the steady2 word's TILES bit set (as
-        /// `slide::record` with `CMAC_AMD_MUDVISION_TILES`).
-        fn inputs<T>(&self, a: f32, flags: u32, f: &dyn Fn(&Inputs) -> T) -> T {
+        /// The twin's inputs at a with STEADY2 `steady2`; with `tiles` N+1's tiles bound and the steady2 word's TILES
+        /// bit set (as `slide::record` with `CMAC_AMD_MUDVISION_TILES`).
+        fn inputs(&self, a: f32, flags: u32, steady2: u32) -> Inputs<'_> {
+            let mut c = Consts::plain([self.w, self.h], a, 0, flags);
+            c.steady2 = steady2;
             let mut i = Inputs {
                 n: &self.s.n,
                 fin: &self.s.n,
@@ -2375,14 +2409,14 @@ mod tests {
                 next_motion: Some(&self.s.motion),
                 next_depth: Some(&self.s.depth),
                 n_depth: self.s.n_depth.as_ref(),
-                c: Consts::plain([self.w, self.h], a, 0, flags),
+                c,
                 ..Default::default()
             };
             if self.tiles {
-                i.c.stencil_mask |= twin::S2_TILES;
+                i.c.steady2 |= twin::S2_TILES;
                 i.tiles = Some(&self.grid);
             }
-            f(&i)
+            i
         }
         /// The same scene with TILES on (`on`) or off.
         fn with_tiles(mut self, on: bool) -> Made {
@@ -2443,6 +2477,10 @@ mod tests {
         /// Of the band (road pixels in `cols` whose road point was under the car in N): (car's colour taken: a quarter
         /// of the way to it or more; N's own pixel kept where the truth moved off it; the band).
         fn score(&self, m: &(Made, Made), a: f32, flags: u32, cols: std::ops::Range<u32>) -> (usize, usize, usize) {
+            self.score_with(m, a, flags, twin::flag::STEADY2_EDGEMOTION, cols)
+        }
+        /// [`Drive::score`] with STEADY2 `steady2`.
+        fn score_with(&self, m: &(Made, Made), a: f32, flags: u32, steady2: u32, cols: std::ops::Range<u32>) -> (usize, usize, usize) {
             let (mut wrong, mut own, mut k) = (0, 0, 0);
             for y in 0..self.h {
                 for x in cols.clone() {
@@ -2454,7 +2492,7 @@ mod tests {
                     }
                     k += 1;
                     let truth = tex(xc, yc - self.v * a);
-                    let (got, dark) = (m.0.at(x, y, a, BASE | flags), m.1.at(x, y, a, BASE | flags));
+                    let (got, dark) = (m.0.at_with(x, y, a, BASE | flags, steady2), m.1.at_with(x, y, a, BASE | flags, steady2));
                     if got - dark > 0.25 {
                         wrong += 1;
                     }
@@ -2513,6 +2551,105 @@ mod tests {
         }
         eprintln!("tailgate (v, a, (car colour, own, band) before, without MOTION, after): {rows:?}");
         assert!(rows.iter().all(|r| r.2.0 > 0), "the tailgate was pasted before: {rows:?}");
+    }
+
+    // ---- GDFG's cuts (G6) and FG3e edge motion for slide 2, ported 2026-12-31 (STEADY2: CUTS, EDGEMOTION).
+
+    /// The road nearing the camera down the picture, as near as the 0.3 car at its bottom row (96): the chase camera's
+    /// bottom band, nearer than the car above it.
+    fn bottom_road(y: f32) -> f32 {
+        (0.3 + 0.004 * (y - 96.0)).max(0.05)
+    }
+
+    /// (a) EDGEMOTION, slide 2: the chased car near the picture's bottom (rows 64-96 of 112), the road under it nearing
+    /// the camera and streaming out at the bottom 24 and 36 pixels a frame. Where every start leaves N+1's picture (the
+    /// last s v rows) nothing lands, and past 8 pixels below the car (the starts' reach: the farthest of them the road)
+    /// the fallback carried x back by the road's motion (x + a bg): into the car in N, its colour in the bottom band
+    /// (batch 1's note: not fixed by MOTION or GROUND, which act on landings).
+    /// With EDGEMOTION (GDFG's FG3e: only where N moved the edge's way at 0.35 of its speed, else the ground walked to)
+    /// no band pixel takes the car's colour.
+    #[test]
+    fn a_chased_cars_bottom_band_never_takes_the_cars_colour_in_slide_2() {
+        let mut rows = Vec::new();
+        for v in [24.0f32, 36.0] {
+            let d = Drive { w: 32, h: 112, car: [6.0, 26.0, 64.0, 96.0], near: 0.3, v, road_near: bottom_road };
+            let m = (d.made(1.0), d.made(0.0));
+            for a in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (d.score_with(&m, a, flag::ALL, 0, 6..26), d.score_with(&m, a, flag::ALL, twin::flag::STEADY2_EDGEMOTION, 6..26));
+                rows.push((v, a, before, after));
+                assert_eq!(after.0, 0, "v {v} a {a}: bottom band pixels with the car's colour {after:?} (before {before:?})");
+            }
+        }
+        eprintln!("bottom band (v, a, (car colour, own, band) before, after): {rows:?}");
+        assert!(rows.iter().any(|r| r.2.0 > 0), "the bottom band took the car's colour before: {rows:?}");
+    }
+
+    /// (b) EDGEMOTION leaves a plain streaming road (no subject) as it was, byte for byte: the edge's motion is the
+    /// background's there and N moved that way.
+    #[test]
+    fn edge_motion_leaves_a_plain_streaming_road_as_it_was() {
+        for v in [12.0f32, 24.0, -12.0] {
+            let d = Drive { w: 32, h: 112, car: [0.0, 0.0, 0.0, 0.0], near: 0.3, v, road_near: bottom_road };
+            let m = d.made(1.0);
+            for a in [0.25f32, 0.5, 0.75] {
+                let (on, off) = (m.inputs(a, BASE | flag::ALL, twin::flag::STEADY2_EDGEMOTION).slide(), m.inputs(a, BASE | flag::ALL, 0).slide());
+                assert_eq!(on, off, "v {v} a {a}");
+            }
+        }
+    }
+
+    /// (c) CUTS, slide 2: N+1 another scene (a camera cut the title does not flag: its depth unlike N's own wherever
+    /// its motion puts it, the motion a small pan). Without the verdict the slide is N warped toward a scene it is not; with it
+    /// the slide is N, unmoved, every pixel. And with the motion past a quarter of the picture (a cut whose motion is
+    /// garbage), the same.
+    #[test]
+    fn a_camera_cut_shows_n_on_slide_2() {
+        let d = Drive { w: 32, h: 112, car: [6.0, 26.0, 30.0, 60.0], near: 0.3, v: 12.0, road_near: near_road };
+        let m = d.made(1.0);
+        let other = Img::new(32, 112, |_, y| [0.6 + 0.002 * y as f32, 0.0, 0.0, 0.0]);
+        let wild = Img::new(32, 112, |_, _| [9.0, -40.0, 0.0, 0.0]);
+        let own = twin::flag::STEADY2_CUTS | twin::flag::STEADY2_CUTS_OWN | twin::flag::STEADY2_EDGEMOTION;
+        for (motion, depth, steady2, name) in [
+            (Img::fill(32, 112, [3.0, -6.0, 0.0, 0.0]), &other, own, "depth"),
+            (wild, &m.s.depth, twin::flag::STEADY2_CUTS | twin::flag::STEADY2_EDGEMOTION, "mean motion"),
+        ] {
+            for a in [0.25f32, 0.5, 0.75] {
+                let mut i = m.inputs(a, BASE | flag::ALL, steady2);
+                i.next_motion = Some(&motion);
+                i.next_depth = Some(depth);
+                assert_eq!(i.cut_verdict()[0], 1.0, "{name}: {:?}", i.cut_verdict());
+                assert_eq!(i.slide(), Img::new(32, 112, |x, y| { let n = m.s.n.at(x, y); [n[0], n[1], n[2], 1.0] }), "{name} a {a}: N unmoved");
+                i.c.steady2 &= !twin::flag::STEADY2_CUTS;
+                let warped = i.slide();
+                assert_ne!(warped, Img::new(32, 112, |x, y| { let n = m.s.n.at(x, y); [n[0], n[1], n[2], 1.0] }), "{name} a {a}: without CUTS N is warped");
+            }
+        }
+    }
+
+    /// (d) CUTS judges no cut on the moving scenes: the chase drives (the road streaming 12 to 60 pixels a frame, under a
+    /// quarter of the picture: a whole picture streaming faster reads as GDFG's mean-motion cut), the bottom band, a running arm, the layered car and pole scenes; and without N's own depth bound only the
+    /// mean motion is judged (no point by depth).
+    #[test]
+    fn the_cut_verdict_holds_no_cut_on_moving_scenes() {
+        let own = twin::flag::STEADY2_CUTS | twin::flag::STEADY2_CUTS_OWN;
+        let mut made = Vec::new();
+        for v in [12.0f32, 24.0, -12.0, -24.0] {
+            made.push(Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], near: 0.5, v, road_near: far_road }.made(1.0));
+        }
+        made.push(Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], near: 0.5, v: 60.0, road_near: far_road }.made(1.0));
+        for v in [8.0f32, 12.0] {
+            made.push(Drive { w: 32, h: 120, car: [6.0, 26.0, 30.0, 60.0], near: 0.3, v, road_near: near_road }.made(1.0));
+            made.push(Drive { w: 32, h: 112, car: [6.0, 26.0, 64.0, 96.0], near: 0.3, v, road_near: bottom_road }.made(1.0));
+        }
+        made.push(limb(40.0, 40.0, 1.0));
+        made.push(limb(40.0, -40.0, 1.0));
+        for (k, m) in made.iter().enumerate() {
+            let i = m.inputs(0.5, BASE | flag::ALL, own);
+            let v = i.cut_verdict();
+            assert_eq!(v[0], 0.0, "scene {k}: {v:?}");
+            assert!(v[3] > 64.0 + 1.0, "scene {k}: points judged {v:?}");
+            assert_eq!(m.inputs(0.5, BASE | flag::ALL, twin::flag::STEADY2_CUTS).cut_verdict()[3], 1.0, "scene {k}: none judged by depth");
+        }
     }
 
     /// MOTION, GROUND and CLASSMOVE leave the still view as it was: the still road under a car driving off, classed

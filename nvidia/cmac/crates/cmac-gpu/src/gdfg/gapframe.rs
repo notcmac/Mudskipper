@@ -872,6 +872,11 @@ bool mv_ground(float2 v, float2 g, float2 size) {
     float la = length(a), lb = length(b);
     return dot(a, b) > MV_GROUND_COS * la * lb && la >= MV_GROUND_SPEED * lb;
 }
+// EDGEMOTION (ext.w bit 2048): the stash point q and the 4 points o around it all go g's way (GROUND's test; a macro, as
+// `at_b` and `rs` come after this text: only the ahead pass uses it).
+#define MV_EDGE_GROUND(q, g, o) (mv_ground(at_b(q).xy, g, rs) && mv_ground(at_b((q) + float2((o).x, 0.0)).xy, g, rs) \
+    && mv_ground(at_b((q) - float2((o).x, 0.0)).xy, g, rs) && mv_ground(at_b((q) + float2(0.0, (o).y)).xy, g, rs) \
+    && mv_ground(at_b((q) - float2(0.0, (o).y)).xy, g, rs))
 
 // Mud-Vision's shadows (ext.w bit 2): the follow field of this frame in T4 (`follow_field`, its size the
 // stash's used part; xy the shadow's motion against its ground d in shares; zw the ground's motion, z plus 32 on
@@ -949,10 +954,43 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
     (
         "    if (!found) bp = saturate(x - s * own.xy);\n",
         r#"    if (!found) bp = saturate(x - s * own.xy);
+    // (EDGEMOTION, ext.w bit 2048: GDFG's FG3e edge motion of 2026-12-04, where every start left the picture (each of
+    // the 11 starts after its 3 steps, and the 9 background starts): content coming in at the edge, and x - s own, the
+    // edge stretched, is clamped onto the picture's edge. GDFG takes the frame there only if it moved that way too, at
+    // least about a third as fast (a car the camera follows, touching the edge, hardly moves on the screen and would be
+    // stretched into the band beside it, where the road nearing the camera is as near as the car: no depth test tells
+    // them apart). Where that point and the 4 GROUND_REACH pixels around it do not all go own's way, x itself (N there,
+    // the edge's content held: what came in from off the picture is unknown); and the reveal's pick and CHASE are not
+    // asked of it (they would take the car again, by depth). No walk toward x as slide 2's: the stash's mend spreads
+    // the nearer road's motion over the car's rows there, and a walk took the car for road. Under a mover's distance
+    // (MV_CHASE_MOVER), or with any start on the picture, as before.)
+    bool mv_em = false;
+    if (!found && (mv_bits & 2048u) != 0u) {
+        float mv_el = length(own.xy * rs);
+        float2 mv_eo = MV_GROUND_REACH * sz.zw;
+        bool mv_out = true;
+        [unroll] for (int c2 = 0; c2 < 11; c2++) {
+            float2 p2 = x - s * cand[c2];
+            float4 st2 = at_b(p2);
+            [unroll] for (int it2 = 0; it2 < 3; it2++) {
+                p2 = x - s * st2.xy;
+                st2 = at_b(p2);
+            }
+            if (all(p2 >= 0.0) && all(p2 <= 1.0)) mv_out = false;
+        }
+        [unroll] for (int b2 = 0; b2 < 9; b2++) {
+            float2 p2 = x - s * back[b2];
+            if (all(p2 >= 0.0) && all(p2 <= 1.0)) mv_out = false;
+        }
+        if (mv_out && mv_el > MV_CHASE_MOVER && !MV_EDGE_GROUND(bp, own.xy, mv_eo)) {
+            mv_em = true;
+            bp = x;
+        }
+    }
     // (Revealed and no background landed: of the starts' sources on the picture, the nearest to x whose
     // surface is clearly farther than that fallback's. Where x was a mover's and its own motion stepped onto
     // the mover again, the background behind the mover, never the mover pulled out over what it reveals.)
-    if (!found && (mv_bits & 1u) != 0u) {
+    if (!found && !mv_em && (mv_bits & 1u) != 0u) {
         float nb = mv_nearness(at_b(bp).z) * MV_REVEAL_FARTHER;
         float2 pick = bp;
         float pd = 3.4e38;
@@ -1796,14 +1834,32 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
 /// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal), and `rules`, the gap-ahead rules' bits
 /// (`mudvision::gapahead::ahead_bits`: 16 class, 32 reactive, 64 thin, 128 thin's point read), with 256 when any is on and the
 /// mending pass dilates the stash once more (`edges.dilate`: the rules' rim is 2 texels then); 1024 ground
-/// ([`EDGE_GROUND_BIT`]; ground only with chase). (512, BACK's mask in T5, is added by `record_edges`.)
-fn edge_ahead_bits(edges: crate::gdfg::mudvision::switches::Edges, follow: bool, sharp: bool, chase: bool, ground: bool, rules: u32) -> f32 {
+/// ([`EDGE_GROUND_BIT`]; ground only with chase), 2048 edge motion ([`EDGE_MOTION_BIT`], `CMAC_AMD_MUDVISION_EDGEMOTION`).
+/// (512, BACK's mask in T5, is added by `record_edges`.)
+fn edge_ahead_bits(
+    edges: crate::gdfg::mudvision::switches::Edges,
+    follow: bool,
+    sharp: bool,
+    chase: bool,
+    ground: bool,
+    edge_motion: bool,
+    rules: u32,
+) -> f32 {
     let chase = chase && edges.reveal;
-    let base = u32::from(edges.reveal) + 2 * u32::from(follow) + 4 * u32::from(sharp) + 8 * u32::from(chase) + EDGE_GROUND_BIT * u32::from(ground && chase);
+    let base = u32::from(edges.reveal)
+        + 2 * u32::from(follow)
+        + 4 * u32::from(sharp)
+        + 8 * u32::from(chase)
+        + EDGE_GROUND_BIT * u32::from(ground && chase)
+        + EDGE_MOTION_BIT * u32::from(edge_motion);
     let rules = rules & crate::gdfg::mudvision::gapahead::bit::EVERY;
     let dilated = if rules != 0 && edges.dilate { crate::gdfg::mudvision::gapahead::bit::DILATED } else { 0 };
     (base | rules | dilated) as f32
 }
+
+/// The ahead pass's ext.w bit for EDGEMOTION (`mudvision::steady::flag2::EDGEMOTION`): a source that does not move
+/// the point's own way (GDFG's 0.35 rule) is walked off toward x.
+pub(crate) const EDGE_MOTION_BIT: u32 = 2048;
 
 /// The ahead pass's ext.w bit for STEADY's GROUND (`mudvision::steady::flag::GROUND`): the CHASE walk takes only a
 /// texel moving the background's way, over the whole band.
@@ -1906,8 +1962,9 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
-        // (ext.w bit 512: BACK's mask in T5; the gap-ahead rules hold 16 to 256, GROUND 1024.)
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground, rules) + if mask.is_some() { 512.0 } else { 0.0 };
+        let edge_motion = crate::gdfg::mudvision::steady::flags2() & crate::gdfg::mudvision::steady::flag2::EDGEMOTION != 0;
+        // (ext.w bit 512: BACK's mask in T5; the gap-ahead rules hold 16 to 256, GROUND 1024, EDGEMOTION 2048.)
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground, edge_motion, rules) + if mask.is_some() { 512.0 } else { 0.0 };
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.

@@ -63,6 +63,10 @@ pub(crate) mod flag {
     pub const STEADY_CLASSMOVE: u32 = crate::gdfg::mudvision::steady::flag::CLASSMOVE;
     pub const STEADY_PATH: u32 = crate::gdfg::mudvision::steady::flag::PATH;
     pub const STEADY_NEXT: u32 = crate::gdfg::mudvision::steady::flag::NEXT;
+    /// STEADY2's (`steady::flag2`, in `stencil_mask`'s high bits: [`Consts::steady2`]).
+    pub const STEADY2_CUTS: u32 = crate::gdfg::mudvision::steady::flag2::CUTS;
+    pub const STEADY2_EDGEMOTION: u32 = crate::gdfg::mudvision::steady::flag2::EDGEMOTION;
+    pub const STEADY2_CUTS_OWN: u32 = crate::gdfg::mudvision::steady::flag2::CUTS_OWN;
 }
 
 /// GDFG's `stash` pass (gdfg.hlsl, unchanged; depth as it is, no classes) over a frame's motion (title's vectors, times
@@ -93,6 +97,13 @@ pub(crate) fn gdfg_stash(motion: &Img, depth: &Img, motion_scale: [f32; 2], inve
         [v[0], v[1], z, 1.0]
     })
 }
+
+/// `cuts.hlsl`'s grid, same-surface share, failing share, points needed and mean-motion bound.
+const CUTS_GRID: [u32; 2] = [32, 18];
+const CUTS_SAME: f32 = 0.12;
+const CUTS_FAIL: f32 = 0.6;
+const CUTS_SEEN: f32 = 64.0;
+const CUTS_MEAN: f32 = 0.25;
 
 /// `steady.hlsl`'s `MV_STEADY_GROUND_SPEED` and `MV_STEADY_GROUND_COS`: GROUND's share of the ground's speed and the
 /// cosine of the angle off its way (GDFG's edge-motion guard).
@@ -237,6 +248,8 @@ pub(crate) struct Consts {
     pub motion_scale: [f32; 2],
     pub input_rot: [f32; 2],
     pub stencil_mask: u32,
+    /// STEADY2 (`steady::flag2`; bits 8 and up), packed into `stencil_mask`'s high 24 bits.
+    pub steady2: u32,
     /// The stash's used share; packed into `pad`.
     pub stash_share: [f32; 2],
 }
@@ -258,6 +271,8 @@ impl Consts {
             motion_scale: [1.0 / s[0], 1.0 / s[1]],
             input_rot: [0.0, 0.0],
             stencil_mask: 0xFF,
+            // (EDGEMOTION on, as the switch's default: every made scene runs with it; CUTS asked for by the tests.)
+            steady2: flag::STEADY2_EDGEMOTION,
             stash_share: [1.0, 1.0],
         }
     }
@@ -285,13 +300,21 @@ impl Consts {
             put(pair[0].to_bits());
             put(pair[1].to_bits());
         }
-        put(self.stencil_mask);
+        put((self.stencil_mask & 0xFF) | (self.steady2 & !0xFF));
         put(pack_share(self.stash_share));
         w
     }
 
     fn has(&self, bit: u32) -> bool {
         self.flags & bit != 0
+    }
+    /// `mv_has2`: a STEADY2 bit.
+    fn has2(&self, bit: u32) -> bool {
+        self.steady2 & bit != 0
+    }
+    /// `MV_STENCIL`: the stencil classes.
+    fn stencil(&self) -> u32 {
+        self.stencil_mask & 0xFF
     }
 }
 
@@ -506,7 +529,7 @@ impl Inputs<'_> {
     /// `mv_back_at`: BACK's mask bits at uv (the stash's used share of the mask's size), with the steady2 word's BACK
     /// bit; else 0.
     pub fn back_at(&self, uv: [f32; 2]) -> u32 {
-        let Some(t) = self.back.filter(|_| self.c.stencil_mask & crate::gdfg::mudvision::back::S2_BACK != 0) else { return 0 };
+        let Some(t) = self.back.filter(|_| self.c.has2(crate::gdfg::mudvision::back::S2_BACK)) else { return 0 };
         let share = unpack_share(pack_share(self.c.stash_share));
         let u = sat2(uv);
         let q = [((u[0] * share[0] * t.w as f32).floor() as i32).clamp(0, t.w as i32 - 1), ((u[1] * share[1] * t.h as f32).floor() as i32).clamp(0, t.h as i32 - 1)];
@@ -517,7 +540,7 @@ impl Inputs<'_> {
     pub fn own_motion(&self, uv: [f32; 2]) -> [f32; 2] {
         let st = self.stash_at(uv);
         let mut v = [st[0], st[1]];
-        if self.c.mode == 2 && class_of(st[3]) & self.c.stencil_mask == 0 {
+        if self.c.mode == 2 && class_of(st[3]) & self.c.stencil() == 0 {
             let h = mul_sent(&self.c.cam_override, [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0, self.raw_stash(st[2]), 1.0]);
             v = if h[3] > 1e-6 {
                 let t = [h[0] / h[3], h[1] / h[3]];
@@ -674,7 +697,7 @@ impl Inputs<'_> {
         let (r, st) = (self.c.render_size, self.stash_at(was));
         let v = self.steady_v(st);
         let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
-        class_of(st[3]) & self.c.stencil_mask != 0
+        class_of(st[3]) & self.c.stencil() != 0
             && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
             && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
     }
@@ -802,7 +825,7 @@ impl Inputs<'_> {
         let r = self.c.render_size;
         let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
         let pts = [was, [was[0] - 8.0 * px[0], was[1]], [was[0] + 8.0 * px[0], was[1]], [was[0], was[1] - 8.0 * px[1]], [was[0], was[1] + 8.0 * px[1]]];
-        if class_of(self.stash_at(was)[3]) & self.c.stencil_mask != 0 {
+        if class_of(self.stash_at(was)[3]) & self.c.stencil() != 0 {
             return false;
         }
         pts.iter().all(|&p| {
@@ -1008,7 +1031,7 @@ impl Inputs<'_> {
 
     /// `mv_tiles_on`: mode 0 with the steady2 word's TILES bit.
     fn tiles_on(&self) -> bool {
-        self.c.mode == 0 && self.c.stencil_mask & S2_TILES != 0
+        self.c.mode == 0 && self.c.has2(S2_TILES)
     }
     /// `mv_tile_of`: the tile of uv.
     fn tile_of(&self, uv: [f32; 2]) -> [i32; 2] {
@@ -1049,6 +1072,88 @@ impl Inputs<'_> {
             }
             [bv[0], bv[1], fv[0], fv[1]]
         })
+    }
+
+    /// `cuts.hlsl`'s `mv_cuts`: the verdict texel [cut, N+1's mean motion, share failed, 1 + points judged], summed
+    /// as the card does (each of 64 lanes over every 64th grid point, then the lanes in order).
+    pub fn cut_verdict(&self) -> [f32; 4] {
+        let own = self.c.has2(flag::STEADY2_CUTS_OWN);
+        let [gx, gy] = CUTS_GRID;
+        let mut t = [0.0f32; 4];
+        for li in 0..64u32 {
+            let mut lane = [0.0f32; 4];
+            let mut g = li;
+            while g < gx * gy {
+                let pt = [((g % gx) as f32 + 0.5) / gx as f32, ((g / gx) as f32 + 0.5) / gy as f32];
+                let m = self.next_motion(pt);
+                lane[0] += (m[0] * m[0] + m[1] * m[1]).sqrt();
+                lane[1] += 1.0;
+                let q = [pt[0] + m[0], pt[1] + m[1]];
+                if own && q.iter().all(|v| (0.0..=1.0).contains(v)) {
+                    let (kn, ks) = (self.next_near(pt), self.steady_own_near(q));
+                    lane[3] += 1.0;
+                    if (ks - kn).abs() > CUTS_SAME * ks.max(kn) + 1e-7 {
+                        lane[2] += 1.0;
+                    }
+                }
+                g += 64;
+            }
+            for k in 0..4 {
+                t[k] += lane[k];
+            }
+        }
+        let m = t[0] / t[1].max(1.0);
+        let fr = t[2] / t[3].max(1.0);
+        let cut = (t[3] > CUTS_SEEN && fr > CUTS_FAIL) || m > CUTS_MEAN;
+        [if cut { 1.0 } else { 0.0 }, m, fr, 1.0 + t[3]]
+    }
+
+    /// `mv_cut`: a cut judged for this slide (mode 0, STEADY2's CUTS: `slide::record` sets it only with N's stash
+    /// and N+1's copies).
+    pub fn cut(&self) -> bool {
+        self.c.mode == 0 && self.c.has2(flag::STEADY2_CUTS) && self.cut_verdict()[0] > 0.5
+    }
+
+    /// `edgemotion.hlsl`'s `mv_edge_ground`: the 5 points around t move the edge's way (g, render texels; lg its length).
+    fn edge_ground(&self, t: [f32; 2], g: [f32; 2], lg: f32) -> bool {
+        let r = self.c.render_size;
+        let one = |p: [f32; 2]| {
+            let sv = self.steady_v(self.stash_at(p));
+            let v = [sv[0] * r[0], sv[1] * r[1]];
+            let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+        };
+        let o = [STEADY_GROUND_REACH / self.c.out_size[0], STEADY_GROUND_REACH / self.c.out_size[1]];
+        one(t) && one([t[0] + o[0], t[1]]) && one([t[0] - o[0], t[1]]) && one([t[0], t[1] + o[1]]) && one([t[0], t[1] - o[1]])
+    }
+
+    /// `mv_edge_motion`: the fallback's source `src` where every start left the picture (edge motion `em`).
+    pub fn edge_motion(&self, x: [f32; 2], em: [f32; 2], src: [f32; 2]) -> [f32; 2] {
+        let (a, r) = (self.c.a, self.c.render_size);
+        let mt = [em[0] * r[0], em[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if l <= STEADY_CHASE_MOVER {
+            return src;
+        }
+        let g = [-mt[0], -mt[1]];
+        let ub = [x[0] + a * em[0], x[1] + a * em[1]];
+        let on = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v));
+        if on(ub) && self.edge_ground(ub, g, l) {
+            return ub;
+        }
+        let mut stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let most = ((a * l + 1e-3).floor() as i32).min(STEADY_CHASE_MOST);
+        if a * l > STEADY_CHASE_MOST as f32 {
+            let k = a * l / STEADY_CHASE_MOST as f32;
+            stp = [stp[0] * k, stp[1] * k];
+        }
+        for k in 1..=most {
+            let t = [ub[0] + k as f32 * stp[0], ub[1] + k as f32 * stp[1]];
+            if on(t) && self.edge_ground(t, g, l) {
+                return t;
+            }
+        }
+        x
     }
 
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
@@ -1106,6 +1211,8 @@ impl Inputs<'_> {
             wide = big > 1.0;
         }
         let (mut found, mut bn, mut bq, mut bm) = (false, -BIG, x, [0.0f32; 2]);
+        // (EDGEMOTION: whether any start stayed on the picture; the motion of the start that left it missing least.)
+        let (mut any_in, mut be, mut em) = (false, BIG, cand[0]);
         let mut start = |v0: [f32; 2]| {
             let mut q = [x[0] - s * v0[0], x[1] - s * v0[1]];
             let mut m = self.next_motion(q);
@@ -1119,6 +1226,14 @@ impl Inputs<'_> {
                 bn = n;
                 bq = q;
                 bm = m;
+            }
+            let o = self.c.out_size;
+            let e = (((q[0] + s * m[0] - x[0]) * o[0]).powi(2) + ((q[1] + s * m[1] - x[1]) * o[1]).powi(2)).sqrt();
+            if q.iter().all(|v| (0.0..=1.0).contains(v)) {
+                any_in = true;
+            } else if e < be {
+                be = e;
+                em = m;
             }
         };
         for c in cand {
@@ -1252,7 +1367,12 @@ impl Inputs<'_> {
         }
         // (Landed and covered with no N point at its depth around: kept_far; or nothing landed.)
         let a = self.c.a;
-        Next { seen: false, src: sat2([x[0] + a * bg[0], x[1] + a * bg[1]]), n1, landed: found, kept_far: found }
+        let mut src = sat2([x[0] + a * bg[0], x[1] + a * bg[1]]);
+        // (EDGEMOTION: every start left the picture.)
+        if !found && !any_in && self.c.has(flag::STASH) && self.c.has2(flag::STEADY2_EDGEMOTION) {
+            src = self.edge_motion(x, em, src);
+        }
+        Next { seen: false, src, n1, landed: found, kept_far: found }
     }
 
     /// `mv_find_own` (modes 1 and 2): (landed, the source uv in N).
@@ -1288,6 +1408,10 @@ impl Inputs<'_> {
         let last = [o[0] as i32 - 1, o[1] as i32 - 1];
         let x = [(p[0] as f32 + 0.5) / o[0], (p[1] as f32 + 0.5) / o[1]];
         let fin = rgb(self.fin.load(p));
+        // (CUTS: N, unmoved, with its HUD.)
+        if self.cut() {
+            return Point { rgb: fin, src: x, found: true, hud: 1.0 };
+        }
         let mut hud = 0.0f32;
         if self.c.has(flag::HUDLESS) {
             for hy in -1..=1 {
@@ -1332,7 +1456,7 @@ impl Inputs<'_> {
             let own = rgb(self.n.load(p));
             // (STEADY's REVEAL: only where nothing landed, or a revealed landing found no N point around.)
             let none = if self.c.has(flag::STEADY_REVEAL) { !landed || kept_far } else { !found };
-            if none && class_of(w) & self.c.stencil_mask != 0 {
+            if none && class_of(w) & self.c.stencil() != 0 {
                 // (STEADY's CLASSMOVE, with REVEAL: N's point carried by its own motion, as slides 0-1, never N unmoved at p.)
                 c = if self.c.has(flag::STEADY_REVEAL) && self.c.has(flag::STEADY_CLASSMOVE) {
                     let (_, o) = self.find_own(xs);
@@ -1476,7 +1600,8 @@ mod tests {
         assert_eq!(w[49], 2);
         assert_eq!(w[50], flag::STASH | flag::HUDLESS);
         assert_eq!(w[52], 32.0f32.to_bits());
-        assert_eq!(w[60], 0xFF);
+        // (The classes in the low 8 bits, STEADY2 above: `plain` sets EDGEMOTION, the switches' default.)
+        assert_eq!(w[60], 0xFF | flag::STEADY2_EDGEMOTION);
         assert_eq!(w[61], 0xFFFF | (32768 << 16));
         let back = unpack_share(w[61]);
         assert!((back[1] - 0.5).abs() < 1.0 / 65535.0);
@@ -1802,7 +1927,7 @@ mod tests {
         // (Mode 0 without the steady2 bit never reads them; with it and none bound they read 0.)
         assert!(!i.tiles_on());
         let mut on = i;
-        on.c.stencil_mask |= S2_TILES;
+        on.c.steady2 |= S2_TILES;
         assert!(on.tiles_on() && on.tile_at([0, 0]) == [0.0; 4]);
         on.c.mode = 1;
         assert!(!on.tiles_on());
@@ -1964,6 +2089,26 @@ mod tests {
         next: bool,
         /// TILES: N+1's tiles made by the tiles pass and read by mode 0.
         tiles: bool,
+        /// STEADY2 asked of `slide::record` (`Extra::steady2`); with CUTS, N's own depth (N's depth) bound too.
+        steady2: u32,
+        /// N+1 another scene (a camera cut): its depth 0.5 everywhere, no motion.
+        cut: bool,
+    }
+
+    /// What `slide::record` makes of a case's STEADY2 (mode 0 with N+1's copies; CUTS only with N's stash; CUTS_OWN
+    /// with N's own depth bound for the cut pass).
+    fn steady2_of(case: Case) -> u32 {
+        if case.mode != 0 {
+            return 0;
+        }
+        let mut b = case.steady2 & (flag::STEADY2_CUTS | flag::STEADY2_EDGEMOTION);
+        if !case.stash {
+            b &= !flag::STEADY2_CUTS;
+        }
+        if b & flag::STEADY2_CUTS != 0 {
+            b |= flag::STEADY2_CUTS_OWN;
+        }
+        b
     }
 
     /// The stash as read back, with what `with_stash` said of it.
@@ -2037,11 +2182,17 @@ mod tests {
     fn floats(f: &dyn Fn(u32, u32) -> Vec<f32>) -> Vec<u8> {
         (0..CH).flat_map(|y| (0..CW).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
     }
-    fn motion_n1(x: u32, y: u32) -> [f32; 2] {
-        if on_sq(x, y, 56) { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
+    fn motion_n1(x: u32, y: u32, cut: bool) -> [f32; 2] {
+        if on_sq(x, y, 56) && !cut { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
     }
-    fn depth_n1(x: u32, y: u32) -> f32 {
-        if on_sq(x, y, 56) { 0.9 } else { 0.1 }
+    fn depth_n1(x: u32, y: u32, cut: bool) -> f32 {
+        if cut {
+            0.5
+        } else if on_sq(x, y, 56) {
+            0.9
+        } else {
+            0.1
+        }
     }
     /// The camera override of mode 2: every point 0.125 NDC right (8 px at 128).
     fn cam() -> [[f32; 4]; 4] {
@@ -2142,8 +2293,8 @@ mod tests {
                 read,
             )?;
             let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![if on_sq(x, y, 40) { 0.9 } else { 0.1 }]), read)?;
-            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y).to_vec()), read)?;
-            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y)]), read)?;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y, case.cut).to_vec()), read)?;
+            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y, case.cut)]), read)?;
             let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
             let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
             let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
@@ -2227,11 +2378,12 @@ mod tests {
                         reflect: case.reflect.then_some(&layer),
                         rot: None,
                         follow: None,
-                        n_depth: None,
+                        n_depth: (case.steady2 & flag::STEADY2_CUTS != 0).then_some(&dp_n),
                         step: None,
                         next_stash: e.map(copy),
                         back: None,
                         tiles: case.tiles,
+                        steady2: Some(case.steady2),
                     },
                 });
                 if case.stash {
@@ -2286,10 +2438,12 @@ mod tests {
         let fin = img_of_rgba8(&scene_rgba(true), CW, CH);
         let layer = img_of_rgba8(&layer_rgba(), CW, CH);
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y);
+            let m = motion_n1(x, y, case.cut);
             [m[0], m[1], 0.0, 0.0]
         });
-        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, case.cut), 0.0, 0.0, 0.0]);
+        // (N's own depth, as the card case binds it for the cut pass: N's depth.)
+        let own = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         // (What `slide::record` sets: the flags from its inputs, GDFG's tolerance, every class.)
         let mut c = Consts::plain([CW, CH], case.a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD), case.mode, 0);
         let mut flags = flag::HUDLESS;
@@ -2321,9 +2475,11 @@ mod tests {
             c.cam_override = cam();
         }
         c.flags = flags;
+        c.steady2 = steady2_of(case);
         let i = Inputs {
             n: &hudless,
             fin: &fin,
+            n_depth: (c.steady2 & flag::STEADY2_CUTS_OWN != 0).then_some(&own),
             stash: stash.map(|s| &s.img),
             next_motion: (case.mode == 0).then_some(&motion),
             next_depth: (case.mode == 0).then_some(&depth),
@@ -2335,7 +2491,7 @@ mod tests {
         // (TILES, mode 0 only, as `slide::record`: the tiles made from the same inputs, the steady2 bit set.)
         if case.tiles && case.mode == 0 {
             let mut i = i;
-            i.c.stencil_mask |= S2_TILES;
+            i.c.steady2 |= S2_TILES;
             let tiles = i.make_tiles();
             return Inputs { tiles: Some(&tiles), ..i }.slide();
         }
@@ -2347,10 +2503,10 @@ mod tests {
     fn next_stash_is_gdfgs(back: &StashBack) {
         let card = &back.img;
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y);
+            let m = motion_n1(x, y, false);
             [m[0], m[1], 0.0, 0.0]
         });
-        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, false), 0.0, 0.0, 0.0]);
         let want = gdfg_stash(&motion, &depth, [1.0, 1.0], back.near_larger, back.log_depth);
         for y in 0..CH {
             for x in 0..CW {
@@ -2367,16 +2523,16 @@ mod tests {
     #[test]
     fn the_card_scenes_next_stash_changes_the_slide() {
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y);
+            let m = motion_n1(x, y, false);
             [m[0], m[1], 0.0, 0.0]
         });
-        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, false), 0.0, 0.0, 0.0]);
         // (N's stash: the square at x 40..56 that moved 16 px right, as `card` stashes it.)
         let mv_n = Img::new(CW, CH, |x, y| if on_sq(x, y, 40) { [-16.0 / CW as f32, 0.0, 0.0, 0.0] } else { [0.0; 4] });
         let dp_n = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         let n_stash = StashBack { img: gdfg_stash(&mv_n, &dp_n, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
         let next = StashBack { img: gdfg_stash(&motion, &depth, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
-        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false };
+        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false };
         let (with, without) = (twin_of(case, Some(&n_stash), Some(&next)), twin_of(case, Some(&n_stash), None));
         let changed = with.px.iter().zip(&without.px).filter(|(a, b)| a != b).count();
         assert!(changed > 0, "NEXT changes nothing in the card scene");
@@ -2387,21 +2543,31 @@ mod tests {
     /// and the camera mode.
     #[test]
     fn the_twin_matches_the_card() {
+        const E: u32 = flag::STEADY2_EDGEMOTION;
+        const C: u32 = flag::STEADY2_CUTS;
+        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false };
         let cases = [
-            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
-            Case { mode: 0, stash: true, a: 0.0, reflect: false, next: false, tiles: false },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: false, tiles: false },
-            Case { mode: 0, stash: false, a: 0.5, reflect: false, next: false, tiles: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: true, next: false, tiles: false },
-            Case { mode: 1, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
-            Case { mode: 2, stash: true, a: 0.5, reflect: false, next: false, tiles: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: true, tiles: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: true },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false, next: false, tiles: true },
-            Case { mode: 0, stash: false, a: 0.5, reflect: false, next: false, tiles: true },
+            plain,
+            Case { a: 0.0, ..plain },
+            Case { a: 0.25, ..plain },
+            Case { stash: false, ..plain },
+            Case { reflect: true, ..plain },
+            Case { mode: 1, ..plain },
+            Case { mode: 2, ..plain },
+            // (STEADY2: the edge motion, the cut pass judging no cut, the cut pass judging a cut: N unmoved.)
+            Case { steady2: E, ..plain },
+            Case { steady2: C | E, ..plain },
+            Case { steady2: C | E, cut: true, ..plain },
+            Case { steady2: E, cut: true, ..plain },
+            // (STEADY's NEXT: N+1's stash bound at t15.)
+            Case { next: true, ..plain },
+            Case { a: 0.25, next: true, ..plain },
+            // (TILES: the tiles pass ahead of the slide.)
+            Case { tiles: true, ..plain },
+            Case { a: 0.25, tiles: true, ..plain },
+            Case { stash: false, tiles: true, ..plain },
             // (TILES in another mode: nothing made or read.)
-            Case { mode: 1, stash: true, a: 0.5, reflect: false, next: false, tiles: true },
+            Case { mode: 1, tiles: true, ..plain },
         ];
         for (k, case) in cases.into_iter().enumerate() {
             let Some((got, stash, next)) = card(case, 930_000 + 4 * k as u64) else {

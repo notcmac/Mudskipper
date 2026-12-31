@@ -21,6 +21,9 @@
 // revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth; one whose N surface
 // is another mover only slightly nearer (a tyre over its road) revealed (BEHIND); a landing seen in N read on its
 // curved, nearness-timed path from N-1 -> N and N -> N+1 (PATH), not the straight line.
+// Mode 0 with STEADY2 (stencil_mask's high bits, common.hlsl): CUTS, N unmoved where the card's own cut verdict for
+// N -> N+1 (cuts.hlsl, t18) says a cut; EDGEMOTION, where every start leaves the picture the edge's motion only where
+// N moved that way too (GDFG's FG3e, edgemotion.hlsl), never the held subject's colour in the bottom band.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
@@ -107,7 +110,7 @@ float mv_next_near(float2 uv) {
 float2 mv_own_motion(float2 uv) {
     float4 st = mv_stash_at(uv);
     float2 v = st.xy;
-    if (mode == 2u && (mv_class_of(st.w) & stencil_mask) == 0u) {
+    if (mode == 2u && (mv_class_of(st.w) & MV_STENCIL) == 0u) {
         float4 h = mul(float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, mv_raw_stash(st.z), 1.0), cam_override);
         if (h.w > 1e-6) {
             float2 t = h.xy / h.w;
@@ -121,8 +124,10 @@ float2 mv_own_motion(float2 uv) {
 }
 
 // Mode 0, one start v0 (a backward motion in shares): its fixed-point steps (3, or 6 when `wide`), and where it lands
-// (within a pixel and a twentieth of the step), the nearer N+1 surface taken (the first of equals kept).
-void mv_next_start(float2 x, float s, float2 v0, bool wide, inout bool found, inout float bn, inout float2 bq, inout float2 bm) {
+// (within a pixel and a twentieth of the step), the nearer N+1 surface taken (the first of equals kept). For EDGEMOTION:
+// any_in set when it stays on the picture, else (be, em) the miss and motion of the start that left it missing least.
+void mv_next_start(float2 x, float s, float2 v0, bool wide, inout bool found, inout float bn, inout float2 bq, inout float2 bm,
+    inout bool any_in, inout float be, inout float2 em) {
     float2 q = x - s * v0;
     float2 m = mv_next_motion(q);
     [unroll] for (int it = 0; it < 6; it++) {
@@ -139,6 +144,11 @@ void mv_next_start(float2 x, float s, float2 v0, bool wide, inout bool found, in
         bn = n;
         bq = q;
         bm = m;
+    }
+    if (inside) any_in = true;
+    else if (e < be) {
+        be = e;
+        em = m;
     }
 }
 
@@ -179,7 +189,12 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
     bool found = false;
     float bn = -3.4e38;
     float2 bq = x, bm = float2(0.0, 0.0);
-    [unroll] for (int c = 0; c < 7; c++) mv_next_start(x, s, cand[c], wide, found, bn, bq, bm);
+    // (EDGEMOTION, edgemotion.hlsl: whether any start stayed on the picture, and the motion of the start that left
+    // it missing least, GDFG's `best`.)
+    bool any_in = false;
+    float be = 3.4e38;
+    float2 em = cand[0];
+    [unroll] for (int c = 0; c < 7; c++) mv_next_start(x, s, cand[c], wide, found, bn, bq, bm, any_in, be, em);
     // (TILES: the 3 x 3 tiles' largest motions, then (wide) the 5 x 5 ring's; a start within half a render texel of x's
     // own motion or of none adds nothing (GDFG's rule).)
     if (tl) {
@@ -190,7 +205,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                     if (ring == (tr == 1) && (!ring || wide)) {
                         float2 v0 = mv_tile_at(tc + int2(ti, tj)).xy;
                         if (length((v0 - cand[0]) * render_size) >= 0.5 && length(v0 * render_size) >= 0.5)
-                            mv_next_start(x, s, v0, wide, found, bn, bq, bm);
+                            mv_next_start(x, s, v0, wide, found, bn, bq, bm, any_in, be, em);
                     }
                 }
     }
@@ -218,6 +233,9 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
     land = found ? bq : x;
     // (The background's surface: in N+1 at x - s bg, in N at x + a bg.)
     src = saturate(x + a * bg);
+    // (EDGEMOTION: every start left the picture: x carried back by the edge's motion where N moved that way too, else the
+    // ground walked to from there, else x; never the held subject above the band. Only with the stash.)
+    if (!found && !any_in && mv_has(MV_FLAG_STASH) && mv_has2(MV_STEADY2_EDGEMOTION)) mv_edge_motion(x, em, src);
     // (One exit, no return inside the loops: the compiler kept the fallback's write past such returns.)
     bool seen = false;
     if (found) {
@@ -344,6 +362,8 @@ void slide(uint3 id : SV_DispatchThreadID) {
     int2 last = int2(out_size) - 1;
     float2 x = (float2(p) + 0.5) / out_size;
     float3 fin = max(MvFinal.Load(int3(p, 0)).rgb, 0.0);
+    // (CUTS, cuts.hlsl: a cut judged on the card for N -> N+1: N, unmoved, with its HUD.)
+    if (mode == 0u && mv_cut()) { MvOut[p] = float4(fin, 1.0); return; }
     float hud = 0.0;
     if (mv_has(MV_FLAG_HUDLESS)) {
         [unroll] for (int hy = -1; hy <= 1; hy++)
@@ -396,7 +416,7 @@ void slide(uint3 id : SV_DispatchThreadID) {
         // around; without it, wherever mode 0 did not land and see, a landed revealed point too.)
         bool none = mv_has(MV_FLAG_STEADY_REVEAL) ? (!landed || kept_far) : !found;
         // (STEADY's CLASSMOVE, with REVEAL: N's point carried by its own motion, as slides 0-1, never N unmoved at p.)
-        if (none && (mv_class_of(w) & stencil_mask) != 0u) {
+        if (none && (mv_class_of(w) & MV_STENCIL) != 0u) {
             if (mv_has(MV_FLAG_STEADY_REVEAL) && mv_has(MV_FLAG_STEADY_CLASSMOVE)) {
                 float2 osrc;
                 mv_find_own(xs, osrc);

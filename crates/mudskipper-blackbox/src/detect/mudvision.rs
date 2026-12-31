@@ -80,6 +80,11 @@ pub const PACE_RING: u16 = 3;
 /// Every slide keeps its own path: the field is a step both paths read.
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
+/// 1016's `aux` for the card's own cut line (`CMAC_AMD_MUDVISION_CUTS` and `_EDGEMOTION`, 2026-12-31): cut verdicts
+/// read back from the card, of them cuts (slide 2 shown as N, judged on the card before N+1's colour), slides along
+/// N+1's motion with the edge motion, frames. Not the gates' line (aux 0): `gate_storm` counts aux 0 only and says
+/// this line's cuts beside it.
+pub const GATES_CARD_CUTS: u16 = 1;
 /// 1021's `aux` for slide 1's even line (`CMAC_AMD_MUDVISION_SLIDE1=even`, 2026-12-30): uneven camera steps
 /// made with N+1's camera, uneven ones (or not judged, a camera missing) made as gap frames (N+1's camera not known
 /// yet, or its matrices did not form), steady ones, and of all of them those that found N+1's camera known when
@@ -418,10 +423,11 @@ pub fn gated(e: &EventRec) -> (u64, u64) {
 
 /// `mudvision_gate_storm` (1016).
 pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
-    let gates = of(view, EventKind::MudvisionGates);
+    let (cards, gates): (Vec<&EventRec>, Vec<&EventRec>) = of(view, EventKind::MudvisionGates).into_iter().partition(|e| e.aux == GATES_CARD_CUTS);
     if gates.is_empty() {
         return Vec::new();
     }
+    let (judged, cuts) = cards.iter().fold((0u64, 0u64), |(j, c), e| (j + e.p[0], c + e.p[1]));
     let (mut g, mut frames) = (0, 0);
     let mut by = [0u64; 9];
     for e in &gates {
@@ -438,8 +444,9 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
     let names = ["cut", "jump", "no velocity", "paused", "fast real", "remaking", "unfocused", "memory", "no picture"];
     let list: Vec<String> = names.iter().zip(by).filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}")).collect();
     let what = format!(
-        "{g} of {frames} frames gated{}",
-        if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) }
+        "{g} of {frames} frames gated{}{}",
+        if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) },
+        if judged > 0 { format!("; the card's cut verdicts: {cuts} cuts of {judged} slides judged") } else { String::new() }
     );
     let mut v = if frames > 0 && g * 100 > frames * GATE_STORM_PCT {
         warning(
@@ -876,6 +883,18 @@ mod tests {
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("31 of 100"), "{}", v[0].title);
         assert_eq!(gated(&e[0]), (31, 100));
+    }
+
+    #[test]
+    fn the_card_cut_line_is_said_beside_the_gates_never_counted_as_one() {
+        let gates = ev(1, EventKind::MudvisionGates, 0, [pack_u16x4(10, 5, 0, 0), 0, 0, 100]);
+        let card = ev(2, EventKind::MudvisionGates, GATES_CARD_CUTS, [90, 3, 90, 100]);
+        let v = gate_storm(&view(&[gates, card]));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("15 of 100") && v[0].what.contains("3 cuts of 90 slides judged"), "{}", v[0].what);
+        // (The card line alone is no gate window.)
+        assert!(gate_storm(&view(&[card])).is_empty());
     }
 
     #[test]

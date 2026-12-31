@@ -1,12 +1,12 @@
 // Mud-Vision slide shader: bindings and constants (interfaces §1.10, L12). Joined before the fragments.
 // Root signature limit: 64 DWORDs; 62 root constants + 2 descriptor tables = 64 (see "L00 changes").
-#define RS "RootFlags(0), RootConstants(num32BitConstants=62, b0), DescriptorTable(SRV(t0, numDescriptors=18)), DescriptorTable(UAV(u0, numDescriptors=2)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootFlags(0), RootConstants(num32BitConstants=62, b0), DescriptorTable(SRV(t0, numDescriptors=19)), DescriptorTable(UAV(u0, numDescriptors=2)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 // t0 N hudless   t1 N final (with HUD)   t2 N stash (GDFG: motion + class/reactive)   t3 N+1 motion
 // t4 N+1 depth   t5 N depth (stash)      t6 UI plane (none in cmac)                t7-t8 N+1 shadow cascades (M3)
 // t9-t10 N shadow cascades (M3)          t11 N+1 albedo  t12 N+1 normal (M3 fill)   t13 reflection layer (M3)
 // t14-t15 N+1 and N screen shadow masks (shadow.hlsl; t15 is also NEXT's stash)   t16 N's backward mask (back.hlsl;
-// BACK)   t17 N+1 tiles (TILES, slide.hlsl)
-// u0 out (generated[k]; the tiles in the tiles pass, tiles.hlsl)   u1 spare
+// BACK)   t17 N+1 tiles (TILES, slide.hlsl)   t18 the cut verdict (cuts.hlsl; CUTS)
+// u0 out (generated[k]; the tiles in the tiles pass, tiles.hlsl; the cut pass: its verdict texel)   u1 spare (the fill counter)
 // (t5 is bound only with STEADY's GLASS, N's own phase-82 copy (steady.hlsl); else N's depth is the stash's third
 // channel. t6-t15 are declared by the fragments that read them.)
 // mode: 0 N+1 motion, 1 N motion (slide 1 gap), 2 N motion + camera override (slide 1 camera)
@@ -16,9 +16,11 @@
 // Matrices are sent as the rows of M (`[[f32; 4]; 4]`, row r = m[r]); the default column-major packing reads
 // them as M's transpose, so `mul(v, M)` with a row vector v is M·v.
 // cam_override (mode 2): N's clip position (uv as NDC, N's raw depth, 1) to the clip position it has at a = 1.
+// stencil_mask: the stencil classes in its low 8 bits (MV_STENCIL); STEADY2, the second flag word, in its high 24
+// (every bit of `flags` is taken and the root signature is full: 62 constants + 2 tables). STEADY2's bits, one word
+// for every part, each its own: 8 CUTS, 9 EDGEMOTION, 10 CUTS_OWN (MV_STEADY2_*, steady.rs `flag2`), 16 BACK
+// (MV_S2_BACK, back.rs), 17 TILES (MV_S2_TILES, slide.rs). Read with `mv_has2`.
 // pad (L12): the stash's used share of its texture, x in the low 16 bits and y in the high, unorm16.
-// stencil_mask: the stencil classes in its low 8 bits; its upper half the steady2 word (no root word is left), bit 17
-// MV_S2_TILES (slide.hlsl).
 cbuffer MvConst : register(b0) {
     float4x4 cam_override; float4x4 shadow_n1; float4x4 shadow_n;
     float a; uint mode; uint flags; float ui_tol;
@@ -46,6 +48,12 @@ RWTexture2D<float4> MvOut : register(u0);
 SamplerState MvLin : register(s0);
 
 bool mv_has(uint bit) { return (flags & bit) != 0u; }
+// STEADY2 (steady.rs `flag2`): CUTS (bit 8), EDGEMOTION (bit 9), CUTS_OWN (bit 10, t5 bound for the cut pass).
+#define MV_STENCIL (stencil_mask & 0xFFu)
+#define MV_STEADY2_CUTS (1u << 8)
+#define MV_STEADY2_EDGEMOTION (1u << 9)
+#define MV_STEADY2_CUTS_OWN (1u << 10)
+bool mv_has2(uint bit) { return (stencil_mask & bit) != 0u; }
 
 // The stash's used share of its texture (pad).
 float2 mv_stash_share() {

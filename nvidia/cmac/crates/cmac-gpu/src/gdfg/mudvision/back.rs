@@ -510,7 +510,7 @@ mod tests {
             c.render_size = [RW as f32, RH as f32];
             c.motion_scale = [1.0 / RW as f32, 1.0 / RH as f32];
             if back {
-                c.stencil_mask |= S2_BACK;
+                c.steady2 |= S2_BACK;
             }
             let i = Inputs {
                 n: &n,
