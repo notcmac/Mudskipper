@@ -33,7 +33,7 @@
 //! `cmac-gpu`'s black box logs each program and records event 865 `lds_auto_trim`.
 //! The hand-trimmed `amd-lds` replacements are dxc-built and never reach this pass.
 //!
-//! Plan (`AGENTS.md`: "becomes default or removed"): `CMAC_LDS_AUTO_TRIM` leaves
+//! Plan (it becomes the default or goes): `CMAC_LDS_AUTO_TRIM` leaves
 //! `NOT_YET_ON_AMD` after the standing off/on check; the switch is removed (the pass always
 //! runs) after two releases with no trim report and a tuning check pass on every trimmed
 //! program. NVIDIA: held in `NOT_YET_ON_NVIDIA` until a tester's off/on run.

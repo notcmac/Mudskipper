@@ -48,7 +48,7 @@
 //! the totals count each program's latest lowering; `cmac-gpu` logs it, records a `log_event`
 //! and keeps the meta `shader.vote_fold` / `shader.vote_fold.counts`.
 //!
-//! Plan (`AGENTS.md`: "becomes default or removed"): `CMAC_VOTE_FOLD` stays a by-hash tester
+//! Plan (it becomes the default or goes): `CMAC_VOTE_FOLD` stays a by-hash tester
 //! switch until the RGA gate on `39f0e9aeb156a61c` (more than 30% fewer `v_cmp_ne_i32 vcc` and
 //! `v_readfirstlane`, and less scratch or fewer VGPRs) and one noon off/on drive with a picdiff
 //! pass; then `1` becomes the AMD default (its line leaves `NOT_YET_ON_AMD`) and the switch is

@@ -6,8 +6,8 @@
 //! Where do the extra registers of the programs other than 39f0 come from? The pass words cannot
 //! move them, so they are made in lowering or structuring. One switch per lowering feature takes
 //! that feature out of the translation ([`Feature`], `CMAC_DIAG_NO_<FEATURE>`), so a translate with
-//! one switch at a time, then RGA, says which feature holds the gap (the sweep:
-//! `claude-tools/next-plan/ablate_nvref5.py`). None of the forms is exact: a translation made with
+//! one switch at a time, then RGA, says which feature holds the gap.
+//! None of the forms is exact: a translation made with
 //! one is wrong by design and is only ever counted, never run.
 //!
 //! - `CMAC_DIAG_NO_EXEC_GUARDS`: no per-instruction EXEC guard (`lower.rs` `guard`: the

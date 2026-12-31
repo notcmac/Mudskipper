@@ -1309,7 +1309,7 @@ impl<'a> Lower<'a> {
 // (`crate::full_code_of` leaves them out); each program it takes has its tag and this file's
 // code in its own rules digest ([`amd_feed`]), so no other key on any host moves.
 //
-// Plan (`AGENTS.md`: "becomes default or removed"): a tester switch by hash until one Benchmark
+// Plan (it becomes the default or goes): a tester switch by hash until one Benchmark
 // off/on pair of the gathers shows a gain with the past-view count at zero and the same pictures;
 // then its hashes go into the AMD defaults, or the switch and this code are removed.
 //

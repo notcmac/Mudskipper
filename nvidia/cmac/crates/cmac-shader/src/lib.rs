@@ -151,8 +151,8 @@ pub fn scoped_sources() -> &'static [&'static str] {
 /// A source as the translator's keys hash it ([`sources`], [`scoped_sources`]): its lines without the
 /// whole-line comments (`//`, `///`, `//!`), the blank lines and the spaces at their ends.
 ///
-/// 2026-12-12, the user: (words left out)
-///. The keys hashed every byte of the sources, so a comment
+/// 2026-12-12: the first preparation took more than 20 minutes. The keys hashed every byte of the
+/// sources, so a comment
 /// edited here (every change in this tree carries a dated comment) gave every translation a new key: every
 /// player's next start translated every shader again, then made the pipelines anew. A comment does not
 /// change what the translator makes; code does, and a line of code with a comment after it is kept whole,
