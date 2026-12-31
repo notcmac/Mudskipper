@@ -29,8 +29,15 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("inputcam.hlsl"),
     include_str!("follow.hlsl"),
     include_str!("steady.hlsl"),
-    include_str!("slide.hlsl")
+    include_str!("twosided.hlsl"),
+    include_str!("cuts.hlsl"),
+    include_str!("edgemotion.hlsl"),
+    include_str!("slide.hlsl"),
+    include_str!("tiles.hlsl")
 );
+
+/// The cut pass (`mv_cuts` in `cuts.hlsl`, STEADY2's CUTS): the same root signature, its own small source.
+pub(crate) const CUTS_SOURCE: &str = concat!(include_str!("common.hlsl"), include_str!("cuts.hlsl"));
 
 pub(crate) struct SlideInputs<'a> {
     pub list: &'a ID3D12GraphicsCommandList,
@@ -67,6 +74,53 @@ pub(crate) struct Extra<'a> {
     /// STEADY's STEP: the camera step N -> N+1 over N-1 -> N (`steady::step_of`), mode 0 only; sent in cam_override's
     /// first word (unused in mode 0). None: STEP dropped for this slide (the stash motion as it is).
     pub step: Option<f32>,
+    /// STEADY's NEXT: N+1's stash (`gdfg::with_stash_pair`, made at its copy: `inputs::record_copy`), in a compute
+    /// shader's read; mode 0 only, bound at t15. Dropped (NEXT off for this slide) without N's stash, where its used
+    /// part is not N+1's `render`, where its depth form is not N's stash's, or where the shadow mask takes t15.
+    pub next_stash: Option<crate::gdfg::StashRead>,
+    /// BACK's mask of N (`super::back::mask_for`, t16), in a shader's read; used only with N's stash. None: the
+    /// steady2 word's BACK bit unset, the slide as before.
+    pub back: Option<&'a ID3D12Resource>,
+    /// `CMAC_AMD_MUDVISION_TILES` (`switches::Config::tiles`): N+1's tiles made by this pass's own tiles pass
+    /// (`tiles.hlsl`) ahead of the slide on the same list, bound at t17, the steady2 word's [`S2_TILES`] set; mode 0
+    /// with N+1's motion only. False: nothing made or bound, mode 0 as before.
+    pub tiles: bool,
+    /// STEADY2's switch bits (`steady::flag2`: CUTS, EDGEMOTION), mode 0 only. None: the switches'
+    /// (`steady::flags2`); tests give their own.
+    pub steady2: Option<u32>,
+    /// TWOSIDED's cameras: N+1 -> N's matrix (`twosided::camera_of`), mode 0 only. None: the two-sided test's
+    /// 12 % depth rule everywhere (or TWOSIDED off).
+    pub two_cam: Option<[[f32; 4]; 4]>,
+}
+
+/// Whether N+1's stash (its used `share` of a `tex` sized texture, its depth `form`: larger near, log) may stand for N+1's
+/// raw copies in mode 0 (pure): N's stash bound in the same form (`n_form`; mode 0 reads both with `mv_near_stash`), its
+/// used part N+1's `render` (the texels the raw copies are read at), and t15 free (the shadow mask's N plane goes there).
+fn next_stash_fits(share: [f32; 2], tex: [u32; 2], form: (bool, bool), n_form: Option<(bool, bool)>, render: [u32; 2], t15_free: bool) -> bool {
+    let used = [(share[0] * tex[0] as f32).round() as u32, (share[1] * tex[1] as f32).round() as u32];
+    t15_free && n_form == Some(form) && used == render
+}
+
+/// The steady2 word's TILES bit (`slide.hlsl`'s `MV_S2_TILES`), in `MvConst.stencil_mask`'s upper half (the stencil
+/// classes are 8 bits; the root signature has no word left: 62 constants and 2 tables are its 64).
+pub(crate) const S2_TILES: u32 = 1 << 17;
+/// `slide.hlsl`'s `MV_TILE_PX`: the tiles' side in output pixels (GDFG's and the gap frames' 32).
+pub(crate) const TILE_PX: u32 = 32;
+/// The tiles' texture (one texel a tile: the largest motion, the farthest surface's).
+const TILE_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+/// Slides recorded after a tiles' texture is let go (a new picture size) before it is released: the lists that read it
+/// have surely run by then (the timer reads its pairs `LAG` slides on).
+const TILE_RETIRE: u32 = 64;
+
+/// A tiles' texture's bytes (16 a texel).
+fn tile_bytes_of(t: &ID3D12Resource) -> u64 {
+    let (size, _) = size_of_tex(t);
+    u64::from(size[0]) * u64::from(size[1]) * 16
+}
+
+/// The tiles across and down for a picture of `out` (pure).
+pub(crate) fn tile_grid(out: [u32; 2]) -> [u32; 2] {
+    [out[0].div_ceil(TILE_PX).max(1), out[1].div_ceil(TILE_PX).max(1)]
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -95,11 +149,22 @@ const UI_TOL: f32 = 0.02;
 const STENCIL_ALL: u32 = 0xFF;
 /// Root constants (`common.hlsl`).
 const CONSTANTS: usize = 62;
-/// Descriptors a set takes: 16 shader resources, then 2 unordered-access views.
-const SRVS: u32 = 16;
+/// Descriptors a set takes: 19 shader resources (t16 BACK's mask, t17 TILES' tiles, t18 the cut verdict), then 2
+/// unordered-access views.
+const SRVS: u32 = 19;
+/// The cut verdict's slot (`cuts.hlsl`'s `MvCut`).
+const CUT_SLOT: usize = 18;
+/// Verdict texels in the ring, used in turn (a list recorded before may not have run yet).
+const CUT_RING: usize = 4;
+/// Read-back slots of the verdicts (the black box's counts), read `LAG` slides on as the timestamps; a texel copy
+/// into a buffer is placed at a 512-byte step.
+const CUT_BACK: u32 = PAIRS;
+const CUT_BACK_STEP: u64 = 512;
 const PER: u32 = SRVS + 2;
-/// Sets of descriptors in our heap, used in turn (lists recorded before may not have run yet).
-const SETS: u32 = 64;
+/// Sets of descriptors in our heap, used in turn (lists recorded before may not have run yet). Slide 2 takes up to
+/// three (the slide, TILES' pass, the cut pass): 128 keeps the 64 slides of headroom at three sets for slide 2 of
+/// every three.
+const SETS: u32 = 128;
 /// Timestamp pairs in the ring, how many slides on a pair is read, and the samples kept.
 const PAIRS: u32 = 64;
 const LAG: u32 = 16;
@@ -145,6 +210,8 @@ struct Consts {
     motion_scale: [f32; 2],
     input_rot: [f32; 2],
     stencil_mask: u32,
+    /// STEADY2 (`steady::flag2`, `twosided::bit`, `back::S2_BACK`, [`S2_TILES`]), sent in `stencil_mask`'s high 24 bits.
+    steady2: u32,
     stash_share: [f32; 2],
 }
 
@@ -173,7 +240,7 @@ impl Consts {
             put(pair[0].to_bits());
             put(pair[1].to_bits());
         }
-        put(self.stencil_mask);
+        put((self.stencil_mask & super::steady::flag2::STENCIL) | (self.steady2 & !super::steady::flag2::STENCIL));
         put(pack_share(self.stash_share));
         w
     }
@@ -337,6 +404,192 @@ struct Passes {
     /// Formats asked whether a shader can store to them.
     stores: Vec<(i32, bool)>,
     timer: Option<Timer>,
+    /// TILES' pass (`mv_tiles` in [`SOURCE`], the slide's root signature): built with the passes when the switch is on
+    /// ([`warm`]), else the first time a slide asks for it; Err once it failed (no tiles, the slides as before).
+    tiles_pipe: Option<Result<ID3D12PipelineState, ()>>,
+    /// The tiles' texture and its grid (at rest in a compute shader's read).
+    tile_tex: Option<(ID3D12Resource, [u32; 2])>,
+    /// Tiles' textures let go at a new picture size, with the slide count they were let go at.
+    retired: Vec<(ID3D12Resource, u64)>,
+    /// Slides recorded (for [`TILE_RETIRE`]).
+    slides: u64,
+    /// The cut pass (STEADY2's CUTS), built with the passes when the switch is on ([`warm`]), else the first time a
+    /// slide asks for it (tests); Err: it did not build (no cut pass).
+    cuts: Option<Result<Cuts, ()>>,
+}
+
+/// The cut pass (`cuts.hlsl`): its pipeline, a ring of verdict texels (R32G32B32A32_FLOAT, at rest in unordered
+/// access) and their read-back for the black box's counts (never waited for: a slot is read `LAG` slides on, and
+/// only once its own list has been seen run, [`SlotRan`]).
+struct Cuts {
+    pipe: ID3D12PipelineState,
+    tex: Vec<ID3D12Resource>,
+    next: usize,
+    back: Option<ID3D12Resource>,
+    slot: u32,
+    /// Each read-back slot's copy in flight: set once the list that copies into it has run (or will never run).
+    ran: [Option<std::sync::Arc<std::sync::atomic::AtomicBool>>; CUT_BACK as usize],
+}
+
+/// A read-back slot's lease, held with the slide's list (`inputs::hold_until_run`): let go behind the list's own
+/// signal on its own queue's fence (`dlssfg`'s retiring), by the present queue once it ran unsignalled, or at once
+/// where the list was never sent. Its drop says the slot's copy has landed or never will: reading it then is safe.
+struct SlotRan(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for SlotRan {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// What the read of a slot `LAG` slides back does (pure): nothing written there, read it (its list has run), or skip
+/// it (its list not seen run yet: the queue is more than `LAG` slides behind; counted, never waited for).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotRead {
+    Empty,
+    Read,
+    Skip,
+}
+
+fn slot_read(ran: Option<bool>) -> SlotRead {
+    match ran {
+        None => SlotRead::Empty,
+        Some(true) => SlotRead::Read,
+        Some(false) => SlotRead::Skip,
+    }
+}
+
+/// The black box's counts since the start (1016 aux 1): verdicts read back, of them cuts, mode-0 slides recorded
+/// with EDGEMOTION.
+static CUTS_JUDGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CUTS_FOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EDGE_SLIDES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Verdict slots skipped because their list was not yet seen run when they came up (1016 aux 1's note).
+static CUTS_UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [verdicts read back, cuts among them, slides with EDGEMOTION] since the start.
+pub(crate) fn cut_counts() -> [u64; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [CUTS_JUDGED.load(Relaxed), CUTS_FOUND.load(Relaxed), EDGE_SLIDES.load(Relaxed)]
+}
+
+/// Verdict slots skipped since the start, their list not yet seen run ([`SlotRan`]).
+pub(crate) fn cut_unread() -> u64 {
+    CUTS_UNREAD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts one read-back verdict texel (x 1 a cut, w 1 + the points judged; all 0: its list never ran). Pure.
+fn count_verdict(v: [f32; 4]) -> Option<bool> {
+    (v[3] >= 1.0).then_some(v[0] > 0.5)
+}
+
+impl Cuts {
+    fn new(device: &ID3D12Device, root: &ID3D12RootSignature) -> windows::core::Result<Cuts> {
+        let code = crate::host::compile(CUTS_SOURCE, s!("mv_cuts"), s!("cs_5_1"))?;
+        let texel = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 1,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let buffer = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: u64::from(CUT_BACK) * CUT_BACK_STEP,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        // SAFETY: plain creations of our own pipeline, texels and read-back buffer.
+        unsafe {
+            let pipe = device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })?;
+            let mut tex = Vec::with_capacity(CUT_RING);
+            for _ in 0..CUT_RING {
+                let mut made: Option<ID3D12Resource> = None;
+                device.CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &texel,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                    &mut made,
+                )?;
+                tex.push(made.ok_or_else(windows::core::Error::empty)?);
+            }
+            // (No read-back: the counts stay 0; the verdicts are made and used as ever.)
+            let mut back: Option<ID3D12Resource> = None;
+            let _ = device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                D3D12_HEAP_FLAG_NONE,
+                &buffer,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            );
+            super::memory::made(u64::from(CUT_BACK) * CUT_BACK_STEP + CUT_RING as u64 * 65536);
+            Ok(Cuts { pipe, tex, next: 0, back, slot: 0, ran: [const { None }; CUT_BACK as usize] })
+        }
+    }
+
+    /// The next verdict texel of the ring.
+    fn texel(&mut self) -> ID3D12Resource {
+        let t = self.tex[self.next].clone();
+        self.next = (self.next + 1) % CUT_RING;
+        t
+    }
+
+    /// The read-back slot for this slide (its lease held with the list being recorded), after the one `LAG` slides
+    /// back is read where its list has been seen run; where not, it is skipped and counted ([`cut_unread`]).
+    fn back_slot(&mut self) -> Option<u32> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        let back = self.back.clone()?;
+        let at = self.slot;
+        self.slot = (at + 1) % CUT_BACK;
+        let old = (at + CUT_BACK - LAG) % CUT_BACK;
+        let read = slot_read(self.ran[old as usize].take().map(|r| r.load(Acquire)));
+        if read == SlotRead::Skip {
+            CUTS_UNREAD.fetch_add(1, Relaxed);
+        }
+        if read == SlotRead::Read {
+            let (b, e) = (old as usize * CUT_BACK_STEP as usize, old as usize * CUT_BACK_STEP as usize + 16);
+            let range = D3D12_RANGE { Begin: b, End: e };
+            let mut data = std::ptr::null_mut();
+            // SAFETY: our read-back buffer, mapped for the slot; its words are cleared so a slot whose list never ran
+            // is not counted twice.
+            unsafe {
+                if back.Map(0, Some(&range), Some(&mut data)).is_ok() {
+                    let words = data.cast::<u8>().add(b).cast::<f32>();
+                    let v = [words.read(), words.add(1).read(), words.add(2).read(), words.add(3).read()];
+                    for k in 0..4 {
+                        words.add(k).write(0.0);
+                    }
+                    back.Unmap(0, Some(&range));
+                    if let Some(cut) = count_verdict(v) {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        CUTS_JUDGED.fetch_add(1, Relaxed);
+                        if cut {
+                            CUTS_FOUND.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::inputs::hold_until_run(Box::new(SlotRan(ran.clone())));
+        self.ran[at as usize] = Some(ran);
+        Some(at)
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded; used under `PASSES`' lock.
@@ -345,7 +598,7 @@ unsafe impl Send for Passes {}
 static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
 
 impl Passes {
-    fn new(device: &ID3D12Device) -> windows::core::Result<Passes> {
+    fn new(device: &ID3D12Device, tiles: bool, cuts: bool) -> windows::core::Result<Passes> {
         let code = crate::host::compile(SOURCE, s!("slide"), s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
@@ -362,8 +615,106 @@ impl Passes {
                 NodeMask: 0,
             })?;
             let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            Ok(Passes { device: device.clone(), root, pipe, heap, step, next: 0, stores: Vec::new(), timer: Timer::new(device) })
+            let mut p = Passes {
+                device: device.clone(),
+                root,
+                pipe,
+                heap,
+                step,
+                next: 0,
+                stores: Vec::new(),
+                timer: Timer::new(device),
+                tiles_pipe: None,
+                tile_tex: None,
+                retired: Vec::new(),
+                slides: 0,
+                cuts: None,
+            };
+            if tiles {
+                p.tiles_pipe();
+            }
+            if cuts {
+                p.cuts_pass();
+            }
+            Ok(p)
         }
+    }
+
+    /// The cut pass, built the first time (a failure said once, then None every time): by [`warm`] when the switch
+    /// is on, so never on the present path then; tests that ask for CUTS without the switch build it at their first slide.
+    fn cuts_pass(&mut self) -> Option<&mut Cuts> {
+        if self.cuts.is_none() {
+            self.cuts = Some(Cuts::new(&self.device, &self.root).map_err(|e| tracing::warn!(error = %e, "mud-vision: the cut pass did not build; no cut verdicts")));
+        }
+        self.cuts.as_mut().and_then(|r| r.as_mut().ok())
+    }
+
+    /// TILES' pipeline, built the first time (a failure said once, then None every time).
+    fn tiles_pipe(&mut self) -> Option<ID3D12PipelineState> {
+        if self.tiles_pipe.is_none() {
+            let made = crate::host::compile(SOURCE, s!("mv_tiles"), s!("cs_5_1")).and_then(|code| {
+                // SAFETY: the slide's root signature (the same RS string); a plain creation.
+                unsafe {
+                    self.device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&self.root),
+                        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                        ..Default::default()
+                    })
+                }
+            });
+            self.tiles_pipe = Some(made.map_err(|e| tracing::warn!(error = %e, "mud-vision: the tiles pass did not build; slide 2 without tiles")));
+        }
+        self.tiles_pipe.as_ref().and_then(|r| r.as_ref().ok()).cloned()
+    }
+
+    /// The tiles' texture for a picture of `out` (at rest in a compute shader's read); a texture of another grid is
+    /// retired, released [`TILE_RETIRE`] slides on.
+    fn tiles_for(&mut self, out: [u32; 2]) -> Option<ID3D12Resource> {
+        let grid = tile_grid(out);
+        let slides = self.slides;
+        self.retired.retain(|(t, at)| {
+            let keep = slides < at.saturating_add(u64::from(TILE_RETIRE));
+            if !keep {
+                super::memory::freed(tile_bytes_of(t));
+            }
+            keep
+        });
+        if let Some((t, g)) = &self.tile_tex
+            && *g == grid
+        {
+            return Some(t.clone());
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(grid[0]),
+            Height: grid[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: TILE_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation of a texture of ours.
+        unsafe {
+            self.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    None,
+                    &mut made,
+                )
+                .ok()?;
+        }
+        let made = made?;
+        super::memory::made(tile_bytes_of(&made));
+        if let Some((old, _)) = self.tile_tex.replace((made.clone(), grid)) {
+            self.retired.push((old, slides));
+        }
+        Some(made)
     }
 
     /// Whether a shader can store to a texture of `format`.
@@ -381,7 +732,7 @@ impl Passes {
         fits
     }
 
-    /// The slide's descriptors (`srvs` t0-t15, then `out` u0 and u1) in the next set; the table's first.
+    /// The slide's descriptors (`srvs`, t0 on, then `out` u0 and u1) in the next set; the table's first.
     /// `fill`: u1 is the revealed fill's counter (`fill::write_count_uav`), else null.
     fn table(
         &mut self,
@@ -397,7 +748,9 @@ impl Passes {
             let gpu = self.heap.GetGPUDescriptorHandleForHeapStart();
             let cpu_at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + ((at + k) * self.step) as usize };
             for (k, srv) in srvs.iter().enumerate() {
-                let format = srv.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |(_, f)| readable(f));
+                // (t16 is read as uint: its null view so too.)
+                let none = if k == 16 { super::back::MASK_FORMAT } else { DXGI_FORMAT_R8G8B8A8_UNORM };
+                let format = srv.map_or(none, |(_, f)| readable(f));
                 let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                     Format: format,
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -468,7 +821,8 @@ pub(crate) fn warm(device: &ID3D12Device) -> bool {
     if let Some(done) = PASSES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return done.is_ok();
     }
-    let made = Passes::new(device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
+    let cfg = super::switches::config();
+    let made = Passes::new(device, cfg.tiles, cfg.cuts).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"));
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() && made.is_err() {
         super::switches::turn_off(super::OffReason::PassesFailed);
@@ -486,7 +840,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
         let made = crate::host::host().ok_or(()).and_then(|h| {
-            Passes::new(&h.device).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
+            Passes::new(&h.device, i.extra.tiles, super::switches::config().cuts).map_err(|e| tracing::warn!(error = %e, "mud-vision: the slide pass did not build; no slides"))
         });
         if made.is_err() {
             super::switches::turn_off(super::OffReason::PassesFailed);
@@ -575,7 +929,8 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         srvs[6] = Some((f, crate::gdfg::gapframe::FIELD_FORMAT));
         flags |= flag::FOLLOW;
     }
-    // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before.)
+    // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before. TWOSIDED's STEADY2 bits kept for below.)
+    let mut two_bits = 0;
     if i.mode == MODE_NEXT {
         let mut steady = super::steady::flags();
         // (GLASS, HALO and GAPS read t5: only with N's own depth bound, else the three bits are dropped and t5 stays
@@ -585,15 +940,83 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
             None => steady &= !super::steady::flag::OWN_DEPTH,
         }
         // (STEP: the ratio in cam_override's first word, unused in mode 0; none known, the bit dropped.)
-        match i.extra.step.filter(|r| steady & super::steady::flag::STEP != 0 && r.is_finite() && *r > 0.0) {
-            Some(r) => {
-                let mut m = UNIT;
-                m[0][0] = r;
-                cam = Some(m);
-            }
-            None => steady &= !super::steady::flag::STEP,
+        let step = i.extra.step.filter(|r| steady & super::steady::flag::STEP != 0 && r.is_finite() && *r > 0.0);
+        if step.is_none() {
+            steady &= !super::steady::flag::STEP;
         }
+        // (NEXT: N+1's stash at t15, read in place of N+1's raw copies; not fitting, the bit dropped and t15 as it was.
+        // Counted for 1008 aux 3.)
+        if steady & super::steady::flag::NEXT != 0 && i.next.is_some() {
+            let n_form = i.n_stash.as_ref().map(|s| (s.near_larger, s.log_depth));
+            let fits = i.extra.next_stash.as_ref().filter(|e| {
+                next_stash_fits(e.share, size_of_tex(&e.tex).0, (e.near_larger, e.log_depth), n_form, [render[0] as u32, render[1] as u32], srvs[15].is_none())
+            });
+            match fits {
+                Some(e) => srvs[15] = Some((&e.tex, DXGI_FORMAT_R16G16B16A16_FLOAT)),
+                None => steady &= !super::steady::flag::NEXT,
+            }
+            super::inputs::next_counted(fits.is_some());
+        } else {
+            steady &= !super::steady::flag::NEXT;
+        }
+        // (TWOSIDED: its bits in STEADY2; with N+1 -> N's cameras, their matrix in cam_override, scaled so that its
+        // first word stays STEP's ratio. Off: STEP's matrix as before.)
+        let (two, m) = super::twosided::pack_camera(super::twosided::asked().0, i.extra.two_cam, step);
+        if m.is_some() {
+            cam = m;
+        }
+        two_bits = two;
         flags |= steady;
+    }
+    p.slides += 1;
+    // (TILES: N+1's tiles made by our tiles pass just ahead of the slide, read at t17; mode 0 with N+1's motion only.
+    // The pass or its texture not had: the bit unset, the slide as before.)
+    let tiles: Option<(ID3D12PipelineState, ID3D12Resource)> = if i.extra.tiles && i.mode == MODE_NEXT && i.next.is_some() {
+        p.tiles_pipe().and_then(|pipe| p.tiles_for(out_size).map(|tex| (pipe, tex)))
+    } else {
+        None
+    };
+    // (STEADY2, mode 0 only: CUTS needs N's stash (a slide of N) and N+1's copies, and the cut pass built; N's own
+    // depth bound for it judges N's depth like with like (CUTS_OWN), else only the mean motion is judged.)
+    use super::steady::flag2;
+    let mut steady2 = 0;
+    let mut cut: Option<(ID3D12Resource, Option<u32>)> = None;
+    if i.mode == MODE_NEXT && i.next.is_some() {
+        steady2 = i.extra.steady2.unwrap_or_else(super::steady::flags2) & (flag2::CUTS | flag2::EDGEMOTION);
+        if steady2 & flag2::CUTS != 0 && i.n_stash.is_some() {
+            // (Built by `warm` with the switch on: never compiled here then.)
+            if let Some(c) = p.cuts_pass() {
+                let t = c.texel();
+                cut = Some((t, c.back_slot()));
+            }
+        }
+        if cut.is_none() {
+            steady2 &= !flag2::CUTS;
+        }
+        if steady2 & flag2::EDGEMOTION != 0 {
+            EDGE_SLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let mut cut_srvs: [Option<(&ID3D12Resource, DXGI_FORMAT)>; SRVS as usize] = [None; SRVS as usize];
+    if let Some((t, _)) = &cut {
+        srvs[CUT_SLOT] = Some((t, DXGI_FORMAT_R32G32B32A32_FLOAT));
+        cut_srvs[3] = srvs[3];
+        cut_srvs[4] = srvs[4];
+        if let Some(d) = i.extra.n_depth {
+            cut_srvs[5] = Some((d, size_of_tex(d).1.Format));
+            steady2 |= flag2::CUTS_OWN;
+        }
+    }
+    // (TWOSIDED's, mode 0 only: one STEADY2 word for every part, each bit its own.)
+    steady2 |= two_bits;
+    // (BACK's mask at t16, only with N's stash (its used share addresses it); the steady2 word's bit says so.)
+    if let Some(b) = i.extra.back.filter(|_| flags & flag::STASH != 0) {
+        srvs[16] = Some((b, super::back::MASK_FORMAT));
+        steady2 |= super::back::S2_BACK;
+    }
+    if let Some((_, tex)) = &tiles {
+        srvs[17] = Some((tex, TILE_FORMAT));
+        steady2 |= S2_TILES;
     }
     let consts = Consts {
         cam_override: cam.unwrap_or(UNIT),
@@ -608,6 +1031,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         motion_scale: scale,
         input_rot: i.extra.rot.unwrap_or([0.0; 2]),
         stencil_mask: STENCIL_ALL,
+        steady2,
         stash_share,
     }
     .pack();
@@ -625,14 +1049,25 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
     if super::capture::wanted() {
         *LAST_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(consts);
     }
+    let cut_table = cut.as_ref().map(|(t, _)| p.table(&cut_srvs, (t, DXGI_FORMAT_R32G32B32A32_FLOAT), false));
     let table = p.table(&srvs, (i.out.0, od.Format), flags & flag::FILL != 0);
+    // (The tiles pass's set: the slide's inputs without t17 and t18 (the cut verdict, written after it), u0 the tiles.)
+    let tiles_table = tiles.as_ref().map(|(_, tex)| {
+        let mut ins = srvs;
+        ins[17] = None;
+        ins[CUT_SLOT] = None;
+        p.table(&ins, (tex, TILE_FORMAT), false)
+    });
     let list = i.list;
-    // SAFETY: an open list; our heap, root signature and pipeline; the inputs moved to a shader's read and put
-    // back, `out` to unordered access and back.
+    // SAFETY: an open list; our heap, root signature and pipelines; the inputs moved to a shader's read and put
+    // back, `out` to unordered access and back, the tiles to unordered access for their pass and back to a read.
     unsafe {
         let mut before: Vec<_> = moved.iter().map(|(t, s)| tr(t, *s, READ)).collect();
         if i.out.1 != UAV {
             before.push(tr(i.out.0, i.out.1, UAV));
+        }
+        if let Some((_, tex)) = &tiles {
+            before.push(tr(tex, READ, UAV));
         }
         if !before.is_empty() {
             list.ResourceBarrier(&before);
@@ -640,8 +1075,24 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         let stamp = p.timer.as_mut().map(|t| t.begin(list));
         list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
         list.SetComputeRootSignature(&p.root);
-        list.SetPipelineState(&p.pipe);
         list.SetComputeRoot32BitConstants(0, CONSTANTS as u32, consts.as_ptr().cast(), 0);
+        if let (Some((pipe, tex)), Some(t)) = (&tiles, tiles_table) {
+            let grid = tile_grid(out_size);
+            list.SetPipelineState(pipe);
+            list.SetComputeRootDescriptorTable(1, t);
+            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: t.ptr + u64::from(SRVS * p.step) });
+            list.Dispatch(grid[0].div_ceil(8), grid[1].div_ceil(8), 1);
+            list.ResourceBarrier(&[tr(tex, UAV, READ)]);
+        }
+        // (CUTS: the verdict for N -> N+1 first, into this slide's texel, then read by the slide at t18.)
+        if let (Some((t, _)), Some(ct), Some(Ok(c))) = (&cut, cut_table, p.cuts.as_ref()) {
+            list.SetPipelineState(&c.pipe);
+            list.SetComputeRootDescriptorTable(1, ct);
+            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: ct.ptr + u64::from(SRVS * p.step) });
+            list.Dispatch(1, 1, 1);
+            list.ResourceBarrier(&[tr(t, UAV, READ)]);
+        }
+        list.SetPipelineState(&p.pipe);
         list.SetComputeRootDescriptorTable(1, table);
         list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(SRVS * p.step) });
         list.Dispatch(out_size[0].div_ceil(8), out_size[1].div_ceil(8), 1);
@@ -665,6 +1116,32 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
             });
         }
         list.ResourceBarrier(&after);
+        // (CUTS: the verdict texel back at rest, after a copy for the black box's counts when there is a slot.)
+        if let (Some((t, slot)), Some(Ok(c))) = (&cut, p.cuts.as_ref()) {
+            match (slot, c.back.as_ref()) {
+                (Some(at), Some(back)) => {
+                    list.ResourceBarrier(&[tr(t, READ, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    let dst = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(back),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: u64::from(*at) * CUT_BACK_STEP,
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R32G32B32A32_FLOAT, Width: 1, Height: 1, Depth: 1, RowPitch: 256 },
+                            },
+                        },
+                    };
+                    let src = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(t),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    };
+                    list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                    list.ResourceBarrier(&[tr(t, D3D12_RESOURCE_STATE_COPY_SOURCE, UAV)]);
+                }
+                _ => list.ResourceBarrier(&[tr(t, READ, UAV)]),
+            }
+        }
     }
     true
 }
@@ -701,10 +1178,107 @@ mod tests {
     fn source_compiles() {
         let code = crate::host::compile(super::SOURCE, s!("slide"), s!("cs_5_1")).expect("slide shader");
         assert!(!code.is_empty());
+        let tiles = crate::host::compile(super::SOURCE, s!("mv_tiles"), s!("cs_5_1")).expect("tiles pass");
+        assert!(!tiles.is_empty());
+        // (The cut pass: its own small source, the same root signature.)
+        let cuts = crate::host::compile(super::CUTS_SOURCE, s!("mv_cuts"), s!("cs_5_1")).expect("cut pass");
+        assert!(!cuts.is_empty());
+        assert!(super::SOURCE.contains("numDescriptors=19") && CUT_SLOT == SRVS as usize - 1);
+        assert!(include_str!("cuts.hlsl").contains("register(t18)"));
+    }
+
+    /// TILES' bit, tile size and slot are the shader's (and the twin's); the steady2 word never meets the classes.
+    #[test]
+    fn tiles_bits_and_slot_match_the_shader() {
+        let src = include_str!("slide.hlsl");
+        assert!(src.contains("#define MV_S2_TILES (1u << 17)") && S2_TILES == 1 << 17);
+        assert_eq!(crate::gdfg::mudvision::twin::S2_TILES, S2_TILES);
+        assert!(src.contains("#define MV_TILE_PX 32.0") && TILE_PX == 32);
+        assert!(src.contains("Texture2D<float4> MvTiles : register(t17);") && SRVS == 19);
+        assert!(include_str!("common.hlsl").contains("DescriptorTable(SRV(t0, numDescriptors=19))"));
+        assert!(include_str!("tiles.hlsl").contains("void mv_tiles(uint3 id : SV_DispatchThreadID)"));
+        assert_eq!(S2_TILES & STENCIL_ALL, 0);
+        assert_eq!(tile_grid([3840, 2160]), [120, 68]);
+        assert_eq!(tile_grid([2560, 1440]), [80, 45]);
+        assert_eq!(tile_grid([1, 1]), [1, 1]);
+    }
+
+    /// STEADY2 rides in stencil_mask's high bits, the classes in its low 8 (`MV_STENCIL`), as `steady::flag2` says.
+    #[test]
+    fn steady2_packs_above_the_stencil_classes() {
+        use super::super::steady::flag2;
+        let c = Consts {
+            cam_override: UNIT,
+            shadow_n1: UNIT,
+            shadow_n: UNIT,
+            a: 0.5,
+            mode: MODE_NEXT,
+            flags: 0,
+            ui_tol: UI_TOL,
+            out_size: [8.0, 8.0],
+            render_size: [8.0, 8.0],
+            motion_scale: [1.0, 1.0],
+            input_rot: [0.0; 2],
+            stencil_mask: STENCIL_ALL,
+            steady2: flag2::CUTS | flag2::EDGEMOTION | flag2::CUTS_OWN,
+            stash_share: [1.0, 1.0],
+        }
+        .pack();
+        assert_eq!(c[60], 0xFF | (1 << 8) | (1 << 9) | (1 << 10));
+        let common = include_str!("common.hlsl");
+        for d in ["#define MV_STEADY2_CUTS (1u << 8)", "#define MV_STEADY2_EDGEMOTION (1u << 9)", "#define MV_STEADY2_CUTS_OWN (1u << 10)", "#define MV_STENCIL (stencil_mask & 0xFFu)"] {
+            assert!(common.contains(d), "{d}");
+        }
+        assert_eq!(flag2::STENCIL & (flag2::CUTS | flag2::EDGEMOTION | flag2::CUTS_OWN), 0);
+        // (No class test reads stencil_mask whole: the high bits never meet a class.)
+        for f in [include_str!("slide.hlsl"), include_str!("steady.hlsl")] {
+            assert!(!f.contains("& stencil_mask)"));
+        }
+    }
+
+    /// A verdict slot is read only once the lease held with its list has gone (no fence waited for).
+    #[test]
+    fn a_verdict_slot_is_read_only_once_its_list_ran() {
+        use std::sync::atomic::{AtomicBool, Ordering::Acquire};
+        assert_eq!(slot_read(None), SlotRead::Empty, "nothing copied there");
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let lease = SlotRan(ran.clone());
+        assert_eq!(slot_read(Some(ran.load(Acquire))), SlotRead::Skip, "its list not seen run: skipped, never waited for");
+        // (The lease goes behind the list's own signal, or at once where the list was never sent.)
+        drop(lease);
+        assert_eq!(slot_read(Some(ran.load(Acquire))), SlotRead::Read);
+    }
+
+    /// A read-back verdict texel: counted when its list ran (w 1 + the points judged), a cut when x is 1.
+    #[test]
+    fn verdicts_count_only_once_written() {
+        assert_eq!(count_verdict([0.0; 4]), None);
+        assert_eq!(count_verdict([0.0, 0.01, 0.1, 1.0]), Some(false));
+        assert_eq!(count_verdict([1.0, 0.3, 0.0, 1.0]), Some(true));
+        assert_eq!(count_verdict([1.0, 0.0, 0.9, 577.0]), Some(true));
     }
 
     /// The constants land where `common.hlsl`'s packing puts them: 3 matrices (48 words), then a, mode, flags,
     /// ui_tol, the four pairs, stencil_mask and the stash share; 62 in all.
+    fn unpacked_plain() -> Consts {
+        Consts {
+            cam_override: UNIT,
+            shadow_n1: UNIT,
+            shadow_n: UNIT,
+            a: 0.5,
+            mode: MODE_NEXT,
+            flags: 0,
+            ui_tol: UI_TOL,
+            out_size: [64.0, 64.0],
+            render_size: [64.0, 64.0],
+            motion_scale: [1.0, 1.0],
+            input_rot: [0.0, 0.0],
+            stencil_mask: 0,
+            steady2: 0,
+            stash_share: [1.0, 1.0],
+        }
+    }
+
     #[test]
     fn constants_follow_the_cbuffer() {
         let mut cam = UNIT;
@@ -722,6 +1296,7 @@ mod tests {
             motion_scale: [1.0, -1.0],
             input_rot: [0.0, 0.0],
             stencil_mask: STENCIL_ALL,
+            steady2: 0,
             stash_share: [1.0, 0.5],
         }
         .pack();
@@ -736,6 +1311,14 @@ mod tests {
         assert_eq!(f32::from_bits(c[57]), -1.0);
         assert_eq!(c[60], 0xFF);
         assert_eq!(c[61], 0xFFFF | (32768 << 16));
+        // (STEADY2 above the classes in the same word: a class test reads the low 8 bits alone (MV_STENCIL).)
+        let two = super::super::twosided::bit::ON | super::super::twosided::bit::CAM;
+        let mut d = Consts { steady2: two, stencil_mask: STENCIL_ALL, ..unpacked_plain() };
+        assert_eq!(d.pack()[60], 0xFF | two);
+        d.stencil_mask = 0x1FF;
+        assert_eq!(d.pack()[60], 0xFF | two, "a class mask past 8 bits never reaches STEADY2");
+        d.steady2 |= 0x7F;
+        assert_eq!(d.pack()[60], 0xFF | two, "STEADY2 never reaches the classes");
         // (The root signature's count is the same.)
         assert!(SOURCE.contains("num32BitConstants=62"));
     }
@@ -1071,7 +1654,20 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None },
+                    extra: Extra {
+                        shadow: None,
+                        surfaces: None,
+                        reflect: None,
+                        rot: None,
+                        follow: None,
+                        n_depth: None,
+                        step: None,
+                        next_stash: None,
+                        back: None,
+                        tiles: false,
+                        two_cam: None,
+                        steady2: None,
+                    },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());

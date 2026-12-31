@@ -19,6 +19,9 @@
 //!   is the background's and the mover lies that way, that is the mover, pulled out over what it reveals (the
 //!   dark specks beyond the trailing side). Now of the starts' sources the nearest to x whose surface is clearly
 //!   farther (by 5 %) than that fallback's; none, the fallback as before.
+//! - **gap-ahead** (`CMAC_AMD_MUDVISION_GAPAHEAD`, `super::gapahead`): GDFG's classed, reactive and thin rules: a
+//!   classed, reactive or thin point whose own surface is still at x - s v(x) keeps it, never a farther surface
+//!   (the hair specks on slides 0-1); a reactive one is pulled toward N's own point as mode 0 pulls.
 
 #[cfg(test)]
 pub(crate) mod twin {
@@ -73,13 +76,66 @@ pub(crate) mod twin {
         /// `CMAC_AMD_MUDVISION_STEADY`'s chase (the ahead pass's ext.w bit 8 with `reveal`, the mending pass's
         /// prm.w bit 4 with `dilate`): a chase camera's subject still on the picture over a streaming background.
         pub chase: bool,
-        /// `CMAC_AMD_MUDVISION_STEADY`'s fill (the ahead pass's ext.w bit 16 with `chase`): a wide reveal band takes
-        /// the background mirrored about the chase walk's edge, not the edge's texel stretched over it.
-        pub fill: bool,
+        /// `CMAC_AMD_MUDVISION_STEADY`'s ground (the ahead pass's ext.w bit 1024, with `chase`): the CHASE walk takes
+        /// only a texel moving the background's way (GDFG's 0.35 edge guard), over the whole band.
+        pub ground: bool,
+        /// `CMAC_AMD_MUDVISION_GAPAHEAD`'s class (ext.w bit 16, `gapframe.rs`' hold): a classed point still on its
+        /// surface along its own motion keeps it, never a farther surface.
+        pub class: bool,
+        /// Its react (bit 32): a reactive point (half or more) holds as a classed one, and is pulled toward N's own
+        /// point by its level. Sent only while mode 0 pulls (STEADY's REACT off), so not in [`ALL`].
+        pub react: bool,
+        /// Its thin (bit 64): a point on a thin run of the stash (1 + 2 rims or fewer) holds as a classed one.
+        pub thin: bool,
+        /// Its point read (bit 128, by name only): a thin source read as one point of the picture.
+        pub point: bool,
+        /// `CMAC_AMD_MUDVISION_EDGEMOTION` (the ahead pass's ext.w bit 2048): GDFG's FG3e edge motion, where every start
+        /// left the picture a fallback source that does not go x's own way (the 0.35 rule) walked off toward x, the
+        /// reveal's pick and CHASE not asked.
+        pub edge_motion: bool,
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, fill: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, fill: true };
+    /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
+    const GROUND_SPEED: f32 = 0.35;
+    const GROUND_COS: f32 = 0.7;
+    /// `MV_GROUND_REACH`: GROUND's 4 points around, pixels off.
+    const GROUND_REACH: f32 = 2.0;
+    /// `mv_ground`: motion v goes background motion g's way (size: texels a share).
+    fn ground_way(v: [f32; 2], g: [f32; 2], size: [f32; 2]) -> bool {
+        let (a, b) = (mul(v, size), mul(g, size));
+        let (la, lb) = (len(a), len(b));
+        a[0] * b[0] + a[1] * b[1] > GROUND_COS * la * lb && la >= GROUND_SPEED * lb
+    }
+
+    pub(crate) const NONE: Parts = Parts {
+        holes: false,
+        dilate: false,
+        reveal: false,
+        shadow: false,
+        sharp: false,
+        chase: false,
+        ground: false,
+        class: false,
+        react: false,
+        thin: false,
+        point: false,
+        edge_motion: false,
+    };
+    /// What the slides get by default (STEADY's REACT on, so no react).
+    pub(crate) const ALL: Parts = Parts {
+        holes: true,
+        dilate: true,
+        reveal: true,
+        shadow: false,
+        sharp: false,
+        chase: true,
+        ground: true,
+        class: true,
+        react: false,
+        thin: true,
+        point: false,
+        edge_motion: true,
+    };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -142,10 +198,17 @@ pub(crate) mod twin {
     /// frame ago is not on the ground in N's stash (under a still caster: a chase camera's own car) votes in the
     /// caster's frame instead.
     pub(crate) fn follow_field_with(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool) -> Img {
+        follow_field_back(stash, pic, last, k, gates, chase, None)
+    }
+
+    /// [`follow_field_with`] with N's BACK mask (`back::twin::mask` at the stash's size, the field pass's T5 with prm.y
+    /// 1): an edge's vote is moved only where the mask's change detector says its light changed the right way
+    /// (lighter behind, darker ahead), and still where it says unchanged.
+    pub(crate) fn follow_field_back(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>) -> Img {
         let now = light(stash, pic);
         let prev = last.map(|l| light(stash, l));
         let grown = bounds(stash, k);
-        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase));
+        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase, mask));
         zone(&raw, &now, k)
     }
 
@@ -184,7 +247,8 @@ pub(crate) mod twin {
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
     #[allow(clippy::too_many_arguments)]
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool) -> [f32; 4] {
+    #[allow(clippy::too_many_arguments)]
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -372,9 +436,13 @@ pub(crate) mod twin {
                 } else if same(v2(te), vg, size) {
                     let (n, l) = (at(now, e), at(prev, el));
                     let (lighter, darker) = if side == 0 { (n, l) } else { (l, n) };
-                    if darker < SHADOW_MOVED * lighter {
+                    // (BACK: the change detector at e; none given, 24: every vote as before.)
+                    let sh = mask.map_or(24, |mk| mk.load(e[0].floor() as i32, e[1].floor() as i32)[0] as u32);
+                    let want = if side == 0 { 16 } else { 8 };
+                    let changed = sh & want != 0;
+                    if darker < SHADOW_MOVED * lighter && changed {
                         moved += 1;
-                    } else if darker > SHADOW_STILL * lighter {
+                    } else if darker > SHADOW_STILL * lighter || sh & 24 == 0 {
                         still += 1;
                     }
                 }
@@ -463,13 +531,6 @@ pub(crate) mod twin {
     const CHASE_STILL: f32 = 1.0;
     /// `MV_CHASE_MOST`: the chase walk's most texels.
     const CHASE_MOST: i32 = 64;
-    /// `MV_FILL_NARROW`, `MV_FILL_PAST`, `MV_FILL_RUN`, `MV_FILL_REFINE`: FILL where s |vb| is over the first
-    /// (texels), mirrored about a pivot that many texels past the edge, the edge the first of that many farther
-    /// texels in a row, refined by that many halvings.
-    const FILL_NARROW: f32 = 3.0;
-    const FILL_PAST: f32 = 1.5;
-    const FILL_RUN: i32 = 3;
-    const FILL_REFINE: i32 = 4;
 
     fn len(v: [f32; 2]) -> f32 {
         (v[0] * v[0] + v[1] * v[1]).sqrt()
@@ -509,12 +570,11 @@ pub(crate) mod twin {
                 let mut best = c;
                 let mut bq = (x as i32, y as i32);
                 let mut nb = nc * (1.0 + DILATE_NEARER);
-                let hole = chase && chase_hole(stash, (x as i32, y as i32), nc, size);
                 for j in -1..=1 {
                     for i in -1..=1 {
                         let q = ((x as i32 + i).clamp(0, stash.w as i32 - 1), (y as i32 + j).clamp(0, stash.h as i32 - 1));
                         let t = stash.load(q.0, q.1);
-                        if t[2] > nb && !(chase && !hole && chase_still_over(t, c, size)) {
+                        if t[2] > nb && !(chase && chase_still_over(t, c, size)) {
                             nb = t[2];
                             best = t;
                             bq = q;
@@ -534,24 +594,6 @@ pub(crate) mod twin {
     /// mover's distance from it.
     fn chase_still_over(t: [f32; 4], c: [f32; 4], size: [f32; 2]) -> bool {
         len(mul([t[0], t[1]], size)) < CHASE_STILL && len(mul(sub([c[0], c[1]], [t[0], t[1]]), size)) > CHASE_MOVER
-    }
-
-    /// CHASE's hole (`mend`'s `hole`): the nearer still surface on both sides of p along a row or a column, within 2
-    /// texels each way, the two sides at one depth (within `HOLE_DEPTH`): p a hole 1 or 2 texels wide in it
-    /// (alpha-tested hair's depth), never its outline (the surface on one side only) nor a corner's ground.
-    fn chase_hole(stash: &Img, (x, y): (i32, i32), nc: f32, size: [f32; 2]) -> bool {
-        let side = |t: [f32; 4]| t[2] > nc * (1.0 + DILATE_NEARER) && len(mul([t[0], t[1]], size)) < CHASE_STILL;
-        let pair = |a: [f32; 4], b: [f32; 4]| (a[2] - b[2]).abs() <= HOLE_DEPTH * a[2].max(b[2]).max(1e-30);
-        let mut hole = false;
-        for (dx, dy) in [(1, 0), (0, 1)] {
-            let s0 = stash.load(x - dx, y - dy);
-            let s1 = stash.load(x + dx, y + dy);
-            let s2 = stash.load(x - 2 * dx, y - 2 * dy);
-            let s3 = stash.load(x + 2 * dx, y + 2 * dy);
-            let (h0, h1, h2, h3) = (side(s0), side(s1), side(s2), side(s3));
-            hole = hole || (h0 && h1 && pair(s0, s1)) || (h0 && h3 && pair(s0, s3)) || (h2 && h1 && pair(s2, s1));
-        }
-        hole
     }
 
     /// `mv_mend_xy`: the holes walk at texel (x, y), whose stash value is c (c's own motion without `holes`).
@@ -664,9 +706,75 @@ pub(crate) mod twin {
         (c + 1.0 * (c - b)).clamp(lo, hi)
     }
 
-    /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
-    /// the caller with `parts.holes`), with N's follow field when given (the shadows' step, with `parts.shadow`).
+    /// `MV_SAME_SURFACE`: GDFG's same surface, nearness within 12 % of the larger.
+    const SAME_SURFACE: f32 = 0.12;
+    /// `mv_rim`: the texels the stash grew things by, 1 (the stash pass's 3 x 3), 2 with the mending pass's dilation.
+    fn rim(parts: Parts) -> i32 {
+        if parts.dilate { 2 } else { 1 }
+    }
+
+    /// `mv_nearness` for the twin's depth form (larger near, not log2: ext.y 0, ext.z 1): the stash's depth itself.
+    /// Called where the shader calls it, so the twin reads line for line.
+    fn nearness(z: f32) -> f32 {
+        z
+    }
+
+    /// `mv_same_surface`: on nearness, as the shader.
+    fn same_surface(za: f32, zb: f32) -> bool {
+        let (a, b) = (nearness(za), nearness(zb));
+        (a - b).abs() <= SAME_SURFACE * a.max(b) + 1e-7
+    }
+    /// `mv_class_w` and `mv_level_w`: the stash's fourth channel, class x 8 + level (0 to 7).
+    pub(crate) fn class_w(w: f32) -> u32 {
+        ((w + 0.5) / 8.0).floor() as u32
+    }
+    pub(crate) fn level_w(w: f32) -> f32 {
+        ((w - 8.0 * ((w + 0.5) / 8.0).floor()) / 7.0).clamp(0.0, 1.0)
+    }
+
+    /// `mv_thin_at`: the stash texel at uv in a run of one surface at most 1 + 2 `rim` texels long along its row or
+    /// column (a step or the side past both ends).
+    pub(crate) fn thin_at(stash: &Img, uv: [f32; 2], rim: i32) -> bool {
+        let most = 1 + 2 * rim;
+        let m = [stash.w as i32 - 1, stash.h as i32 - 1];
+        let t = [
+            ((uv[0].clamp(0.0, 1.0) * stash.w as f32).floor() as i32).clamp(0, m[0]),
+            ((uv[1].clamp(0.0, 1.0) * stash.h as f32).floor() as i32).clamp(0, m[1]),
+        ];
+        let z = stash.load(t[0], t[1])[2];
+        [[1, 0], [0, 1]].iter().any(|d| {
+            let mut run = 1;
+            for sd in [1, -1] {
+                for k in 1..=most {
+                    let q = [t[0] + sd * d[0] * k, t[1] + sd * d[1] * k];
+                    if q[0] < 0 || q[1] < 0 || q[0] > m[0] || q[1] > m[1] || !same_surface(stash.load(q[0], q[1])[2], z) {
+                        break;
+                    }
+                    run += 1;
+                }
+            }
+            run <= most
+        })
+    }
+
+    /// `mv_whole_at`: the stash texels within `rim` of uv's all of its surface (same_surface): no rim the stash grew a
+    /// thing by (its picture is what lies beside the thing).
+    pub(crate) fn whole_at(stash: &Img, uv: [f32; 2], rim: i32) -> bool {
+        let t = [(uv[0].clamp(0.0, 1.0) * stash.w as f32).floor() as i32, (uv[1].clamp(0.0, 1.0) * stash.h as f32).floor() as i32];
+        let z = stash.load(t[0], t[1])[2];
+        (-rim..=rim).all(|j| (-rim..=rim).all(|i| same_surface(stash.load(t[0] + i, t[1] + j)[2], z)))
+    }
+
+    /// [`ahead_back`] without N's BACK mask (the ahead pass with ext.w bit 512 unset).
     pub(crate) fn ahead_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
+        ahead_back(stash, pic, s, parts, field, None)
+    }
+
+    /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
+    /// the caller with `parts.holes`), with N's follow field when given (the shadows' step, with `parts.shadow`), and
+    /// N's BACK mask when given (`back::twin::mask`, the stash's size; the ahead pass's T5 with ext.w bit 512): a
+    /// STATIC point N's own, unmoved, no shadow step on it.
+    pub(crate) fn ahead_back(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>) -> Img {
         let t = tiles(stash, [pic.w, pic.h]);
         let rs = [stash.w as f32, stash.h as f32];
         let at_b = |pu: [f32; 2]| stash.point(sat(pu));
@@ -728,13 +836,42 @@ pub(crate) mod twin {
             if !found {
                 bp = sat(sub(x, xs(own_v, s)));
             }
-            if !found && parts.reveal {
-                let nb = at_b(bp)[2] * REVEAL_FARTHER;
+            // (EDGEMOTION: every start off the picture and the fallback source not going x's own way: x itself; then no
+            // pick and no CHASE.)
+            let mut em = false;
+            if !found && parts.edge_motion {
+                let el = len(mul(own_v, rs));
+                let o = [GROUND_REACH / pic.w as f32, GROUND_REACH / pic.h as f32];
+                let five = |q: [f32; 2]| {
+                    let way = |p: [f32; 2]| {
+                        let b = at_b(p);
+                        ground_way([b[0], b[1]], own_v, rs)
+                    };
+                    way(q) && way([q[0] + o[0], q[1]]) && way([q[0] - o[0], q[1]]) && way([q[0], q[1] + o[1]]) && way([q[0], q[1] - o[1]])
+                };
+                // (Every start off the picture: the 11 after their 3 steps, the 9 background ones.)
+                let off = |p: [f32; 2]| !inside(p);
+                let out = cand.iter().all(|&v0| {
+                    let mut p = sub(x, xs(v0, s));
+                    let mut st = at_b(p);
+                    for _ in 0..3 {
+                        p = sub(x, xs([st[0], st[1]], s));
+                        st = at_b(p);
+                    }
+                    off(p)
+                }) && back.iter().all(|&b| off(sub(x, xs(b, s))));
+                if out && el > CHASE_MOVER && !five(bp) {
+                    em = true;
+                    bp = x;
+                }
+            }
+            if !found && !em && parts.reveal {
+                let nb = nearness(at_b(bp)[2]) * REVEAL_FARTHER;
                 let (mut pick, mut pd) = (bp, f32::MAX);
                 for &v in cand.iter().chain(back.iter()) {
                     let q = sub(x, xs(v, s));
                     let dq = len(mul(sub(q, x), rs));
-                    if inside(q) && dq < pd && at_b(q)[2] < nb {
+                    if inside(q) && dq < pd && nearness(at_b(q)[2]) < nb {
                         pd = dq;
                         pick = q;
                     }
@@ -748,74 +885,69 @@ pub(crate) mod twin {
                 let lv = len(vt);
                 if parts.chase && lv > CHASE_MOVER {
                     let q0 = sub(x, xs(vb, s));
-                    let stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
-                    let need = (s * lv).ceil() as i32 + 2;
-                    // (FILL: a band longer than CHASE_MOST texels walked whole in that many longer steps.)
-                    let h = if parts.fill && need > CHASE_MOST { need as f32 / CHASE_MOST as f32 } else { 1.0 };
-                    let most = need.min(CHASE_MOST);
-                    let along = |d: f32| [q0[0] + d * stp[0], q0[1] + d * stp[1]];
-                    // (FILL's wide band: the walk's exit the first of FILL_RUN farther texels in a row, past a gap of
-                    // a texel or two in the subject; none such, the first farther.)
-                    let wide = parts.fill && s * lv > FILL_NARROW;
-                    let last = if wide { most + FILL_RUN - 1 } else { most };
-                    let (mut hit, mut first, mut run) = (-1, -1, 0);
-                    for k in 0..=last {
-                        let q = along(k as f32 * h);
+                    let mut stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
+                    // (GROUND: only a texel moving the background's way, it and the 4 points GROUND_REACH pixels
+                    // around it; up to x, never past it; past the most, longer steps; none by x, x itself at depth.)
+                    let mut most = ((s * lv).ceil() as i32 + 2).min(CHASE_MOST);
+                    if parts.ground {
+                        most = ((s * lv + 1e-3).floor() as i32).min(CHASE_MOST);
+                        if s * lv > CHASE_MOST as f32 {
+                            stp = xs(stp, s * lv / CHASE_MOST as f32);
+                        }
+                    }
+                    let o = [GROUND_REACH / pic.w as f32, GROUND_REACH / pic.h as f32];
+                    let way = |p: [f32; 2]| {
+                        let b = at_b(p);
+                        ground_way([b[0], b[1]], vb, rs)
+                    };
+                    let mut got = false;
+                    for k in 0..=most {
+                        let q = [q0[0] + k as f32 * stp[0], q0[1] + k as f32 * stp[1]];
                         if !inside(q) {
                             break;
                         }
-                        if at_b(q)[2] < nb {
-                            if first < 0 {
-                                first = k;
-                            }
-                            if run == 0 {
-                                hit = k;
-                            }
-                            run += 1;
-                            if !wide || run >= FILL_RUN {
-                                break;
-                            }
-                        } else {
-                            run = 0;
-                            if k >= most {
-                                break;
-                            }
+                        let ok = nearness(at_b(q)[2]) < nb
+                            && (!parts.ground
+                                || (way(q) && way([q[0] + o[0], q[1]]) && way([q[0] - o[0], q[1]]) && way([q[0], q[1] + o[1]]) && way([q[0], q[1] - o[1]])));
+                        if ok {
+                            bp = q;
+                            got = true;
+                            break;
                         }
                     }
-                    if run < if wide { FILL_RUN } else { 1 } {
-                        hit = first;
-                    }
-                    if hit >= 0 {
-                        bp = along(hit as f32 * h);
-                    }
-                    // (FILL: a wide band takes the background mirrored about the walk's edge, refined to a
-                    // sixteenth of a texel, about a pivot FILL_PAST texels out (clear of the subject's soft upscaled
-                    // edge and the cubic's reach); that point and a texel to each side farther, else the pivot, else
-                    // the walk's point.)
-                    if wide && hit > 0 {
-                        let ok = |q: [f32; 2]| inside(q) && at_b(q)[2] < nb;
-                        let (mut lo, mut hi) = ((hit - 1) as f32 * h, hit as f32 * h);
-                        for _ in 0..FILL_REFINE + 8 {
-                            if hi - lo > 1.0 / 16.0 + 1e-4 {
-                                let mid = 0.5 * (lo + hi);
-                                if ok(along(mid)) {
-                                    hi = mid;
-                                } else {
-                                    lo = mid;
-                                }
-                            }
-                        }
-                        let m = along(2.0 * (hi + FILL_PAST));
-                        let e = along(hi + FILL_PAST);
-                        if ok(m) && ok(sub(m, stp)) && ok([m[0] + stp[0], m[1] + stp[1]]) {
-                            bp = m;
-                        } else if ok(e) {
-                            bp = e;
-                        }
+                    if parts.ground && !got && at_b(x)[2] < nb {
+                        bp = x;
                     }
                 }
             }
-            if let Some(f) = field.filter(|_| parts.shadow) {
+            // (The gap-ahead hold: x's own surface still at x - s v(x), bp a farther one: that point instead.)
+            if parts.class || parts.react || parts.thin {
+                let q = sub(x, xs(own_v, s));
+                let (o, b) = (at_b(q), at_b(bp));
+                if inside(q) && same_surface(o[2], own[2]) && nearness(b[2]) < nearness(own[2]) && !same_surface(b[2], own[2]) && whole_at(stash, x, rim(parts)) {
+                    let keep = (parts.class && class_w(own[3]) != 0 && class_w(o[3]) == class_w(own[3]))
+                        || (parts.react && level_w(own[3]) >= 0.5)
+                        || (parts.thin && thin_at(stash, x, rim(parts)));
+                    if keep {
+                        bp = q;
+                    }
+                }
+            }
+            // (BACK's STATIC: N's own point, unmoved; not where the follow field moves x, `mv_follow_q` at x.)
+            let moves = |p: [f32; 2]| {
+                field.filter(|_| parts.shadow).is_some_and(|f| {
+                    let fa = |uv: [f32; 2]| f.point(sat(uv));
+                    let fp = fa(p);
+                    let cp = code(fp[2]);
+                    let q = sub(p, xs([fp[0], fp[1]], s));
+                    !(cp < 0.5 || !inside(q)) && (cp > 1.5 || code(fa(q)[2]) > 1.5)
+                })
+            };
+            let held = mask.is_some_and(|mk| mk.point(x)[0] as u32 & 1 != 0) && !moves(x);
+            if held {
+                bp = x;
+            }
+            if let Some(f) = field.filter(|_| parts.shadow && !held) {
                 let fa = |uv: [f32; 2]| f.point(sat(uv));
                 let fp = fa(bp);
                 let cp = code(fp[2]);
@@ -830,6 +962,13 @@ pub(crate) mod twin {
             if parts.sharp {
                 c = sharp(pic, bp, c);
             }
+            if parts.point && thin_at(stash, bp, rim(parts)) {
+                c = pic.point(bp)[0].max(0.0);
+            }
+            if parts.react {
+                let k = ((level_w(own[3]) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0);
+                c += (pic.load(px as i32, py as i32)[0].max(0.0) - c) * k;
+            }
             [c, c, c, 1.0]
         })
     }
@@ -841,10 +980,15 @@ pub(crate) mod twin {
 
     /// [`slide`] with N's follow field (the shadows' step, with `parts.shadow`).
     pub(crate) fn slide_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
+        slide_back(stash, pic, s, parts, field, None)
+    }
+
+    /// [`slide_with`] with N's BACK mask.
+    pub(crate) fn slide_back(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>) -> Img {
         if parts.holes || parts.dilate {
-            ahead_with(&mend_by(stash, parts.holes, parts.dilate, parts.chase), pic, s, parts, field)
+            ahead_back(&mend_by(stash, parts.holes, parts.dilate, parts.chase), pic, s, parts, field, mask)
         } else {
-            ahead_with(stash, pic, s, parts, field)
+            ahead_back(stash, pic, s, parts, field, mask)
         }
     }
 }
@@ -869,6 +1013,9 @@ mod tests {
         size: [f32; 2],
         /// Stash texels the motion edge lies inside the visible one (the upscaler's soft, lagging edge).
         shrink: f32,
+        /// The stash's fourth channel on the car (class x 8 + level; 1.0: no class, as GDFG's stash without the
+        /// stencil plane).
+        car_w: f32,
     }
 
     #[derive(PartialEq, Clone, Copy)]
@@ -890,6 +1037,7 @@ mod tests {
                 at: [0.4, 0.4],
                 size: [72.0 / out[0] as f32, 40.0 / out[1] as f32],
                 shrink: 0.0,
+                car_w: 1.0,
             }
         }
 
@@ -949,8 +1097,8 @@ mod tests {
                 let uv = [(x as f32 + 0.75) / w as f32, (y as f32 + 0.25) / h as f32];
                 match self.part_in(uv, 0.0, self.shrink / w as f32) {
                     Part::Road => [self.bg[0], self.bg[1], 0.2, 1.0],
-                    Part::Glass => [self.bg[0], self.bg[1], 0.5, 1.0],
-                    _ => [self.car[0], self.car[1], 0.5, 1.0],
+                    Part::Glass => [self.bg[0], self.bg[1], 0.5, self.car_w],
+                    _ => [self.car[0], self.car[1], 0.5, self.car_w],
                 }
             });
             Img::new(w, h, |x, y| {
@@ -1797,77 +1945,176 @@ mod tests {
         }
     }
 
-    // ---- The gap path's chase faults (slides 0-1): white specks in the player's hair, the subject's soft edge
-    // colour carried into the reveal band, long bands below a driven car.
-
-    /// A still subject over streaming ground, in render texels: `boxes` the subject (colour `k`, nearness 0.5),
-    /// `holes` texel boxes inside it where its depth is the ground's (alpha-tested hair: the picture still shows the
-    /// subject there, the upscaler blended it over time), the ground (nearness 0.2, hash noise 0.3 to 0.7, half a
-    /// texel a cell) moving `flow` texels a frame. The picture 2 pixels a texel, 4 samples a pixel; within `soft`
-    /// pixels of the subject 50/50 its colour and the ground's (the upscaler's soft, jittered edge); the stash the
-    /// nearest of 3 x 3 (the stash pass).
-    struct Held {
-        render: [usize; 2],
-        boxes: Vec<[f32; 4]>,
-        holes: Vec<[f32; 4]>,
-        flow: [f32; 2],
-        soft: f32,
-        k: f32,
+    /// With every part off the twin is the plain gap frame: a still scene stays as it is.
+    #[test]
+    fn nothing_moving_nothing_changes() {
+        let scene = Scene { bg: [0.0, 0.0], car: [0.0, 0.0], ..Scene::flight_like() };
+        for parts in [twin::NONE, twin::ALL] {
+            let (n, ..) = run(&scene, 0.5, parts);
+            assert_eq!(n.0, 0, "{parts:?}");
+        }
     }
 
-    impl Held {
-        fn out(&self) -> [usize; 2] {
-            [self.render[0] * 2, self.render[1] * 2]
+    // ---- STEADY's GROUND on the gap path (GDFG's FG3e 0.35 edge guard, ported 2026-12-31).
+
+    /// A chase-camera drive for the gap slides: a still car (body nearness 0.5, its low 4 rows 0.45 and 0.9 bright:
+    /// the bumper and tyres, 5 % farther, which the walk's depth test took for the road) in `car` (pixels x0 x1 y0
+    /// y1), the far road (0.2) streaming down `v` pixels a frame (up when negative). The picture's first road row past
+    /// the car's bottom and top half car (the upscaler's soft edge); the stash at the picture's size, the nearest of
+    /// 3 x 3. `body`: the car's colour (1 or 0: its share in a slide by the difference).
+    struct Drive {
+        w: usize,
+        h: usize,
+        car: [f32; 4],
+        v: f32,
+        /// The road's nearness by picture row; None: the far road (0.2).
+        road_near: Option<fn(f32) -> f32>,
+    }
+
+    impl Drive {
+        fn in_car(&self, x: f32, y: f32) -> bool {
+            x >= self.car[0] && x < self.car[1] && y >= self.car[2] && y < self.car[3]
         }
-        fn in_boxes(bs: &[[f32; 4]], p: [f32; 2]) -> bool {
-            bs.iter().any(|b| p[0] >= b[0] && p[0] < b[1] && p[1] >= b[2] && p[1] < b[3])
+        fn road(x: f32, g: f32) -> f32 {
+            0.3 + 0.15 * (g * 0.9).sin() + 0.08 * (x * 0.7 + g * 0.3).sin()
         }
-        /// How far p lies outside the subject (texels; 0 inside).
-        fn gap(&self, p: [f32; 2]) -> f32 {
-            self.boxes
-                .iter()
-                .map(|b| {
-                    let (dx, dy) = ((b[0] - p[0]).max(p[0] - b[1]).max(0.0), (b[2] - p[1]).max(p[1] - b[3]).max(0.0));
-                    (dx * dx + dy * dy).sqrt()
-                })
-                .fold(f32::MAX, f32::min)
-        }
-        fn noise(g: [f32; 2]) -> f32 {
-            let (x, y) = ((g[0] * 2.0).floor() as i32 as u32, (g[1] * 2.0).floor() as i32 as u32);
-            let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ 0x2545_F491;
-            h ^= h >> 15;
-            h = h.wrapping_mul(0x2C1B_3C6D);
-            h ^= h >> 12;
-            0.3 + 0.4 * (h & 0xFFFF) as f32 / 65535.0
-        }
-        fn colour(&self, p: [f32; 2], t: f32) -> f32 {
-            if Self::in_boxes(&self.boxes, p) {
-                return self.k;
-            }
-            let g = Self::noise([p[0] - t * self.flow[0], p[1] - t * self.flow[1]]);
-            if self.gap(p) * 2.0 < self.soft { 0.5 * (self.k + g) } else { g }
-        }
-        fn picture(&self, t: f32) -> Img {
-            let [w, h] = self.out();
-            Img::new(w, h, |x, y| {
-                let mut c = 0.0;
-                for (i, j) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                    c += self.colour([(x as f32 + i) * 0.5, (y as f32 + j) * 0.5], t);
-                }
-                [c / 4.0, c / 4.0, c / 4.0, 1.0]
+        fn picture(&self, body: f32) -> Img {
+            Img::new(self.w, self.h, |x, y| {
+                let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                let c = if self.in_car(xc, yc) {
+                    if yc >= self.car[3] - 4.0 { 0.9 * body } else { body }
+                } else {
+                    let r = Self::road(xc, yc);
+                    let edge = xc >= self.car[0] && xc < self.car[1] && (y as f32 == self.car[3] || y as f32 + 1.0 == self.car[2]);
+                    if edge { 0.5 * (r + body) } else { r }
+                };
+                [c, c, c, 1.0]
             })
         }
         fn stash(&self) -> Img {
-            let [w, h] = self.render;
-            let raw = Img::new(w, h, |x, y| {
-                let p = [x as f32 + 0.5, y as f32 + 0.5];
-                if Self::in_boxes(&self.boxes, p) && !Self::in_boxes(&self.holes, p) {
-                    [0.0, 0.0, 0.5, 1.0]
+            let raw = |x: i32, y: i32| {
+                let (xc, yc) = (x.clamp(0, self.w as i32 - 1) as f32 + 0.5, y.clamp(0, self.h as i32 - 1) as f32 + 0.5);
+                if self.in_car(xc, yc) {
+                    [0.0, 0.0, if yc >= self.car[3] - 4.0 { 0.45 } else { 0.5 }, 1.0]
                 } else {
-                    [self.flow[0] / w as f32, self.flow[1] / h as f32, 0.2, 1.0]
+                    [0.0, self.v / self.h as f32, self.road_near.map_or(0.2, |f| f(yc)), 1.0]
+                }
+            };
+            Img::new(self.w, self.h, |x, y| {
+                let mut best = raw(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// Of the band (road pixels in `cols` whose road point was under the car in N, past the stash's ring round
+        /// the car, which lands as the car: the mending pass's, not the reveal's), those with a quarter of the
+        /// car's colour or more, and N's own pixel kept where the truth moved off it: (car colour, own, band).
+        fn score(&self, s: f32, parts: Parts, cols: std::ops::Range<usize>) -> (usize, usize, usize) {
+            let stash = self.stash();
+            let (lit, dark) = (twin::slide(&stash, &self.picture(1.0), s, parts), twin::slide(&stash, &self.picture(0.0), s, parts));
+            let n = self.picture(1.0);
+            let (mut wrong, mut own, mut k) = (0, 0, 0);
+            for y in 0..self.h {
+                for x in cols.clone() {
+                    let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                    // (Not the stash's ring round the car: those land, as the still car, not revealed.)
+                    if self.in_car(xc, yc) || !self.in_car(xc, yc - self.v * s) || stash.load(x as i32, y as i32)[2] > 0.3 {
+                        continue;
+                    }
+                    k += 1;
+                    let i = y * self.w + x;
+                    if lit.px[i][0] - dark.px[i][0] > 0.25 {
+                        wrong += 1;
+                    }
+                    let truth = Self::road(xc, yc - self.v * s);
+                    if (lit.px[i][0] - n.px[i][0]).abs() < 0.02 && (truth - n.px[i][0]).abs() > 0.06 {
+                        own += 1;
+                    }
+                }
+            }
+            (wrong, own, k)
+        }
+    }
+
+    /// (a) GROUND, slides 0-1: the chased car still on the picture, the road streaming past it 12 and 70 pixels a
+    /// frame, down and up; and a tall, wide car with the road at 100 a frame (the walk's 64 texels short of the band).
+    /// The CHASE walk took the first texel 5 % farther than the car's body: its bumper and tyres (the car's own
+    /// motion), stretched over the band. With GROUND no band pixel takes the car's colour.
+    #[test]
+    fn a_chased_cars_band_never_takes_the_cars_colour_on_the_gap_slides() {
+        let mut rows = Vec::new();
+        let mut scenes = Vec::new();
+        for v in [12.0f32, 70.0, -12.0, -70.0] {
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], v, road_near: None }, 6..26));
+        }
+        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], v: 100.0, road_near: None }, 48..112));
+        for (d, cols) in &scenes {
+            for s in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (d.score(s, Parts { ground: false, ..twin::ALL }, cols.clone()), d.score(s, twin::ALL, cols.clone()));
+                rows.push((d.v, s, before, after));
+                assert_eq!(after.0, 0, "v {} s {s}: band pixels with the car's colour {after:?} (before {before:?})", d.v);
+            }
+        }
+        eprintln!("gap drive (v, s, (car colour, own, band) before, after): {rows:?}");
+        assert!(rows.iter().any(|r| r.2.0 > 0), "the band took the car's colour before: {rows:?}");
+    }
+
+    // ---- GAPAHEAD (`super::super::gapahead`): GDFG's classed, reactive and thin rules on the gap slides.
+
+    /// A made scene for the gap-ahead rules: `w` x `h` pixels, the stash at the same size; a far background
+    /// (nearness 0.2, no class), textured, panning `pan` pixels a frame; a still near thing (0.6) where `thing` says,
+    /// coloured by `ink`, its fourth channel `word`, whose stash motion is noise of `noise` pixels a frame, its sign
+    /// texel by texel (the game's motion on hair strands, or on a thing thinner than a texel, differs texel to
+    /// texel). The stash is dilated 3 x 3 by the nearest after, as the stash pass does.
+    struct Noisy {
+        w: usize,
+        h: usize,
+        pan: f32,
+        noise: f32,
+        word: f32,
+        /// The noise spread evenly over -noise .. noise (else either sign of it).
+        spread: bool,
+        thing: fn(f32, f32) -> bool,
+        ink: fn(f32, f32) -> f32,
+    }
+
+    impl Noisy {
+        fn back(&self, x: f32, y: f32, t: f32) -> f32 {
+            let u = x - t * self.pan;
+            0.75 + 0.08 * (0.9 * u).sin() * (0.6 * y).cos()
+        }
+        fn colour(&self, x: f32, y: f32, t: f32) -> f32 {
+            if (self.thing)(x, y) { (self.ink)(x, y) } else { self.back(x, y, t) }
+        }
+        fn picture(&self, t: f32) -> Img {
+            Img::new(self.w, self.h, |x, y| {
+                let mut c = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        c += self.colour(x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0, t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        }
+        fn stash(&self) -> Img {
+            let raw = Img::new(self.w, self.h, |x, y| {
+                if (self.thing)(x as f32 + 0.5, y as f32 + 0.5) {
+                    let h = ((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract().abs();
+                    let sign = if self.spread { 2.0 * h - 1.0 } else if h < 0.5 { 1.0 } else { -1.0 };
+                    [sign * self.noise / self.w as f32, 0.0, 0.6, self.word]
+                } else {
+                    [self.pan / self.w as f32, 0.0, 0.2, 1.0]
                 }
             });
-            Img::new(w, h, |x, y| {
+            Img::new(self.w, self.h, |x, y| {
                 let mut best = raw.load(x as i32, y as i32);
                 for j in -1..=1 {
                     for i in -1..=1 {
@@ -1880,141 +2127,319 @@ mod tests {
                 best
             })
         }
-        /// The revealed band at s: picture pixels clear of the subject and its soft edge (and the cubic's reach) whose
-        /// ground point at N lay under the subject's depth in the stash (the subject and the stash pass's ring a
-        /// texel round it): the fill's. `seam`: those whose ground point N showed, but within its soft edge (the
-        /// landing's, N's own tinted pixels carried on).
-        fn band(&self, s: f32, seam: bool) -> Vec<usize> {
-            let [w, h] = self.out();
-            (0..w * h)
-                .filter(|&i| {
-                    let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
-                    let g = [p[0] - s * self.flow[0], p[1] - s * self.flow[1]];
-                    let hid = self.gap(g) < 1.0;
-                    let tinted = !hid && self.gap(g) * 2.0 < self.soft + 1.0;
-                    self.gap(p) * 2.0 >= self.soft + 1.0 && if seam { tinted } else { hid }
-                })
-                .collect()
+        /// Cuts: pixels whose truth at a is dark (the thing, 0.25 or less) shown 0.3 or more lighter (what lies behind
+        /// it); and of how many such pixels.
+        fn cuts(&self, got: &Img, a: f32) -> (usize, usize) {
+            let truth = self.picture(a);
+            let dark: Vec<usize> = (0..truth.px.len()).filter(|&i| truth.px[i][0] <= 0.25).collect();
+            (dark.iter().filter(|&&i| got.px[i][0] >= truth.px[i][0] + 0.3).count(), dark.len())
+        }
+
+        /// Wrong pixels (by more than 0.12 against the truth at a) whose truth is the thing, of all such pixels; and
+        /// wrong pixels elsewhere.
+        fn wrong(&self, got: &Img, a: f32) -> (usize, usize, usize) {
+            let truth = self.picture(a);
+            let (mut on, mut of, mut off) = (0, 0, 0);
+            for y in 0..self.h {
+                for x in 0..self.w {
+                    let bad = (got.load(x as i32, y as i32)[0] - truth.load(x as i32, y as i32)[0]).abs() > 0.12;
+                    if (self.thing)(x as f32 + 0.5, y as f32 + 0.5) {
+                        of += 1;
+                        on += usize::from(bad);
+                    } else {
+                        off += usize::from(bad);
+                    }
+                }
+            }
+            (on, of, off)
         }
     }
 
-    /// The subject's colour in the reveal band at s (`seam`: the band's tinted seam, [`Held::band`]): the slide with
-    /// the subject 0.95 less the slide with it 0 (the same stash), over 0.95: (band pixels over a tenth of it, the most
-    /// of it, the band's pixels, stretched: pixels equal within 0.005 to those 2 and 4 on along the flow (a texel
-    /// stretched over the band)).
-    fn subject_in_band(scene: &Held, s: f32, parts: Parts, seam: bool) -> (usize, f32, usize, usize) {
-        let stash = scene.stash();
-        let lit = twin::slide(&stash, &Held { k: 0.95, ..clone_held(scene) }.picture(0.0), s, parts);
-        let dark = twin::slide(&stash, &Held { k: 0.0, ..clone_held(scene) }.picture(0.0), s, parts);
-        let band = scene.band(s, seam);
-        let w = scene.out()[0] as i32;
-        let d = if scene.flow[0].abs() >= scene.flow[1].abs() { [1, 0] } else { [0, 1] };
-        let (mut over, mut most, mut stretched) = (0, 0.0f32, 0);
-        for &i in &band {
-            let wgt = (lit.px[i][0] - dark.px[i][0]) / 0.95;
-            most = most.max(wgt);
-            if wgt > 0.1 {
-                over += 1;
-            }
-            let (x, y) = ((i as i32) % w, (i as i32) / w);
-            let g = dark.px[i][0];
-            let near = |k: i32| (dark.load(x + k * d[0], y + k * d[1])[0] - g).abs() <= 0.005;
-            if (near(2) && near(4)) || (near(-2) && near(-4)) || (near(-2) && near(2)) {
-                stretched += 1;
-            }
+    /// Hair (stencil class 0x45) standing still over a background the view pans past at 10 pixels a frame, the
+    /// game's motion on the strands 3 pixels either way texel by texel: no start lands on the hair, and the
+    /// background's start lands past the hair's edge, so on base the hair along that edge took the background (the
+    /// hair specks of slides 0-1). With the class rule the hair keeps its own point.
+    fn hair() -> Noisy {
+        Noisy {
+            w: 128,
+            h: 64,
+            pan: -30.0,
+            noise: 3.0,
+            word: (0x45 * 8) as f32,
+            spread: false,
+            thing: |x, y| (40.0..80.0).contains(&x) && (16.0..48.0).contains(&y),
+            ink: |x, _| 0.15 + 0.04 * (1.3 * x).sin(),
         }
-        (over, most, band.len(), stretched)
     }
 
-    fn clone_held(h: &Held) -> Held {
-        Held { render: h.render, boxes: h.boxes.clone(), holes: h.holes.clone(), flow: h.flow, soft: h.soft, k: h.k }
-    }
-
-    /// The white specks in the hair (slides 0-1): alpha-tested hair, still on the picture, with
-    /// depth holes 3 and 4 texels wide (1 and 2 after the stash pass's 3 x 3, as 1 x 1, 2 x 2 and 1 x 4, 2 x 4
-    /// slivers), over the road streaming right 8 to 15 texels a frame. At a hole x the stash keeps the road, and the
-    /// landing x - s v on the road beside the hair took the road's colour into the hair; CHASE's still guard kept the
-    /// mending pass's dilation from closing the hole. A hole of the still surface (it on both sides along a row or a
-    /// column, within 2 texels) is dilated: no road colour inside the hair.
     #[test]
-    fn hair_holes_take_no_road_colour() {
-        let holes = vec![
-            [31.0, 34.0, 10.0, 13.0],
-            [33.0, 37.0, 16.0, 20.0],
-            [31.0, 34.0, 22.0, 28.0],
-            [36.0, 40.0, 9.0, 15.0],
-            [40.0, 43.0, 22.0, 25.0],
-            [55.0, 59.0, 14.0, 18.0],
-        ];
-        for flow in [8.0f32, 12.0, 15.0] {
-            let scene = Held { render: [100, 40], boxes: vec![[30.0, 70.0, 6.0, 34.0]], holes: holes.clone(), flow: [flow, 0.0], soft: 0.0, k: 0.05 };
-            let (stash, pic) = (scene.stash(), scene.picture(0.0));
-            let [w, _] = scene.out();
-            for s in [0.25f32, 0.5] {
-                let got = twin::slide(&stash, &pic, s, twin::ALL);
-                // (The hair's pixels 2 texels in from its outline: any of the road's light there is a speck.)
-                let specks = (0..got.px.len())
-                    .filter(|&i| {
-                        let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
-                        (32.0..68.0).contains(&p[0]) && (8.0..32.0).contains(&p[1]) && got.px[i][0] > 0.2
-                    })
-                    .count();
-                let plain = twin::slide(&stash, &pic, s, Parts { chase: false, ..twin::ALL });
-                let unchased = (0..plain.px.len()).filter(|&i| {
-                    let p = [((i % w) as f32 + 0.5) * 0.5, ((i / w) as f32 + 0.5) * 0.5];
-                    (32.0..68.0).contains(&p[0]) && (8.0..32.0).contains(&p[1]) && plain.px[i][0] > 0.2
-                });
-                eprintln!("hair flow {flow} s {s}: specks {specks} (without CHASE {})", unchased.count());
-                assert_eq!(specks, 0, "flow {flow} s {s}: road colour in the hair");
+    fn hair_with_noisy_motion_keeps_no_background_specks() {
+        let scene = hair();
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        for a in [0.25f32, 0.5, 0.75] {
+            let before = scene.wrong(&twin::slide(&stash, &pic, a, Parts { class: false, thin: false, ..twin::ALL }), a);
+            let after = scene.wrong(&twin::slide(&stash, &pic, a, twin::ALL), a);
+            let class = scene.wrong(&twin::slide(&stash, &pic, a, Parts { thin: false, ..twin::ALL }), a);
+            let cut = |p: Parts| scene.cuts(&twin::slide(&stash, &pic, a, p), a);
+            eprintln!("hair a {a}: cuts base {:?} all {:?}", cut(Parts { class: false, thin: false, ..twin::ALL }), cut(twin::ALL));
+            eprintln!("hair a {a}: (wrong on the hair, of, wrong elsewhere) base {before:?} class {class:?} all {after:?}");
+            assert!(before.0 >= 40, "a {a}: the base shows the specks {before:?}");
+            assert!(class.0 * 2 <= before.0, "a {a}: the class rule keeps the hair {class:?} against {before:?}");
+            assert!(after.0 <= class.0 && after.2 <= before.2, "a {a}: and nothing else worse {after:?} {before:?}");
+        }
+    }
+
+    /// The same hair without a class: the class rule changes nothing (and it is no thin thing).
+    #[test]
+    fn unclassed_noise_is_left_as_it_was() {
+        let scene = Noisy { word: 1.0, ..hair() };
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        let base = twin::slide(&stash, &pic, 0.5, Parts { class: false, thin: false, ..twin::ALL });
+        let all = twin::slide(&stash, &pic, 0.5, twin::ALL);
+        assert!(base.px == all.px, "unclassed and thick: as before");
+    }
+
+    /// A wire 2 pixels wide, still, over a background the view pans past at 30 pixels a frame, its stash (as the
+    /// ahead pass reads it: grown to 5 texels by the stash pass's and the mending pass's dilation) with the game's
+    /// motion on it 3 pixels one way on its left two texels and the other way on its right three (a thing under a
+    /// texel wide: its motion differs texel to texel). No start lands on the wire's middle, the background's start
+    /// lands 7 pixels on, and the wire is cut. The thin rule keeps the wire's own point there.
+    fn wire() -> (Noisy, Img) {
+        let scene = Noisy { w: 128, h: 64, pan: -30.0, noise: 3.0, spread: false, word: 1.0, thing: |x, _| (63.5..65.5).contains(&x), ink: |_, _| 0.1 };
+        let stash = Img::new(scene.w, scene.h, |x, _| match x {
+            62 | 63 => [-3.0 / 128.0, 0.0, 0.6, 1.0],
+            64..=66 => [3.0 / 128.0, 0.0, 0.6, 1.0],
+            _ => [-30.0 / 128.0, 0.0, 0.2, 1.0],
+        });
+        (scene, stash)
+    }
+
+    #[test]
+    fn a_thin_wire_whose_motion_differs_texel_to_texel_is_not_cut() {
+        let (scene, stash) = wire();
+        let pic = scene.picture(0.0);
+        assert!(twin::thin_at(&stash, [64.5 / 128.0, 0.5], 2) && twin::whole_at(&stash, [64.5 / 128.0, 0.5], 2));
+        assert!(!twin::thin_at(&stash, [30.5 / 128.0, 0.5], 2) && !twin::whole_at(&stash, [63.5 / 128.0, 0.5], 2));
+        let a = 0.25;
+        // (The stash as the ahead pass reads it: mended already.)
+        let slide = |p: Parts| twin::ahead_with(&stash, &pic, a, p, None);
+        let (base, thin, point) = (slide(Parts { class: false, thin: false, ..twin::ALL }), slide(twin::ALL), slide(Parts { point: true, ..twin::ALL }));
+        let truth = scene.picture(a);
+        let cut = |s: &Img| (0..64).filter(|&y| s.load(64, y)[0] >= truth.load(64, y)[0] + 0.3).count();
+        let (b, t, p) = (scene.wrong(&base, a), scene.wrong(&thin, a), scene.wrong(&point, a));
+        eprintln!("wire: cut rows base {} thin {} thin+point {}; (wrong on, of, elsewhere) base {b:?} thin {t:?} thin+point {p:?}", cut(&base), cut(&thin), cut(&point));
+        assert_eq!(cut(&base), 64, "the base cuts the wire's middle in every row");
+        assert_eq!(cut(&thin), 0, "the thin rule keeps it");
+        assert!(t.2 <= b.2, "nothing else worse {t:?} {b:?}");
+    }
+
+    /// The car scene with the car classed (vehicles, 0x42): its trailing band still reveals the road (x's own motion
+    /// steps off the car there), so every count is the unclassed car's.
+    #[test]
+    fn a_classed_car_still_reveals_its_road() {
+        for shrink in [0.0f32, 1.0, 2.0] {
+            let plain = Scene { shrink, ..Scene::flight_like() };
+            let classed = Scene { shrink, car_w: (0x42 * 8) as f32, ..Scene::flight_like() };
+            for a in [0.25f32, 0.5, 0.75] {
+                let (base, ..) = run(&classed, a, Parts { class: false, thin: false, ..twin::ALL });
+                let (with, ..) = run(&classed, a, twin::ALL);
+                let (unclassed, ..) = run(&plain, a, twin::ALL);
+                eprintln!("classed car shrink {shrink} a {a}: base {base:?} class {with:?} unclassed {unclassed:?}");
+                assert!(with.0 <= base.0 + 2, "shrink {shrink} a {a}: {with:?} against {base:?}");
             }
         }
     }
 
-    /// The subject's soft edge colour in the reveal band (stripes on slides 0-1): a still
-    /// subject over the road streaming right (or down) 12 to 90 texels a frame (up to 150-180 pixels a
-    /// frame at 4K: bands of 45-127 pixels), its colour 50/50 with the road's 2 and 4 pixels round it (the upscaler's
-    /// soft, jittered edge: as wide as the stash pass's ring of its depth, and twice that); and a torso and arm with a
-    /// 3 texel gap between them (1 in the stash). The fill carries none of the subject's colour into the band, and a
-    /// wide band is no texel stretched. (Its seam, the ground N showed within the soft edge, the landing carries on as
-    /// N had it: printed only.)
+    /// Water marked fully reactive by the game's masks (level 7 of 7), moving 4 pixels a frame: with the reactive
+    /// part (sent only while mode 0 pulls) the gap slide is N's own point there, as mode 0's pull makes it; level 1
+    /// (the stash without masks) is never pulled.
     #[test]
-    fn the_fill_carries_no_edge_colour() {
-        for soft in [2.0f32, 4.0] {
-            for (render, boxes, flow) in [
-                ([120usize, 40usize], vec![[20.0f32, 60.0, -1.0, 99.0]], [12.0f32, 0.0]),
-                ([120, 40], vec![[20.0, 60.0, -1.0, 99.0]], [40.0, 0.0]),
-                ([120, 40], vec![[10.0, 40.0, -1.0, 99.0], [43.0, 47.0, -1.0, 99.0]], [24.0, 0.0]),
-                ([40, 260], vec![[-1.0, 99.0, 20.0, 140.0]], [0.0, 75.0]),
-                ([40, 260], vec![[-1.0, 99.0, 20.0, 140.0]], [0.0, 90.0]),
-            ] {
-                let scene = Held { render, boxes, holes: Vec::new(), flow, soft, k: 0.95 };
-                let l = flow[0].abs().max(flow[1].abs());
-                // (Without the mending pass's dilation too: the stash's 1 texel gap then left open for the walk.)
-                for (s, parts) in [0.25f32, 0.5].into_iter().flat_map(|s| [(s, twin::ALL), (s, Parts { dilate: false, ..twin::ALL })]) {
-                    let (over, most, band, stretched) = subject_in_band(&scene, s, parts, false);
-                    let (so, sm, sb, _) = subject_in_band(&scene, s, parts, true);
-                    let dl = parts.dilate;
-                    eprintln!(
-                        "edge colour soft {soft} flow {flow:?} s {s} dilate {dl}: over a tenth {over}, most {most:.3}, band {band}, stretched {stretched}; seam over {so} most {sm:.3} of {sb}"
-                    );
-                    assert!(band > 0, "soft {soft} flow {flow:?} s {s} dilate {dl}: a band");
-                    // (A narrow band, s |v| 3 texels or under, keeps CHASE's stretch as before: printed only.)
-                    if s * l > 3.0 {
-                        assert_eq!(over, 0, "soft {soft} flow {flow:?} s {s} dilate {dl}: the subject's colour in the band (most {most:.3})");
-                        assert!(stretched * 8 <= band, "soft {soft} flow {flow:?} s {s} dilate {dl}: stretched {stretched} of {band}");
+    fn reactive_water_is_pulled_to_ns_own_point_as_mode_0_pulls() {
+        for (word, pulled) in [(7.0f32, true), (1.0, false)] {
+            let scene = Noisy { pan: 4.0, noise: 4.0, word, thing: |_, y| y >= 32.0, ink: |x, y| 0.4 + 0.1 * (0.7 * x + 0.2 * y).sin(), ..hair() };
+            // (The water moves with the background here: one motion, no noise.)
+            let stash = Img::new(scene.w, scene.h, |_, y| [4.0 / scene.w as f32, 0.0, if y >= 32 { 0.6 } else { 0.2 }, if y >= 32 { word } else { 1.0 }]);
+            let pic = scene.picture(0.0);
+            let off = twin::slide(&stash, &pic, 0.5, twin::ALL);
+            let on = twin::slide(&stash, &pic, 0.5, Parts { react: true, ..twin::ALL });
+            let moved = (40..60).filter(|&y| (0..128).any(|x| (off.load(x, y)[0] - pic.load(x, y)[0]).abs() > 0.02)).count();
+            let kept = (40..60).filter(|&y| (0..128).all(|x| (on.load(x, y)[0] - pic.load(x, y)[0]).abs() < 1e-4)).count();
+            assert_eq!(moved, 20, "word {word}: without the part the water moves");
+            if pulled {
+                assert_eq!(kept, 20, "level 7: N's own point");
+            } else {
+                assert!(on.px == off.px, "level 1: never pulled");
+            }
+            assert_eq!(twin::level_w(word) >= 0.5, pulled);
+        }
+    }
+
+    // ---- Mud-Vision's BACK on the gap path (`back.rs`; `gapframe.rs`'s ahead pass ext.w bit 512, the follow field's
+    // prm.y): N's backward mask from N, N-1 and N's stash (`back::twin::mask`, the card's maths).
+
+    /// BACK's mask of N (`back::twin::mask` over N-1 kept at the stash's size), in this twin's pictures.
+    fn back_mask(stash: &Img, n: &Img, last: &Img) -> Img {
+        use crate::gdfg::mudvision::{back, twin as slide_twin};
+        let to = |i: &Img| slide_twin::Img::new(i.w as u32, i.h as u32, |x, y| i.load(x as i32, y as i32));
+        let s = to(stash);
+        let m = back::twin::mask(&s, &to(n), Some(&back::twin::keep(&to(last), [s.w, s.h])));
+        Img::new(m.w as usize, m.h as usize, |x, y| m.at(x as u32, y as u32))
+    }
+
+    /// A minimap drawn into the HUD-less picture (pixels 20-80 x 20-60, its own texture, fixed on the screen) over
+    /// the road of [`ShadowScene::new`] streaming down 2 pixels a frame, the motion pass's road motion under it:
+    /// the gap slides carried it down with the road. BACK's STATIC holds it; the road and the box as before.
+    #[test]
+    fn a_panel_stays_put_on_the_gap_path() {
+        let scene = ShadowScene { bg: [0.0, 6.0 / 136.0], ..ShadowScene::new() };
+        let on = |x: usize, y: usize| (20..80).contains(&x) && (20..60).contains(&y);
+        let pic = |t: f32| {
+            let p = scene.picture(t);
+            Img::new(p.w, p.h, |x, y| if on(x, y) { let v = 0.8 + 0.12 * (0.7 * x as f32 + 0.45 * y as f32).sin(); [v, v, v, 1.0] } else { p.load(x as i32, y as i32) })
+        };
+        let (stash, n) = (scene.stash(), pic(0.0));
+        let mask = back_mask(&stash, &n, &pic(-1.0));
+        // (With N's follow field, on by default: the base's, and BACK's with its change detector.)
+        let last = pic(-1.0);
+        let (field_before, field_after) = (twin::follow_field(&stash, &n, Some(&last), 1.0), twin::follow_field_back(&stash, &n, Some(&last), 1.0, true, true, Some(&mask)));
+        for a in [0.25f32, 0.5, 0.75] {
+            let truth = pic(a);
+            let before = twin::slide_with(&stash, &n, a, twin::ALL, Some(&field_before));
+            let after = twin::slide_back(&stash, &n, a, twin::ALL, Some(&field_after), Some(&mask));
+            let count = |got: &Img, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+                ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| (got.load(x as i32, y as i32)[0] - truth.load(x as i32, y as i32)[0]).abs() > 0.05).count()
+            };
+            let (wb, wa) = (count(&before, 24..76, 24..56), count(&after, 24..76, 24..56));
+            eprintln!("gap panel a {a}: wrong panel pixels {wb} -> {wa} of {}", 52 * 32);
+            assert!(wb >= 52 * 32 / 2, "a {a}: the base moves the panel with the road ({wb})");
+            assert!(wa * 20 <= wb, "a {a}: the panel held ({wb} -> {wa})");
+            // (The road and the box away from the panel: about as before. Known cost: the lit band of faint road a
+            // moving shadow just left, where N-1 and N agree at the point and not along the road's motion, is held: its
+            // texture stands for the slide; up to 5 % more pixels off by 0.05 there.)
+            let (rb, ra) = (count(&before, 90..240, 0..136), count(&after, 90..240, 0..136));
+            eprintln!("gap panel a {a}: wrong pixels beside it {rb} -> {ra}");
+            assert!(ra <= rb + rb / 20, "a {a}: beside the panel {rb} -> {ra}");
+        }
+    }
+
+    /// The follow field with BACK's change detector (fgshadow v4's, the field pass's prm.y): N-1 drawn half a pixel
+    /// off (the title's jitter left in the HUD-less picture) on the still-shadow scene. The still shadows stay
+    /// unmarked, and the box's own shadow is still marked and still moves.
+    #[test]
+    fn the_change_detector_keeps_still_shadows_still_and_moving_ones_marked() {
+        let scene = ShadowScene { tree: true, parked: true, patch: true, line: true, ..ShadowScene::new() };
+        let (tree, parked, parked_shadow) = scene.still();
+        let jittered = |t: f32, j: [f32; 2]| {
+            let [w, h] = scene.out;
+            Img::new(w, h, |x, y| {
+                let mut c = 0.0;
+                for jy in 0..4 {
+                    for jx in 0..4 {
+                        c += scene.colour([x as f32 + (jx as f32 + 0.5) / 4.0 + j[0], y as f32 + (jy as f32 + 0.5) / 4.0 + j[1]], t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        };
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        for j in [[0.0f32, 0.0], [0.5, 0.0], [0.0, 0.5], [0.5, 0.5]] {
+            let last = jittered(-1.0, j);
+            let mask = back_mask(&stash, &pic, &last);
+            let before = twin::follow_field(&stash, &pic, Some(&last), 1.0);
+            let after = twin::follow_field_back(&stash, &pic, Some(&last), 1.0, true, true, Some(&mask));
+            let still = |f: &Img| scene.marked(f, tree) + scene.marked(f, parked) + scene.marked(f, parked_shadow);
+            let (_, own) = scene.rects(0.0);
+            let (ob, oa) = (scene.marked(&before, own), scene.marked(&after, own));
+            eprintln!("jitter {j:?}: still shadows marked {} -> {}, own shadow marked {ob} -> {oa}", still(&before), still(&after));
+            assert_eq!(still(&after), 0, "jitter {j:?}: the still shadows unmarked");
+            assert!(still(&after) <= still(&before), "jitter {j:?}");
+            assert!(oa * 10 >= ob * 9, "jitter {j:?}: the own shadow still marked ({ob} -> {oa})");
+            let slide = |f: &Img| twin::slide_with(&stash, &pic, 0.75, twin::ALL, Some(f));
+            let (wb, wa) = (scene.wrong_in(&slide(&before), 0.75, scene.around(0.75)), scene.wrong_in(&slide(&after), 0.75, scene.around(0.75)));
+            eprintln!("jitter {j:?}: wrong round the own shadow {wb} -> {wa}");
+            assert!(wa <= wb + wb / 10 + 4, "jitter {j:?}: the own shadow still moves ({wb} -> {wa})");
+        }
+    }
+
+    /// The road nearing the camera down the picture, as near as the 0.5 car at its bottom row (104): a chase camera's
+    /// bottom band, nearer than the car above it.
+    fn bottom_road(y: f32) -> f32 {
+        0.5 + 0.004 * (y - 104.0)
+    }
+
+    /// (b) EDGEMOTION on the gap slides (0-1): GDFG's edge case is a point every start of which left the picture. A
+    /// chased car cut by the picture's bottom (its last 8 rows, 104-112), the road streaming up past it 24 and 36 pixels
+    /// a frame (in from the bottom). The road above the car came from below the picture; with the far road the reveal's
+    /// pick takes it (no car colour before or after); with the road beside the car as near as it, the car's colour
+    /// there is a landing on the stash's mend (the nearer road's motion spread over the car's rows, a start that lands:
+    /// not GDFG's edge case, batch 1's). EDGEMOTION is GDFG's guard for the fallback only: never worse here, the
+    /// numbers kept (the walk slide 2 takes made it worse here, 48 to 60 of 60: the gap path holds x instead).
+    #[test]
+    fn a_car_at_the_bottom_edge_is_never_stretched_more_on_the_gap_slides() {
+        let mut rows = Vec::new();
+        for (road, v) in [(None, -24.0f32), (None, -36.0), (Some(bottom_road as fn(f32) -> f32), -24.0), (Some(bottom_road as fn(f32) -> f32), -36.0)] {
+            let d = Drive { w: 32, h: 112, car: [6.0, 26.0, 104.0, 112.0], v, road_near: road };
+            let stash = d.stash();
+            let score = |s: f32, parts: Parts| {
+                let (lit, dark) = (twin::slide(&stash, &d.picture(1.0), s, parts), twin::slide(&stash, &d.picture(0.0), s, parts));
+                let (mut wrong, mut k) = (0, 0);
+                // (The road above the car, short of its soft edge row (103), that came from below the picture.)
+                for y in (112.0 + s * v).ceil().max(0.0) as usize..103 {
+                    for x in 6..26 {
+                        k += 1;
+                        if lit.px[y * d.w + x][0] - dark.px[y * d.w + x][0] > 0.25 {
+                            wrong += 1;
+                        }
+                    }
+                }
+                (wrong, k)
+            };
+            for s in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (score(s, Parts { edge_motion: false, ..twin::ALL }), score(s, twin::ALL));
+                rows.push((road.is_some(), v, s, before, after));
+                assert!(after.0 <= before.0, "near road {} v {v} s {s}: road pixels with the car's colour {after:?} (before {before:?})", road.is_some());
+                if road.is_none() {
+                    assert_eq!(after.0, 0, "far road v {v} s {s}: {after:?}");
+                }
+            }
+        }
+        eprintln!("gap bottom edge (near road, v, s, (car colour, road) before, after): {rows:?}");
+    }
+
+    /// (c) EDGEMOTION changes nothing where a start stays on the picture: the chased car above the bottom edge (the
+    /// road streaming down to the edge comes from above, on the picture; the car's colour in its bottom band there is
+    /// the stash's 3 x 3 ring, a landing: batch 1's), the road streaming up past it, plain roads, the still view. With
+    /// the car touching the edge, past the road above it (b) only the car's 2 side columns, where the stash's ring gave
+    /// them the nearer road's motion, walk to the road beside (a mix, at most 0.11 off N's car there).
+    #[test]
+    fn edge_motion_changes_nothing_on_the_gap_slides_where_a_start_stays_on() {
+        let mut ring = Vec::new();
+        for v in [12.0f32, 24.0, -12.0, -24.0, 0.0] {
+            for car in [[6.0, 26.0, 74.0, 104.0], [6.0, 26.0, 104.0, 112.0], [0.0, 0.0, 0.0, 0.0]] {
+                let d = Drive { w: 32, h: 112, car, v, road_near: Some(bottom_road) };
+                let (stash, pic) = (d.stash(), d.picture(1.0));
+                for s in [0.25f32, 0.5, 0.75] {
+                    let (on, off) = (twin::slide(&stash, &pic, s, twin::ALL), twin::slide(&stash, &pic, s, Parts { edge_motion: false, ..twin::ALL }));
+                    let (mut n, mut most) = (0, 0.0f32);
+                    for y in 0..d.h {
+                        for x in 0..d.w {
+                            let dv = (on.px[y * d.w + x][0] - off.px[y * d.w + x][0]).abs();
+                            let above = car[3] == 112.0 && (6..26).contains(&x) && (y as f32) < 103.0 && (y as f32) >= (112.0 + s * v).ceil();
+                            if dv > 0.0 && !above {
+                                n += 1;
+                                most = most.max(dv);
+                                let side = d.in_car(x as f32 + 0.5, y as f32 + 0.5) && !(8..24).contains(&x);
+                                assert!(car[3] == 112.0 && v < 0.0 && side, "v {v} car {car:?} s {s}: ({x}, {y}) {dv}");
+                            }
+                        }
+                    }
+                    assert!(most <= 0.11, "v {v} car {car:?} s {s}: {most}");
+                    if n > 0 {
+                        ring.push((v, s, n, most));
                     }
                 }
             }
         }
-    }
-
-    /// With every part off the twin is the plain gap frame: a still scene stays as it is.
-    #[test]
-    fn nothing_moving_nothing_changes() {
-        let scene = Scene { bg: [0.0, 0.0], car: [0.0, 0.0], ..Scene::flight_like() };
-        for parts in [twin::NONE, twin::ALL] {
-            let (n, ..) = run(&scene, 0.5, parts);
-            assert_eq!(n.0, 0, "{parts:?}");
-        }
+        eprintln!("gap EDGEMOTION changes past (b) (v, s, pixels, most): {ring:?}");
     }
 }

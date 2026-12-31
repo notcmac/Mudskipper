@@ -58,11 +58,63 @@ pub(crate) mod flag {
     pub const STEADY_ACROSS: u32 = crate::gdfg::mudvision::steady::flag::ACROSS;
     pub const STEADY_CHASE: u32 = crate::gdfg::mudvision::steady::flag::CHASE;
     pub const STEADY_NEEDLE: u32 = crate::gdfg::mudvision::steady::flag::NEEDLE;
-    pub const STEADY_FILL: u32 = crate::gdfg::mudvision::steady::flag::FILL;
-    pub const STEADY_HELD: u32 = crate::gdfg::mudvision::steady::flag::HELD;
-    pub const STEADY_RUN: u32 = crate::gdfg::mudvision::steady::flag::RUN;
-    pub const STEADY_LIMB: u32 = crate::gdfg::mudvision::steady::flag::LIMB;
+    pub const STEADY_MOTION: u32 = crate::gdfg::mudvision::steady::flag::MOTION;
+    pub const STEADY_GROUND: u32 = crate::gdfg::mudvision::steady::flag::GROUND;
+    pub const STEADY_CLASSMOVE: u32 = crate::gdfg::mudvision::steady::flag::CLASSMOVE;
+    pub const STEADY_PATH: u32 = crate::gdfg::mudvision::steady::flag::PATH;
+    pub const STEADY_NEXT: u32 = crate::gdfg::mudvision::steady::flag::NEXT;
+    /// STEADY2's (`steady::flag2`, in `stencil_mask`'s high bits: [`Consts::steady2`]).
+    pub const STEADY2_CUTS: u32 = crate::gdfg::mudvision::steady::flag2::CUTS;
+    pub const STEADY2_EDGEMOTION: u32 = crate::gdfg::mudvision::steady::flag2::EDGEMOTION;
+    pub const STEADY2_CUTS_OWN: u32 = crate::gdfg::mudvision::steady::flag2::CUTS_OWN;
 }
+
+/// GDFG's `stash` pass (gdfg.hlsl, unchanged; depth as it is, no classes) over a frame's motion (title's vectors, times
+/// `motion_scale` in shares) and raw depth at the render size: each texel the motion and depth of the nearest texel of
+/// its 3 x 3 (the first in reading order on a tie, as the pass), the motion turned to "from the last frame" (xy), the
+/// depth (z, 0 for NaN), w 1. What STEADY's NEXT binds at t15 for N+1 (`inputs::record_copy`).
+pub(crate) fn gdfg_stash(motion: &Img, depth: &Img, motion_scale: [f32; 2], inverted: bool, log: bool) -> Img {
+    let (w, h) = (depth.w, depth.h);
+    Img::new(w, h, |x, y| {
+        let (mut best, mut at) = (-3.4e38f32, [x as i32, y as i32]);
+        for dy in -1..=1i32 {
+            for dx in -1..=1i32 {
+                let q = [(x as i32 + dx).clamp(0, w as i32 - 1), (y as i32 + dy).clamp(0, h as i32 - 1)];
+                let d = depth.load(q)[0];
+                let k = if inverted { d } else { -d };
+                if k > best {
+                    best = k;
+                    at = q;
+                }
+            }
+        }
+        let m = motion.load(at);
+        let v = finite_or_zero([-(m[0] * motion_scale[0]), -(m[1] * motion_scale[1])]);
+        let d = depth.load(at)[0];
+        let v = clamp_half(v);
+        let z = if d.is_nan() { 0.0 } else { d };
+        let z = if log { (if inverted { z } else { 1.0 - z }).max(1e-30).log2() } else { z };
+        [v[0], v[1], z, 1.0]
+    })
+}
+
+/// `cuts.hlsl`'s grid, same-surface share, failing share, points needed and mean-motion bound.
+const CUTS_GRID: [u32; 2] = [32, 18];
+const CUTS_SAME: f32 = 0.12;
+const CUTS_FAIL: f32 = 0.6;
+const CUTS_SEEN: f32 = 64.0;
+const CUTS_MEAN: f32 = 0.25;
+
+/// `steady.hlsl`'s `MV_STEADY_GROUND_SPEED` and `MV_STEADY_GROUND_COS`: GROUND's share of the ground's speed and the
+/// cosine of the angle off its way (GDFG's edge-motion guard).
+const STEADY_GROUND_SPEED: f32 = 0.35;
+const STEADY_GROUND_COS: f32 = 0.7;
+/// `steady.hlsl`'s `MV_STEADY_GROUND_REACH`: GROUND's 4 points around, this many output pixels off.
+const STEADY_GROUND_REACH: f32 = 2.0;
+/// `steady.hlsl`'s `MV_STEADY_MOTION_TEXELS`, `MV_STEADY_MOTION_SHARE`: MOTION's same motion
+/// (GDFG's `same_motion`).
+const STEADY_MOTION_TEXELS: f32 = 2.0;
+const STEADY_MOTION_SHARE: f32 = 0.3;
 
 /// `steady.hlsl`'s `MV_STEADY_HALO_SHARE`: HALO's motion tolerance, this share of the landing's motion (at least a texel).
 const STEADY_HALO_SHARE: f32 = 0.15;
@@ -84,25 +136,33 @@ const STEADY_BEHIND_SHARE: f32 = 0.25;
 /// than this, at most that many.
 const STEADY_CHASE_MOVER: f32 = 2.0;
 const STEADY_CHASE_MOST: i32 = 64;
-/// `steady.hlsl`'s `MV_STEADY_FILL_NARROW`, `MV_STEADY_FILL_MARGIN` and `MV_STEADY_FILL_REFINE`: FILL mirrors the
-/// background about the walk's edge where a |bm| is over the first (render texels), that many texels out, the edge
-/// refined by that many halvings.
-const STEADY_FILL_NARROW: f32 = 3.0;
-const STEADY_FILL_MARGIN: f32 = 1.0;
-const STEADY_FILL_REFINE: i32 = 4;
-/// `steady.hlsl`'s `MV_STEADY_CHASE_RUN` (RUN: ground texels in a row for an exit) and `MV_STEADY_LIMB_MOST` (LIMB: a
-/// classed x's walk, texels).
-const STEADY_CHASE_RUN: i32 = 3;
-const STEADY_LIMB_MOST: i32 = 64;
 /// `steady.hlsl`'s `MV_STEADY_NEEDLE_GAP`: NEEDLE's puncture at most this many render texels long.
 const STEADY_NEEDLE_GAP: i32 = 2;
+/// `steady.hlsl`'s `MV_STEADY_PATH_*`: PATH's curve and whole offset caps (render texels), the nearness ratio and
+/// surface tolerance it holds to, and the least landing motion (texels) it acts on.
+const STEADY_PATH_CURVE: f32 = 3.0;
+const STEADY_PATH_MOST: f32 = 8.0;
+const STEADY_PATH_RATIO: f32 = 2.0;
+const STEADY_PATH_SURF: f32 = 0.12;
+const STEADY_PATH_MIN: f32 = 0.5;
 /// `steady.hlsl`'s `MV_STEADY_SHARP`: how much of the resample's softening is given back.
 const STEADY_SHARP: f32 = 1.0;
+/// `twosided.hlsl`'s STEADY2 bits and `MV_TWO_SURFACE`, `MV_TWO_CAM_TOL`, `MV_TWO_CAM_TEXELS`, `MV_TWO_OWN_TOL`.
+use crate::gdfg::mudvision::twosided::bit as two;
+pub(crate) const TWO_SURFACE: f32 = 0.12;
+pub(crate) const TWO_CAM_TOL: f32 = 0.04;
+pub(crate) const TWO_CAM_TEXELS: f32 = 1.0;
+pub(crate) const TWO_OWN_TOL: f32 = 0.02;
 /// `steady.hlsl`'s `MV_STEADY_MASK_LEVEL`.
 const STEADY_MASK_LEVEL: f32 = 2.0 / 7.0;
 
 /// The shader's "far" and "none yet" bounds (`3.4e38` in `mv_find_next`/`mv_find_own`).
 const BIG: f32 = 3.4e38;
+
+/// `slide.hlsl`'s `MV_S2_TILES` (`slide::S2_TILES`): the steady2 word's TILES bit, in `stencil_mask`'s upper half.
+pub(crate) const S2_TILES: u32 = 1 << 17;
+/// `slide.hlsl`'s `MV_TILE_PX`: the tiles' side in output pixels.
+const TILE_PX: f32 = 32.0;
 
 /// `slide.hlsl`'s `MV_DEPTH_TOL`: how much nearer N's surface may be before a landing counts as covered in N.
 pub(crate) const DEPTH_TOL: f32 = 0.1;
@@ -194,8 +254,35 @@ pub(crate) struct Consts {
     pub motion_scale: [f32; 2],
     pub input_rot: [f32; 2],
     pub stencil_mask: u32,
+    /// STEADY2 (`steady::flag2`, `twosided::bit`, `back::S2_BACK`, `S2_TILES`; bits 8 and up), packed into `stencil_mask`'s
+    /// high 24 bits.
+    pub steady2: u32,
     /// The stash's used share; packed into `pad`.
     pub stash_share: [f32; 2],
+}
+
+thread_local! {
+    /// Tests only: STEADY2 bits added to every slide whose flags hold all of STEADY's default parts (`with_two`).
+    static FORCE2: std::cell::Cell<(u32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// Runs `f` with `bits` added to STEADY2 of every slide made with all of STEADY's default parts on (`steady::flag::ALL`):
+/// TWOSIDED on by default beside them, while the slides made to show the problem before (fewer parts) stay as they
+/// were. For running the existing scenes with TWOSIDED on.
+pub(crate) fn with_two<R>(bits: u32, f: impl FnOnce() -> R) -> R {
+    forced(bits, false, f)
+}
+
+/// As [`with_two`], on every slide whatever its flags (to weigh one part against the rest with TWOSIDED on).
+pub(crate) fn with_two_everywhere<R>(bits: u32, f: impl FnOnce() -> R) -> R {
+    forced(bits, true, f)
+}
+
+fn forced<R>(bits: u32, everywhere: bool, f: impl FnOnce() -> R) -> R {
+    let was = FORCE2.with(|c| c.replace((bits, everywhere)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    FORCE2.with(|c| c.set(was));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 impl Consts {
@@ -215,6 +302,8 @@ impl Consts {
             motion_scale: [1.0 / s[0], 1.0 / s[1]],
             input_rot: [0.0, 0.0],
             stencil_mask: 0xFF,
+            // (EDGEMOTION on, as the switch's default: every made scene runs with it; CUTS asked for by the tests.)
+            steady2: flag::STEADY2_EDGEMOTION,
             stash_share: [1.0, 1.0],
         }
     }
@@ -242,13 +331,24 @@ impl Consts {
             put(pair[0].to_bits());
             put(pair[1].to_bits());
         }
-        put(self.stencil_mask);
+        put((self.stencil_mask & 0xFF) | (self.steady2 & !0xFF));
         put(pack_share(self.stash_share));
         w
     }
 
     fn has(&self, bit: u32) -> bool {
         self.flags & bit != 0
+    }
+    /// `mv_has2`: a STEADY2 bit (with `with_two`'s on a slide with all of STEADY's default parts).
+    fn has2(&self, bit: u32) -> bool {
+        let all = crate::gdfg::mudvision::steady::flag::ALL;
+        let (bits, everywhere) = FORCE2.with(|c| c.get());
+        let forced = if everywhere || self.flags & all == all { bits } else { 0 };
+        (self.steady2 | forced) & bit != 0
+    }
+    /// `MV_STENCIL`: the stencil classes.
+    fn stencil(&self) -> u32 {
+        self.stencil_mask & 0xFF
     }
 }
 
@@ -304,6 +404,7 @@ fn clamp_half(v: [f32; 2]) -> [f32; 2] {
 }
 
 /// The shader's inputs (the SRVs it reads; a missing one reads 0, as a null descriptor).
+#[derive(Clone, Copy)]
 pub(crate) struct Inputs<'a> {
     /// t0: N's HUD-less picture (N's final where none is given), out size.
     pub n: &'a Img,
@@ -318,8 +419,14 @@ pub(crate) struct Inputs<'a> {
     /// t5: N's own raw depth (r) copied at phase 82 as N+1's is (before the glass), render size; read with
     /// STEADY_GLASS. None: unbound, and (as `slide::record` drops the bit then) GLASS does nothing.
     pub n_depth: Option<&'a Img>,
+    /// t15: N+1's stash (`gdfg_stash` of its early motion and depth), read with STEADY_NEXT (and N's stash, whose depth
+    /// form it shares). None: unbound, and (as `slide::record` drops the bit then) NEXT does nothing.
+    pub next_stash: Option<&'a Img>,
     /// t13: N+1's reflection layer (`mv_reflect`), read when REFLECT is set; none reads 0 (no change).
     pub reflect: Option<&'a Img>,
+    /// t17: N+1's tiles (`tiles.hlsl`; [`Inputs::make_tiles`]), read with the steady2 word's [`S2_TILES`] in mode 0;
+    /// none reads 0.
+    pub tiles: Option<&'a Img>,
     pub c: Consts,
     /// The fill fragment (`mv_fill`), asked when FILL is set and the point did not land; None: not filled.
     pub fill: Option<&'a dyn Fn([i32; 2]) -> Option<[f32; 3]>>,
@@ -329,6 +436,9 @@ pub(crate) struct Inputs<'a> {
     /// The follow fragment (`mv_follow_src`: N's point moved with its shadow's caster), when FOLLOW is set; None:
     /// the point unchanged.
     pub follow: Option<&'a dyn Fn([f32; 2]) -> [f32; 2]>,
+    /// t16: BACK's mask of N (`back::twin::mask`: its bits in channel 0), the stash's size; read with the steady2 word's
+    /// BACK bit in `stencil_mask` (`back::S2_BACK`). None: 0 everywhere.
+    pub back: Option<&'a Img>,
 }
 
 /// Where one point's colour came from (for tests to check the path, not only the colour).
@@ -399,15 +509,28 @@ impl Inputs<'_> {
 
     /// `mv_next_motion`: N+1's backward motion at uv, in shares (texel x `motion_scale`).
     pub fn next_motion(&self, uv: [f32; 2]) -> [f32; 2] {
+        if let Some(e) = self.next_stash_on() {
+            let l = e.load(self.next_px(uv));
+            return clamp_half(finite_or_zero([-l[0], -l[1]]));
+        }
         let l = self.next_motion.map_or([0.0; 4], |t| t.load(self.next_px(uv)));
         let s = self.c.motion_scale;
         clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]))
     }
 
-    /// `mv_near_next`: N+1's nearness at uv.
+    /// `mv_next_near`: N+1's nearness at uv.
     pub fn next_near(&self, uv: [f32; 2]) -> f32 {
+        if let Some(e) = self.next_stash_on() {
+            let z = e.load(self.next_px(uv))[2];
+            return if z.is_nan() { 0.0 } else { self.near_stash(z) };
+        }
         let d = self.next_depth.map_or(0.0, |t| t.load(self.next_px(uv))[0]);
         if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// STEADY's NEXT as `slide::record` sends it: the bit, N's stash and N+1's bound.
+    fn next_stash_on(&self) -> Option<&Img> {
+        self.next_stash.filter(|_| self.c.has(flag::STEADY_NEXT) && self.c.has(flag::STASH) && self.c.mode == 0)
     }
 
     pub fn near_next(&self, d: f32) -> f32 {
@@ -437,11 +560,21 @@ impl Inputs<'_> {
         t.load(q)
     }
 
+    /// `mv_back_at`: BACK's mask bits at uv (the stash's used share of the mask's size), with the steady2 word's BACK
+    /// bit; else 0.
+    pub fn back_at(&self, uv: [f32; 2]) -> u32 {
+        let Some(t) = self.back.filter(|_| self.c.has2(crate::gdfg::mudvision::back::S2_BACK)) else { return 0 };
+        let share = unpack_share(pack_share(self.c.stash_share));
+        let u = sat2(uv);
+        let q = [((u[0] * share[0] * t.w as f32).floor() as i32).clamp(0, t.w as i32 - 1), ((u[1] * share[1] * t.h as f32).floor() as i32).clamp(0, t.h as i32 - 1)];
+        t.load(q)[0] as u32
+    }
+
     /// `mv_own_motion`: N's own motion at uv (mode 1 the stash's; mode 2 the camera override's for the unclassed).
     pub fn own_motion(&self, uv: [f32; 2]) -> [f32; 2] {
         let st = self.stash_at(uv);
         let mut v = [st[0], st[1]];
-        if self.c.mode == 2 && class_of(st[3]) & self.c.stencil_mask == 0 {
+        if self.c.mode == 2 && class_of(st[3]) & self.c.stencil() == 0 {
             let h = mul_sent(&self.c.cam_override, [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0, self.raw_stash(st[2]), 1.0]);
             v = if h[3] > 1e-6 {
                 let t = [h[0] / h[3], h[1] / h[3]];
@@ -598,7 +731,7 @@ impl Inputs<'_> {
         let (r, st) = (self.c.render_size, self.stash_at(was));
         let v = self.steady_v(st);
         let d = [(v[0] + bm[0]) * r[0], (v[1] + bm[1]) * r[1]];
-        class_of(st[3]) & self.c.stencil_mask != 0
+        class_of(st[3]) & self.c.stencil() != 0
             && (d[0] * d[0] + d[1] * d[1]).sqrt() < STEADY_STILL_TEXELS
             && self.near_stash(st[2]) <= bn * (1.0 + STEADY_SAME_TOL) + 1e-6
     }
@@ -607,87 +740,92 @@ impl Inputs<'_> {
     /// STEADY_CHASE_MOVER texels), the first point at the landing's depth (bn): with N's own depth held and a part
     /// that reads it on (as slide.rs binds it), that depth not nearer than bn by STEADY_NEARER; else `seen` (the
     /// stash's covered test, not BEHIND's other mover).
-    /// HELD (`held`): a point by motion, off the held subject's (the stash at `was`). LIMB (`limb`, a classed x): on to
-    /// STEADY_LIMB_MOST texels. RUN: an exit only with STEADY_CHASE_RUN ground texels in a row.
-    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool, held: bool, limb: bool) -> Option<[f32; 2]> {
+    fn steady_chase(&self, was: [f32; 2], bm: [f32; 2], bn: f32, seen: &dyn Fn([f32; 2]) -> bool) -> Option<[f32; 2]> {
         let own = self.n_depth.is_some()
-            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE | flag::STEADY_HELD);
-        let sv = self.steady_v(self.stash_at(was));
-        let at_depth = |t: [f32; 2]| {
-            if held {
-                self.steady_off_held(t, sv, bm)
-            } else if own {
-                self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6
-            } else {
-                seen(t)
-            }
-        };
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE);
+        let at_depth = |t: [f32; 2]| if own { self.steady_own_near(t) <= bn * STEADY_NEARER + 1e-6 } else { seen(t) };
         let r = self.c.render_size;
         let mt = [bm[0] * r[0], bm[1] * r[1]];
         let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
         if l <= STEADY_CHASE_MOVER {
             return None;
         }
-        let stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
-        let mut need = (self.c.a * l).ceil() as i32 + 2;
-        if limb {
-            need = need.max(STEADY_LIMB_MOST);
-        }
-        let fill = self.c.has(flag::STEADY_FILL);
-        // (RUN only where FILL mirrors.)
-        let run = self.c.has(flag::STEADY_RUN) && fill && self.c.a * l > STEADY_FILL_NARROW;
-        // (FILL: a band longer than STEADY_CHASE_MOST texels walked whole in that many longer steps.)
-        let h = if fill && need > STEADY_CHASE_MOST { need as f32 / STEADY_CHASE_MOST as f32 } else { 1.0 };
-        let most = need.min(STEADY_CHASE_MOST);
-        let along = |d: f32| [was[0] + d * stp[0], was[1] + d * stp[1]];
-        // (`mv_steady_chase_at`: in the picture and at the landing's depth.)
-        let ok = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(t);
-        // (RUN: the first exit kept, taken when no exit along the walk has the run: thin needles a few texels apart.)
-        let (mut first, mut hit) = (None, None);
-        for k in 1..=most {
-            let t = along(k as f32 * h);
-            if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
-                break;
+        let mut stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let ground = self.c.has(flag::STEADY_GROUND);
+        let a = self.c.a;
+        let mut most = ((a * l).ceil() as i32 + 2).min(STEADY_CHASE_MOST);
+        // (GROUND: up to x, never past it; past the most, longer steps over the whole band.)
+        if ground {
+            most = ((a * l + 1e-3).floor() as i32).min(STEADY_CHASE_MOST);
+            if a * l > STEADY_CHASE_MOST as f32 {
+                let k = a * l / STEADY_CHASE_MOST as f32;
+                stp = [stp[0] * k, stp[1] * k];
             }
-            if at_depth(t) {
-                first = first.or(Some(k));
-                if !run || (1..STEADY_CHASE_RUN).all(|j| ok(along(k as f32 * h + j as f32))) {
-                    hit = Some(k);
+        }
+        for k in 1..=most {
+            let t = [was[0] + k as f32 * stp[0], was[1] + k as f32 * stp[1]];
+            if t.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                if ground {
                     break;
                 }
+                return None;
+            }
+            if at_depth(t) && self.steady_ground(t, bm) {
+                return Some(t);
             }
         }
-        if let Some(k) = hit.or(first) {
-            let t = along(k as f32 * h);
-            // (FILL: the edge between steps k - 1 (covered) and k (free) to a sixteenth of a texel, the mirror
-            // about it.)
-            // (LIMB's walk mirrored at any width where its exit lies past the plain walk's reach.)
-            let past = limb && k as f32 * h > (self.c.a * l).ceil() + 2.0;
-            if fill && (self.c.a * l > STEADY_FILL_NARROW || past) {
-                let (mut lo, mut hi) = ((k - 1) as f32 * h, k as f32 * h);
-                for _ in 0..STEADY_FILL_REFINE + 8 {
-                    if hi - lo > 1.0 / 16.0 + 1e-4 {
-                        let mid = 0.5 * (lo + hi);
-                        if ok(along(mid)) {
-                            hi = mid;
-                        } else {
-                            lo = mid;
-                        }
-                    }
-                }
-                let m = along(2.0 * hi + STEADY_FILL_MARGIN);
-                let e = along(hi + STEADY_FILL_MARGIN);
-                let side = |d: f32| [m[0] + d * stp[0], m[1] + d * stp[1]];
-                if ok(m) && ok(side(-1.0)) && ok(side(1.0)) {
-                    return Some(m);
-                }
-                if ok(e) {
-                    return Some(e);
-                }
-            }
-            return Some(t);
+        // (GROUND: none moving the ground's way by x, x itself at the ground's depth: the subject's soft edge beside
+        // it, there in N+1 too, as the walk took it before.)
+        let x = [was[0] - a * bm[0], was[1] - a * bm[1]];
+        (ground && x.iter().all(|v| (0.0..=1.0).contains(v)) && at_depth(x)).then_some(x)
+    }
+
+    /// `mv_steady_ground`: N's surface at t moves the landed ground's way (-bm): its stash motion (STEP-scaled) within
+    /// about 45 degrees of it and at least STEADY_GROUND_SPEED of its speed. True for a landing under a mover's
+    /// distance, or with GROUND off.
+    fn steady_ground(&self, t: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let g = [-bm[0] * r[0], -bm[1] * r[1]];
+        let lg = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        if !self.c.has(flag::STEADY_GROUND) || lg <= STEADY_CHASE_MOVER {
+            return true;
         }
-        None
+        let one = |p: [f32; 2]| {
+            let sv = self.steady_v(self.stash_at(p));
+            let v = [sv[0] * r[0], sv[1] * r[1]];
+            let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+        };
+        // (And the 4 points the resample's reach around it.)
+        let o = [STEADY_GROUND_REACH / self.c.out_size[0], STEADY_GROUND_REACH / self.c.out_size[1]];
+        one(t) && one([t[0] + o[0], t[1]]) && one([t[0] - o[0], t[1]]) && one([t[0], t[1] + o[1]]) && one([t[0], t[1] - o[1]])
+    }
+
+    /// `mv_steady_same_motion`: GDFG's same motion of N's stash motion at t (STEP-scaled) and the landed one's (-bm).
+    fn steady_same_motion(&self, t: [f32; 2], bm: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let sv = self.steady_v(self.stash_at(t));
+        let (v, g) = ([sv[0] * r[0], sv[1] * r[1]], [-bm[0] * r[0], -bm[1] * r[1]]);
+        let len = |p: [f32; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        len([v[0] - g[0], v[1] - g[1]]) <= STEADY_MOTION_TEXELS + STEADY_MOTION_SHARE * len(v).max(len(g))
+    }
+
+    /// `mv_steady_motion`: a landing N saw is covered after all: it moves a mover's distance,
+    /// N's surface at `was` moved unlike it and N's at bq like it.
+    fn steady_motion(&self, bq: [f32; 2], bm: [f32; 2], _bn: f32, was: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        if ((bm[0] * r[0]).powi(2) + (bm[1] * r[1]).powi(2)).sqrt() <= STEADY_CHASE_MOVER {
+            return false;
+        }
+        // (With STEADY's NEXT, bm and bn are N+1's stash, the nearest of each 3 x 3: on a rim the dilation added they
+        // are a neighbour's. MOTION only where N+1's raw texel at the landing is that surface, as PATH.)
+        if !self.next_own(bq, bm, _bn) {
+            return false;
+        }
+        // (GDFG's 4 around, a render texel off.)
+        let o = [1.0 / r[0], 1.0 / r[1]];
+        let same = [was, [was[0] + o[0], was[1]], [was[0] - o[0], was[1]], [was[0], was[1] + o[1]], [was[0], was[1] - o[1]]].iter().all(|&p| self.steady_same_motion(p, bm));
+        !same && self.steady_same_motion(bq, bm)
     }
 
     /// `mv_steady_behind`: N's surface at t another mover than the landed one (bm, bn): its stash motion off bm by
@@ -699,39 +837,6 @@ impl Inputs<'_> {
         let b = [bm[0] * r[0], bm[1] * r[1]];
         let lim = STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt());
         self.near_stash(st[2]) > bn * (1.0 + STEADY_MOVER_NEARER) + 1e-6 && (d[0] * d[0] + d[1] * d[1]).sqrt() > lim
-    }
-
-    /// `mv_steady_lim`: BEHIND's limit for a landing moving bm (max(a texel, STEADY_BEHIND_SHARE of bm)).
-    fn steady_lim(&self, bm: [f32; 2]) -> f32 {
-        let r = self.c.render_size;
-        let b = [bm[0] * r[0], bm[1] * r[1]];
-        STEADY_STILL_TEXELS.max(STEADY_BEHIND_SHARE * (b[0] * b[0] + b[1] * b[1]).sqrt())
-    }
-
-    /// `mv_steady_held`: the landing moves over STEADY_CHASE_MOVER texels, N's surface at `was` moves off it by BEHIND's
-    /// limit and is still there in N+1 (N+1's nearness at `was` N's own within the tolerance, N+1's motion there the
-    /// stash's within HALO's tolerance).
-    fn steady_held(&self, was: [f32; 2], bm: [f32; 2]) -> bool {
-        let r = self.c.render_size;
-        let mt = [bm[0] * r[0], bm[1] * r[1]];
-        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
-        let sv = self.steady_v(self.stash_at(was));
-        let m1 = self.next_motion(was);
-        let ns = self.steady_own_near(was);
-        let tol = STEADY_STILL_TEXELS.max(STEADY_HALO_SHARE * l);
-        let len = |v: [f32; 2]| ((v[0] * r[0]).powi(2) + (v[1] * r[1]).powi(2)).sqrt();
-        l > STEADY_CHASE_MOVER
-            && len([sv[0] + bm[0], sv[1] + bm[1]]) > self.steady_lim(bm)
-            && (self.next_near(was) - ns).abs() <= ns * DEPTH_TOL + 1e-6
-            && len([m1[0] + sv[0], m1[1] + sv[1]]) < tol
-    }
-
-    /// `mv_steady_off_held`: N's surface at t not the held subject (stash motion sv): its stash motion off sv by
-    /// BEHIND's limit.
-    fn steady_off_held(&self, t: [f32; 2], sv: [f32; 2], bm: [f32; 2]) -> bool {
-        let r = self.c.render_size;
-        let v = self.steady_v(self.stash_at(t));
-        (((v[0] - sv[0]) * r[0]).powi(2) + ((v[1] - sv[1]) * r[1]).powi(2)).sqrt() > self.steady_lim(bm)
     }
 
     /// `mv_steady_stay`: N+1's nearest of the 3 x 3 around the landing bq nearer than it (bn) by the tolerance, N's
@@ -754,7 +859,7 @@ impl Inputs<'_> {
         let r = self.c.render_size;
         let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
         let pts = [was, [was[0] - 8.0 * px[0], was[1]], [was[0] + 8.0 * px[0], was[1]], [was[0], was[1] - 8.0 * px[1]], [was[0], was[1] + 8.0 * px[1]]];
-        if class_of(self.stash_at(was)[3]) & self.c.stencil_mask != 0 {
+        if class_of(self.stash_at(was)[3]) & self.c.stencil() != 0 {
             return false;
         }
         pts.iter().all(|&p| {
@@ -865,6 +970,330 @@ impl Inputs<'_> {
         })
     }
 
+    /// `mv_steady_motions_same`: GDFG's same_motion on render texels (2 texels and 30 % of the faster).
+    fn steady_motions_same(&self, u: [f32; 2], v: [f32; 2]) -> bool {
+        let r = self.c.render_size;
+        let (ur, vr) = ([u[0] * r[0], u[1] * r[1]], [v[0] * r[0], v[1] * r[1]]);
+        let len = |p: [f32; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        len([ur[0] - vr[0], ur[1] - vr[1]]) <= 2.0 + 0.3 * len(ur).max(len(vr))
+    }
+
+    /// `mv_steady_path_on`: the stash point at uv the same surface as `st` (nearness `ns`).
+    fn steady_path_on(&self, uv: [f32; 2], st: [f32; 4], ns: f32) -> bool {
+        let sq = self.stash_at(uv);
+        let nq = self.near_stash(sq[2]);
+        uv.iter().all(|v| (0.0..=1.0).contains(v))
+            && (nq - ns).abs() <= STEADY_PATH_SURF * nq.max(ns) + 1e-7
+            && self.steady_motions_same([sq[0], sq[1]], [st[0], st[1]])
+    }
+
+    /// `mv_steady_next_own`: without STEADY's NEXT true; with it, N+1's raw texel at the landing bq is the landed
+    /// surface (nearness within PATH's surface share, the same motion): not a rim the stash's dilation added.
+    fn next_own(&self, bq: [f32; 2], bm: [f32; 2], bn: f32) -> bool {
+        if self.next_stash_on().is_none() {
+            return true;
+        }
+        let p = self.next_px(bq);
+        let d = self.next_depth.map_or(0.0, |t| t.load(p)[0]);
+        let rn = if d.is_nan() { 0.0 } else { self.near_next(d) };
+        let l = self.next_motion.map_or([0.0; 4], |t| t.load(p));
+        let s = self.c.motion_scale;
+        let rm = clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]));
+        (rn - bn).abs() <= STEADY_PATH_SURF * rn.max(bn) + 1e-7 && self.steady_motions_same(rm, bm)
+    }
+
+    /// `mv_steady_path`: PATH's source offset (shares) for a landing seen in N at `was` (bm N+1's backward motion, bn
+    /// its nearness): GDFG's path_k across the motion plus the nearness timing, capped, held on the surface.
+    pub fn steady_path(&self, was: [f32; 2], bm: [f32; 2], bn: f32) -> [f32; 2] {
+        // (With STEADY's NEXT, bm and bn are N+1's stash, the nearest of each 3 x 3: on a rim the dilation added they
+        // are a neighbour's. PATH only where N+1's raw texel at the landing is that surface, nearness and motion.)
+        if self.next_stash_on().is_some() {
+            let p = self.next_px([was[0] - bm[0], was[1] - bm[1]]);
+            let d = self.next_depth.map_or(0.0, |t| t.load(p)[0]);
+            let rn = if d.is_nan() { 0.0 } else { self.near_next(d) };
+            let l = self.next_motion.map_or([0.0; 4], |t| t.load(p));
+            let s = self.c.motion_scale;
+            let rm = clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]));
+            if !((rn - bn).abs() <= STEADY_PATH_SURF * rn.max(bn) + 1e-7 && self.steady_motions_same(rm, bm)) {
+                return [0.0, 0.0];
+            }
+        }
+        let a = self.c.a;
+        let r = self.c.render_size;
+        let st = self.stash_at(was);
+        let v1 = [-bm[0], -bm[1]];
+        let u0 = self.steady_v(st);
+        let vr = [v1[0] * r[0], v1[1] * r[1]];
+        let lv = (vr[0] * vr[0] + vr[1] * vr[1]).sqrt();
+        if !(a > 0.0 && a < 1.0 && lv >= STEADY_PATH_MIN && self.steady_motions_same(u0, v1)) {
+            return [0.0, 0.0];
+        }
+        let t = a * (1.0 - a);
+        let dir = [vr[0] / lv, vr[1] / lv];
+        let dr = [0.5 * (v1[0] - u0[0]) * r[0], 0.5 * (v1[1] - u0[1]) * r[1]];
+        let along = dr[0] * dir[0] + dr[1] * dir[1];
+        let mut kr = [(dr[0] - along * dir[0]) * t, (dr[1] - along * dir[1]) * t];
+        let lk = (kr[0] * kr[0] + kr[1] * kr[1]).sqrt();
+        if lk > STEADY_PATH_CURVE {
+            kr = [kr[0] * (STEADY_PATH_CURVE / lk), kr[1] * (STEADY_PATH_CURVE / lk)];
+        }
+        let own = self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE);
+        let n0 = if own { self.steady_own_near(was) } else { self.near_stash(st[2]) };
+        let n1 = bn;
+        if n0 > 0.0 && n1 > 0.0 && n0.max(n1) <= STEADY_PATH_RATIO * n0.min(n1) {
+            let w = t * (n1 - n0) / ((1.0 - a) * n1 + a * n0);
+            kr = [kr[0] + w * vr[0], kr[1] + w * vr[1]];
+        }
+        let lt = (kr[0] * kr[0] + kr[1] * kr[1]).sqrt();
+        if lt > STEADY_PATH_MOST {
+            kr = [kr[0] * (STEADY_PATH_MOST / lt), kr[1] * (STEADY_PATH_MOST / lt)];
+        }
+        let k = [kr[0] / r[0], kr[1] / r[1]];
+        if k == [0.0, 0.0] {
+            return k;
+        }
+        let ns = self.near_stash(st[2]);
+        if self.steady_path_on([was[0] + k[0], was[1] + k[1]], st, ns) {
+            k
+        } else if self.steady_path_on([was[0] + 0.5 * k[0], was[1] + 0.5 * k[1]], st, ns) {
+            [0.5 * k[0], 0.5 * k[1]]
+        } else {
+            [0.0, 0.0]
+        }
+    }
+
+    /// `mv_tiles_on`: mode 0 with the steady2 word's TILES bit.
+    fn tiles_on(&self) -> bool {
+        self.c.mode == 0 && self.c.has2(S2_TILES)
+    }
+    /// `mv_tile_of`: the tile of uv.
+    fn tile_of(&self, uv: [f32; 2]) -> [i32; 2] {
+        let (u, o) = (sat2(uv), self.c.out_size);
+        [(u[0] * o[0] / TILE_PX).floor() as i32, (u[1] * o[1] / TILE_PX).floor() as i32]
+    }
+    /// `mv_tile_at`: a tile's texel, clamped to the grid (none bound: 0).
+    fn tile_at(&self, t: [i32; 2]) -> [f32; 4] {
+        self.tiles.map_or([0.0; 4], |g| g.load([t[0].clamp(0, g.w as i32 - 1), t[1].clamp(0, g.h as i32 - 1)]))
+    }
+
+    /// `tiles.hlsl`'s `mv_tiles`: N+1's tiles for these inputs (one texel a 32 x 32 tile of the picture: xy the largest
+    /// motion of 8 x 8 points of it by render texels, zw the farthest surface's motion; backward, in shares).
+    pub fn make_tiles(&self) -> Img {
+        let o = self.c.out_size;
+        let r = self.c.render_size;
+        let grid = [(o[0] / TILE_PX).ceil() as u32, (o[1] / TILE_PX).ceil() as u32];
+        let tsz = [TILE_PX / o[0], TILE_PX / o[1]];
+        Img::new(grid[0], grid[1], |tx, ty| {
+            let (mut best, mut far) = (-1.0f32, BIG);
+            let (mut bv, mut fv) = ([0.0f32; 2], [0.0f32; 2]);
+            for y in 0..8 {
+                for x in 0..8 {
+                    let pu = [(tx as f32 + (x as f32 + 0.5) / 8.0) * tsz[0], (ty as f32 + (y as f32 + 0.5) / 8.0) * tsz[1]];
+                    let m = self.next_motion(pu);
+                    let mt = [m[0] * r[0], m[1] * r[1]];
+                    let l = mt[0] * mt[0] + mt[1] * mt[1];
+                    if l > best {
+                        best = l;
+                        bv = m;
+                    }
+                    let nk = self.next_near(pu);
+                    if nk < far {
+                        far = nk;
+                        fv = m;
+                    }
+                }
+            }
+            [bv[0], bv[1], fv[0], fv[1]]
+        })
+    }
+
+    /// `cuts.hlsl`'s `mv_cut_motion`: N+1's raw motion copy at uv in shares (never N+1's stash: the cut pass binds only
+    /// t3-t5, so STEADY's NEXT does not reach it).
+    fn cut_motion(&self, uv: [f32; 2]) -> [f32; 2] {
+        let l = self.next_motion.map_or([0.0; 4], |t| t.load(self.next_px(uv)));
+        let s = self.c.motion_scale;
+        clamp_half(finite_or_zero([l[0] * s[0], l[1] * s[1]]))
+    }
+
+    /// `cuts.hlsl`'s `mv_cut_near`: N+1's nearness from its raw depth copy (never N+1's stash).
+    fn cut_near(&self, uv: [f32; 2]) -> f32 {
+        let d = self.next_depth.map_or(0.0, |t| t.load(self.next_px(uv))[0]);
+        if d.is_nan() { 0.0 } else { self.near_next(d) }
+    }
+
+    /// `cuts.hlsl`'s `mv_cuts`: the verdict texel [cut, N+1's mean motion, share failed, 1 + points judged], summed
+    /// as the card does (each of 64 lanes over every 64th grid point, then the lanes in order).
+    pub fn cut_verdict(&self) -> [f32; 4] {
+        let own = self.c.has2(flag::STEADY2_CUTS_OWN);
+        let [gx, gy] = CUTS_GRID;
+        let mut t = [0.0f32; 4];
+        for li in 0..64u32 {
+            let mut lane = [0.0f32; 4];
+            let mut g = li;
+            while g < gx * gy {
+                let pt = [((g % gx) as f32 + 0.5) / gx as f32, ((g / gx) as f32 + 0.5) / gy as f32];
+                let m = self.cut_motion(pt);
+                lane[0] += (m[0] * m[0] + m[1] * m[1]).sqrt();
+                lane[1] += 1.0;
+                let q = [pt[0] + m[0], pt[1] + m[1]];
+                if own && q.iter().all(|v| (0.0..=1.0).contains(v)) {
+                    let (kn, ks) = (self.cut_near(pt), self.steady_own_near(q));
+                    lane[3] += 1.0;
+                    if (ks - kn).abs() > CUTS_SAME * ks.max(kn) + 1e-7 {
+                        lane[2] += 1.0;
+                    }
+                }
+                g += 64;
+            }
+            for k in 0..4 {
+                t[k] += lane[k];
+            }
+        }
+        let m = t[0] / t[1].max(1.0);
+        let fr = t[2] / t[3].max(1.0);
+        let cut = (t[3] > CUTS_SEEN && fr > CUTS_FAIL) || m > CUTS_MEAN;
+        [if cut { 1.0 } else { 0.0 }, m, fr, 1.0 + t[3]]
+    }
+
+    /// `mv_cut`: a cut judged for this slide (mode 0, STEADY2's CUTS: `slide::record` sets it only with N's stash
+    /// and N+1's copies).
+    pub fn cut(&self) -> bool {
+        self.c.mode == 0 && self.c.has2(flag::STEADY2_CUTS) && self.cut_verdict()[0] > 0.5
+    }
+
+    /// `edgemotion.hlsl`'s `mv_edge_ground`: the 5 points around t move the edge's way (g, render texels; lg its length).
+    fn edge_ground(&self, t: [f32; 2], g: [f32; 2], lg: f32) -> bool {
+        let r = self.c.render_size;
+        let one = |p: [f32; 2]| {
+            let sv = self.steady_v(self.stash_at(p));
+            let v = [sv[0] * r[0], sv[1] * r[1]];
+            let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+        };
+        let o = [STEADY_GROUND_REACH / self.c.out_size[0], STEADY_GROUND_REACH / self.c.out_size[1]];
+        one(t) && one([t[0] + o[0], t[1]]) && one([t[0] - o[0], t[1]]) && one([t[0], t[1] + o[1]]) && one([t[0], t[1] - o[1]])
+    }
+
+    /// `mv_edge_motion`: the fallback's source `src` where every start left the picture (edge motion `em`).
+    pub fn edge_motion(&self, x: [f32; 2], em: [f32; 2], src: [f32; 2]) -> [f32; 2] {
+        let (a, r) = (self.c.a, self.c.render_size);
+        let mt = [em[0] * r[0], em[1] * r[1]];
+        let l = (mt[0] * mt[0] + mt[1] * mt[1]).sqrt();
+        if l <= STEADY_CHASE_MOVER {
+            return src;
+        }
+        let g = [-mt[0], -mt[1]];
+        let ub = [x[0] + a * em[0], x[1] + a * em[1]];
+        let on = |t: [f32; 2]| t.iter().all(|v| (0.0..=1.0).contains(v));
+        if on(ub) && self.edge_ground(ub, g, l) {
+            return ub;
+        }
+        let mut stp = [-mt[0] / l / r[0], -mt[1] / l / r[1]];
+        let most = ((a * l + 1e-3).floor() as i32).min(STEADY_CHASE_MOST);
+        if a * l > STEADY_CHASE_MOST as f32 {
+            let k = a * l / STEADY_CHASE_MOST as f32;
+            stp = [stp[0] * k, stp[1] * k];
+        }
+        for k in 1..=most {
+            let t = [ub[0] + k as f32 * stp[0], ub[1] + k as f32 * stp[1]];
+            if on(t) && self.edge_ground(t, g, l) {
+                return t;
+            }
+        }
+        x
+    }
+
+    /// `mv_two_own`: N's own phase-82 depth bound (a part that reads it on, as slide.rs binds it).
+    fn two_own(&self) -> bool {
+        self.n_depth.is_some()
+            && self.c.has(flag::STEADY_GLASS | flag::STEADY_HALO | flag::STEADY_GAPS | flag::STEADY_SURFACE | flag::STEADY_STAY | flag::STEADY_NEEDLE)
+    }
+
+    /// `mv_two_own_lin`: N's own phase-82 nearness at uv, bilinear over its render texels.
+    fn two_own_lin(&self, uv: [f32; 2]) -> f32 {
+        let r = self.c.render_size;
+        let u = sat2(uv);
+        let p = [u[0] * r[0] - 0.5, u[1] * r[1] - 0.5];
+        let i = [p[0].floor() as i32, p[1].floor() as i32];
+        let f = [p[0] - i[0] as f32, p[1] - i[1] as f32];
+        let at = |dx: i32, dy: i32| self.steady_own_near_at([i[0] + dx, i[1] + dy]);
+        let (a0, a1, b0, b1) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        let (top, bot) = (a0 + (a1 - a0) * f[0], b0 + (b1 - b0) * f[0]);
+        top + (bot - top) * f[1]
+    }
+
+    /// `mv_two_cam`: cam_same at the landing bq's N+1 texel (its centre, raw depth and motion): 1, 0, or -1 unknown.
+    fn two_cam(&self, bq: [f32; 2], own: bool) -> f32 {
+        if !self.c.has2(two::CAM) {
+            return -1.0;
+        }
+        let r = self.c.render_size;
+        let px = self.next_px(bq);
+        let c = [(px[0] as f32 + 0.5) / r[0], (px[1] as f32 + 0.5) / r[1]];
+        let d = self.next_depth.map_or(0.0, |t| t.load(px)[0]);
+        let mt = self.next_motion.map_or([0.0; 4], |t| t.load(px));
+        let m = [mt[0] * self.c.motion_scale[0], mt[1] * self.c.motion_scale[1]];
+        if d.is_nan() || !(self.near_next(d) > 1e-6) || m.iter().any(|v| !v.is_finite()) {
+            return -1.0;
+        }
+        let m = clamp_half(m);
+        let h = mul_sent(&self.c.cam_override, [c[0] * 2.0 - 1.0, 1.0 - c[1] * 2.0, d, 1.0]);
+        if !(h[3] > 1e-8) {
+            return -1.0;
+        }
+        let t = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let q = [t[0] * 0.5 + 0.5, 0.5 - t[1] * 0.5];
+        let e = (((q[0] - c[0] - m[0]) * r[0]).powi(2) + ((q[1] - c[1] - m[1]) * r[1]).powi(2)).sqrt();
+        if q.iter().any(|v| v.is_nan() || !(0.0..=1.0).contains(v)) || e > TWO_CAM_TEXELS {
+            return -1.0;
+        }
+        let kp = self.near_next(t[2]);
+        let kn = if own { self.two_own_lin(q) } else { self.near_stash(self.stash_at(q)[2]) };
+        if (kp - kn).abs() <= TWO_CAM_TOL * kp.max(kn) + 1e-7 { 1.0 } else { 0.0 }
+    }
+
+    /// `mv_two_own_texel`: the stash's surface at uv is the texel's own by N's own depth (or taken as it is).
+    fn two_own_texel(&self, uv: [f32; 2], own: bool) -> bool {
+        if !own {
+            return true;
+        }
+        let (ks, ko) = (self.near_stash(self.stash_at(uv)[2]), self.steady_own_near(uv));
+        (ks - ko).abs() <= TWO_OWN_TOL * ks.max(ko) + 1e-7
+    }
+
+    /// `mv_two_same`: the landing (bq, bm, bn) is the surface N had at `was` by depth (the cameras, or 12 % on the near side),
+    /// class (where known) and motion (where N at bq moved like it): (seen, the cameras said so).
+    fn two_same(&self, bq: [f32; 2], bm: [f32; 2], bn: f32, was: [f32; 2]) -> (bool, bool) {
+        let own = self.two_own();
+        let sw = self.stash_at(was);
+        let kn = if own { self.steady_own_near(was) } else { self.near_stash(sw[2]) };
+        let cs = self.two_cam(bq, own);
+        let mut same = if cs >= 0.0 { cs > 0.5 } else { kn <= bn * (1.0 + TWO_SURFACE) + 1e-7 };
+        let like = self.steady_same_motion(bq, bm);
+        if same && like && self.two_own_texel(was, own) && self.two_own_texel(bq, own) {
+            same = class_of(sw[3]) & self.c.stencil_mask & 0xFF == class_of(self.stash_at(bq)[3]) & self.c.stencil_mask & 0xFF;
+        }
+        if same && like {
+            // (Where the cameras said so, moving a mover's distance: GDFG's 0.35 edge guard in place of its 30 %.)
+            let r = self.c.render_size;
+            let g = [-bm[0] * r[0], -bm[1] * r[1]];
+            let lg = (g[0] * g[0] + g[1] * g[1]).sqrt();
+            let way = cs > 0.5 && lg > STEADY_CHASE_MOVER;
+            let ground_way = |p: [f32; 2]| {
+                let sv = self.steady_v(self.stash_at(p));
+                let v = [sv[0] * r[0], sv[1] * r[1]];
+                let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                v[0] * g[0] + v[1] * g[1] > STEADY_GROUND_COS * lv * lg && lv >= STEADY_GROUND_SPEED * lg
+            };
+            let o = [1.0 / r[0], 1.0 / r[1]];
+            same = [was, [was[0] + o[0], was[1]], [was[0] - o[0], was[1]], [was[0], was[1] + o[1]], [was[0], was[1] - o[1]]]
+                .iter()
+                .all(|&p| if way { ground_way(p) } else { self.steady_same_motion(p, bm) });
+        }
+        (same, cs > 0.5)
+    }
+
     fn lands(&self, x: [f32; 2], q: [f32; 2], step: [f32; 2]) -> bool {
         let o = self.c.out_size;
         let e = (((q[0] + step[0] - x[0]) * o[0]).powi(2) + ((q[1] + step[1] - x[1]) * o[1]).powi(2)).sqrt();
@@ -901,11 +1330,31 @@ impl Inputs<'_> {
                 bg = cand[k + 2];
             }
         }
+        // (TILES: x's tile's farthest surface's motion is the background's; wide where a tile within two moves more
+        // than a tile a frame.)
+        let tl = self.tiles_on();
+        let tc = self.tile_of(x);
+        let mut wide = false;
+        if tl {
+            let t = self.tile_at(tc);
+            bg = [t[2], t[3]];
+            let o = self.c.out_size;
+            let mut big = 0.0f32;
+            for j in -2..=2 {
+                for i in -2..=2 {
+                    let t = self.tile_at([tc[0] + i, tc[1] + j]);
+                    big = big.max(((t[0] * o[0] / TILE_PX).powi(2) + (t[1] * o[1] / TILE_PX).powi(2)).sqrt());
+                }
+            }
+            wide = big > 1.0;
+        }
         let (mut found, mut bn, mut bq, mut bm) = (false, -BIG, x, [0.0f32; 2]);
-        for c in cand {
-            let mut q = [x[0] - s * c[0], x[1] - s * c[1]];
+        // (EDGEMOTION: whether any start stayed on the picture; the motion of the start that left it missing least.)
+        let (mut any_in, mut be, mut em) = (false, BIG, cand[0]);
+        let mut start = |v0: [f32; 2]| {
+            let mut q = [x[0] - s * v0[0], x[1] - s * v0[1]];
             let mut m = self.next_motion(q);
-            for _ in 0..3 {
+            for _ in 0..if wide { 6 } else { 3 } {
                 q = [x[0] - s * m[0], x[1] - s * m[1]];
                 m = self.next_motion(q);
             }
@@ -915,6 +1364,38 @@ impl Inputs<'_> {
                 bn = n;
                 bq = q;
                 bm = m;
+            }
+            let o = self.c.out_size;
+            let e = (((q[0] + s * m[0] - x[0]) * o[0]).powi(2) + ((q[1] + s * m[1] - x[1]) * o[1]).powi(2)).sqrt();
+            if q.iter().all(|v| (0.0..=1.0).contains(v)) {
+                any_in = true;
+            } else if e < be {
+                be = e;
+                em = m;
+            }
+        };
+        for c in cand {
+            start(c);
+        }
+        // (TILES: the 3 x 3 tiles' largest motions, then (wide) the 5 x 5 ring's; none within half a render texel of x's
+        // own motion or of none.)
+        if tl {
+            let r = self.c.render_size;
+            let len = |v: [f32; 2]| ((v[0] * r[0]).powi(2) + (v[1] * r[1]).powi(2)).sqrt();
+            for ring in [false, true] {
+                for j in -2..=2i32 {
+                    for i in -2..=2i32 {
+                        let on_ring = i.abs() == 2 || j.abs() == 2;
+                        if on_ring != ring || (on_ring && !wide) {
+                            continue;
+                        }
+                        let t = self.tile_at([tc[0] + i, tc[1] + j]);
+                        let v0 = [t[0], t[1]];
+                        if len([v0[0] - cand[0][0], v0[1] - cand[0][1]]) >= 0.5 && len(v0) >= 0.5 {
+                            start(v0);
+                        }
+                    }
+                }
             }
         }
         // (STEADY's DIL: onto a thin surface of N+1 around the landing.)
@@ -943,22 +1424,18 @@ impl Inputs<'_> {
             // (As the shader: "covered" is `>`, the search's "seen" is `<=`; they differ only on NaN.)
             let limit = bn * (1.0 + DEPTH_TOL) + 1e-6;
             let mut covered = self.near_stash(self.stash_at(src)[2]) > limit;
-            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered.)
-            let behind = self.c.has(flag::STEADY_BEHIND);
-            if !covered && behind && self.steady_behind(src, bm, bn) {
-                covered = true;
+            // (TWOSIDED: GDFG's two-sided test in its place.)
+            let mut by_cam = false;
+            if self.c.has2(two::ON) {
+                let (same, cam) = self.two_same(bq, bm, bn, src);
+                covered = !same;
+                by_cam = cam;
             }
-            // (STEADY's HELD: N's surface at `was` moves off the landing and is still there in N+1: covered whatever the
-            // depth order. N's own depth held: slide.rs drops the bit otherwise.)
-            let mut held = false;
-            if !covered
-                && self.c.has(flag::STEADY_HELD)
-                && self.c.has(flag::STEADY_CHASE)
-                && self.n_depth.is_some()
-                && self.steady_held(src, bm)
-            {
+            // (STEADY's BEHIND: another mover there, nearer by less than the tolerance (a tyre over its road): covered;
+            // not where TWOSIDED's cameras said it is N's surface there.)
+            let behind = self.c.has(flag::STEADY_BEHIND);
+            if !covered && behind && !by_cam && self.steady_behind(src, bm, bn) {
                 covered = true;
-                held = true;
             }
             // (STEADY's STILL: a nearer surface that moved with the landed one revealed nothing.)
             // (STEADY's GLASS: N's own depth from before the glass says what N covered.)
@@ -983,8 +1460,24 @@ impl Inputs<'_> {
             if covered && self.c.has(flag::STEADY_STAY) && self.n_depth.is_some() && self.steady_stay(bq, bm, bn, src) {
                 covered = false;
             }
+            // (STEADY's MOTION, last (the rules above read the stash at `was` alone, fooled at a subject's edge): N's surface
+            // at `was` (or a texel around) moved unlike the landing, N's at bq like it.)
+            if !covered && !by_cam && self.c.has(flag::STEADY_MOTION) && self.steady_motion(bq, bm, bn, src) {
+                covered = true;
+            }
             let seen = |t: [f32; 2]| self.near_stash(self.stash_at(t)[2]) <= limit && !(behind && self.steady_behind(t, bm, bn));
+            // (BACK's GHOST: N's colour at src moved with another surface: revealed. Last: nothing above clears it.)
+            if !covered && self.back_at(src) & crate::gdfg::mudvision::back::bit::GHOST != 0 {
+                covered = true;
+            }
             if !covered {
+                // (STEADY's PATH: the source on the surface's curved, nearness-timed path; 0 where it does not apply.)
+                let src = if self.c.has(flag::STEADY_PATH) {
+                    let k = self.steady_path(src, bm, bn);
+                    if k != [0.0, 0.0] { [src[0] + k[0], src[1] + k[1]] } else { src }
+                } else {
+                    src
+                };
                 return Next { seen: true, src, n1, landed: true, kept_far: false };
             }
             // (STEADY's GAPS: seen through a tiny gap, the nearest N texel at its depth by N's own depth.)
@@ -995,29 +1488,23 @@ impl Inputs<'_> {
             {
                 return Next { seen: false, src: g, n1, landed: true, kept_far: false };
             }
-            // (Not for HELD: the road's nearness changed over the frame.)
-            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !held && !self.steady_surface(t, bn);
-            // (STEADY's LIMB: a classed x walks on past itself.)
-            let limb = self.c.has(flag::STEADY_LIMB) && class_of(self.stash_at(x)[3]) & self.c.stencil_mask != 0;
+            let surface_kept = |t: [f32; 2]| self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
             // (STEADY's CHASE: first along the landing's own motion line, out from under what covered it.)
             if self.c.has(flag::STEADY_CHASE)
-                && let Some(t) = self.steady_chase(src, bm, bn, &seen, held, limb)
+                && let Some(t) = self.steady_chase(src, bm, bn, &seen)
             {
                 return Next { seen: false, src: t, n1, landed: true, kept_far: surface_kept(t) };
             }
             let px = [1.0 / self.c.out_size[0], 1.0 / self.c.out_size[1]];
             let dirs = [[-px[0], 0.0], [px[0], 0.0], [0.0, -px[1]], [0.0, px[1]]];
-            // (HELD: a point by motion, off the held subject's.)
-            let hsv = self.steady_v(self.stash_at(src));
-            let accept = |t: [f32; 2]| if held { self.steady_off_held(t, hsv, bm) } else { seen(t) };
             let mut r = 4;
             while r <= 32 {
                 for d in dirs {
                     let t = [src[0] + d[0] * r as f32, src[1] + d[1] * r as f32];
-                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && accept(t) {
+                    if t.iter().all(|v| (0.0..=1.0).contains(v)) && seen(t) && self.steady_ground(t, bm) && self.back_at(t) & crate::gdfg::mudvision::back::bit::GHOST == 0 {
                         // (STEADY's SURFACE: a point not of the landed surface by N's own depth is no N point at its
                         // depth: kept_far, so a classed point keeps N's own; src stays t for the rest, as before.)
-                        let other = surface_kept(t);
+                        let other = self.c.has(flag::STEADY_SURFACE) && self.n_depth.is_some() && !self.steady_surface(t, bn);
                         return Next { seen: false, src: t, n1, landed: true, kept_far: other };
                     }
                 }
@@ -1026,7 +1513,12 @@ impl Inputs<'_> {
         }
         // (Landed and covered with no N point at its depth around: kept_far; or nothing landed.)
         let a = self.c.a;
-        Next { seen: false, src: sat2([x[0] + a * bg[0], x[1] + a * bg[1]]), n1, landed: found, kept_far: found }
+        let mut src = sat2([x[0] + a * bg[0], x[1] + a * bg[1]]);
+        // (EDGEMOTION: every start left the picture.)
+        if !found && !any_in && self.c.has(flag::STASH) && self.c.has2(flag::STEADY2_EDGEMOTION) {
+            src = self.edge_motion(x, em, src);
+        }
+        Next { seen: false, src, n1, landed: found, kept_far: found }
     }
 
     /// `mv_find_own` (modes 1 and 2): (landed, the source uv in N).
@@ -1062,6 +1554,10 @@ impl Inputs<'_> {
         let last = [o[0] as i32 - 1, o[1] as i32 - 1];
         let x = [(p[0] as f32 + 0.5) / o[0], (p[1] as f32 + 0.5) / o[1]];
         let fin = rgb(self.fin.load(p));
+        // (CUTS: N, unmoved, with its HUD.)
+        if self.cut() {
+            return Point { rgb: fin, src: x, found: true, hud: 1.0 };
+        }
         let mut hud = 0.0f32;
         if self.c.has(flag::HUDLESS) {
             for hy in -1..=1 {
@@ -1079,7 +1575,12 @@ impl Inputs<'_> {
         // (`mv_input_rotate`: the input camera's uv offset.)
         let r = self.c.input_rot;
         let xs = if self.c.has(flag::INPUT_CAM) { [x[0] + r[0], x[1] + r[1]] } else { x };
-        let (found, own_src, n1, landed, kept_far) = if self.c.mode == 0 {
+        // (BACK's STATIC: N's own point, unmoved; not where the follow moves x.)
+        let moves = |p: [f32; 2]| matches!(self.follow, Some(f) if self.c.has(flag::FOLLOW) && f(p) != p);
+        let held = self.back_at(x) & crate::gdfg::mudvision::back::bit::STATIC != 0 && !moves(x);
+        let (found, own_src, n1, landed, kept_far) = if held {
+            (true, x, 0.0, true, false)
+        } else if self.c.mode == 0 {
             let n = self.find_next_full(xs);
             (n.seen, n.src, n.n1, n.landed, n.kept_far)
         } else {
@@ -1087,7 +1588,7 @@ impl Inputs<'_> {
             (f, s, 0.0, f, false)
         };
         let src = match self.follow {
-            Some(f) if self.c.has(flag::FOLLOW) => f(own_src),
+            Some(f) if self.c.has(flag::FOLLOW) && !held => f(own_src),
             _ => own_src,
         };
         let followed = src != own_src;
@@ -1101,8 +1602,15 @@ impl Inputs<'_> {
             let own = rgb(self.n.load(p));
             // (STEADY's REVEAL: only where nothing landed, or a revealed landing found no N point around.)
             let none = if self.c.has(flag::STEADY_REVEAL) { !landed || kept_far } else { !found };
-            if none && class_of(w) & self.c.stencil_mask != 0 {
-                c = own;
+            if none && class_of(w) & self.c.stencil() != 0 {
+                // (STEADY's CLASSMOVE, with REVEAL: N's point carried by its own motion, as slides 0-1, never N unmoved at p.)
+                c = if self.c.has(flag::STEADY_REVEAL) && self.c.has(flag::STEADY_CLASSMOVE) {
+                    let (_, o) = self.find_own(xs);
+                    let k = self.cubic(o);
+                    if self.c.has(flag::STEADY_SHARP) { self.steady_sharp(o, k) } else { k }
+                } else {
+                    own
+                };
             }
             if !self.c.has(flag::STEADY_REACT) {
                 c = lerp3(c, own, ((level_of(w) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0));
@@ -1110,6 +1618,7 @@ impl Inputs<'_> {
         }
         if self.c.has(flag::SHADOW)
             && !followed
+            && !held
             && let Some(f) = self.shadow
         {
             // (slide.hlsl: `mv_shadow_adjust_at` at the landing when mode 0 found it, else `mv_shadow_adjust`
@@ -1165,11 +1674,14 @@ impl Default for Inputs<'_> {
             next_motion: None,
             next_depth: None,
             n_depth: None,
+            next_stash: None,
             reflect: None,
+            tiles: None,
             c: Consts::plain([1, 1], 0.5, 0, 0),
             fill: None,
             shadow: None,
             follow: None,
+            back: None,
         }
     }
 }
@@ -1234,7 +1746,8 @@ mod tests {
         assert_eq!(w[49], 2);
         assert_eq!(w[50], flag::STASH | flag::HUDLESS);
         assert_eq!(w[52], 32.0f32.to_bits());
-        assert_eq!(w[60], 0xFF);
+        // (The classes in the low 8 bits, STEADY2 above: `plain` sets EDGEMOTION, the switches' default.)
+        assert_eq!(w[60], 0xFF | flag::STEADY2_EDGEMOTION);
         assert_eq!(w[61], 0xFFFF | (32768 << 16));
         let back = unpack_share(w[61]);
         assert!((back[1] - 0.5).abs() < 1.0 / 65535.0);
@@ -1519,6 +2032,53 @@ mod tests {
         }
     }
 
+    /// `mv_tiles` (GDFG's `tiles`): per 32 x 32 tile, the largest motion of its 8 x 8 points (by render texels) and the
+    /// farthest surface's; a part tile past the picture's edge reads its last texels.
+    #[test]
+    fn the_tiles_hold_the_largest_and_the_farthest_motion() {
+        let (w, h) = (80u32, 32u32);
+        // (Render texels 2x: 40 x 16. The wall 1 texel a frame left; a near spot 6 right in tile 1; a far patch 3 up
+        // in tile 0; nearness larger near.)
+        let mo = Img::new(w / 2, h / 2, |x, y| {
+            if (20..22).contains(&x) && (4..6).contains(&y) {
+                [6.0, 0.0, 0.0, 0.0]
+            } else if x < 4 && y < 4 {
+                [0.0, -3.0, 0.0, 0.0]
+            } else {
+                [-1.0, 0.0, 0.0, 0.0]
+            }
+        });
+        let dp = Img::new(w / 2, h / 2, |x, y| {
+            let n = if (20..22).contains(&x) && (4..6).contains(&y) {
+                0.6
+            } else if x < 4 && y < 4 {
+                0.05
+            } else {
+                0.2
+            };
+            [n, 0.0, 0.0, 0.0]
+        });
+        let n = Img::fill(w, h, [0.0; 4]);
+        let mut c = Consts::plain([w, h], 0.5, 0, flag::INVERTED);
+        c.render_size = [(w / 2) as f32, (h / 2) as f32];
+        c.motion_scale = [1.0 / (w / 2) as f32, 1.0 / (h / 2) as f32];
+        let i = Inputs { n: &n, fin: &n, next_motion: Some(&mo), next_depth: Some(&dp), c, ..Default::default() };
+        let t = i.make_tiles();
+        assert_eq!((t.w, t.h), (3, 1));
+        let sh = |v: [f32; 2]| [v[0] * (1.0 / 40.0f32), v[1] * (1.0 / 16.0f32)];
+        assert_eq!(t.at(0, 0), [sh([0.0, -3.0])[0], sh([0.0, -3.0])[1], sh([0.0, -3.0])[0], sh([0.0, -3.0])[1]]);
+        assert_eq!(t.at(1, 0), [sh([6.0, 0.0])[0], 0.0, sh([-1.0, 0.0])[0], 0.0]);
+        // (The part tile: x 64-79 of the picture, its points past 80 clamped to the last texel.)
+        assert_eq!(t.at(2, 0), [sh([-1.0, 0.0])[0], 0.0, sh([-1.0, 0.0])[0], 0.0]);
+        // (Mode 0 without the steady2 bit never reads them; with it and none bound they read 0.)
+        assert!(!i.tiles_on());
+        let mut on = i;
+        on.c.steady2 |= S2_TILES;
+        assert!(on.tiles_on() && on.tile_at([0, 0]) == [0.0; 4]);
+        on.c.mode = 1;
+        assert!(!on.tiles_on());
+    }
+
     #[test]
     fn bad_motion_reads_as_none() {
         let n = ramp();
@@ -1671,6 +2231,76 @@ mod tests {
         stash: bool,
         a: f32,
         reflect: bool,
+        /// STEADY's NEXT: N+1's stash made by GDFG's pass (as `inputs::record_copy`) and bound at t15.
+        next: bool,
+        /// TILES: N+1's tiles made by the tiles pass and read by mode 0.
+        tiles: bool,
+        /// STEADY2 asked of `slide::record` (`Extra::steady2`); with CUTS, N's own depth (N's depth) bound too.
+        steady2: u32,
+        /// N+1 another scene (a camera cut): its depth 0.5 everywhere, no motion.
+        cut: bool,
+        /// STEADY's other parts asked of `slide::record` (NEXT aside): with any of `OWN_DEPTH` N's own depth is bound
+        /// at t5, with STEP the ratio [`STEP_R`].
+        steady: u32,
+        /// BACK's mask ([`back_bits`]) bound at t16.
+        back: bool,
+        /// TWOSIDED asked (`twosided::asked`'s on, through `TEST_ASKED`): its ON bit in STEADY2.
+        two: bool,
+        /// With `two`, N+1 -> N's camera given (`Extra::two_cam`, the unit matrix: no camera move): its CAM bit and the
+        /// matrix in cam_override.
+        two_cam: bool,
+        /// The floor panning in N+1's motion (24 pixels a frame, N's own still): at the picture's left edge every start
+        /// of slide 2 leaves the picture, where EDGEMOTION fires.
+        pan: bool,
+    }
+
+    /// The card cases' N+1 motion (texels in shares): [`motion_n1`], the floor panning with `pan` (not on a cut).
+    fn motion_of(x: u32, y: u32, case: Case) -> [f32; 2] {
+        if case.pan && !case.cut && !on_sq(x, y, 56) { [24.0 / CW as f32, 0.0] } else { motion_n1(x, y, case.cut) }
+    }
+
+    /// The camera a TWOSIDED card case gives (`Extra::two_cam`).
+    fn two_cam_of(case: Case) -> Option<[[f32; 4]; 4]> {
+        (case.two && case.two_cam).then_some(UNIT)
+    }
+
+    /// What `slide::record` makes of a case's STEADY2 (mode 0 with N+1's copies; CUTS only with N's stash; CUTS_OWN
+    /// with N's own depth bound for the cut pass).
+    fn steady2_of(case: Case) -> u32 {
+        if case.mode != 0 {
+            return 0;
+        }
+        let mut b = case.steady2 & (flag::STEADY2_CUTS | flag::STEADY2_EDGEMOTION);
+        if !case.stash {
+            b &= !flag::STEADY2_CUTS;
+        }
+        if b & flag::STEADY2_CUTS != 0 {
+            b |= flag::STEADY2_CUTS_OWN;
+        }
+        b
+    }
+
+    /// STEP's ratio in the card cases that ask for it.
+    const STEP_R: f32 = 1.5;
+
+    /// The card cases' BACK mask (by stash texel: the stash's used part, top left, is the render grid): STATIC over the square's left
+    /// half where N had it (held there: N's own, the square, not the revealed floor) and over the floor just ahead of it
+    /// (x 56..60: held floor where the gap mode carries the square), GHOST on the floor beside it on both sides (a
+    /// landing there revealed, and the reveal search skips it).
+    fn back_bits(x: u32, y: u32) -> u8 {
+        use crate::gdfg::mudvision::back::bit;
+        if ((40..48).contains(&x) || (56..60).contains(&x)) && (20..44).contains(&y) {
+            bit::STATIC as u8
+        } else if ((24..40).contains(&x) || (72..88).contains(&x)) && (16..48).contains(&y) {
+            bit::GHOST as u8
+        } else {
+            0
+        }
+    }
+
+    /// N's own phase-82 depth as the card cases bind it (N's stash's depth: the square at x 40..56 near).
+    fn depth_n(x: u32, y: u32) -> f32 {
+        if on_sq(x, y, 40) { 0.9 } else { 0.1 }
     }
 
     /// The stash as read back, with what `with_stash` said of it.
@@ -1744,11 +2374,17 @@ mod tests {
     fn floats(f: &dyn Fn(u32, u32) -> Vec<f32>) -> Vec<u8> {
         (0..CH).flat_map(|y| (0..CW).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
     }
-    fn motion_n1(x: u32, y: u32) -> [f32; 2] {
-        if on_sq(x, y, 56) { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
+    fn motion_n1(x: u32, y: u32, cut: bool) -> [f32; 2] {
+        if on_sq(x, y, 56) && !cut { [-16.0 / CW as f32, 0.0] } else { [0.0, 0.0] }
     }
-    fn depth_n1(x: u32, y: u32) -> f32 {
-        if on_sq(x, y, 56) { 0.9 } else { 0.1 }
+    fn depth_n1(x: u32, y: u32, cut: bool) -> f32 {
+        if cut {
+            0.5
+        } else if on_sq(x, y, 56) {
+            0.9
+        } else {
+            0.1
+        }
     }
     /// The camera override of mode 2: every point 0.125 NDC right (8 px at 128).
     fn cam() -> [[f32; 4]; 4] {
@@ -1757,8 +2393,11 @@ mod tests {
         m
     }
 
+    /// The slide (RGBA8), N's stash and N+1's (NEXT) as the slide read them.
+    type CardOut = (Img, Option<StashBack>, Option<StashBack>);
+
     /// The case on the card: the slide (RGBA8) and N's stash as the slide read it. None without a card.
-    fn card(case: Case, game: u64) -> Option<(Img, Option<StashBack>)> {
+    fn card(case: Case, game: u64) -> Option<CardOut> {
         let _one = crate::gdfg::mudvision::slide::CARD_STASH.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(game % 4, 0);
         for attempt in 0..8u64 {
@@ -1769,8 +2408,7 @@ mod tests {
         panic!("N's stash taken every time");
     }
 
-    #[allow(clippy::type_complexity)]
-    fn card_once(case: Case, game: u64) -> Option<Option<(Img, Option<StashBack>)>> {
+    fn card_once(case: Case, game: u64) -> Option<Option<CardOut>> {
         use crate::gdfg::mudvision::slide;
         let host = crate::host::host()?;
         let device = &host.device;
@@ -1846,9 +2484,31 @@ mod tests {
                 &floats(&|x, y| if on_sq(x, y, 40) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] }),
                 read,
             )?;
-            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![if on_sq(x, y, 40) { 0.9 } else { 0.1 }]), read)?;
-            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y).to_vec()), read)?;
-            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y)]), read)?;
+            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n(x, y)]), read)?;
+            // (BACK's mask, R8_UINT, at the stash texture's size (a ring texture may be larger than the render: its
+            // used part the share), as `back::mask_for` makes it; with its upload, kept until the list has run. Rows
+            // padded to the copy's 256-byte pitch.)
+            let make_mask = |size: [u32; 2]| -> Option<(ID3D12Resource, ID3D12Resource)> {
+                let pitch = size[0].div_ceil(256) * 256;
+                let desc = D3D12_RESOURCE_DESC { Width: u64::from(size[0]), Height: size[1], ..tex_desc(crate::gdfg::mudvision::back::MASK_FORMAT, false) };
+                let t = resource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let bytes: Vec<u8> = (0..size[1]).flat_map(|y| (0..pitch).map(move |x| if x < size[0] { back_bits(x, y) } else { 0 })).collect();
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                let fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: crate::gdfg::mudvision::back::MASK_FORMAT, Width: size[0], Height: size[1], Depth: 1, RowPitch: pitch },
+                };
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &footprint(&up, fp), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+                Some((t, up))
+            };
+            let mut mask: Option<(ID3D12Resource, ID3D12Resource)> = None;
+            let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_of(x, y, case).to_vec()), read)?;
+            let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y, case.cut)]), read)?;
             let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
             let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
             let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
@@ -1866,6 +2526,25 @@ mod tests {
                 camera: None,
             });
             assert!(stashed, "stashed");
+            // (STEADY's NEXT: N+1's motion and depth through GDFG's same pass, under an N+1 number, as
+            // `inputs::record_copy` does: the texels are UV offsets, so the scale is the size.)
+            let egame = crate::gdfg::mudvision::inputs::next_stash_game(crate::gdfg::mudvision::frame::FrameId(game));
+            if case.next {
+                let made = crate::gdfg::stash(&crate::gdfg::GameMotion {
+                    list: &list,
+                    frame: egame,
+                    motion: (&mv_n1, read),
+                    depth: (&dp_n1, read),
+                    render: [w, h],
+                    grid: [w, h],
+                    scale: [w as f32, h as f32],
+                    inverted: true,
+                    reactive: None,
+                    transparency: None,
+                    camera: None,
+                });
+                assert!(made, "N+1 stashed");
+            }
             let next = crate::gdfg::mudvision::inputs::NextMotion {
                 depth: dp_n1.clone(),
                 motion: mv_n1.clone(),
@@ -1874,35 +2553,70 @@ mod tests {
                 inverted: true,
                 ready: crate::gdfg::mudvision::frame::Sent { queue: 0, value: 0 },
             };
-            // (The stash's read-back, at its own size: R16G16B16A16_FLOAT.)
-            let mut stash_back: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, [f32; 2], bool, bool)> = None;
-            let made = crate::gdfg::with_stash(&list, game, |st| {
-                let copy = || crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
+            // (A stash's read-back, at its own size: R16G16B16A16_FLOAT.)
+            type Back = (ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, [f32; 2], bool, bool);
+            let back_of = |st: &crate::gdfg::StashRead| -> Back {
+                let desc = st.tex.GetDesc();
+                let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+                let mut total = 0u64;
+                device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut fp), None, None, Some(&mut total));
+                let buf = resource(buf_desc(total), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST).expect("read-back");
+                list.ResourceBarrier(&[crate::host::transition(&st.tex, read, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.CopyTextureRegion(&footprint(&buf, fp), 0, 0, 0, &at(&st.tex), None);
+                list.ResourceBarrier(&[crate::host::transition(&st.tex, D3D12_RESOURCE_STATE_COPY_SOURCE, read)]);
+                (buf, fp, st.share, st.near_larger, st.log_depth)
+            };
+            let mut stash_back: Option<Back> = None;
+            let mut next_back: Option<Back> = None;
+            let copy = |st: &crate::gdfg::StashRead| crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
+            let flags = Some(case.steady | if case.next { crate::gdfg::mudvision::steady::flag::NEXT } else { 0 });
+            crate::gdfg::mudvision::steady::TEST_FLAGS.with(|t| t.set(flags));
+            crate::gdfg::mudvision::twosided::TEST_ASKED.with(|t| t.set(Some((case.two, case.two))));
+            let made = crate::gdfg::with_stash_pair(&list, game, if case.next { egame } else { 0 }, |st, e| {
+                let st = st?;
+                if case.next && e.is_none() {
+                    return None;
+                }
+                let m = if case.back {
+                    let d = st.tex.GetDesc();
+                    make_mask([d.Width as u32, d.Height])
+                } else {
+                    None
+                };
                 let made = slide::record(&slide::SlideInputs {
                     list: &list,
                     n_hudless: (&hudless, common),
                     n_final: (&fin, common),
-                    n_stash: case.stash.then(copy),
+                    n_stash: case.stash.then(|| copy(st)),
                     next: (case.mode == 0).then_some(&next),
                     out: (&out, common),
                     a: case.a,
                     mode: case.mode,
                     cam_override: (case.mode == 2).then(cam),
-                    extra: slide::Extra { shadow: None, surfaces: None, reflect: case.reflect.then_some(&layer), rot: None, follow: None, n_depth: None, step: None },
+                    extra: slide::Extra {
+                        shadow: None,
+                        surfaces: None,
+                        reflect: case.reflect.then_some(&layer),
+                        rot: None,
+                        follow: None,
+                        n_depth: (case.steady2 & flag::STEADY2_CUTS != 0 || case.steady & crate::gdfg::mudvision::steady::flag::OWN_DEPTH != 0).then_some(&dp_n),
+                        step: (case.steady & crate::gdfg::mudvision::steady::flag::STEP != 0).then_some(STEP_R),
+                        next_stash: e.map(copy),
+                        back: m.as_ref().map(|(t, _)| t),
+                        tiles: case.tiles,
+                        two_cam: two_cam_of(case),
+                        steady2: Some(case.steady2),
+                    },
                 });
+                mask = m;
                 if case.stash {
-                    let desc = st.tex.GetDesc();
-                    let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-                    let mut total = 0u64;
-                    device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut fp), None, None, Some(&mut total));
-                    let buf = resource(buf_desc(total), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST).expect("read-back");
-                    list.ResourceBarrier(&[crate::host::transition(&st.tex, read, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                    list.CopyTextureRegion(&footprint(&buf, fp), 0, 0, 0, &at(&st.tex), None);
-                    list.ResourceBarrier(&[crate::host::transition(&st.tex, D3D12_RESOURCE_STATE_COPY_SOURCE, read)]);
-                    stash_back = Some((buf, fp, st.share, st.near_larger, st.log_depth));
+                    stash_back = Some(back_of(st));
                 }
-                made
+                next_back = e.map(back_of);
+                Some(made)
             });
+            crate::gdfg::mudvision::steady::TEST_FLAGS.with(|t| t.set(None));
+            crate::gdfg::mudvision::twosided::TEST_ASKED.with(|t| t.set(None));
             let Some(made) = made else {
                 // (N's stash taken by another test's since: made again.)
                 return Some(None);
@@ -1922,7 +2636,7 @@ mod tests {
             back.Map(0, None, Some(&mut data)).ok()?;
             let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
             back.Unmap(0, None);
-            let stash = stash_back.map(|(buf, fp, share, near_larger, log_depth)| {
+            let read_out = |(buf, fp, share, near_larger, log_depth): Back| {
                 let (sw, sh, pitch) = (fp.Footprint.Width, fp.Footprint.Height, fp.Footprint.RowPitch as usize);
                 let mut data = std::ptr::null_mut();
                 buf.Map(0, None, Some(&mut data)).expect("map");
@@ -1934,22 +2648,24 @@ mod tests {
                 });
                 buf.Unmap(0, None);
                 StashBack { img, share, near_larger, log_depth }
-            });
-            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next));
-            Some(Some((img_of_rgba8(&bytes, w, h), stash)))
+            };
+            let stash = stash_back.map(read_out);
+            let next_stash = next_back.map(read_out);
+            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next, mask));
+            Some(Some((img_of_rgba8(&bytes, w, h), stash, next_stash)))
         }
     }
 
     /// The twin on the case's inputs (the same bytes the card was given, and the stash it read).
-    fn twin_of(case: Case, stash: Option<&StashBack>) -> Img {
+    fn twin_of(case: Case, stash: Option<&StashBack>, next: Option<&StashBack>) -> Img {
         let hudless = img_of_rgba8(&scene_rgba(false), CW, CH);
         let fin = img_of_rgba8(&scene_rgba(true), CW, CH);
         let layer = img_of_rgba8(&layer_rgba(), CW, CH);
         let motion = Img::new(CW, CH, |x, y| {
-            let m = motion_n1(x, y);
+            let m = motion_of(x, y, case);
             [m[0], m[1], 0.0, 0.0]
         });
-        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y), 0.0, 0.0, 0.0]);
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, case.cut), 0.0, 0.0, 0.0]);
         // (What `slide::record` sets: the flags from its inputs, GDFG's tolerance, every class.)
         let mut c = Consts::plain([CW, CH], case.a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD), case.mode, 0);
         let mut flags = flag::HUDLESS;
@@ -1971,44 +2687,192 @@ mod tests {
             }
             c.stash_share = st.share;
         }
+        if next.is_some() {
+            flags |= flag::STEADY_NEXT;
+        }
         if case.reflect {
             flags |= flag::REFLECT;
         }
         if case.mode == 2 {
             c.cam_override = cam();
         }
+        // (STEADY's other parts, mode 0 only, as `slide::record` keeps them: N's own depth and STEP's ratio bound.)
+        use crate::gdfg::mudvision::steady::flag as steady;
+        // (N's own depth as the card binds it (`depth_n`): for the cut pass (CUTS_OWN) or STEADY's parts that read it.)
+        let own = Img::new(CW, CH, |x, y| [depth_n(x, y), 0.0, 0.0, 0.0]);
+        // (TWOSIDED as `slide::record` packs it: its bits, and the camera (or STEP's unit matrix) in cam_override.)
+        let mut two_bits = 0;
+        if case.mode == 0 {
+            flags |= case.steady & !steady::NEXT;
+            let step = (case.steady & steady::STEP != 0).then_some(STEP_R);
+            let (bits, m) = crate::gdfg::mudvision::twosided::pack_camera(case.two, two_cam_of(case), step);
+            if let Some(m) = m {
+                c.cam_override = m;
+            }
+            two_bits = bits;
+        }
+        // (BACK: the mask bound only with N's stash, as `slide::record` binds it.)
+        let mask = stash.filter(|_| case.back).map(|s| Img::new(s.img.w, s.img.h, |x, y| [f32::from(back_bits(x, y)), 0.0, 0.0, 0.0]));
         c.flags = flags;
+        c.steady2 = steady2_of(case) | two_bits;
+        if mask.is_some() {
+            c.steady2 |= crate::gdfg::mudvision::back::S2_BACK;
+        }
+        let own_bound = c.steady2 & flag::STEADY2_CUTS_OWN != 0 || (case.mode == 0 && case.steady & steady::OWN_DEPTH != 0);
         let i = Inputs {
             n: &hudless,
             fin: &fin,
             stash: stash.map(|s| &s.img),
             next_motion: (case.mode == 0).then_some(&motion),
             next_depth: (case.mode == 0).then_some(&depth),
+            n_depth: own_bound.then_some(&own),
             reflect: case.reflect.then_some(&layer),
+            next_stash: next.map(|s| &s.img),
+            back: mask.as_ref(),
             c,
             ..Default::default()
         };
+        // (TILES, mode 0 only, as `slide::record`: the tiles made from the same inputs, the steady2 bit set.)
+        if case.tiles && case.mode == 0 {
+            let mut i = i;
+            i.c.steady2 |= S2_TILES;
+            let tiles = i.make_tiles();
+            return Inputs { tiles: Some(&tiles), ..i }.slide();
+        }
         i.slide()
     }
 
+    /// `twin_of` without BACK's mask, to show a BACK case's mask changes the slide (so the card compare checks it).
+    fn twin_without_back(case: Case, stash: Option<&StashBack>, next: Option<&StashBack>) -> Img {
+        twin_of(Case { back: false, ..case }, stash, next)
+    }
+
+    /// N+1's stash as the card's GDFG pass made it (`card`) is `gdfg_stash` of the same motion and depth, to a half
+    /// float's precision (the texels are UV offsets: scale 1).
+    fn next_stash_is_gdfgs(back: &StashBack, cut: bool) {
+        let card = &back.img;
+        let motion = Img::new(CW, CH, |x, y| {
+            let m = motion_n1(x, y, cut);
+            [m[0], m[1], 0.0, 0.0]
+        });
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, cut), 0.0, 0.0, 0.0]);
+        let want = gdfg_stash(&motion, &depth, [1.0, 1.0], back.near_larger, back.log_depth);
+        for y in 0..CH {
+            for x in 0..CW {
+                let (g, t) = (card.at(x, y), want.at(x, y));
+                for k in 0..3 {
+                    assert!((g[k] - t[k]).abs() <= 1e-3 * t[k].abs().max(1.0), "N+1's stash at {x}, {y}: card {g:?}, twin {t:?}");
+                }
+            }
+        }
+    }
+
+    /// The card scene's NEXT cases take another path than the raw copies (the dilated square's edge), so the card
+    /// comparison checks the stash read, not the raw one again.
+    #[test]
+    fn the_card_scenes_next_stash_changes_the_slide() {
+        let motion = Img::new(CW, CH, |x, y| {
+            let m = motion_n1(x, y, false);
+            [m[0], m[1], 0.0, 0.0]
+        });
+        let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, false), 0.0, 0.0, 0.0]);
+        // (N's stash: the square at x 40..56 that moved 16 px right, as `card` stashes it.)
+        let mv_n = Img::new(CW, CH, |x, y| if on_sq(x, y, 40) { [-16.0 / CW as f32, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let dp_n = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
+        let n_stash = StashBack { img: gdfg_stash(&mv_n, &dp_n, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
+        let next = StashBack { img: gdfg_stash(&motion, &depth, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
+        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false, steady: 0, back: false, two: false, two_cam: false, pan: false };
+        let (with, without) = (twin_of(case, Some(&n_stash), Some(&next)), twin_of(case, Some(&n_stash), None));
+        let changed = with.px.iter().zip(&without.px).filter(|(a, b)| a != b).count();
+        assert!(changed > 0, "NEXT changes nothing in the card scene");
+    }
+
     /// Every pixel of the card's slide against the twin's (RGBA8): mode 0 with and without N's stash (the seventh
-    /// start at a = 0, the reveal at a = 0.25 and 0.5), reflections, the gap mode and the camera mode.
+    /// start at a = 0, the reveal at a = 0.25 and 0.5), with N+1's stash (STEADY's NEXT), reflections, the gap mode
+    /// and the camera mode; STEADY's ALL with and without NEXT (PATH and the parts reading N's own depth); BACK's mask
+    /// bound (t16: STATIC held, GHOST), alone, under ALL and in the gap mode; TWOSIDED with and without N+1 -> N's
+    /// camera; CUTS with TILES and with NEXT; EDGEMOTION where it fires (the panning floor's left edge).
     #[test]
     fn the_twin_matches_the_card() {
+        const E: u32 = flag::STEADY2_EDGEMOTION;
+        const C: u32 = flag::STEADY2_CUTS;
+        const ALL: u32 = crate::gdfg::mudvision::steady::flag::ALL;
+        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false, steady: 0, back: false, two: false, two_cam: false, pan: false };
         let cases = [
-            Case { mode: 0, stash: true, a: 0.5, reflect: false },
-            Case { mode: 0, stash: true, a: 0.0, reflect: false },
-            Case { mode: 0, stash: true, a: 0.25, reflect: false },
-            Case { mode: 0, stash: false, a: 0.5, reflect: false },
-            Case { mode: 0, stash: true, a: 0.5, reflect: true },
-            Case { mode: 1, stash: true, a: 0.5, reflect: false },
-            Case { mode: 2, stash: true, a: 0.5, reflect: false },
+            plain,
+            Case { a: 0.0, ..plain },
+            Case { a: 0.25, ..plain },
+            Case { stash: false, ..plain },
+            Case { reflect: true, ..plain },
+            Case { mode: 1, ..plain },
+            Case { mode: 2, ..plain },
+            // (STEADY2: the edge motion, the cut pass judging no cut, the cut pass judging a cut: N unmoved.)
+            Case { steady2: E, ..plain },
+            Case { steady2: C | E, ..plain },
+            Case { steady2: C | E, cut: true, ..plain },
+            Case { steady2: E, cut: true, ..plain },
+            // (STEADY's NEXT: N+1's stash bound at t15.)
+            Case { next: true, ..plain },
+            Case { a: 0.25, next: true, ..plain },
+            // (TILES: the tiles pass ahead of the slide.)
+            Case { tiles: true, ..plain },
+            Case { a: 0.25, tiles: true, ..plain },
+            Case { stash: false, tiles: true, ..plain },
+            // (TILES in another mode: nothing made or read.)
+            Case { mode: 1, tiles: true, ..plain },
+            // (STEADY's ALL: PATH and the rest; N's own depth and STEP's ratio bound so no part is dropped.)
+            Case { steady: ALL, ..plain },
+            Case { a: 0.25, steady: ALL, ..plain },
+            Case { next: true, steady: ALL, ..plain },
+            // (BACK's mask bound: STATIC held, GHOST landings revealed and skipped by the reveal search.)
+            Case { back: true, ..plain },
+            Case { steady: ALL, back: true, ..plain },
+            Case { a: 0.25, next: true, steady: ALL, back: true, ..plain },
+            Case { mode: 1, back: true, ..plain },
+            // (TWOSIDED: the two-sided test alone (the 12 % rule), with N+1 -> N's camera (the unit: the still floor's
+            // cameras known, the square's motion past a texel unknown), and with the camera under STEADY's ALL (STEP's
+            // ratio scaling the matrix, N's own depth read).)
+            Case { two: true, ..plain },
+            Case { two: true, two_cam: true, ..plain },
+            Case { a: 0.25, two: true, two_cam: true, steady: ALL, ..plain },
+            // (CUTS with TILES: the tiles pass, then the cut pass, then the slide, on one list.)
+            Case { steady2: C | E, tiles: true, ..plain },
+            Case { steady2: C | E, tiles: true, cut: true, ..plain },
+            // (EDGEMOTION firing: the floor panning in N+1's motion, N still: at the left edge every start leaves.)
+            Case { steady2: E, pan: true, ..plain },
+            Case { a: 0.25, steady2: E, pan: true, ..plain },
+            // (CUTS with STEADY's NEXT: the cut pass reads N+1's raw copies, the slide N+1's stash.)
+            Case { next: true, steady2: C, ..plain },
+            Case { next: true, steady2: C, cut: true, ..plain },
         ];
         for (k, case) in cases.into_iter().enumerate() {
-            let Some((got, stash)) = card(case, 930_000 + 4 * k as u64) else {
+            let Some((got, stash, next)) = card(case, 930_000 + 4 * k as u64) else {
                 return; // (No card.)
             };
-            let want = twin_of(case, stash.as_ref());
+            assert_eq!(next.is_some(), case.next, "{case:?}: N+1's stash held");
+            if let Some(e) = &next {
+                next_stash_is_gdfgs(e, case.cut);
+            }
+            let want = twin_of(case, stash.as_ref(), next.as_ref());
+            if case.back {
+                let plain = twin_without_back(case, stash.as_ref(), next.as_ref());
+                let st = stash.as_ref().map(|s| (s.img.at(44, 30), s.img.at(58, 30), s.share, s.near_larger, s.log_depth, s.img.w, s.img.h));
+                assert!(
+                    want.px.iter().zip(&plain.px).any(|(a, b)| a != b),
+                    "{case:?}: BACK's mask changes nothing in the card scene (stash {st:?}; card at 58,30 {:?}, twin {:?})",
+                    got.at(58, 30),
+                    want.at(58, 30)
+                );
+            }
+            // (The parts these cases are for change the twin's slide in the card scene, so the compare checks them.)
+            if case.pan && case.steady2 & E != 0 {
+                let plain = twin_of(Case { steady2: case.steady2 & !E, ..case }, stash.as_ref(), next.as_ref());
+                assert!(want.px.iter().zip(&plain.px).any(|(a, b)| a != b), "{case:?}: EDGEMOTION fires nowhere in the panning scene");
+            }
+            if case.two {
+                let plain = twin_of(Case { two: false, two_cam: false, ..case }, stash.as_ref(), next.as_ref());
+                eprintln!("{case:?}: TWOSIDED changes {} pixels", want.px.iter().zip(&plain.px).filter(|(a, b)| a != b).count());
+            }
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
             let mut off = Vec::new();
             let mut worst = 0;

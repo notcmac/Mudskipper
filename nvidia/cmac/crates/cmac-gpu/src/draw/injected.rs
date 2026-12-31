@@ -167,7 +167,12 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("framewarp/margin.rs", 3, Kind::OwnList),
     ("framewarp/native.rs", 3, Kind::OwnList),
     ("gdfg.rs", 4, Kind::OwnList),
-    ("gdfg/mudvision/slide.rs", 3, Kind::OwnList),
+    // (3 + TILES' own pipeline and the cut pass's ahead of the slide's (set once after both), on the same list and
+    // root signature, CMAC_AMD_MUDVISION_TILES and CMAC_AMD_MUDVISION_CUTS, 2026-12-31.)
+    ("gdfg/mudvision/slide.rs", 5, Kind::OwnList),
+    // (Mud-Vision's BACK mask and keep passes, their own heap, on either slide path's list before its passes set
+    // theirs, 2026-12-31.)
+    ("gdfg/mudvision/back.rs", 3, Kind::OwnList),
     // (5 + the shadows' follow field's own heap, made or reused, on either slide path's list, 2026-12-30.)
     ("gdfg/gapframe.rs", 7, Kind::OwnList),
     ("mvfg.rs", 6, Kind::OwnList),

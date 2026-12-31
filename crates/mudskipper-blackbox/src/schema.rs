@@ -4915,7 +4915,10 @@ event_kinds! {
     /// targets the upscaler read, the frames cut at the G-buffer's end phase, the frames (`aux` 0).
     /// `aux` 1, every window, the copy's skips instead (note "skips: ..."): p again (the slot
     /// already held the frame), sizes_refused (depth and vectors at different sizes), surfaces_dropped,
-    /// remake_wait (remade, failed or waiting on a change seen once).
+    /// remake_wait (remade, failed or waiting on a change seen once). `aux` 2 (STEADY's own-depth parts): the
+    /// slides' reads of N's own depth (note "own depth: ..."). `aux` 3 (STEADY's `nextstash`, every window): N+1's
+    /// stashes made, not made (refused, no size, or GDFG's interpolator not ready: never waited for), mode-0
+    /// slides that bound one, slides that asked and dropped it (note "next stash: ..."; `detect::mudvision::TARGET_NEXT`).
     MudvisionTarget = 1008, "mudvision_target", ["motion_matches_fsr", "depth_matches_fsr", "cut_at_phase", "frames"];
     /// Speed plan mud-vision (`mudvision_present`): the pacer's present call at the 99th percentile
     /// (µs), the presents that blocked, the back buffers, 1 when the frame latency was set.
@@ -4931,7 +4934,10 @@ event_kinds! {
     /// 50th and 99th percentile (µs), the zero steps, the frames.
     MudvisionSimstep = 1011, "mudvision_simstep", ["step_us_p50", "step_us_p99", "zero_steps", "frames"];
     /// Speed plan mud-vision (`mudvision_shadow`, M3): frames whose shadow maps were found, read in
-    /// place, whose mask was in time, the frames.
+    /// place, whose mask was in time, the frames. `aux` 1: the shadows-follow line (`detect::mudvision::SHADOW_FOLLOW`).
+    /// `aux` 2 (`CMAC_AMD_MUDVISION_BACK`): backward masks made, gap-path slides and N+1 slides that read one, the
+    /// frames (`SHADOW_BACK`). `aux` 3 (`CMAC_AMD_MUDVISION_GAPAHEAD`): gap slides made with any gap-ahead rule, with
+    /// the reactive pull, with the point read, the frames (`SHADOW_GAPAHEAD`). Field names as `aux` 0, values as here.
     MudvisionShadow = 1012, "mudvision_shadow", ["maps_found", "read_in_place", "mask_in_time", "frames"];
     /// Speed plan mud-vision (`mudvision_reflect`, M3): frames whose reflection layer was found, used,
     /// the frames.
@@ -4972,7 +4978,10 @@ event_kinds! {
     /// the grid anchor moved to the card's run of N, anchor moves given up, slides sent in fence mode.
     /// `aux` 3 (2026-12-29, the picture ring `CMAC_AMD_MUDVISION_RING`): frames queued behind an earlier one's
     /// slides, slides lost because their pictures were made again, presents that waited for a gate first, title
-    /// presents that went another way with slides still queued (those let go).
+    /// presents that went another way with slides still queued (those let go). `aux` 4: the ring's safety line.
+    /// `aux` 5 (2026-12-31, the catch-up `CMAC_AMD_MUDVISION_CATCHUP`): own pictures held to a step after the last
+    /// picture let go (less an eighth at most), the longest such hold µs, slides let go by its late rule, own pictures
+    /// let go at N+1 while held by it.
     MudvisionPace = 1022, "mudvision_pace", ["kept_held", "anchor_moved", "anchor_gave_up", "frac_slides"];
     /// Speed plan mud-vision (`mudvision_anchor`): N's own picture against the card over the window:
     /// how long after its Present call our fence showed N's list run (p50, p95 µs, measured to the

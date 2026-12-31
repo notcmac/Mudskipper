@@ -421,6 +421,7 @@ pub(crate) fn run_slide(
         Ran::Failed => {
             if recorded.get() {
                 crate::gdfg::gapframe::mudvision_follow_unsent();
+                super::back::unsent();
             }
             slides(kind, Outcome::Inline);
             SlideRun::Inline

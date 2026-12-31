@@ -2,7 +2,8 @@
 //!
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
-//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING) are on only
+//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING (the card
+//! grid's only), SHADOW_FOLLOW (with an EDGES part on), BACK, CATCHUP, TILES, CUTS, EDGEMOTION; EDGES `all`) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
@@ -40,6 +41,14 @@ pub(crate) const GRID: &str = "CMAC_AMD_MUDVISION_GRID";
 pub(crate) const RING: &str = "CMAC_AMD_MUDVISION_RING";
 pub(crate) const EDGES: &str = "CMAC_AMD_MUDVISION_EDGES";
 pub(crate) const SHADOW_FOLLOW: &str = "CMAC_AMD_MUDVISION_SHADOW_FOLLOW";
+pub(crate) const BACK: &str = "CMAC_AMD_MUDVISION_BACK";
+pub(crate) const CATCHUP: &str = "CMAC_AMD_MUDVISION_CATCHUP";
+pub(crate) const TILES: &str = "CMAC_AMD_MUDVISION_TILES";
+/// GDFG's cut verdict for N -> N+1 judged on the card (`cuts.hlsl`), before N+1's colour: slide 2 shows N on a cut.
+pub(crate) const CUTS: &str = "CMAC_AMD_MUDVISION_CUTS";
+/// GDFG's FG3e edge motion (`edgemotion.hlsl`; `gapframe.rs` ext.w bit 2048): what comes in at the picture's edge, or
+/// from under the held subject, never takes the subject's colour.
+pub(crate) const EDGEMOTION: &str = "CMAC_AMD_MUDVISION_EDGEMOTION";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -162,6 +171,28 @@ pub(crate) struct Config {
     /// N's follow field (`gapframe`'s follow passes, once per real frame) moves a moving shadow over its ground
     /// in both slide paths. 0: as before.
     pub shadow_follow: bool,
+    /// Backward picture checks (`CMAC_AMD_MUDVISION_BACK`, 1 under the master; `super::back`): N kept for N+1, and
+    /// GDFG's STATIC, `unlike` and fgshadow v4's change detector run N-1 against N into a mask both slide paths and
+    /// the follow field read. 0: as before (nothing built, made or bound).
+    pub back: bool,
+    /// GDFG's ready-first catch-up in Mud-Vision's pacer (`CMAC_AMD_MUDVISION_CATCHUP`, 1 under the master;
+    /// `present::catchup_at`, `Sched::drop_late`): on a display that shows a picture when it is presented, N's own
+    /// picture goes no sooner than a step after the last slide let go, that step shortened by an eighth at most
+    /// (no snap onto N); on the processor's grid a slide that would reach the screen over half a step late, or past
+    /// two of the title's intervals after N, is let go. 0: as before.
+    pub catchup: bool,
+    /// N+1's tiles for slide 2 (`CMAC_AMD_MUDVISION_TILES`, 1 under the master; `slide.rs`, `tiles.hlsl`): GDFG's
+    /// `tiles` over N+1's motion and depth, mode 0's tile-maximum starts and wide search, and the background carried
+    /// on by x's tile's farthest surface. 0: as before (nothing made or bound; mode 0 as it was).
+    pub tiles: bool,
+    /// The slides' own cut verdict (`CMAC_AMD_MUDVISION_CUTS`, 1 under the master; `cuts.hlsl`): a copy of GDFG's
+    /// `cuts` over N's own depth and N+1's early motion and depth, judged and applied on the card (slide 2 shows N on
+    /// a cut, no readback waited for). 0: as before.
+    pub cuts: bool,
+    /// GDFG's FG3e edge motion (`CMAC_AMD_MUDVISION_EDGEMOTION`, 1 under the master): where every start of slide 2
+    /// leaves the picture, or the gap slides' source falls on what does not move the ground's way, only a point moving
+    /// the ground's way (GDFG's 0.35 rule) or the ground walked to, never the chased car's colour. 0: as before.
+    pub edge_motion: bool,
 }
 
 
@@ -195,13 +226,18 @@ const OFF: Config = Config {
     ring: false,
     edges: Edges::NONE,
     shadow_follow: false,
+    back: false,
+    catchup: false,
+    tiles: false,
+    cuts: false,
+    edge_motion: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 27] = [
+const ALL: [&str; 32] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
-    SHADOW_FOLLOW,
+    SHADOW_FOLLOW, BACK, CATCHUP, TILES, CUTS, EDGEMOTION,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -387,6 +423,12 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         edges,
         // (Only with an edge part on: EDGES=off is the plain gap frame and N+1's slides as they were.)
         shadow_follow: master && edges.any() && under(SHADOW_FOLLOW, true),
+        back: under(BACK, true),
+        catchup: under(CATCHUP, true),
+        // (Slide 2's own: with the edges off too, as STEADY.)
+        tiles: under(TILES, true),
+        cuts: under(CUTS, true),
+        edge_motion: under(EDGEMOTION, true),
     }
 }
 
@@ -703,6 +745,48 @@ mod tests {
         assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "1")], false).shadow_follow, "nothing on another card");
         assert!(!cfg(&[(MASTER, "1"), (EDGES, "off")], true).shadow_follow, "EDGES=off: the plain gap frame");
         assert!(cfg(&[(MASTER, "1"), (EDGES, "reveal")], true).shadow_follow, "with an edge part");
+    }
+
+    #[test]
+    fn back_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).back, "on under the master");
+        assert!(cfg(&[(MASTER, "1"), (EDGES, "off")], true).back, "slide 2 reads it with the edges off too");
+        assert!(!cfg(&[(MASTER, "1"), (BACK, "0")], true).back);
+        assert!(!cfg(&[(BACK, "1")], true).back, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (BACK, "1")], false).back, "nothing on another card");
+    }
+
+    #[test]
+    fn catchup_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).catchup, "on under the master");
+        assert!(cfg(&[(MASTER, "1"), (GRID, "cpu")], true).catchup, "either grid");
+        assert!(!cfg(&[(MASTER, "1"), (CATCHUP, "0")], true).catchup);
+        assert!(!cfg(&[(CATCHUP, "1")], true).catchup, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (CATCHUP, "1")], false).catchup, "nothing on another card");
+    }
+
+    #[test]
+    fn tiles_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).tiles, "on under the master");
+        assert!(cfg(&[(MASTER, "1"), (EDGES, "off")], true).tiles, "slide 2's own: with the edges off too");
+        assert!(!cfg(&[(MASTER, "1"), (TILES, "0")], true).tiles);
+        assert!(!cfg(&[(MASTER, "1"), (TILES, "off")], true).tiles);
+        assert!(cfg(&[(MASTER, "1"), (TILES, "typo")], true).tiles, "a typo keeps the default");
+        assert!(!cfg(&[(TILES, "1")], true).tiles, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (TILES, "1")], false).tiles, "nothing on another card");
+    }
+
+    #[test]
+    fn cuts_and_edge_motion_are_on_under_the_master_only() {
+        let c = cfg(&[(MASTER, "1")], true);
+        assert!(c.cuts && c.edge_motion, "on under the master");
+        let c = cfg(&[(MASTER, "1"), (CUTS, "0"), (EDGEMOTION, "off")], true);
+        assert!(!c.cuts && !c.edge_motion);
+        let c = cfg(&[(CUTS, "1"), (EDGEMOTION, "1")], true);
+        assert!(!c.cuts && !c.edge_motion, "nothing without the master");
+        let c = cfg(&[(MASTER, "1"), (CUTS, "1"), (EDGEMOTION, "1")], false);
+        assert!(!c.cuts && !c.edge_motion, "nothing on another card");
+        assert!(cfg(&[(MASTER, "1"), (CUTS, "typo")], true).cuts, "a typo keeps the default");
     }
 
     #[test]

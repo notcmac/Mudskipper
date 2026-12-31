@@ -15,8 +15,9 @@
 //!   or the content's time off its step by more than 0.5 ms, at the 99th percentile; the pacer's windows (`aux` 0)
 //!   and the card's (`aux` 1, every picture where it flips), the worse of the two.
 //! - `mudvision_inputs_missing` (1012): a warning when a switch is on but its input was not found
-//!   (1008 copies that were not the upscaler's targets, 1012 no shadow maps, 1013 no reflection
-//!   layer, 1014 nothing filled, 1015 no turns).
+//!   (1008 copies that were not the upscaler's targets, 1008 aux 3 no N+1 stash made, 1012 no shadow
+//!   maps, 1012 aux 2 backward masks no slide read, 1013 no reflection layer, 1014 nothing filled,
+//!   1015 no turns).
 //! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
 //! - `mudvision_slides_made` (1021, with 1022): info with slide 1's counts and the pacer's; a warning when
 //!   more than [`NOT_MADE_WARN_PCT`] % of the slides asked for were not made.
@@ -80,6 +81,23 @@ pub const PACE_RING: u16 = 3;
 /// Every slide keeps its own path: the field is a step both paths read.
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
+/// 1016's `aux` for the card's own cut line (`CMAC_AMD_MUDVISION_CUTS` and `_EDGEMOTION`, 2026-12-31): cut verdicts
+/// read back from the card, of them cuts (slide 2 shown as N, judged on the card before N+1's colour), slides along
+/// N+1's motion with the edge motion, frames. Not the gates' line (aux 0): `gate_storm` counts aux 0 only and says
+/// this line's cuts beside it.
+pub const GATES_CARD_CUTS: u16 = 1;
+/// 1012's `aux` for the backward checks' line (`CMAC_AMD_MUDVISION_BACK`, 2026-12-31): N's backward masks made (N-1
+/// against N, one per real frame at most), gap-path slides made with the mask, N+1 (mode 0) slides made with it,
+/// frames. Not the shadow maps' line (aux 0).
+pub const SHADOW_BACK: u16 = 2;
+/// 1012's `aux` for the gap-ahead rules' line (`CMAC_AMD_MUDVISION_GAPAHEAD`, 2026-12-31): gap slides the edge passes
+/// made with any of the rules (class, reactive, thin, point), of them with the reactive pull, with the point read,
+/// frames. Not the shadow maps' line (aux 0).
+pub const SHADOW_GAPAHEAD: u16 = 3;
+/// 1008's `aux` for N+1's stash line (`CMAC_AMD_MUDVISION_STEADY=nextstash`, 2026-12-31): N+1's stashes made, not made
+/// (the pass refused, no size known, or GDFG's interpolator not ready: never waited for), mode-0 slides that bound
+/// one, slides that asked and dropped it. Not the target check (aux 0).
+pub const TARGET_NEXT: u16 = 3;
 /// 1021's `aux` for slide 1's even line (`CMAC_AMD_MUDVISION_SLIDE1=even`, 2026-12-30): uneven camera steps
 /// made with N+1's camera, uneven ones (or not judged, a camera missing) made as gap frames (N+1's camera not known
 /// yet, or its matrices did not form), steady ones, and of all of them those that found N+1's camera known when
@@ -92,6 +110,11 @@ pub const RING_LOST_WARN_PCT: u64 = 2;
 /// queued behind a frame still to send its own picture, card grid gates let go by the watchdog (held past 500 ms),
 /// the ring on (1/0).
 pub const PACE_SAFETY: u16 = 4;
+/// 1022's `aux` for the catch-up's line (`CMAC_AMD_MUDVISION_CATCHUP`, 2026-12-31, GDFG's ready-first catch-up): own
+/// pictures held to a step after the last picture let go (less an eighth at most), the longest such hold (µs), slides
+/// let go by its late rule (over half a step late, or past two of the title's intervals; also in 1006's dropped), own
+/// pictures let go at N+1 while held by it.
+pub const PACE_CATCHUP: u16 = 5;
 
 /// The presentation mode of 1022 aux 4 in words.
 pub fn presentation_mode_text(mode: u64) -> &'static str {
@@ -377,6 +400,18 @@ pub fn inputs_missing(view: &View<'_>) -> Vec<Verdict> {
         missing.push(format!("shadow maps: none found in {} frames", sum(&shadow, 3)));
         cited.extend(shadow.iter().copied());
     }
+    // (1012 aux 2: BACK's masks made, but no slide of either path read one.)
+    let back: Vec<&EventRec> = of(view, EventKind::MudvisionShadow).into_iter().filter(|e| e.aux == SHADOW_BACK).collect();
+    if sum(&back, 0) > 0 && sum(&back, 1) + sum(&back, 2) == 0 {
+        missing.push(format!("backward mask: {} made, read by no slide", sum(&back, 0)));
+        cited.extend(back.iter().copied());
+    }
+    // (1008 aux 3: N+1's stash asked for, never made.)
+    let next: Vec<&EventRec> = of(view, EventKind::MudvisionTarget).into_iter().filter(|e| e.aux == TARGET_NEXT).collect();
+    if sum(&next, 1) > 0 && sum(&next, 0) == 0 {
+        missing.push(format!("next-frame stash: none made, {} not stashed", sum(&next, 1)));
+        cited.extend(next.iter().copied());
+    }
     let reflect = of(view, EventKind::MudvisionReflect);
     if sum(&reflect, 2) > 0 && sum(&reflect, 0) == 0 {
         missing.push(format!("reflection layer: not found in {} frames", sum(&reflect, 2)));
@@ -413,10 +448,11 @@ pub fn gated(e: &EventRec) -> (u64, u64) {
 
 /// `mudvision_gate_storm` (1016).
 pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
-    let gates = of(view, EventKind::MudvisionGates);
+    let (cards, gates): (Vec<&EventRec>, Vec<&EventRec>) = of(view, EventKind::MudvisionGates).into_iter().partition(|e| e.aux == GATES_CARD_CUTS);
     if gates.is_empty() {
         return Vec::new();
     }
+    let (judged, cuts) = cards.iter().fold((0u64, 0u64), |(j, c), e| (j + e.p[0], c + e.p[1]));
     let (mut g, mut frames) = (0, 0);
     let mut by = [0u64; 9];
     for e in &gates {
@@ -433,8 +469,9 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
     let names = ["cut", "jump", "no velocity", "paused", "fast real", "remaking", "unfocused", "memory", "no picture"];
     let list: Vec<String> = names.iter().zip(by).filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}")).collect();
     let what = format!(
-        "{g} of {frames} frames gated{}",
-        if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) }
+        "{g} of {frames} frames gated{}{}",
+        if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) },
+        if judged > 0 { format!("; the card's cut verdicts: {cuts} cuts of {judged} slides judged") } else { String::new() }
     );
     let mut v = if frames > 0 && g * 100 > frames * GATE_STORM_PCT {
         warning(
@@ -455,8 +492,9 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
         of(view, EventKind::MudvisionSlide1).into_iter().partition(|e| e.aux != SLIDE1_EVEN);
     let (safety, rest): (Vec<&EventRec>, Vec<&EventRec>) =
         of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux == PACE_SAFETY);
+    let (catchup, rest): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux == PACE_CATCHUP);
     let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux != PACE_RING);
-    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() {
+    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() && catchup.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -485,6 +523,15 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
             sum(&even, 1),
             sum(&even, 2),
             sum(&even, 3)
+        ));
+    }
+    if !catchup.is_empty() {
+        what.push_str(&format!(
+            "; catch-up: own pictures held {} (longest {} µs), late slides let go {}, own pictures let go while held {}",
+            sum(&catchup, 0),
+            catchup.iter().map(|e| e.p[1]).max().unwrap_or(0),
+            sum(&catchup, 2),
+            sum(&catchup, 3)
         ));
     }
     let watchdog = sum(&safety, 2);
@@ -753,6 +800,29 @@ mod tests {
         assert!(inputs_missing(&view(&skips)).is_empty());
     }
 
+    /// BACK's line (1012 aux 2), the gap-ahead line (1012 aux 3) and N+1's stash line (1008 aux 3): healthy lines
+    /// say nothing and are not read as the maps or the target check; a mask no slide read, or no N+1 stash made, is
+    /// named.
+    #[test]
+    fn the_back_gapahead_and_next_stash_lines() {
+        let ok = [
+            ev(1, EventKind::MudvisionShadow, SHADOW_BACK, [300, 600, 300, 300]),
+            ev(2, EventKind::MudvisionShadow, SHADOW_GAPAHEAD, [600, 0, 0, 300]),
+            ev(3, EventKind::MudvisionTarget, TARGET_NEXT, [290, 10, 280, 5]),
+        ];
+        assert!(inputs_missing(&view(&ok)).is_empty());
+        let unread = [ev(1, EventKind::MudvisionShadow, SHADOW_BACK, [300, 0, 0, 300])];
+        let v = inputs_missing(&view(&unread));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].what.contains("backward mask: 300 made, read by no slide"), "{}", v[0].what);
+        let never = [ev(1, EventKind::MudvisionTarget, TARGET_NEXT, [0, 300, 0, 300])];
+        let v = inputs_missing(&view(&never));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].what.contains("next-frame stash: none made, 300 not stashed"), "{}", v[0].what);
+        assert_ne!(SHADOW_BACK, SHADOW_FOLLOW);
+        assert_ne!(SHADOW_GAPAHEAD, SHADOW_BACK);
+    }
+
     #[test]
     fn anchor_warns_when_the_card_runs_past_the_next_frame() {
         assert!(anchor(&view(&[])).is_empty());
@@ -835,6 +905,19 @@ mod tests {
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("watchdog let every gate go 2 times"), "{}", v[0].title);
         assert_eq!(presentation_mode_text(0), "not read");
+        // The catch-up's line (1022 aux 5) is read apart too: its holds are not the pacer's kept held.
+        let e = [
+            ev(1, EventKind::MudvisionPace, PACE_CATCHUP, [12, 2_400, 3, 1]),
+            ev(2, EventKind::MudvisionPace, PACE_CATCHUP, [8, 3_100, 0, 0]),
+        ];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(
+            v[0].what.contains("catch-up: own pictures held 20 (longest 3100 µs), late slides let go 3, own pictures let go while held 1")
+                && v[0].what.contains("kept held 0"),
+            "{}",
+            v[0].what
+        );
     }
 
     #[test]
@@ -848,6 +931,18 @@ mod tests {
         assert_eq!(v[0].severity, Severity::Warning);
         assert!(v[0].title.contains("31 of 100"), "{}", v[0].title);
         assert_eq!(gated(&e[0]), (31, 100));
+    }
+
+    #[test]
+    fn the_card_cut_line_is_said_beside_the_gates_never_counted_as_one() {
+        let gates = ev(1, EventKind::MudvisionGates, 0, [pack_u16x4(10, 5, 0, 0), 0, 0, 100]);
+        let card = ev(2, EventKind::MudvisionGates, GATES_CARD_CUTS, [90, 3, 90, 100]);
+        let v = gate_storm(&view(&[gates, card]));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].severity, Severity::Info);
+        assert!(v[0].what.contains("15 of 100") && v[0].what.contains("3 cuts of 90 slides judged"), "{}", v[0].what);
+        // (The card line alone is no gate window.)
+        assert!(gate_storm(&view(&[card])).is_empty());
     }
 
     #[test]

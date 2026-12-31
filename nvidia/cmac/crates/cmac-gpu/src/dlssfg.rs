@@ -2349,6 +2349,9 @@ fn split_done(main: u64, gfx: u64, inflight: &VecDeque<(u64, bool)>, sent: u64) 
 /// The stash numbers Mud-Vision gives N's motion: apart from GDFG's own (counted up from 1 in
 /// `crate::gdfg`), so a stash of one is never taken for the other's after a switch between them.
 pub(crate) const MV_STASH_BASE: u64 = 1 << 48;
+/// The stash numbers of N+1's early motion (Mud-Vision's STEADY NEXT, `mudvision::inputs::next_stash_game`): this plus
+/// N+1's frame id, past every number of N's stashes; `crate::gdfg::stash` gives them a ring of their own.
+pub(crate) const MV_NEXT_BASE: u64 = 1 << 49;
 static MV_STASH: AtomicU64 = AtomicU64::new(0);
 
 fn next_mv_stash() -> u64 {

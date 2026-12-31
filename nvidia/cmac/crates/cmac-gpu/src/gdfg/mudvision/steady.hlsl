@@ -126,57 +126,63 @@
 //   N's own phase-82 depth there is that surface's (N had it: the hole is N+1's jitter alone), lands on that surface:
 //   N's needle, carried as the needle. A real gap (leaves over a road, a window, sand between needles) moves with the
 //   surface and N's own depth sees it too, so it is left as it was; a mover's trailing band has it on one side only.
-// - FILL (bit 15, the free bit below NEEDLE; with CHASE): the player running in a circle under a turning camera:
-//   where a limb swung away, every pixel of a row of the revealed band
-//   walked to the same first free texel and took it, one texel stretched along the motion line (horizontal stripes, the
-//   texel at the limb's edge, often the shirt's or the skin's colour: a second copy of the arm, up to 150 pixels wide on
-//   slide 2 at 4K). With this bit, where the band is wide (a |bm| over MV_STEADY_FILL_NARROW render texels; a
-//   narrower band keeps the stretch), the edge found by the walk is refined to a sixteenth of a texel (bisection on the
-//   same depth test) and the background is taken mirrored about it, MV_STEADY_FILL_MARGIN texels out: src = was +
-//   (2 d + margin) along the walk, d the distance to the edge. Each point under the occluder takes a different point
-//   past it: the texture kept, moving with the background, and continuous with the background beside the edge (a
-//   shifted copy past both exits jumps there by the occluder's width). The mirrored point and one texel to each side
-//   of it along the line must pass the walk's own test (the landed depth, not the subject, not BEHIND); else the edge
-//   point MV_STEADY_FILL_MARGIN out (clear of the subject's soft edge in N's picture), else the walk's point as before.
-//   And a band longer than MV_STEADY_CHASE_MOST texels (the road under a chased pickup,
-//   about 135 render texels a frame) is walked whole in MV_STEADY_CHASE_MOST longer steps: cut short
-//   at 64, the band's far end found no ground, the 4 to 32 pixel search none either, and took `was` carried on, under
-//   the car: a copy of the tailgate below it on slide 2 (it matches N shifted down 202 pixels at 4K).
-// - HELD (bit 14, the free bit below FILL; t5 as GLASS; with CHASE): an enlarged copy of
-//   the chased pickup's tailgate below it on slide 2 (it matches N at x + a bm exactly). The road just below the
-//   bumper lands in N+1, and `was` lies on the tailgate in N; the covered test compares the tailgate's nearness in N
-//   with the road's in N+1, but under a chase camera that road came as near as the tailgate or nearer, so neither it nor
-//   BEHIND (which also asks the subject to be nearer) called it covered: `was` taken, the tailgate. With this bit a
-//   landing moving over MV_STEADY_CHASE_MOVER render texels is covered, whatever the depth order, where N's surface at
-//   `was` (the stash) moves off the landed one by BEHIND's limit and is still there in N+1: N+1's nearness at `was`
-//   N's own phase-82 nearness there within MV_STEADY_GLASS_TOL, and N+1's motion there the stash's (STEP-scaled) within
-//   HALO's tolerance. A subject held on the picture hid it. (A car starting off: N+1 at `was` is the road, another
-//   nearness: not held.) Then the walk, the mirror's checks and the 4 to 32 pixel search take a point as the
-//   background by motion, not by "not nearer than the landing" (the road just below the bumper is at the bumper's
-//   depth): its stash motion off the held subject's (the stash at `was`) by BEHIND's limit. SURFACE is not asked of it:
-//   the road's nearness changed over the frame, so the landed surface's depth in N is not bn.
-// - RUN (bit 13; with CHASE): a second arm of the shirt's and the skin's colour beside
-//   the player on slide 2. The walk took the first ground texel, which may be a hole in the hair or a gap between
-//   fingers, one or two texels wide, and the band mirrored (or stretched) the subject's colour about it. With this bit
-//   an exit counts only with MV_STEADY_CHASE_RUN ground texels in a row (the exit and the next two, a texel apart), in
-//   the bands FILL mirrors (over MV_STEADY_FILL_NARROW texels; a narrow band's run past the first exit put a point
-//   beside another thin thing, a needle's colour by it); none with the run, the first exit as before. LIMB's walk is
-//   mirrored at any width where its exit lies past the plain walk's reach (one exit stretched over its band is a stripe).
-// - LIMB (bit 12; with CHASE): N's own thigh pasted unmoved over the leg on slide 2. A
-//   classed point whose fast landing N had covered, with no ground along the walk (to x and 2 texels on) or in the
-//   search, kept N's own point (REVEAL's `!landed || kept_far`). With this bit such a point's walk (a classed x, the
-//   landing over MV_STEADY_CHASE_MOVER texels) goes on up to MV_STEADY_LIMB_MOST texels from `was`: the ground past
-//   the limb (mirrored with FILL), not N's limb. Slow landings never walk and keep N's own (the big window and the
-//   big truck REVEAL was made for).
-#define MV_FLAG_STEADY_LIMB (1u << 12)
-#define MV_STEADY_LIMB_MOST 64
-#define MV_FLAG_STEADY_RUN (1u << 13)
-#define MV_STEADY_CHASE_RUN 3
-#define MV_FLAG_STEADY_HELD (1u << 14)
-#define MV_FLAG_STEADY_FILL (1u << 15)
-#define MV_STEADY_FILL_NARROW 3.0
-#define MV_STEADY_FILL_MARGIN 1.0
-#define MV_STEADY_FILL_REFINE 4
+// - MOTION (bit 15; GDFG's FG3c same-motion check of 2026-12-02, gdfg.hlsl `same_motion`): a landing N saw within
+//   the depth band (N's stash at `was` not nearer than bn by MV_DEPTH_TOL; no far bound: the road nearing the camera
+//   is 10 to 20 % nearer at the landing than the subject that hid it, the twin's tailgate)
+//   whose N surface there moved unlike the landed one (stash motion, STEP-scaled, off -bm by more than 2 render texels
+//   and 30 % of the faster), while N's surface at the landing's own place bq moved like it, is covered: under a chase
+//   camera the road behind the subject's rear lands as near as the subject's tailgate, and "landed and seen" pasted N's
+//   tailgate there (the slide-2 tailgate copy). A landing moving under a mover's distance (the view still) never.
+// - GROUND (bit 14; GDFG's FG3e edge-motion guard of 2026-12-04, gdfg.hlsl's 0.35 rule): CHASE's walk and the reveal
+//   search take a point only where N's stash motion there (STEP-scaled) goes the landed ground's way (-bm, within
+//   about 45 degrees) at 0.35 of its speed or more, for landings moving a mover's distance: depth alone took the held
+//   subject's low body, its soft edge (the stash's 3 x 3 ring) and its tailgate. And the walk covers the whole band:
+//   past MV_STEADY_CHASE_MOST texels it takes longer steps, at most that many (the cap left deep bands with no ground);
+//   up to x, never past it (the road there ran back), and with none by x, x itself at the ground's depth.
+// - CLASSMOVE (bit 13; GDFG's classed rule, gdfg.hlsl: a classed surface keeps its own motion): a classed point that
+//   did not land and see (REVEAL's none; with REVEAL only) takes N's point carried by its own motion (`mv_find_own`, as slides 0-1),
+//   never N's pixel unmoved at p (a revealed limb or car drawn where it used to be).
+#define MV_FLAG_STEADY_CLASSMOVE (1u << 13)
+#define MV_FLAG_STEADY_GROUND (1u << 14)
+#define MV_STEADY_GROUND_SPEED 0.35
+#define MV_STEADY_GROUND_COS 0.7
+#define MV_STEADY_GROUND_REACH 2.0
+#define MV_FLAG_STEADY_MOTION (1u << 15)
+#define MV_STEADY_MOTION_TEXELS 2.0
+#define MV_STEADY_MOTION_SHARE 0.3
+// - PATH (bit 11; GDFG's `path_k` and MUD_FRAMEGEN_PERSPECTIVE, gdfg.hlsl:216-220 and 490-505, as a Mud-Vision copy):
+//   a landing seen in N moved linearly in a, from `was` (N) to the landing (N+1). Mud-Vision has the surface's
+//   motion N-1 -> N (the stash at `was`, STEP-scaled) and N -> N+1 (-bm) and both nearnesses, so the slide point is
+//   put on the surface's path: (1) curved, by GDFG's offset 0.5 (v1 - v0) a (1 - a), only its part ACROSS v1 (a turn;
+//   the part along v1 is the pace's or the depth's, and an uneven pace would fake it), at most
+//   MV_STEADY_PATH_CURVE render texels; (2) spaced by nearness (a surface nearing the camera speeds up on the
+//   screen: at a it is ((1 - a) z0 x0 + a z1 x1) / ((1 - a) z0 + a z1) of the way, z ~ 1 / nearness; N's nearness
+//   from N's own phase-82 depth where it is bound, else the stash), at most MV_STEADY_PATH_MOST texels in all. Only
+//   where both motions are one surface's (GDFG's same_motion: 2 texels and 30 % of the faster), the landing moves
+//   (half a texel), the nearnesses are within MV_STEADY_PATH_RATIO, and 0 < a < 1; the moved source must be the same
+//   surface in N's stash (nearness within MV_STEADY_PATH_SURF, same motion), else half the offset, else none (an
+//   edge keeps its linear place: no fringe of the other side pulled in). A still view (bm 0), a straight
+//   even move at one depth: offset exactly 0, the slide byte for byte as before.
+#define MV_FLAG_STEADY_PATH (1u << 11)
+#define MV_STEADY_PATH_CURVE 3.0
+#define MV_STEADY_PATH_MOST 8.0
+#define MV_STEADY_PATH_RATIO 2.0
+#define MV_STEADY_PATH_SURF 0.12
+#define MV_STEADY_PATH_MIN 0.5
+// - NEXT (bit 12; t15, slide.rs drops the bit when it is not bound): N's stash is GDFG's nearest of each 3 x 3, N+1's
+//   copies were raw, so a wire, a hair or a needle in only some of N+1's texels was landed past (the sky, the sand),
+//   and N's dilated stash there called the landing covered: the reveal search's point 4 to 32 pixels away, dashes and
+//   specks on slide 2. With this bit N+1's early motion and depth are stashed by GDFG's own, unchanged stash pass when
+//   they are copied (inputs.rs `record_copy`, the same list, so done on the card with the copy), and mode 0's
+//   `mv_next_motion` and `mv_next_near` read that stash (its motion turned back to N+1 -> N, its depth as N's stash
+//   holds it): landing and covered test like with like. The thin-texel detectors (DIL, ACROSS, NEEDLE, STAY, GAPS) still
+//   read N+1's raw texels. (t15 is shadow.hlsl's MvMaskN, declared float4 for both: two declarations of one register
+//   do not compile once both are read; slide.rs binds one or the other, never both.) Asked for by name only: every
+//   thick edge of N+1 is dilated too, so the road a car uncovered beside a still pole lands on the pole's dilated
+//   texel, N's stash there (the pole's 3 x 3) is as near, and N's car is pasted in a band, and the road
+//   past a drop wire is carried with the wire a texel further (steady.rs, the NEXT tests).
+#define MV_FLAG_STEADY_NEXT (1u << 12)
+#define MvNextStash MvMaskN
 #define MV_FLAG_STEADY_NEEDLE (1u << 16)
 #define MV_STEADY_NEEDLE_GAP 2
 #define MV_FLAG_STEADY_CHASE (1u << 17)
@@ -448,7 +454,7 @@ bool mv_steady_gaps(float2 bq, float2 bm, float bn, float2 was, out float2 src) 
 // mover, nearer in N (it receded), nothing it covered.
 bool mv_steady_same_mover(float2 was, float2 bm, float bn) {
     float4 st = mv_stash_at(was);
-    return (mv_class_of(st.w) & stencil_mask) != 0u && length((mv_steady_v(st) + bm) * render_size) < MV_STEADY_STILL_TEXELS
+    return (mv_class_of(st.w) & MV_STENCIL) != 0u && length((mv_steady_v(st) + bm) * render_size) < MV_STEADY_STILL_TEXELS
         && mv_near_stash(st.z) <= bn * (1.0 + MV_STEADY_SAME_TOL) + 1e-6;
 }
 // BEHIND: N's surface at t is another mover than the landed one (bm, N+1's backward motion; bn its nearness): its
@@ -458,118 +464,103 @@ bool mv_steady_behind(float2 t, float2 bm, float bn) {
     float lim = max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
     return mv_near_stash(st.z) > bn * (1.0 + MV_STEADY_MOVER_NEARER) + 1e-6 && length((mv_steady_v(st) + bm) * render_size) > lim;
 }
-// HELD and the walk's: BEHIND's limit for a landing moving bm (max(a render texel, MV_STEADY_BEHIND_SHARE of bm)).
-float mv_steady_lim(float2 bm) {
-    return max(MV_STEADY_STILL_TEXELS, MV_STEADY_BEHIND_SHARE * length(bm * render_size));
-}
-// HELD: the landing (bm) moves over MV_STEADY_CHASE_MOVER texels, N's surface at `was` (the stash) moves off it by
-// BEHIND's limit, and that surface is still at `was` in N+1: N+1's nearness there N's own phase-82 nearness within
-// MV_STEADY_GLASS_TOL, and N+1's motion there the stash's within HALO's tolerance (like with like: N+1's backward
-// motion against the stash's forward one, STEP-scaled). A subject held on the picture hid the landing in N.
-// (The cheap tests first: a seen landing's own surface at `was` moves with it, and loads nothing more.)
-bool mv_steady_held(float2 was, float2 bm) {
-    float l = length(bm * render_size);
-    if (l <= MV_STEADY_CHASE_MOVER) return false;
-    float2 sv = mv_steady_v(mv_stash_at(was));
-    if (length((sv + bm) * render_size) <= mv_steady_lim(bm)) return false;
-    int2 last = int2(max(render_size, 1.0)) - 1;
-    int2 c = clamp(int2(floor(saturate(was) * render_size)), int2(0, 0), last);
-    // (slide.hlsl's mv_next_motion at `was`, which comes after this fragment.)
-    float2 m1 = MvNextMotion.Load(int3(c, 0)).xy * motion_scale;
-    if (any(isnan(m1)) || any(isinf(m1))) m1 = 0.0;
-    m1 = clamp(m1, -0.5, 0.5);
-    float ns = mv_steady_own_near(was);
-    float tol = max(MV_STEADY_STILL_TEXELS, MV_STEADY_HALO_SHARE * l);
-    return abs(mv_steady_near_at(c) - ns) <= ns * MV_STEADY_GLASS_TOL + 1e-6 && length((m1 + sv) * render_size) < tol;
-}
-// HELD: N's surface at t is not the held subject (stash motion sv): its stash motion off sv by BEHIND's limit.
-bool mv_steady_off_held(float2 t, float2 sv, float2 bm) {
-    return length((mv_steady_v(mv_stash_at(t)) - sv) * render_size) > mv_steady_lim(bm);
-}
-// (HELD: `held`, the point by motion, off the held subject sv; else by depth as before.)
-bool mv_steady_chase_at(float2 t, float2 bm, float bn, float limit, bool behind, bool own, bool held, float2 sv) {
-    bool in_pic = all(t >= 0.0) && all(t <= 1.0);
-    bool at_depth;
-    if (held) at_depth = mv_steady_off_held(t, sv, bm);
-    else if (own) at_depth = mv_steady_own_near(t) <= bn * MV_STEADY_NEARER + 1e-6;
-    else at_depth = mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
-    return in_pic && at_depth;
-}
 // CHASE: from `was` toward x (along -bm), a render texel at a time up to a |bm| + 2 (bm over a mover's distance), the
 // first N point at the landing's depth: with N's own phase-82 depth held (`own`), that depth not nearer than bn by
 // MV_STEADY_NEARER (the stash's 3 x 3 ring of the subject is ground there: the ground stretched from the subject's
 // own edge, not two texels on; a tyre 3 % nearer is no ground); else the stash's nearness within `limit` (the
 // covered test's) and, with `behind`, not BEHIND's other mover. True and src that point; else false (src `was`).
-// With FILL and a |bm| over MV_STEADY_FILL_NARROW: that point's edge refined, src the background mirrored about it.
-// (LIMB: `limb`, a classed x: the walk goes on to MV_STEADY_LIMB_MOST texels. RUN: an exit only with
-// MV_STEADY_CHASE_RUN ground texels in a row.)
-bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, bool held, bool limb, out float2 src) {
+// GROUND: N's stash motion at t (STEP-scaled, N-1 to N) goes g's way (-bm turned, render texels) within about 45
+// degrees, at MV_STEADY_GROUND_SPEED of its speed or more (GDFG's edge-motion guard).
+bool mv_steady_ground_one(float2 t, float2 g, float lg) {
+    float2 v = mv_steady_v(mv_stash_at(t)) * render_size;
+    float lv = length(v);
+    return dot(v, g) > MV_STEADY_GROUND_COS * lv * lg && lv >= MV_STEADY_GROUND_SPEED * lg;
+}
+// GROUND: the point t and the 4 points MV_STEADY_GROUND_REACH output pixels around it (the resample's reach: the
+// stash's 3 x 3 can give a subject's edge texel the ground's motion, and the picture's soft edge lies a texel past the
+// depth's) all move the landed ground's way. True for a landing moving under a mover's distance, or with the bit off
+// (as before).
+bool mv_steady_ground(float2 t, float2 bm) {
+    float2 g = -bm * render_size;
+    float lg = length(g);
+    if (!mv_has(MV_FLAG_STEADY_GROUND) || lg <= MV_STEADY_CHASE_MOVER) return true;
+    float2 o = MV_STEADY_GROUND_REACH / out_size;
+    return mv_steady_ground_one(t, g, lg) && mv_steady_ground_one(t + float2(o.x, 0.0), g, lg) && mv_steady_ground_one(t - float2(o.x, 0.0), g, lg)
+        && mv_steady_ground_one(t + float2(0.0, o.y), g, lg) && mv_steady_ground_one(t - float2(0.0, o.y), g, lg);
+}
+// MOTION: GDFG's same motion (within MV_STEADY_MOTION_TEXELS render texels and MV_STEADY_MOTION_SHARE of the faster)
+// of N's stash motion at t (STEP-scaled) and the landed one's (-bm).
+bool mv_steady_same_motion(float2 t, float2 bm) {
+    float2 v = mv_steady_v(mv_stash_at(t)) * render_size, g = -bm * render_size;
+    return length(v - g) <= MV_STEADY_MOTION_TEXELS + MV_STEADY_MOTION_SHARE * max(length(v), length(g));
+}
+// PATH: GDFG's same_motion (gdfg.hlsl:288-290) on render texels: two motions in shares within 2 texels and 30 % of the
+// faster.
+bool mv_steady_motions_same(float2 u, float2 v) {
+    float2 ur = u * render_size, vr = v * render_size;
+    return length(ur - vr) <= 2.0 + 0.3 * max(length(ur), length(vr));
+}
+// NEXT's own texel (MOTION, as PATH's): without STEADY's NEXT true; with it bm and bn are N+1's stash, the nearest of
+// each 3 x 3, so on a rim the dilation added they are a neighbour's: true only where N+1's raw texel at bq is the
+// landed surface (nearness within MV_STEADY_PATH_SURF, the same motion).
+bool mv_steady_next_own(float2 bq, float2 bm, float bn) {
+    if (!mv_has(MV_FLAG_STEADY_NEXT)) return true;
+    int2 last = int2(max(render_size, 1.0)) - 1;
+    int2 t = clamp(int2(floor(saturate(bq) * render_size)), int2(0, 0), last);
+    float rn = mv_steady_near_at(t);
+    float2 rm = MvNextMotion.Load(int3(t, 0)).xy * motion_scale;
+    if (any(isnan(rm)) || any(isinf(rm))) rm = 0.0;
+    rm = clamp(rm, -0.5, 0.5);
+    return abs(rn - bn) <= MV_STEADY_PATH_SURF * max(rn, bn) + 1e-7 && mv_steady_motions_same(rm, bm);
+}
+// MOTION: the landing (bq, bm, bn) N saw at `was` (not nearer than it by MV_DEPTH_TOL: the caller's verdict) is
+// covered after all: it moves a mover's distance, N's surface at
+// `was` or a render texel around it (GDFG's 4 around: the stash's 3 x 3 gives an edge texel the other side's motion)
+// moved unlike it, and N's surface at bq like it (the motion field there is the ground's, `was` another thing).
+bool mv_steady_motion(float2 bq, float2 bm, float bn, float2 was) {
+    if (length(bm * render_size) <= MV_STEADY_CHASE_MOVER) return false;
+    // (With STEADY's NEXT: only on N+1's own texel, not a rim its stash's dilation added.)
+    if (!mv_steady_next_own(bq, bm, bn)) return false;
+    float2 o = 1.0 / render_size;
+    bool same = mv_steady_same_motion(was, bm) && mv_steady_same_motion(was + float2(o.x, 0.0), bm) && mv_steady_same_motion(was - float2(o.x, 0.0), bm)
+        && mv_steady_same_motion(was + float2(0.0, o.y), bm) && mv_steady_same_motion(was - float2(0.0, o.y), bm);
+    return !same && mv_steady_same_motion(bq, bm);
+}
+// CHASE's depth test at t (as `mv_steady_chase` below).
+bool mv_steady_chase_depth(float2 t, float2 bm, float bn, float limit, bool behind, bool own) {
+    return own ? mv_steady_own_near(t) <= bn * MV_STEADY_NEARER + 1e-6
+               : mv_near_stash(mv_stash_at(t).z) <= limit && !(behind && mv_steady_behind(t, bm, bn));
+}
+bool mv_steady_chase(float2 was, float2 bm, float bn, float limit, bool behind, bool own, out float2 src) {
     src = was;
     float2 mt = bm * render_size;
     float l = length(mt);
     bool got = false;
-    int hit = 0;
-    float h = 1.0;
-    float2 stp = float2(0.0, 0.0);
-    bool fill = mv_has(MV_FLAG_STEADY_FILL);
-    // (RUN only where FILL mirrors (a band over MV_STEADY_FILL_NARROW texels): a narrow band's run past the first exit
-    // takes a point past another thin thing, a needle's colour beside it.)
-    bool run = mv_has(MV_FLAG_STEADY_RUN) && fill && a * l > MV_STEADY_FILL_NARROW;
-    float2 sv = float2(0.0, 0.0);
-    if (held) sv = mv_steady_v(mv_stash_at(was));
     if (l > MV_STEADY_CHASE_MOVER) {
-        stp = -mt / l / render_size;
-        int need = (int)ceil(a * l) + 2;
-        if (limb) need = max(need, MV_STEADY_LIMB_MOST);
-        // (FILL: a band longer than MV_STEADY_CHASE_MOST texels walked in MV_STEADY_CHASE_MOST longer steps, all of
-        // it: cut short, its far end found nothing and took `was` carried on, the subject itself (a chased car's
-        // tailgate pasted below it on slide 2).)
-        if (fill && need > MV_STEADY_CHASE_MOST) h = float(need) / float(MV_STEADY_CHASE_MOST);
-        int most = min(need, MV_STEADY_CHASE_MOST);
-        // (RUN: the first exit kept, taken when no exit along the walk has the run: thin needles a few texels apart.)
-        int first = 0;
+        float2 stp = -mt / l / render_size;
+        bool ground = mv_has(MV_FLAG_STEADY_GROUND);
+        int most = min((int)ceil(a * l) + 2, MV_STEADY_CHASE_MOST);
+        // (GROUND: up to x, never past it (the road there ran back); past the most, longer steps over the whole band.)
+        if (ground) {
+            most = min((int)floor(a * l + 1e-3), MV_STEADY_CHASE_MOST);
+            if (a * l > float(MV_STEADY_CHASE_MOST)) stp *= a * l / float(MV_STEADY_CHASE_MOST);
+        }
         [loop] for (int k = 1; k <= most; k++) {
-            float2 t = was + (float(k) * h) * stp;
+            float2 t = was + float(k) * stp;
             if (any(t < 0.0) || any(t > 1.0)) break;
-            if (mv_steady_chase_at(t, bm, bn, limit, behind, own, held, sv)) {
-                if (first == 0) first = k;
-                bool whole = true;
-                if (run) {
-                    [unroll] for (int j = 1; j < MV_STEADY_CHASE_RUN; j++)
-                        whole = whole && mv_steady_chase_at(was + (float(k) * h + float(j)) * stp, bm, bn, limit, behind, own, held, sv);
-                }
-                if (whole) {
-                    src = t;
-                    got = true;
-                    hit = k;
-                    break;
-                }
+            if (mv_steady_chase_depth(t, bm, bn, limit, behind, own) && mv_steady_ground(t, bm)) {
+                src = t;
+                got = true;
+                break;
             }
         }
-        if (!got && first > 0) {
-            src = was + (float(first) * h) * stp;
+        // (GROUND: none moving the ground's way by x, x itself at the ground's depth: the subject's soft edge beside
+        // it, there in N+1 too, as the walk took it before.)
+        float2 x = was - a * bm;
+        if (ground && !got && all(x >= 0.0) && all(x <= 1.0) && mv_steady_chase_depth(x, bm, bn, limit, behind, own)) {
+            src = x;
             got = true;
-            hit = first;
         }
-    }
-    // (FILL: the edge between steps hit - 1 (covered) and hit (free) to a sixteenth of a texel, the mirror about it.)
-    // (LIMB's walk mirrored at any width where its exit lies past the plain walk's reach (a |bm| + 2): it went past x,
-    // and that one exit stretched over a narrow band is a stripe. Within the reach, as before.)
-    bool past = limb && float(hit) * h > ceil(a * l) + 2.0;
-    if (got && fill && (a * l > MV_STEADY_FILL_NARROW || past)) {
-        float lo = float(hit - 1) * h, hi = float(hit) * h;
-        [loop] for (int i = 0; i < MV_STEADY_FILL_REFINE + 8; i++) {
-            if (hi - lo > 1.0 / 16.0 + 1e-4) {
-                float mid = 0.5 * (lo + hi);
-                if (mv_steady_chase_at(was + mid * stp, bm, bn, limit, behind, own, held, sv)) hi = mid;
-                else lo = mid;
-            }
-        }
-        float2 m = was + (2.0 * hi + MV_STEADY_FILL_MARGIN) * stp;
-        float2 e = was + (hi + MV_STEADY_FILL_MARGIN) * stp;
-        if (mv_steady_chase_at(m, bm, bn, limit, behind, own, held, sv) && mv_steady_chase_at(m - stp, bm, bn, limit, behind, own, held, sv)
-            && mv_steady_chase_at(m + stp, bm, bn, limit, behind, own, held, sv)) src = m;
-        else if (mv_steady_chase_at(e, bm, bn, limit, behind, own, held, sv)) src = e;
     }
     return got;
 }
@@ -589,7 +580,7 @@ bool mv_steady_stay(float2 bq, float2 bm, float bn, float2 was) {
 // STILL: N's nearer surface at `was` and 8 output pixels to each side moved with the landed one (bm, N+1's backward
 // motion) to within a render texel over the frame, and is of no class.
 bool mv_steady_still(float2 was, float2 bm) {
-    if ((mv_class_of(mv_stash_at(was).w) & stencil_mask) != 0u) return false;
+    if ((mv_class_of(mv_stash_at(was).w) & MV_STENCIL) != 0u) return false;
     float2 px = 1.0 / out_size;
     float2 pts[5] = { was, was - float2(8.0 * px.x, 0.0), was + float2(8.0 * px.x, 0.0), was - float2(0.0, 8.0 * px.y), was + float2(0.0, 8.0 * px.y) };
     bool still = true;
@@ -611,4 +602,59 @@ float3 mv_steady_sharp(float2 uv, float3 c) {
     float3 t11 = max(MvN.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), last), 0)).rgb, 0.0);
     float3 lo = min(min(t00, t10), min(t01, t11)), hi = max(max(t00, t10), max(t01, t11));
     return clamp(c + MV_STEADY_SHARP * (c - b), lo, hi);
+}
+// PATH: the stash point at uv the same surface as st (N's stash at `was`, nearness ns): on the picture, its nearness
+// within MV_STEADY_PATH_SURF, its motion GDFG's same.
+bool mv_steady_path_on(float2 uv, float4 st, float ns) {
+    float4 sq = mv_stash_at(uv);
+    float nq = mv_near_stash(sq.z);
+    return all(uv >= 0.0) && all(uv <= 1.0) && abs(nq - ns) <= MV_STEADY_PATH_SURF * max(nq, ns) + 1e-7
+        && mv_steady_motions_same(sq.xy, st.xy);
+}
+// PATH: the offset (shares) of the source of a landing seen in N at `was` (bm N+1's backward motion there, bn its
+// nearness): the curve across the motion and the nearness timing, held on the surface; 0 where it does not apply.
+float2 mv_steady_path(float2 was, float2 bm, float bn) {
+    float2 kp = float2(0.0, 0.0);
+    float4 st = mv_stash_at(was);
+    float2 v1 = -bm;
+    float2 u0 = mv_steady_v(st);
+    float2 vr = v1 * render_size;
+    float lv = length(vr);
+    // (With STEADY's NEXT, bm and bn are N+1's stash, the nearest of each 3 x 3: on a rim the dilation added they are
+    // a neighbour's. PATH only where N+1's raw texel at the landing is that surface, nearness and motion.)
+    bool mv_own = true;
+    if (mv_has(MV_FLAG_STEADY_NEXT)) {
+        int2 last = int2(max(render_size, 1.0)) - 1;
+        int2 t = clamp(int2(floor(saturate(was - bm) * render_size)), int2(0, 0), last);
+        float rn = mv_steady_near_at(t);
+        float2 rm = MvNextMotion.Load(int3(t, 0)).xy * motion_scale;
+        if (any(isnan(rm)) || any(isinf(rm))) rm = 0.0;
+        rm = clamp(rm, -0.5, 0.5);
+        mv_own = abs(rn - bn) <= MV_STEADY_PATH_SURF * max(rn, bn) + 1e-7 && mv_steady_motions_same(rm, bm);
+    }
+    if (mv_own && a > 0.0 && a < 1.0 && lv >= MV_STEADY_PATH_MIN && mv_steady_motions_same(u0, v1)) {
+        float t = a * (1.0 - a);
+        // (The curve: GDFG's path_k, its part across v1.)
+        float2 dir = vr / lv;
+        float2 dr = 0.5 * (v1 - u0) * render_size;
+        float2 kr = (dr - dot(dr, dir) * dir) * t;
+        float lk = length(kr);
+        if (lk > MV_STEADY_PATH_CURVE) kr *= MV_STEADY_PATH_CURVE / lk;
+        // (The timing: N's weight (1 - a) n1 / ((1 - a) n1 + a n0) in place of 1 - a, as an offset along v1.)
+        bool own = mv_has(MV_FLAG_STEADY_GLASS | MV_FLAG_STEADY_HALO | MV_FLAG_STEADY_GAPS | MV_FLAG_STEADY_SURFACE | MV_FLAG_STEADY_STAY | MV_FLAG_STEADY_NEEDLE);
+        float n0 = own ? mv_steady_own_near(was) : mv_near_stash(st.z);
+        float n1 = bn;
+        if (n0 > 0.0 && n1 > 0.0 && max(n0, n1) <= MV_STEADY_PATH_RATIO * min(n0, n1)) {
+            kr += t * (n1 - n0) / ((1.0 - a) * n1 + a * n0) * vr;
+        }
+        float lt = length(kr);
+        if (lt > MV_STEADY_PATH_MOST) kr *= MV_STEADY_PATH_MOST / lt;
+        float2 k = kr / render_size;
+        if (any(k != 0.0)) {
+            float ns = mv_near_stash(st.z);
+            if (mv_steady_path_on(was + k, st, ns)) kp = k;
+            else if (mv_steady_path_on(was + 0.5 * k, st, ns)) kp = 0.5 * k;
+        }
+    }
+    return kp;
 }

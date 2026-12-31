@@ -11,8 +11,8 @@ Texture2D<float> MvShadowN1 : register(t7);
 Texture2D<float> MvShadowN1Next : register(t8);   // N+1's second cascade: bound, not read yet
 Texture2D<float> MvShadowN : register(t9);
 Texture2D<float> MvShadowNNext : register(t10);   // N's second cascade: bound, not read yet
-Texture2D<float> MvMaskN1 : register(t14);        // N+1's screen shadow mask (shadowmask.rs), lit share in .r
-Texture2D<float> MvMaskN : register(t15);         // N's
+Texture2D<float4> MvMaskN1 : register(t14);       // N+1's screen shadow mask (shadowmask.rs), lit share in .r
+Texture2D<float4> MvMaskN : register(t15);        // N's (float4: t15 is also steady.hlsl's NEXT stash, one declaration)
 static const float MV_SHADE = 0.45;               // the lighting of a shadowed pixel against a lit one [estimate]
 static const float MV_SHADOW_EPS = 0.0001;        // map depth units
 
@@ -40,7 +40,7 @@ float mv_shadow_lit(Texture2D<float> map, float4 h) {
 }
 
 // A screen mask's lit share at uv (shares of the picture), bilinear over its own size; -1 off the picture.
-float mv_shadow_mask_at(Texture2D<float> mask, float2 uv) {
+float mv_shadow_mask_at(Texture2D<float4> mask, float2 uv) {
     if (any(uv < 0.0) || any(uv > 1.0)) return -1.0;
     uint2 size;
     mask.GetDimensions(size.x, size.y);
@@ -50,7 +50,7 @@ float mv_shadow_mask_at(Texture2D<float> mask, float2 uv) {
     float v[4];
     [unroll] for (int k = 0; k < 4; k++) {
         int2 at = clamp(b + int2(k & 1, k >> 1), int2(0, 0), int2(size) - 1);
-        v[k] = saturate(mask.Load(int3(at, 0)));
+        v[k] = saturate(mask.Load(int3(at, 0)).r);
     }
     return lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
 }

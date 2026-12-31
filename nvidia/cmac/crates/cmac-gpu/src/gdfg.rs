@@ -1946,11 +1946,21 @@ impl Interp {
         if g.frame == 0 || g.render.contains(&0) || g.grid.contains(&0) || !self.can_store(F16X2) {
             return false;
         }
-        self.stashed += 1;
+        // (Mud-Vision's N+1 stashes, numbered from `MV_NEXT_BASE` (STEADY's NEXT, AMD only): a ring of four of their
+        // own past GDFG's, so N's stashes keep all four slots, and not counted in a retired texture's age. GDFG's own
+        // frames and N's stashes: as before.)
+        let next = g.frame >= crate::dlssfg::MV_NEXT_BASE;
+        if !next {
+            self.stashed += 1;
+        }
         let stashed = self.stashed;
         self.retired.retain(|(_, at)| stashed < at + 8);
-        let k = (g.frame % STASHES as u64) as usize;
-        while self.stashes.len() < STASHES {
+        let (ring, k) = if next {
+            (2 * STASHES, STASHES + (g.frame % STASHES as u64) as usize)
+        } else {
+            (STASHES, (g.frame % STASHES as u64) as usize)
+        };
+        while self.stashes.len() < ring {
             match self.stash_texture(g.render) {
                 Ok(s) => self.stashes.push(s),
                 Err(e) => {
@@ -2210,6 +2220,22 @@ pub(crate) fn stash(g: &GameMotion) -> bool {
     interp.stash(g)
 }
 
+/// [`stash`] for Mud-Vision's NEXT (AMD only) that never waits: false (nothing recorded) while [`prepare`]'s build
+/// runs, before the interpolator is built (it is not built here), or while another thread holds it (the pacer
+/// recording a slide). GDFG's own [`stash`] is unchanged.
+pub(crate) fn stash_if_ready(g: &GameMotion) -> bool {
+    if WARMING.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let Ok(mut slot) = INTERP.try_lock() else {
+        return false;
+    };
+    let Some(Ok(interp)) = slot.as_mut() else {
+        return false;
+    };
+    interp.stash(g)
+}
+
 /// A stash of the game's motion as a gap frame reads it (`crate::gapframe`):
 /// its texture (in a state compute shaders read), the share of it used,
 /// whether depth is larger near, and whether it holds log2 of nearness.
@@ -2245,6 +2271,44 @@ pub(crate) fn with_stash<R>(list: &ID3D12GraphicsCommandList, game: u64, record:
     let out = record(&read);
     interp.stash_to(list, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     Some(out)
+}
+
+/// [`with_stash`] for two stashes at once (Mud-Vision's mode-0 slide with STEADY's NEXT: N's stash and N+1's, from
+/// `crate::dlssfg::MV_NEXT_BASE`): each one held readable on `list` while `record` runs and put back after; `None`
+/// for one not held (another frame's since, or none made). `record` always runs (both `None` without the passes).
+pub(crate) fn with_stash_pair<R>(
+    list: &ID3D12GraphicsCommandList,
+    game: u64,
+    other: u64,
+    record: impl FnOnce(Option<&StashRead>, Option<&StashRead>) -> R,
+) -> R {
+    let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Ok(interp)) = slot.as_mut() else {
+        return record(None, None);
+    };
+    let find = |interp: &Interp, id: u64| interp.stashes.iter().position(|s| s.frame == id && id != 0);
+    let a = find(&*interp, game);
+    let b = find(&*interp, other).filter(|&b| Some(b) != a);
+    let mut reads = [None, None];
+    for (read, k) in reads.iter_mut().zip([a, b]) {
+        let Some(k) = k else { continue };
+        interp.stash_to(list, k, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        let s = &interp.stashes[k];
+        // SAFETY: a live resource's description.
+        let d = unsafe { s.tex.res.GetDesc() };
+        *read = Some(StashRead {
+            tex: s.tex.res.clone(),
+            share: [s.used[0] as f32 / d.Width as f32, s.used[1] as f32 / d.Height as f32],
+            near_larger: s.near_larger,
+            log_depth: s.log_depth,
+        });
+    }
+    let [ra, rb] = &reads;
+    let out = record(ra.as_ref(), rb.as_ref());
+    for k in [a, b].into_iter().flatten() {
+        interp.stash_to(list, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    out
 }
 
 // ---- cmac: GDFG as a generator of `crate::dlssfg` ----

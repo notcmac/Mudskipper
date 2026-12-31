@@ -6,6 +6,7 @@
 //!
 //! Every submodule is inert while its switch is off (`None`, `false`, or does nothing).
 
+pub(crate) mod back;
 pub(crate) mod camera;
 pub(crate) mod capture;
 pub(crate) mod cardgrid;
@@ -14,6 +15,7 @@ pub(crate) mod edges;
 pub(crate) mod events;
 pub(crate) mod fill;
 pub(crate) mod frame;
+pub(crate) mod gapahead;
 pub(crate) mod gates;
 pub(crate) mod inputcam;
 pub(crate) mod inputs;
@@ -32,6 +34,7 @@ pub(crate) mod slidecap;
 pub(crate) mod stamps;
 pub(crate) mod steady;
 pub(crate) mod switches;
+pub(crate) mod twosided;
 /// A CPU twin of the warp maths for the slide shader's tests.
 #[cfg(test)]
 mod twin;
