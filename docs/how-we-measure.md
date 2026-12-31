@@ -43,11 +43,22 @@ That is 9% more on average with the extras on and 10% with them off. The slowest
 
 Each line is the mean of two flights: 49.3 and 49.6, 54.3 and 53.9, 57.9 and 59.2, 64.6 and 64.3. All 55 picture settings in the logs were the same in every pair. 3.0.0 flew with CMAC Native, its default on RTX cards; 2.2.4 has only the one engine. "Reflection extras" are Beer RR, Ray Reconstruction and Crisp together.
 
+## On a Radeon
+
+The benchmark route, flown once by Mud on 29 December with that day's development build of 3.0: RX 7900 XTX, Core i9-14900KF, 4K output, FSR Performance (drawn at 1920x1088), console (PS5 Pro) graphics, ray-traced shadows Low, Ray Reconstruction not available, frame generation off.
+
+| | Average | Slowest 1% |
+|---|---|---|
+| The whole route | 62.0 fps | 44.3 fps |
+| Downtown | 58.4 fps | 40.5 fps |
+
+The finished 3.0.0 has not been measured on a Radeon yet.
+
 ## Older versions
 
 These were measured in other ways: other routes, other settings, sometimes one flight only. Don't compare them with the ones above.
 
-**Mudskipper 2.2.4 on a Radeon**: two flights of the VIrage reference flight on an RX 7900 XTX, the **Ultra** preset of that version, 4K output, FSR Balanced, frame generation off. (We didn't write down the processor, the ray tracing level or the drawn size.) It is the only Radeon we have numbers for ([release notes](release-notes/v2.2.4.md)).
+**Mudskipper 2.2.4 on a Radeon**: two flights of the VIrage reference flight on an RX 7900 XTX, the **Ultra** preset of that version, 4K output, FSR Balanced, frame generation off. (We didn't write down the processor, the ray tracing level or the drawn size.) ([release notes](release-notes/v2.2.4.md)).
 
 | Flight | Average | 1% low |
 |---|---|---|

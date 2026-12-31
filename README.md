@@ -1,6 +1,6 @@
 <h1 align="center">Mudskipper 3.0</h1>
 
-<p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source.</p>
+<p align="center"><b>Play your Xbox Series game on a Windows PC, on GeForce RTX or Radeon.</b><br>One setup, one launcher, free and open source. Made by <b>Mud</b> (Radeon) and <b>Cmac</b> (GeForce).</p>
 
 <p align="center">
   <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-3.0-play.png" alt="The launcher's Play page, ready to play" width="820">
@@ -18,12 +18,25 @@
 
 ## Performance
 
+### AMD Radeon
+
+| RX 7900 XTX, 4K output, FSR Performance | Average | Slowest 1% |
+|---|---|---|
+| **The whole benchmark route** | **62.0 fps** | 44.3 fps |
+| **Downtown**, the heaviest part | **58.4 fps** | 40.5 fps |
+
+<sub>Measured by Mud: Core i9-14900KF, drawn at 1920x1088, console (PS5 Pro) graphics, ray-traced shadows Low, **frame generation off**, one flight with the development build of 29 December. Its Radeon work is part of 3.0; the finished version has not been measured on a Radeon yet.</sub>
+
+### NVIDIA GeForce
+
 | RTX 5070 Ti, 1440p, Quality preset | Average | Slowest 1% | Average against 2.2.4 |
 |---|---|---|---|
 | **Beer RR, Ray Reconstruction and Crisp on** | **54.1 fps** | 39.6 fps | +9% (was 49.4) |
 | **The three off** | **64.4 fps** | 42.9 fps | +10% (was 58.6) |
 
-<sub>Ryzen 7 9800X3D, 32 GB, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, **frame generation off**, CMAC Native engine. Both versions flew the same route on the same PC with the same settings. Our smooth frame pacing, which is on when you play, was off in these flights; one flight with it on gave 53.9 fps with the three on. Your PC will differ: the Benchmark page gives you your own numbers. [How we measure](docs/how-we-measure.md).</sub>
+<sub>Ryzen 7 9800X3D, 32 GB, DLSS Quality (drawn at 1712x960), ray tracing High, Reflex on, **frame generation off**, CMAC Native engine. Both versions flew the same route on the same PC with the same settings. Our smooth frame pacing, which is on when you play, was off in these flights; one flight with it on gave 53.9 fps with the three on.</sub>
+
+The two tables use different routes, resolutions and settings, so they do not compare the cards. The Benchmark page gives you your own numbers. [How we measure](docs/how-we-measure.md).
 
 ## What you get
 
@@ -43,7 +56,23 @@
   <img src="https://github.com/notcmac/Mudskipper/releases/download/screenshots/launcher-3.0-cyberpunk.png" alt="The Play page in the Cyberpunk theme" width="32%">
 </p>
 
-## GeForce and Radeon
+## New for Radeon in 3.0
+
+- **Mud-Vision, a frame generator built by Mud for Radeon.** 2x, 3x or 4x. Your real frames go to the screen right away and the extra ones follow, with special care for car shadows, glass, hair, wires, leaves and water. Anti-Lag 2 stays on while it runs. It is experimental: pick it under **Frame generation**.
+- **Key shaders rebuilt for Radeon**, most of all for the RX 7000 series.
+- **Less data copied to the card** every frame.
+- **More textures kept ready** on 20 and 24 GB cards.
+- **FSR picked for you:** FSR 4 on RX 9000, FSR 3.1 on RX 6000 and 7000.
+- **A sharper Potato preset**, with full console textures.
+
+## New for GeForce in 3.0
+
+- **About 10% more fps than 2.2.4** on our RTX 5070 Ti, as the table above shows.
+- **CMAC Native**, a second engine, now the default on RTX cards.
+- **Faster shaders for RTX 50** built in, and **Tune my card** to find them on RTX 20, 30 and 40.
+- **Less video memory** needed on cards under 14 GB.
+
+## Radeon and GeForce side by side
 
 | | NVIDIA GeForce RTX | AMD Radeon |
 |---|---|---|
@@ -51,7 +80,7 @@
 | **Frame generation** | DLSS on RTX 40 and 50, Mudskipper's own on RTX 20 and 30 | Mudskipper's own, or Mud-Vision (experimental) |
 | **Low latency** | Reflex | Anti-Lag 2 (it steps aside while frame generation runs, except with Mud-Vision) |
 | **Reflections** | Ray Reconstruction with Beer RR | the game's own ray tracing |
-| **Tested on** | RTX 5070 Ti | RX 7900 XTX: version 2.2.4 and a development build after it. 3.0.0 itself: not yet |
+| **Tested on** | RTX 5070 Ti | RX 7900 XTX: 2.2.4 and the development build of 29 December. 3.0.0 itself: not yet |
 
 ## Install
 
