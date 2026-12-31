@@ -406,8 +406,21 @@ static TITLE: OnceLock<Title> = OnceLock::new();
 extern "system" fn our_make(name: u32, bytes: u32) -> u32 {
     let title = TITLE.get().expect("set before the call was changed");
     // SAFETY: the title's call, on its thread; the client is not named to anybody before this returns.
+    unsafe { make(title, name, bytes) }
+}
+
+/// The title makes a client, which then gets our places; its number, or [`NOBODY`] where the title made none.
+///
+/// # Safety
+/// `title` is the title's, and the client is not named to anybody before this returns.
+unsafe fn make(title: &Title, name: u32, bytes: u32) -> u32 {
+    // SAFETY: by contract; a number that is not [`NOBODY`] is that of a client the title has.
     unsafe {
         let number = (title.make_client)(name, bytes);
+        if number == NOBODY {
+            tracing::warn!("sound places: the title made no client for the sound of a frame");
+            return number;
+        }
         match title.widen(title.client(number as usize), name, bytes) {
             Ok(()) => tracing::info!("sound places: {PLACES} for the sound of a frame, where the title has {OWN}"),
             Err(why) => tracing::warn!("sound places: the title's {OWN} stay ({why}): no more than 125 frames a second"),

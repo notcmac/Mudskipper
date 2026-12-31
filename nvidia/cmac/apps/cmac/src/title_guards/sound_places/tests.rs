@@ -278,6 +278,31 @@ fn only_a_client_nothing_was_written_to_gets_more_places() {
     assert_eq!((world.active(), world.title.first.load(Relaxed)), (OWN_FIRST, 0));
 }
 
+extern "system" fn the_first_client(_: u32, _: u32) -> u32 {
+    0
+}
+
+extern "system" fn no_client(_: u32, _: u32) -> u32 {
+    NOBODY
+}
+
+/// Where the title makes no client, nothing is looked up under the number that stands for none.
+#[test]
+fn a_client_that_was_not_made_is_passed_on_and_gets_nothing() {
+    let mut world = World::new();
+    world.title.make_client = no_client;
+    // SAFETY: the test's own title.
+    assert_eq!(unsafe { make(&world.title, 7, BYTES) }, NOBODY);
+    assert!(world.title.wide.load(Relaxed).is_null());
+    assert_eq!((world.active(), world.title.first.load(Relaxed)), (OWN_FIRST, 0));
+    // One that was made gets its places.
+    world.title.make_client = the_first_client;
+    // SAFETY: as above.
+    assert_eq!(unsafe { make(&world.title, 7, BYTES) }, 0);
+    assert_eq!(world.title.wide.load(Relaxed), world.client);
+    assert_eq!(world.active(), world.title.first.load(Relaxed));
+}
+
 /// The title takes its mixer down and makes another, and the client's memory is given to the next one.
 #[test]
 fn a_new_client_in_the_old_ones_memory_has_its_own_two() {
