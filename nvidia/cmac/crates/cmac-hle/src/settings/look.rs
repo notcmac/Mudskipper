@@ -1617,7 +1617,8 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
             SideLine::Row {
                 label: menu::row_name(menu::start_label(o.key)),
                 value: at.custom.map_or_else(|| super::extra::name(o.values[at.index].1).to_owned(), |sens| sens.to_string()),
-                control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
+                // (By its word: a row's value for On need not be "1", as 16x filtering's "16".)
+                control: if off_on { Control::Switch(o.values[at.index].1 == "menu.choice.on") } else { Control::Choice },
                 values,
                 dim: fixed || (o.key == "rr_raw" && super::beer_rr::needs_rr(s)),
                 pending,
@@ -2896,6 +2897,37 @@ pub(super) mod tests {
                 assert_eq!(switch_at(&s.opts[o]), Some(resting), "{key}");
             }
             assert!(seen > 12, "{seen} switches");
+        });
+    }
+
+    /// The switch of a start row stands where its word says, whatever its value for On is
+    /// written as.
+    #[test]
+    fn a_start_rows_switch_agrees_with_its_word() {
+        use super::super::extra::{self, Store};
+        let part = Part { tab: rows::Tab::Display, name: "", sections: Vec::new(), stats: Vec::new() };
+        with_controls(b"", |s, _| {
+            let mut seen = Vec::new();
+            for (i, o) in extra::STARTS.iter().enumerate() {
+                let words: Vec<&str> = o.values.iter().map(|v| v.1).collect();
+                let two = words.len() == 2 && words.contains(&"menu.choice.on") && words.contains(&"menu.choice.off");
+                if !two || o.store != Store::Menu || extra::fixed(i) {
+                    continue;
+                }
+                for (to, word) in words.iter().enumerate() {
+                    // (Kept in the file alone: setting a row may reach the window or the pad.)
+                    menu::set_value(s, o.key, Some(o.values[to].0));
+                    if extra::current(s, i) != to {
+                        continue; // a row that shows what runs now, not what is kept
+                    }
+                    let line = line_of(s, &part, Item::Start(i), &mut false);
+                    let SideLine::Row { control: Control::Switch(on), value, .. } = line else { panic!("{} is no switch", o.key) };
+                    assert_eq!((on, value.as_str()), (*word == "menu.choice.on", extra::name(word)), "{}", o.key);
+                    seen.push((o.key, on));
+                }
+            }
+            assert!(seen.contains(&("aniso16", true)) && seen.contains(&("aniso16", false)), "{seen:?}");
+            assert!(seen.len() > 12, "{seen:?}");
         });
     }
 
