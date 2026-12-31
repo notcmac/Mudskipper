@@ -255,7 +255,7 @@ pub fn block_order_raw(set: Option<String>, amd: bool) -> Option<String> {
 /// armed (`subrender::schedule`, only when its parts wait): [`BLOCK_ORDER_BLOCKS`]'s blocks on an
 /// AMD card, else [`BLOCK_ORDER_ALL`]. When the switch is set it logs `amd.block_order_mask`, sets
 /// the black-box meta `speed.CMAC_AMD_LIGHT_BLOCK_ORDER_BLOCKS` and records event 973. Unset:
-/// returns [`BLOCK_ORDER_ALL`] and does nothing else.
+/// the default blocks on an AMD card; on another it returns [`BLOCK_ORDER_ALL`] and does nothing else.
 pub fn block_order_mask() -> u64 {
     let amd = super::amd();
     let Some(raw) = block_order_raw(std::env::var_os(BLOCK_ORDER_BLOCKS).map(|r| r.to_string_lossy().into_owned()), amd)

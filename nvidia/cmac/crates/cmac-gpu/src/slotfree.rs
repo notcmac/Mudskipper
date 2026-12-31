@@ -405,8 +405,8 @@ fn finish_send(push: usize, ready: ReadyBatch, early: u64, waited_frames: u64) {
     // freed and nothing has taken since; a compare-and-exchange loop on the
     // pool's list, on any thread.
     let push: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(push) };
-    // sc-barriers-11 (`CMAC_AMD_SLOT_BATCH`, an AMD card only; the timer alone with the W0
-    // counters): both off, and on every other card, the loop below is the one it was.
+    // sc-barriers-11 (`CMAC_AMD_SLOT_BATCH`, on by default on an AMD card alone; the timer alone
+    // with the W0 counters): both off, the loop below is the one it was.
     let batch = crate::amd_speed::descriptors::SLOT_BATCH.on();
     if crate::amd_speed::descriptors::slot_batch_timed(batch, crate::amd_speed::w0::on()) {
         let started = std::time::Instant::now();
