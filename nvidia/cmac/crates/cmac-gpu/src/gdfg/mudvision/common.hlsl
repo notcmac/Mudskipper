@@ -20,8 +20,11 @@ cbuffer MvConst : register(b0) {
     float a; uint mode; uint flags; float ui_tol;
     float2 out_size; float2 render_size;
     float2 motion_scale; float2 input_rot;
-    uint stencil_mask; uint pad;
+    uint stencil_word; uint pad;
 };
+// stencil_word: the stencil classes in the low 8 bits (`stencil_mask`), the second flag word STEADY2 in the high 24
+// (`mv_steady2`, twosided.hlsl's bits: the root signature has no room for a 63rd constant).
+#define stencil_mask (stencil_word & 0xFFu)
 #define MV_FLAG_SHADOW 1u
 #define MV_FLAG_SHADOW_MASK 2u
 #define MV_FLAG_REFLECT 4u
@@ -42,6 +45,9 @@ RWTexture2D<float4> MvOut : register(u0);
 SamplerState MvLin : register(s0);
 
 bool mv_has(uint bit) { return (flags & bit) != 0u; }
+// The second flag word (STEADY2, twosided.rs) and one of its bits.
+uint mv_steady2() { return stencil_word >> 8u; }
+bool mv_has2(uint bit) { return (mv_steady2() & bit) != 0u; }
 
 // The stash's used share of its texture (pad).
 float2 mv_stash_share() {

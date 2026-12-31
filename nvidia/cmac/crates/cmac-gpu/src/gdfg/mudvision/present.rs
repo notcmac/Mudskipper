@@ -1814,6 +1814,7 @@ fn record_next(
             follow: follow.as_ref(),
             n_depth: own.as_ref().map(|o| o.depth()),
             step: super::steady::step_of(c.n),
+            two_cam: super::twosided::camera_of(c.n),
         },
     };
     let made = super::slide::record(&inputs);

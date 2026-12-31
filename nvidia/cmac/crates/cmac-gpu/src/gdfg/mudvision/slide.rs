@@ -29,6 +29,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("inputcam.hlsl"),
     include_str!("follow.hlsl"),
     include_str!("steady.hlsl"),
+    include_str!("twosided.hlsl"),
     include_str!("slide.hlsl")
 );
 
@@ -67,6 +68,9 @@ pub(crate) struct Extra<'a> {
     /// STEADY's STEP: the camera step N -> N+1 over N-1 -> N (`steady::step_of`), mode 0 only; sent in cam_override's
     /// first word (unused in mode 0). None: STEP dropped for this slide (the stash motion as it is).
     pub step: Option<f32>,
+    /// TWOSIDED's cameras: N+1 -> N's matrix (`twosided::camera_of`), mode 0 only. None: the two-sided test's
+    /// 12 % depth rule everywhere (or TWOSIDED off).
+    pub two_cam: Option<[[f32; 4]; 4]>,
 }
 
 /// Flag bits of `MvConst.flags` (`common.hlsl`'s `MV_FLAG_*`).
@@ -145,6 +149,8 @@ struct Consts {
     motion_scale: [f32; 2],
     input_rot: [f32; 2],
     stencil_mask: u32,
+    /// The second flag word (`twosided.rs`' bits), packed above the stencil classes in `stencil_word`.
+    steady2: u32,
     stash_share: [f32; 2],
 }
 
@@ -173,7 +179,7 @@ impl Consts {
             put(pair[0].to_bits());
             put(pair[1].to_bits());
         }
-        put(self.stencil_mask);
+        put((self.stencil_mask & 0xFF) | (self.steady2 << 8));
         put(pack_share(self.stash_share));
         w
     }
@@ -576,6 +582,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         flags |= flag::FOLLOW;
     }
     // (`CMAC_AMD_MUDVISION_STEADY`'s parts, mode 0 only; none: as before.)
+    let mut steady2 = 0;
     if i.mode == MODE_NEXT {
         let mut steady = super::steady::flags();
         // (GLASS, HALO and GAPS read t5: only with N's own depth bound, else the three bits are dropped and t5 stays
@@ -585,14 +592,17 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
             None => steady &= !super::steady::flag::OWN_DEPTH,
         }
         // (STEP: the ratio in cam_override's first word, unused in mode 0; none known, the bit dropped.)
-        match i.extra.step.filter(|r| steady & super::steady::flag::STEP != 0 && r.is_finite() && *r > 0.0) {
-            Some(r) => {
-                let mut m = UNIT;
-                m[0][0] = r;
-                cam = Some(m);
-            }
-            None => steady &= !super::steady::flag::STEP,
+        let step = i.extra.step.filter(|r| steady & super::steady::flag::STEP != 0 && r.is_finite() && *r > 0.0);
+        if step.is_none() {
+            steady &= !super::steady::flag::STEP;
         }
+        // (TWOSIDED: its bits in STEADY2; with N+1 -> N's cameras, their matrix in cam_override, scaled so that its
+        // first word stays STEP's ratio. Off: STEP's matrix as before.)
+        let (two, m) = super::twosided::pack_camera(super::twosided::asked().0, i.extra.two_cam, step);
+        if m.is_some() {
+            cam = m;
+        }
+        steady2 = two;
         flags |= steady;
     }
     let consts = Consts {
@@ -608,6 +618,7 @@ pub(crate) fn record(i: &SlideInputs) -> bool {
         motion_scale: scale,
         input_rot: i.extra.rot.unwrap_or([0.0; 2]),
         stencil_mask: STENCIL_ALL,
+        steady2,
         stash_share,
     }
     .pack();
@@ -705,6 +716,25 @@ mod tests {
 
     /// The constants land where `common.hlsl`'s packing puts them: 3 matrices (48 words), then a, mode, flags,
     /// ui_tol, the four pairs, stencil_mask and the stash share; 62 in all.
+    fn unpacked_plain() -> Consts {
+        Consts {
+            cam_override: UNIT,
+            shadow_n1: UNIT,
+            shadow_n: UNIT,
+            a: 0.5,
+            mode: MODE_NEXT,
+            flags: 0,
+            ui_tol: UI_TOL,
+            out_size: [64.0, 64.0],
+            render_size: [64.0, 64.0],
+            motion_scale: [1.0, 1.0],
+            input_rot: [0.0, 0.0],
+            stencil_mask: 0,
+            steady2: 0,
+            stash_share: [1.0, 1.0],
+        }
+    }
+
     #[test]
     fn constants_follow_the_cbuffer() {
         let mut cam = UNIT;
@@ -722,6 +752,7 @@ mod tests {
             motion_scale: [1.0, -1.0],
             input_rot: [0.0, 0.0],
             stencil_mask: STENCIL_ALL,
+            steady2: 0,
             stash_share: [1.0, 0.5],
         }
         .pack();
@@ -736,6 +767,11 @@ mod tests {
         assert_eq!(f32::from_bits(c[57]), -1.0);
         assert_eq!(c[60], 0xFF);
         assert_eq!(c[61], 0xFFFF | (32768 << 16));
+        // (STEADY2 above the classes in the same word: `stencil_mask` reads the low 8 bits alone.)
+        let mut d = Consts { steady2: 3, stencil_mask: STENCIL_ALL, ..unpacked_plain() };
+        assert_eq!(d.pack()[60], 0xFF | (3 << 8));
+        d.stencil_mask = 0x1FF;
+        assert_eq!(d.pack()[60], 0xFF | (3 << 8), "a class mask past 8 bits never reaches STEADY2");
         // (The root signature's count is the same.)
         assert!(SOURCE.contains("num32BitConstants=62"));
     }
@@ -1071,7 +1107,7 @@ mod tests {
                     a,
                     mode,
                     cam_override: None,
-                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None },
+                    extra: Extra { shadow: None, surfaces: None, reflect: None, rot: None, follow: None, n_depth: None, step: None, two_cam: None },
                 };
                 // (REFLECT off, as in every test: the slide pass asks for no layer, and nothing is counted.)
                 assert!(reflect_layer(&inputs).is_none());
