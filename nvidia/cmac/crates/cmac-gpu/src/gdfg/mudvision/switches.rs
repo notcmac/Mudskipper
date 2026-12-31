@@ -2,7 +2,7 @@
 //!
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
-//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING) are on only
+//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING, CATCHUP) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
@@ -41,6 +41,7 @@ pub(crate) const RING: &str = "CMAC_AMD_MUDVISION_RING";
 pub(crate) const EDGES: &str = "CMAC_AMD_MUDVISION_EDGES";
 pub(crate) const SHADOW_FOLLOW: &str = "CMAC_AMD_MUDVISION_SHADOW_FOLLOW";
 pub(crate) const BACK: &str = "CMAC_AMD_MUDVISION_BACK";
+pub(crate) const CATCHUP: &str = "CMAC_AMD_MUDVISION_CATCHUP";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -167,6 +168,12 @@ pub(crate) struct Config {
     /// GDFG's STATIC, `unlike` and fgshadow v4's change detector run N-1 against N into a mask both slide paths and
     /// the follow field read. 0: as before (nothing built, made or bound).
     pub back: bool,
+    /// GDFG's ready-first catch-up in Mud-Vision's pacer (`CMAC_AMD_MUDVISION_CATCHUP`, 1 under the master;
+    /// `present::catchup_at`, `Sched::drop_late`): on a display that shows a picture when it is presented, N's own
+    /// picture goes no sooner than a step after the last slide let go, that step shortened by an eighth at most
+    /// (no snap onto N); on the processor's grid a slide that would reach the screen over half a step late, or past
+    /// two of the title's intervals after N, is let go. 0: as before.
+    pub catchup: bool,
 }
 
 
@@ -201,13 +208,14 @@ const OFF: Config = Config {
     edges: Edges::NONE,
     shadow_follow: false,
     back: false,
+    catchup: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 28] = [
+const ALL: [&str; 29] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
-    SHADOW_FOLLOW, BACK,
+    SHADOW_FOLLOW, BACK, CATCHUP,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -394,6 +402,7 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         // (Only with an edge part on: EDGES=off is the plain gap frame and N+1's slides as they were.)
         shadow_follow: master && edges.any() && under(SHADOW_FOLLOW, true),
         back: under(BACK, true),
+        catchup: under(CATCHUP, true),
     }
 }
 
@@ -718,6 +727,15 @@ mod tests {
         assert!(!cfg(&[(MASTER, "1"), (BACK, "0")], true).back);
         assert!(!cfg(&[(BACK, "1")], true).back, "nothing without the master");
         assert!(!cfg(&[(MASTER, "1"), (BACK, "1")], false).back, "nothing on another card");
+    }
+
+    #[test]
+    fn catchup_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).catchup, "on under the master");
+        assert!(cfg(&[(MASTER, "1"), (GRID, "cpu")], true).catchup, "either grid");
+        assert!(!cfg(&[(MASTER, "1"), (CATCHUP, "0")], true).catchup);
+        assert!(!cfg(&[(CATCHUP, "1")], true).catchup, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (CATCHUP, "1")], false).catchup, "nothing on another card");
     }
 
     #[test]

@@ -4973,7 +4973,10 @@ event_kinds! {
     /// the grid anchor moved to the card's run of N, anchor moves given up, slides sent in fence mode.
     /// `aux` 3 (2026-12-29, the picture ring `CMAC_AMD_MUDVISION_RING`): frames queued behind an earlier one's
     /// slides, slides lost because their pictures were made again, presents that waited for a gate first, title
-    /// presents that went another way with slides still queued (those let go).
+    /// presents that went another way with slides still queued (those let go). `aux` 4: the ring's safety line.
+    /// `aux` 5 (2026-12-31, the catch-up `CMAC_AMD_MUDVISION_CATCHUP`): own pictures held to a step after the last
+    /// picture let go (less an eighth at most), the longest such hold µs, slides let go by its late rule, own pictures
+    /// let go at N+1 while held by it.
     MudvisionPace = 1022, "mudvision_pace", ["kept_held", "anchor_moved", "anchor_gave_up", "frac_slides"];
     /// Speed plan mud-vision (`mudvision_anchor`): N's own picture against the card over the window:
     /// how long after its Present call our fence showed N's list run (p50, p95 µs, measured to the
