@@ -663,9 +663,16 @@ pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 /// title sets them on Series X (its "own values" line in a play log), so a
 /// choice of it puts back what High or Ultra changed. High pushes the
 /// distances out by half again, trees and their far stand-ins a level up,
-/// four cars in high detail and textures sharpened twice as fast, small props
+/// four cars in high detail and a finer level of streamed textures, small props
 /// culled at half the size; Ultra goes further. Each is an F1 option
 /// (`cmac-game` settings), changed from there afterwards as any other.
+///
+/// One value of Console's is not the console's (2026-12-31): how many textures
+/// may sharpen in a frame. The title's 5 is counted a frame, so a PC that draws
+/// 25 frames a second sharpens 125 a second, and on a fast drive the road's
+/// stay at the coarsest (a report from a 12 GB card whose processor was the
+/// limit, 28 frames a second at 250 km/h, card memory to spare). 20, as High
+/// and Ultra have it, draws nothing more and loads no finer level.
 pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
     match draw.min(DRAW.len() - 1) {
         0 => [
@@ -675,7 +682,7 @@ pub(super) fn draw_settings(draw: usize) -> [(&'static str, &'static str); 8] {
             ("imposter_quality", "medium"),
             ("vehicle_hd_count", "2"),
             ("texture_streaming_quality", "medium"),
-            ("texture_upgrades_a_frame", "5"),
+            ("texture_upgrades_a_frame", "20"),
             ("small_cull_threshold", "1"),
         ],
         1 => [
