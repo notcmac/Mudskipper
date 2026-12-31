@@ -1095,11 +1095,11 @@ mod tests {
     /// The engine is chosen on Home where there are two (2026-12-28), and only there.
     #[test]
     fn the_engine_is_chosen_where_there_are_two() {
-        for (maker, native) in [(Maker::NvidiaRtx, Some(false)), (Maker::Amd, None), (Maker::Other, None)] {
+        for (maker, native) in [(Maker::NvidiaRtx, Some(true)), (Maker::Amd, None), (Maker::Other, None)] {
             assert_eq!(view(maker, true).native, native, "{maker:?}");
         }
-        let c = Choices { native_engine: true, ..choices(Maker::NvidiaRtx) };
-        assert_eq!(View::of(&c).native, Some(true));
+        let c = Choices { native_engine: false, ..choices(Maker::NvidiaRtx) };
+        assert_eq!(View::of(&c).native, Some(false));
         // The one that is chosen is no button; the other is.
         for (on, other) in [(false, ENGINE_NATIVE), (true, ENGINE)] {
             let (tables, _) = picture("home-engine", None, AREA, Of::View(&View { native: Some(on), ..view(Maker::NvidiaRtx, true) }));

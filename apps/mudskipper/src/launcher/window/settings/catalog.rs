@@ -1157,6 +1157,7 @@ fn default_listed(id: Id, defaults: &Choices) -> usize {
         Id::Mine(Mine::BeerRr) => usize::from(defaults.maker == Maker::NvidiaRtx && typed_default("ini.ray_reconstruction") == Some("on")),
         // ("Adaptive Engine": on on Radeon, off on every other card, 2026-12-23.)
         Id::Mine(Mine::Adaptive) => usize::from(test_build::adaptive_on("", Some(defaults.maker))),
+        Id::Mine(Mine::Engine) => usize::from(defaults.native_engine),
         // (The launcher's own, off.)
         _ => 0,
     }
@@ -2472,9 +2473,9 @@ mod tests {
     }
 
     /// The engine that plays (2026-12-26): first on the game's tab, on an RTX card alone, CMAC
-    /// until the other one is chosen.
+    /// Native until the other one is chosen (2026-12-31).
     #[test]
-    fn the_engine_is_chosen_on_rtx_cards_and_is_cmac_until_then() {
+    fn the_engine_is_chosen_on_rtx_cards_and_is_native_until_then() {
         let engine = Id::Mine(Mine::Engine);
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
             let c = Choices { maker, ..Choices::default() };
@@ -2483,14 +2484,14 @@ mod tests {
             assert_eq!(game.contains(&engine), maker == Maker::NvidiaRtx, "{maker:?}");
         }
         let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        assert_eq!(options(engine, &c), (vec!["CMAC".to_owned(), "CMAC Native".to_owned()], 0));
+        assert_eq!(options(engine, &c), (vec!["CMAC".to_owned(), "CMAC Native".to_owned()], 1));
         assert!(has_value(engine) && !label(engine).is_empty() && !help(engine).is_empty());
         let before = why(engine, &c);
-        set(engine, 1, &mut c);
-        assert!(c.native_engine && why(engine, &c) != before);
-        assert_eq!((options(engine, &c).1, default_of(engine, &defaults(&c))), (1, 0));
+        set(engine, 0, &mut c);
+        assert!(!c.native_engine && why(engine, &c) != before);
+        assert_eq!((options(engine, &c).1, default_of(engine, &defaults(&c))), (0, 1));
         super::super::reset(&mut c, Some(Group::Game)).unwrap();
-        assert!(!c.native_engine, "Reset brings CMAC back");
+        assert!(c.native_engine, "Reset brings CMAC Native back");
     }
 
     /// The learning rows (2026-12-23): in Advanced under their heading on a Radeon card, once

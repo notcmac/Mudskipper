@@ -5948,8 +5948,9 @@ mod tests {
             let name = format!("{prefix}-settings-sizes");
             controls_lie_clear(&shot(&name, &State { tab: Tab::Display, ..state_of(c, Page::Settings) }), &name);
             // The other engine chosen: the top bar and Home name it, where a card has it.
-            let other = Choices { native_engine: true, ..c.clone() };
-            assert_eq!(engine_tag(&other) == crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::offered(&other), "{prefix}");
+            let other = Choices { native_engine: false, ..c.clone() };
+            assert_eq!(engine_tag(c) == crate::launcher::cmac::native::NAME, crate::launcher::cmac::native::offered(c), "{prefix}");
+            assert_eq!(engine_tag(&other), crate::launcher::cmac::native::STANDARD, "{prefix}");
             for (page, name) in [(Page::Settings, "settings"), (Page::Home, "home")] {
                 shot(&format!("{prefix}-engine-{name}"), &State { tab: Tab::Game, ..state_of(&other, page) });
             }

@@ -897,7 +897,7 @@ mod tests {
     /// 2026-12-27: a variant names the engine; where only one can play, no result speaks of it.
     #[test]
     fn a_variant_may_play_with_the_other_engine() {
-        let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let nvidia = Choices { maker: Maker::NvidiaRtx, native_engine: false, ..Choices::default() };
         let mut other = Variant::default();
         other[ENGINE] = 2;
         assert!(!cmac::native::chosen(&nvidia) && cmac::native::chosen(&applied(&nvidia, &other, false)));

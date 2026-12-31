@@ -489,7 +489,8 @@ pub(super) struct Choices {
     /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
     pub lazy_pipelines: bool,
     /// The engine that plays: CMAC, or CMAC Native, the same program with its native
-    /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered.
+    /// parts on (2026-12-28, `cmac::native`), which only an RTX card is offered, and which is
+    /// its default since 2026-12-31.
     pub native_engine: bool,
     /// The saves the next Play starts with (2026-12-12,
     /// `super::saves`): a fresh game (the saves moved out first), or the saves
@@ -976,7 +977,8 @@ impl Default for Choices {
             // 2026-12-17. Existing profiles keep full preparation and eager replay.
             prepare_mode: 0,
             lazy_pipelines: false,
-            native_engine: false,
+            // (Only an RTX card plays with it: `cmac::native::chosen`.)
+            native_engine: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
             import_save: false,
@@ -1273,8 +1275,8 @@ impl Choices {
             _ => 0,
         };
         c.lazy_pipelines = on("lazy_pipelines", false);
-        // The engine that plays (2026-12-26).
-        c.native_engine = own.get("engine").is_some_and(|v| v == "cmac-windows");
+        // The engine that plays (2026-12-26); not kept yet, the default's (2026-12-31).
+        c.native_engine = own.get("engine").map_or(c.native_engine, |v| v == "cmac-windows");
         // The saves choice for the next Play (2026-12-12): import only with
         // its folder.
         c.fresh_game = on("fresh_game", c.fresh_game);

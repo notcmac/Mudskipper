@@ -1,4 +1,5 @@
-//! CMAC Native (2026-12-28): the second of the two engines Settings offers on an NVIDIA RTX card.
+//! CMAC Native (2026-12-28): the second of the two engines Settings offers on an NVIDIA RTX card,
+//! and the one it plays with until the other is chosen (2026-12-31).
 //!
 //! It is CMAC itself, the same program with the same saves, settings, menus and prepared shaders, started with [`SWITCH`] on: the parts of the game's
 //! drawing CMAC has a native way for are then done by that way, and everything else as ever (`nvidia/cmac/docs/native-path.md`).
@@ -45,8 +46,8 @@ mod tests {
         let cmac = Cmac { exe: PathBuf::new(), shaders: PathBuf::new() };
         let env = |c: &Choices| cmac_env(c, &cmac, home.path(), Path::new("")).0;
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
-            let standard = Choices { maker, ..Choices::default() };
-            let native = Choices { native_engine: true, ..standard.clone() };
+            let native = Choices { maker, ..Choices::default() };
+            let standard = Choices { native_engine: false, ..native.clone() };
             let (without, mut with) = (env(&standard), env(&native));
             assert!(!without.contains_key(SWITCH), "{maker:?}");
             assert_eq!(with.remove(SWITCH).as_deref(), (maker == Maker::NvidiaRtx).then_some("1"), "{maker:?}");
@@ -55,5 +56,18 @@ mod tests {
         }
         let typed = Choices { maker: Maker::NvidiaRtx, native_engine: true, extra: format!("{SWITCH}=0"), ..Choices::default() };
         assert_eq!(env(&typed).get(SWITCH).map(String::as_str), Some("0"));
+    }
+
+    /// An RTX card plays with it until CMAC is chosen, a first start and an update from a version
+    /// that kept no engine alike; a choice made is kept, and no other card gets it.
+    #[test]
+    fn an_rtx_card_plays_native_until_the_other_one_is_chosen() {
+        let read = |maker, own: &str| Choices::read_on(Choices { maker, ..Choices::default() }, own, "");
+        for own in ["", "fast=1\ndlss=1\n", "engine=cmac-windows\n"] {
+            assert_eq!([Maker::NvidiaRtx, Maker::Amd, Maker::Other].map(|m| chosen(&read(m, own))), [true, false, false], "{own:?}");
+        }
+        let c = read(Maker::NvidiaRtx, "engine=cmac\n");
+        assert!(!chosen(&c) && !chosen(&read(Maker::NvidiaRtx, &c.own())), "CMAC once chosen stays");
+        assert!(chosen(&Choices::for_pc(true, Maker::NvidiaRtx)) && chosen(&Choices::for_pc(false, Maker::NvidiaRtx)));
     }
 }
