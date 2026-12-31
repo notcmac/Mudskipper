@@ -8,6 +8,7 @@
 //! section. This file and [`events`] are the skeleton's and stay as they are; every other file starts inert
 //! (`None`/`false`/no-op, every switch off) and is filled in by its own lane.
 
+pub(crate) mod back;
 pub(crate) mod camera;
 pub(crate) mod capture;
 pub(crate) mod cardgrid;
@@ -16,6 +17,7 @@ pub(crate) mod edges;
 pub(crate) mod events;
 pub(crate) mod fill;
 pub(crate) mod frame;
+pub(crate) mod gapahead;
 pub(crate) mod gates;
 pub(crate) mod inputcam;
 pub(crate) mod inputs;

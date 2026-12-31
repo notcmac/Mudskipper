@@ -19,10 +19,28 @@
 // landing whose nearer surface moved with it not revealed, no reactive pull, the resample sharpened; with N's own
 // phase-82 depth (t5), a landing the stash calls covered that N's own depth does not (glass, a treetop's halo) not
 // revealed, and one seen through a tiny gap (leaves) taken from the nearest N texel at its depth; one whose N surface
-// is another mover only slightly nearer (a tyre over its road) revealed (BEHIND).
+// is another mover only slightly nearer (a tyre over its road) revealed (BEHIND); a landing seen in N read on its
+// curved, nearness-timed path from N-1 -> N and N -> N+1 (PATH), not the straight line.
 // (No `?:` on calls with out arguments and no return inside loops: HLSL evaluates both sides of `?:`.)
 
 #define MV_DEPTH_TOL 0.1
+
+// `CMAC_AMD_MUDVISION_BACK` (back.hlsl, back.rs): N's backward mask (N-1 against N) at t16, the stash texture's
+// size (its used part the stash's share). The steady2 word is stencil_mask's upper half (the classes are 8 bits;
+// the root signature has no word left): its bit 0 (MV_S2_BACK) says the mask is bound. A STATIC point (bit 1:
+// screen-fixed by N-1 against N) is N's own, unmoved; a landing on a GHOST texel (bit 4: N's colour there moved
+// with another surface) is revealed, and the reveal search skips GHOST texels. Unset: 0 everywhere, as before.
+#define MV_S2_BACK (1u << 16)
+#define MV_BACK_STATIC 1u
+#define MV_BACK_GHOST 4u
+Texture2D<uint> MvBack : register(t16);
+uint mv_back_at(float2 uv) {
+    if ((stencil_mask & MV_S2_BACK) == 0u) return 0u;
+    uint bw, bh;
+    MvBack.GetDimensions(bw, bh);
+    int2 q = clamp(int2(floor(saturate(uv) * mv_stash_share() * float2(bw, bh))), int2(0, 0), int2(bw, bh) - 1);
+    return MvBack.Load(int3(q, 0)).r;
+}
 
 float mv_maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
 
@@ -45,12 +63,20 @@ float3 mv_cubic(float2 uv) {
 int2 mv_next_px(float2 uv) {
     return clamp(int2(floor(saturate(uv) * render_size)), int2(0, 0), int2(render_size) - 1);
 }
+// (STEADY's NEXT: N+1's stash, GDFG's nearest of each 3 x 3 at the same texels: its motion N to N+1 turned back, its
+// depth as N's stash holds it.)
 float2 mv_next_motion(float2 uv) {
-    float2 m = MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;
+    float2 m;
+    if (mv_has(MV_FLAG_STEADY_NEXT)) m = -MvNextStash.Load(int3(mv_next_px(uv), 0)).xy;
+    else m = MvNextMotion.Load(int3(mv_next_px(uv), 0)).xy * motion_scale;
     if (any(isnan(m)) || any(isinf(m))) m = 0.0;
     return clamp(m, -0.5, 0.5);
 }
 float mv_next_near(float2 uv) {
+    if (mv_has(MV_FLAG_STEADY_NEXT)) {
+        float z = MvNextStash.Load(int3(mv_next_px(uv), 0)).z;
+        return isnan(z) ? 0.0 : mv_near_stash(z);
+    }
     float d = MvNextDepth.Load(int3(mv_next_px(uv), 0)).r;
     return isnan(d) ? 0.0 : mv_near_next(d);
 }
@@ -164,9 +190,21 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
         // N's at bq like it: covered. After the rules above, which read the stash at `was` alone: at a subject's edge
         // its 3 x 3 has the ground's motion, and GLASS would let the tailgate through again.)
         if (!covered && mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_MOTION) && mv_steady_motion(bq, bm, bn, was)) covered = true;
+        // (BACK's GHOST: N's colour at was moved with another surface than its motion says (a mover's soft edge left
+        // with the road's motion): not the landed surface seen there; revealed. Last: nothing above clears it.)
+        if (!covered && mv_has(MV_FLAG_STASH) && (mv_back_at(was) & MV_BACK_GHOST) != 0u) covered = true;
         if (!covered) {
             src = was;
             seen = true;
+            // (STEADY's PATH: the source moved onto the surface's curved, nearness-timed path; 0 where it does not
+            // apply, the source as before. Both samples, as GDFG's offset: N's point and the N+1 landing.)
+            if (mv_has(MV_FLAG_STASH) && mv_has(MV_FLAG_STEADY_PATH)) {
+                float2 kp = mv_steady_path(was, bm, bn);
+                if (any(kp != 0.0)) {
+                    src = was + kp;
+                    land = bq + kp;
+                }
+            }
         } else {
             float2 dirs[4] = { float2(-px.x, 0.0), float2(px.x, 0.0), float2(0.0, -px.y), float2(0.0, px.y) };
             bool near_found = false;
@@ -196,7 +234,7 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
                     if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6
-                        && !(behind && mv_steady_behind(t, bm, bn)) && mv_steady_ground(t, bm)) {
+                        && !(behind && mv_steady_behind(t, bm, bn)) && mv_steady_ground(t, bm) && (mv_back_at(t) & MV_BACK_GHOST) == 0u) {
                         src = t;
                         near_found = true;
                         searched = true;
@@ -272,13 +310,21 @@ void slide(uint3 id : SV_DispatchThreadID) {
     bool found;
     bool landed = false;
     bool kept_far = false;
-    if (mode == 0u) found = mv_find_next(xs, src, n1, land, landed, kept_far);
+    // (BACK's STATIC: screen-fixed by N-1 against N (a panel in the HUD-less picture, the followed car's shadow):
+    // N's own point, unmoved; no shadow step on it. Not where the follow moves x: a moving caster's shadow, whose
+    // step is its caster's, not none.)
+    bool held = (mv_back_at(x) & MV_BACK_STATIC) != 0u && all(mv_follow_src(x) == x);
+    if (held) {
+        found = true;
+        landed = true;
+        src = x;
+    } else if (mode == 0u) found = mv_find_next(xs, src, n1, land, landed, kept_far);
     else {
         found = mv_find_own(xs, src);
         landed = found;
     }
     float2 own_src = src;
-    src = mv_follow_src(src);
+    if (!held) src = mv_follow_src(src);
     // (Where the shadow was carried with its caster its colour is already the moved shadow's: no shadow-map
     // change on top, which would darken its leading edge twice and lighten its trailing edge past N's light.)
     bool followed = any(src != own_src);
@@ -313,7 +359,7 @@ void slide(uint3 id : SV_DispatchThreadID) {
     }
     // (The shadow fragment gets the slide's own N+1 landing and N+1's raw depth there; found in mode 0 means
     // landed and not covered, so src is that landing's point in N. Otherwise it finds the landing itself.)
-    if (mv_has(MV_FLAG_SHADOW) && !followed) {
+    if (mv_has(MV_FLAG_SHADOW) && !followed && !held) {
         if (found && mode == 0u) c = mv_shadow_adjust_at(c, land, src, mv_has(MV_FLAG_INVERTED) ? n1 : 1.0 - n1);
         else c = mv_shadow_adjust(c, p, 0.0);
     }

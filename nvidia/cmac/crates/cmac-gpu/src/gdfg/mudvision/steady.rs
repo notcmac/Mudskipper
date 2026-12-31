@@ -25,9 +25,15 @@
 //! had, or on one no start found, is that surface's: no sand dots between pine needles), `motion` (GDFG's same-motion check:
 //! a seen landing whose N surface moved unlike it is covered: no tailgate copy behind a chased car), `ground` (GDFG's
 //! 0.35 edge guard: the reveal walk and search take only ground moving the landed way, the walk over the whole band),
-//! `classmove` (a classed point that did not land takes N's point carried by its own motion, not N unmoved).
+//! `classmove` (a classed point that did not land takes N's point carried by its own motion, not N unmoved), `path` (a landing seen in N
+//! read on its own path, curved across its motion by N-1 -> N against N -> N+1 and spaced by nearness, GDFG's `path_k`
+//! and perspective timing: the near road ahead on slide 2 where its perspective puts it, not on the straight line).
 //! `masks` (or `all+masks`) is asked for by name only: the game's reactive and transparency masks copied at the
-//! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. The off words are the
+//! upscaler's dispatch for N's stash (`masks.rs`), and what they mark never revealed. `nextstash` (or
+//! `all+nextstash`) is asked for by name only too: N+1's early motion and depth stashed by GDFG's own stash pass (the
+//! nearest of each 3 x 3, as N's) and landed on, N's covered test like with like (the twin: wires, needles and thin
+//! limbs whole without DIL, ACROSS or NEEDLE; but every thick edge of N+1 dilated too, so the band of a departed car
+//! beside a still pole that review 1 removed is back: the tests under "NEXT" below). The off words are the
 //! sibling switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
 
 use std::sync::OnceLock;
@@ -93,13 +99,26 @@ pub(crate) mod flag {
     /// that moves the landed ground's way at 0.35 of its speed or more (never the held subject's low body or tailgate),
     /// and the walk covers the whole band (up to x, never past it) in at most `MV_STEADY_CHASE_MOST` steps, with none
     /// by x x itself; the gap slides' CHASE walk the same
-    /// (`gapframe.rs` ext.w bit 16). Bit 14.
+    /// (`gapframe.rs` ext.w bit 1024). Bit 14.
     pub const GROUND: u32 = 1 << 14;
     /// GDFG's classed rule, with REVEAL: a classed point that did not land and see takes N's point carried by its own motion
     /// (`mv_find_own`), never N's pixel unmoved (a revealed limb drawn where it used to be). Bit 13.
     pub const CLASSMOVE: u32 = 1 << 13;
+    /// A landing seen in N read on the surface's own path (GDFG's `path_k` and perspective timing, a Mud-Vision copy):
+    /// curved across its motion by N-1 -> N against N -> N+1, and spaced by nearness (a surface nearing the camera
+    /// speeds up on the screen), not moved linearly in a (the road ahead's hold/jump feel). Bit 11, the lowest bit
+    /// above the lanes' (`slide::flag`, 1 to 1024).
+    pub const PATH: u32 = 1 << 11;
+    /// N+1's early motion and depth stashed by GDFG's own stash pass (the nearest of each 3 x 3, as N's stash) when
+    /// they are copied (`inputs::record_copy`, `crate::gdfg::stash` under `inputs::next_stash_game`), bound at t15:
+    /// mode 0 lands on N+1's stash, not its raw texels, so N's covered test is like with like (a wire, a hair, a needle
+    /// in only some of N+1's texels was landed past, then called covered by N's dilated stash and taken from 4 to 32
+    /// pixels away: dashes and specks on slide 2). Bit 12 (bits 11-15 are free of the lanes'; 11 is the path item's).
+    /// Asked for by name only (`nextstash`, `all+nextstash`), not in [`ALL`]: it dilates N+1's thick edges too, and the
+    /// band review 1 removed (a departed car's pixels beside a still pole) is back with it (the twin tests under NEXT).
+    pub const NEXT: u32 = 1 << 12;
     /// Unset, empty, `all`, `on`: these.
-    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | MOTION | GROUND | CLASSMOVE;
+    pub const ALL: u32 = DIL | STEP | SURFACE | REACT | STILL | SHARP | REVEAL | GLASS | HALO | GAPS | BEHIND | ACROSS | STAY | CHASE | NEEDLE | MOTION | GROUND | CLASSMOVE | PATH;
 }
 
 /// The value's parts as flag bits (pure): unset or empty `all`; an unknown word warns (through the shared
@@ -109,8 +128,8 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
         return 0;
     }
     // (The off words as the sibling switches' `value_on`: 0, off, false, no, any case.)
-    const WORDS: [&str; 29] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle", "motion", "ground", "classmove"];
-    const BITS: [u32; 29] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE, flag::MOTION, flag::GROUND, flag::CLASSMOVE];
+    const WORDS: [&str; 32] = ["all", "on", "1", "true", "yes", "off", "0", "false", "no", "dilate", "react", "still", "sharp", "masks", "all+masks", "reveal", "glass", "halo", "gaps", "behind", "across", "step", "surface", "stay", "chase", "needle", "motion", "ground", "classmove", "path", "nextstash", "all+nextstash"];
+    const BITS: [u32; 32] = [flag::ALL, flag::ALL, flag::ALL, flag::ALL, flag::ALL, 0, 0, 0, 0, flag::DIL, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::ALL | flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS, flag::STEP, flag::SURFACE, flag::STAY, flag::CHASE, flag::NEEDLE, flag::MOTION, flag::GROUND, flag::CLASSMOVE, flag::PATH, flag::NEXT, flag::ALL | flag::NEXT];
     let raw = raw.map(|r| {
         let t = r.trim();
         t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t).trim()
@@ -169,8 +188,19 @@ pub(crate) fn step_of(n: super::frame::FrameId) -> Option<f32> {
 
 static FLAGS: OnceLock<u32> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    /// The parts a card test asks of `slide::record` on its own thread (`twin.rs`' `the_twin_matches_the_card`); None:
+    /// the run's.
+    pub(crate) static TEST_FLAGS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
 /// The parts on for this run (read once; said once in the log and the black box when the switch is set).
 pub(crate) fn flags() -> u32 {
+    #[cfg(test)]
+    if let Some(f) = TEST_FLAGS.with(std::cell::Cell::get) {
+        return f;
+    }
     *FLAGS.get_or_init(|| {
         let cfg = super::switches::config();
         let raw = std::env::var(STEADY).ok();
@@ -233,6 +263,11 @@ mod tests {
             assert_eq!(parse(Some(w), true), b, "{w}");
             assert_ne!(flag::ALL & b, 0, "{w} on by default");
         }
+        assert_eq!(parse(Some("path"), true), flag::PATH);
+        assert_ne!(flag::ALL & flag::PATH, 0, "path on by default");
+        assert_eq!(parse(Some("nextstash"), true), flag::NEXT);
+        assert_eq!(flag::ALL & flag::NEXT, 0, "nextstash not on by default");
+        assert_eq!(parse(Some("all+nextstash"), true), flag::ALL | flag::NEXT);
         assert_eq!(parse(Some("all+masks"), true), flag::ALL | flag::MASKS);
         assert_eq!(flag::ALL & flag::MASKS, 0, "masks not on by default");
         for off in ["false", "no", "FALSE", "No", " off ", "\"0\""] {
@@ -285,9 +320,14 @@ mod tests {
         assert!(src.contains("#define MV_FLAG_STEADY_CLASSMOVE (1u << 13)") && flag::CLASSMOVE == 1 << 13);
         assert!(src.contains("#define MV_STEADY_GROUND_SPEED 0.35") && src.contains("#define MV_STEADY_GROUND_COS 0.7") && src.contains("#define MV_STEADY_GROUND_REACH 2.0"));
         assert!(src.contains("#define MV_STEADY_MOTION_TEXELS 2.0") && src.contains("#define MV_STEADY_MOTION_SHARE 0.3"));
-        // (The gap slides' GROUND: ext.w bit 16.)
-        assert_eq!(crate::gdfg::gapframe::EDGE_GROUND_BIT, 16);
-        let bits = [flag::CLASSMOVE, flag::GROUND, flag::MOTION, flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
+        // (The gap slides' GROUND: ext.w bit 1024, above the gap-ahead rules' 16-256 and BACK's 512.)
+        assert_eq!(crate::gdfg::gapframe::EDGE_GROUND_BIT, 1024);
+        assert!(src.contains("#define MV_FLAG_STEADY_PATH (1u << 11)") && flag::PATH == 1 << 11);
+        assert!(src.contains("#define MV_STEADY_PATH_CURVE 3.0") && src.contains("#define MV_STEADY_PATH_MOST 8.0") && src.contains("#define MV_STEADY_PATH_RATIO 2.0"));
+        assert!(src.contains("#define MV_STEADY_PATH_SURF 0.12") && src.contains("#define MV_STEADY_PATH_MIN 0.5"));
+        assert!(src.contains("#define MV_FLAG_STEADY_NEXT (1u << 12)") && src.contains("#define MvNextStash MvMaskN") && include_str!("shadow.hlsl").contains("Texture2D<float4> MvMaskN : register(t15)"));
+        assert_eq!(flag::NEXT, 1 << 12);
+        let bits = [flag::PATH, flag::NEXT, flag::CLASSMOVE, flag::GROUND, flag::MOTION, flag::NEEDLE, flag::CHASE, flag::STAY, flag::STEP, flag::DIL, flag::SURFACE, flag::REACT, flag::STILL, flag::SHARP, flag::MASKS, flag::REVEAL, flag::GLASS, flag::HALO, flag::GAPS, flag::BEHIND, flag::ACROSS];
         assert_eq!(bits.iter().fold(0, |m, b| m | b).count_ones(), bits.len() as u32);
         assert!(bits.iter().all(|b| b & 0x7FF == 0));
         // (HALO's and GAPS' constants are the twin's.)
@@ -335,6 +375,9 @@ mod tests {
 
     impl Scene {
         fn slide(&self, a: f32, flags: u32) -> Img {
+            let c = consts(a, flags);
+            // (STEADY's NEXT: N+1's stash, GDFG's pass over N+1's motion and depth, as `inputs::record_copy` makes it.)
+            let ns = twin::gdfg_stash(&self.motion, &self.depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
             let i = Inputs {
                 n: &self.n,
                 fin: &self.n,
@@ -342,7 +385,8 @@ mod tests {
                 next_motion: Some(&self.motion),
                 next_depth: Some(&self.depth),
                 n_depth: self.n_depth.as_ref(),
-                c: consts(a, flags),
+                next_stash: Some(&ns),
+                c,
                 ..Default::default()
             };
             i.slide()
@@ -499,7 +543,8 @@ mod tests {
         let depth = Img::new(S, S, |x, y| if on_n1(x, y) { [0.9, 0.0, 0.0, 0.0] } else { [0.1, 0.0, 0.0, 0.0] });
         let stash = Img::new(S, S, |x, y| if on_n(x, y) { [4.0 / S as f32, 0.0, 0.9, 0.0] } else { [0.0, 0.0, 0.1, 0.0] });
         let c = Consts::plain([S, S], 0.5, 0, BASE | flag::ALL);
-        let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
+        let ns = twin::gdfg_stash(&motion, &depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+        let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), next_stash: Some(&ns), c, ..Default::default() };
         let pt = i.point([9, 16]);
         assert!(!pt.found);
         assert!((pt.rgb[0] - 0.1).abs() < 1e-5, "{:?}", pt.rgb);
@@ -560,7 +605,8 @@ mod tests {
         let depth = Img::fill(G, G, [0.5, 0.0, 0.0, 0.0]);
         let stash = Img::fill(G, G, [px / G as f32, 0.0, 0.5, 0.0]);
         let c = Consts::plain([G, G], 0.5, 0, BASE | flags);
-        Inputs { n: pic, fin: pic, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() }.slide()
+        let ns = twin::gdfg_stash(&motion, &depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+        Inputs { n: pic, fin: pic, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), next_stash: Some(&ns), c, ..Default::default() }.slide()
     }
 
     /// The gap slides (`edges::twin`, as `gapframe.rs`'s edge passes): N carried half a frame along a pan of `px`.
@@ -1094,7 +1140,8 @@ mod tests {
             let mut c = Consts::plain([TW, H], a, 0, flags);
             c.render_size = [TRW as f32, RH as f32];
             c.motion_scale = [1.0 / TRW as f32, 1.0 / RH as f32];
-            let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), n_depth: s.n_depth.as_ref(), c, ..Default::default() };
+            let ns = twin::gdfg_stash(&s.motion, &s.depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+            let i = Inputs { n: &s.n, fin: &s.n, stash: Some(&s.stash), next_motion: Some(&s.motion), next_depth: Some(&s.depth), next_stash: Some(&ns), n_depth: s.n_depth.as_ref(), c, ..Default::default() };
             i.slide()
         }
         /// The scene with N's own depth not held (as slide.rs drops the bits then).
@@ -1523,7 +1570,8 @@ mod tests {
                 let mut c = Consts::plain([PW, PH], a, 0, flags);
                 c.render_size = [QW as f32, QH as f32];
                 c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
-                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
+                let ns = twin::gdfg_stash(&motion, &depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), next_stash: Some(&ns), c, ..Default::default() };
                 i.slide()
             };
             // (With N's own depth held (N's raw depth), as on the card: SURFACE's search keeps the road it finds.)
@@ -1532,7 +1580,8 @@ mod tests {
                 let mut c = Consts::plain([PW, PH], a, 0, flags);
                 c.render_size = [QW as f32, QH as f32];
                 c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
-                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), n_depth: Some(&own), c, ..Default::default() };
+                let ns = twin::gdfg_stash(&motion, &depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+                let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), next_stash: Some(&ns), n_depth: Some(&own), c, ..Default::default() };
                 i.slide()
             };
             for a in [0.5f32, 0.75] {
@@ -1639,7 +1688,8 @@ mod tests {
                     c.render_size = [QW as f32, QH as f32];
                     c.motion_scale = [1.0 / QW as f32, 1.0 / QH as f32];
                     c.cam_override[0][0] = ratio;
-                    let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), c, ..Default::default() };
+                    let ns = twin::gdfg_stash(&motion, &depth, c.motion_scale, c.flags & twin::flag::INVERTED != 0, false);
+                    let i = Inputs { n: &n, fin: &n, stash: Some(&stash), next_motion: Some(&motion), next_depth: Some(&depth), next_stash: Some(&ns), c, ..Default::default() };
                     i.slide()
                 };
                 let pts = |f: &dyn Fn(f32, f32) -> bool| {
@@ -2516,5 +2566,426 @@ mod tests {
             assert!(r.4.0 <= r.3.0, "the arm doubled more: {r:?}");
         }
         assert!(rows.iter().any(|r| r.3.1 > 0), "N's arm kept unmoved before: {rows:?}");
+    }
+
+    // ---- PATH (plan #8, GDFG's path_k and perspective timing): a landing seen in N read on its own path, curved by
+    // N-1 -> N against N -> N+1 and spaced by nearness. On a 128 x 64 picture (render 64 x 32, 2x), N's own depth
+    // held. Each test measures the source error (picture pixels) against the scene's exact path: before (PATH off,
+    // every other part on) and after.
+
+    const PW2: u32 = 128;
+    const PH2: u32 = 64;
+    const QW2: u32 = 64;
+    const QH2: u32 = 32;
+
+    /// A scene of `to(x, y, from, t)` (where the surface at picture point (x, y) at time `from` is at time t; 0 N, 1
+    /// N+1, -1 N-1) and `near(x, y, t)` (its nearness there), every texel one surface (`col` N's colour at a point).
+    struct Path {
+        n: Img,
+        stash: Img,
+        motion: Img,
+        depth: Img,
+        own: Img,
+    }
+    impl Path {
+        fn of(to: &dyn Fn(f32, f32, f32, f32) -> [f32; 2], near: &dyn Fn(f32, f32) -> f32, col: &dyn Fn(f32, f32) -> f32) -> Path {
+            let c = |t: u32| (t * 2 + 1) as f32;
+            let n = Img::new(PW2, PH2, |x, y| {
+                let v = col(x as f32 + 0.5, y as f32 + 0.5);
+                [v, v, v, 1.0]
+            });
+            let stash = Img::new(QW2, QH2, |tx, ty| {
+                let (x, y) = (c(tx), c(ty));
+                let p = to(x, y, 0.0, -1.0);
+                [(x - p[0]) / PW2 as f32, (y - p[1]) / PH2 as f32, near(x, y), 0.0]
+            });
+            let motion = Img::new(QW2, QH2, |tx, ty| {
+                let (x, y) = (c(tx), c(ty));
+                let p = to(x, y, 1.0, 0.0);
+                // (Render texels: half the picture pixels.)
+                [(p[0] - x) / 2.0, (p[1] - y) / 2.0, 0.0, 0.0]
+            });
+            let depth = Img::new(QW2, QH2, |tx, ty| [near(c(tx), c(ty)), 0.0, 0.0, 0.0]);
+            let own = Img::new(QW2, QH2, |tx, ty| [near(c(tx), c(ty)), 0.0, 0.0, 0.0]);
+            Path { n, stash, motion, depth, own }
+        }
+        fn inputs(&self, a: f32, flags: u32) -> Inputs<'_> {
+            let mut c = Consts::plain([PW2, PH2], a, 0, flags);
+            c.render_size = [QW2 as f32, QH2 as f32];
+            c.motion_scale = [1.0 / QW2 as f32, 1.0 / QH2 as f32];
+            Inputs { n: &self.n, fin: &self.n, stash: Some(&self.stash), next_motion: Some(&self.motion), next_depth: Some(&self.depth), n_depth: Some(&self.own), c, ..Default::default() }
+        }
+        /// Mean and largest source error (picture pixels) over the seen landings in the box, against `truth(x, y, a)`
+        /// (where the surface at picture point (x, y) at time a was in N), and how many were seen.
+        fn error(&self, a: f32, flags: u32, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, truth: &dyn Fn(f32, f32, f32) -> [f32; 2]) -> (f32, f32, usize) {
+            let i = self.inputs(a, flags);
+            let (mut sum, mut most, mut k) = (0.0f32, 0.0f32, 0usize);
+            for y in ys {
+                for x in xs.clone() {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let next = i.find_next_full([px / PW2 as f32, py / PH2 as f32]);
+                    if !next.seen {
+                        continue;
+                    }
+                    let t = truth(px, py, a);
+                    let e = ((next.src[0] * PW2 as f32 - t[0]).powi(2) + (next.src[1] * PH2 as f32 - t[1]).powi(2)).sqrt();
+                    sum += e;
+                    most = most.max(e);
+                    k += 1;
+                }
+            }
+            (sum / k.max(1) as f32, most, k)
+        }
+    }
+
+    const PATH_OFF: u32 = BASE | (flag::ALL & !flag::PATH);
+    const PATH_ON: u32 = BASE | flag::ALL;
+
+    /// The road ahead: the camera driving forward over flat ground (horizon 8 pixels above the picture, the vanishing
+    /// point at x 64), DZ a frame. A ground point's screen place is exact perspective; N+1's motion, N's stash (N-1 to
+    /// N) and both nearnesses (1 / distance) from it.
+    const ROAD_K: f32 = 144.0;
+    const ROAD_F: f32 = 72.0;
+    const ROAD_DZ: f32 = 0.6;
+    fn road_to(x: f32, y: f32, from: f32, t: f32) -> [f32; 2] {
+        let z = ROAD_K / (y + 8.0);
+        let side = (x - 64.0) * z / ROAD_F;
+        let z2 = z - (t - from) * ROAD_DZ;
+        [64.0 + ROAD_F * side / z2, ROAD_K / z2 - 8.0]
+    }
+    fn road_near(_: f32, y: f32) -> f32 {
+        (y + 8.0) / ROAD_K
+    }
+    fn road_col(x: f32, y: f32) -> f32 {
+        let z = ROAD_K / (y + 8.0);
+        0.4 + 0.2 * ((x - 64.0) * z / ROAD_F * 3.0).sin() * (z * 4.0).cos()
+    }
+
+    #[test]
+    fn the_road_ahead_is_spaced_by_nearness_in_slide_2() {
+        let s = Path::of(&road_to, &road_near, &road_col);
+        let truth = |x: f32, y: f32, a: f32| road_to(x, y, a, 0.0);
+        for a in [0.25f32, 0.5, 0.75] {
+            // (The near road, where it moves 8 to 16 pixels a frame and nears by 15 to 30 %.)
+            let (mb, xb, kb) = s.error(a, PATH_OFF, 8..120, 36..60, &truth);
+            let (ma, xa, ka) = s.error(a, PATH_ON, 8..120, 36..60, &truth);
+            eprintln!("road ahead a {a}: source error mean {mb:.3} -> {ma:.3} px, largest {xb:.3} -> {xa:.3} px (seen {kb} -> {ka})");
+            assert_eq!(kb, ka, "a {a}: PATH changes no verdict");
+            assert!(kb > 1500, "a {a}: the road lands ({kb})");
+            assert!(mb > 0.3, "a {a}: the straight line is off the road's path ({mb})");
+            assert!(ma < 0.6 * mb, "a {a}: spaced by nearness ({mb} -> {ma})");
+            assert!(xa < xb, "a {a}: the worst point nearer ({xb} -> {xa})");
+            // (The far road, under a pixel a frame: as before within a hair.)
+            let (fb, _, _) = s.error(a, PATH_OFF, 8..120, 2..12, &truth);
+            let (fa, _, _) = s.error(a, PATH_ON, 8..120, 2..12, &truth);
+            assert!(fa <= fb + 0.02, "a {a}: the far road no worse ({fb} -> {fa})");
+        }
+    }
+
+    /// A turn: every point's motion N-1 -> N is (8, 0) render texels, N -> N+1 (8, 4): the path's acceleration (0, 4) a
+    /// frame squared, one depth. The exact path from N: a b + a^2 c, b = (v0 + v1) / 2, c = (v1 - v0) / 2.
+    fn turn() -> (Path, impl Fn(f32, f32, f32) -> [f32; 2]) {
+        let (v0, v1) = ([16.0f32, 0.0], [16.0f32, 8.0]);
+        let b = [(v0[0] + v1[0]) / 2.0, (v0[1] + v1[1]) / 2.0];
+        let c = [(v1[0] - v0[0]) / 2.0, (v1[1] - v0[1]) / 2.0];
+        // (From time `from` to t along the parabola through N-1, N and N+1.)
+        let at = move |x: f32, y: f32, from: f32, t: f32| {
+            let p = |s: f32| [s * b[0] + s * s * c[0], s * b[1] + s * s * c[1]];
+            let (pf, pt) = (p(from), p(t));
+            [x - pf[0] + pt[0], y - pf[1] + pt[1]]
+        };
+        let s = Path::of(&at, &|_, _| 0.3, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        (s, move |x: f32, y: f32, a: f32| at(x, y, a, 0.0))
+    }
+
+    #[test]
+    fn a_turn_is_curved_in_slide_2() {
+        let (s, truth) = turn();
+        for a in [0.25f32, 0.5, 0.75] {
+            let (mb, _, kb) = s.error(a, PATH_OFF, 24..104, 16..48, &truth);
+            let (ma, _, ka) = s.error(a, PATH_ON, 24..104, 16..48, &truth);
+            eprintln!("turn a {a}: source error mean {mb:.3} -> {ma:.3} px (seen {kb} -> {ka})");
+            assert_eq!(kb, ka, "a {a}: PATH changes no verdict");
+            assert!(kb > 2000, "a {a}: the picture lands ({kb})");
+            assert!(mb > 0.5, "a {a}: the straight line cuts the turn ({mb})");
+            // (Only the part across the motion is taken: the part along it is the pace's, which an uneven pace fakes.)
+            assert!(ma < 0.6 * mb, "a {a}: curved ({mb} -> {ma})");
+        }
+    }
+
+    #[test]
+    fn path_leaves_a_still_view_and_an_even_straight_move_byte_for_byte() {
+        // (Still: no motion anywhere, the depths different.)
+        let still = Path::of(&|x, y, _, _| [x, y], &|x, _| 0.1 + x / 256.0, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        // (An even straight pan at one depth: 6 render texels a frame both frames.)
+        let pan = Path::of(&|x, y, from, t| [x + 12.0 * (t - from), y + 3.0 * (t - from)], &|_, _| 0.3, &|x, y| 0.4 + 0.2 * (x * 0.37).sin() * (y * 0.29).cos());
+        for s in [&still, &pan] {
+            for a in [0.25f32, 0.5, 0.75] {
+                assert_eq!(s.inputs(a, PATH_ON).slide(), s.inputs(a, PATH_OFF).slide(), "a {a}");
+            }
+        }
+        // (And never at a = 0 or 1 (the real frames' places), nor past them.)
+        let r = Path::of(&road_to, &road_near, &road_col);
+        for a in [0.0f32, 1.0, 1.25] {
+            assert_eq!(r.inputs(a, PATH_ON).slide(), r.inputs(a, PATH_OFF).slide(), "a {a}");
+        }
+    }
+
+    #[test]
+    fn path_pulls_no_still_subject_over_the_road_ahead() {
+        // (The chase camera: a still subject (nearness 0.7, colour 1) over the road ahead's bottom middle, picture
+        // x 48..80, y 40..60, at N-1, N and N+1 alike.)
+        let inside = |x: f32, y: f32| (48.0..80.0).contains(&x) && (40.0..60.0).contains(&y);
+        let to = |x: f32, y: f32, from: f32, t: f32| if inside(x, y) { [x, y] } else { road_to(x, y, from, t) };
+        let near = |x: f32, y: f32| if inside(x, y) { 0.7 } else { road_near(x, y) };
+        let col = |x: f32, y: f32| if inside(x, y) { 1.0 } else { road_col(x, y) };
+        let s = Path::of(&to, &near, &col);
+        for a in [0.25f32, 0.5, 0.75] {
+            let count = |flags: u32| {
+                let img = s.inputs(a, flags).slide();
+                let (mut out, mut lost) = (0, 0);
+                for y in 30..64 {
+                    for x in 30..98 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let v = img.at(x, y)[0];
+                        let clear = (-1..=1).all(|d| !inside(px + d as f32, py) && !inside(px, py + d as f32));
+                        if clear && v > 0.8 {
+                            out += 1;
+                        }
+                        if (-2..=2).all(|d| inside(px + d as f32, py) && inside(px, py + d as f32)) && v < 0.95 {
+                            lost += 1;
+                        }
+                    }
+                }
+                (out, lost)
+            };
+            let (b, f) = (count(PATH_OFF), count(PATH_ON));
+            eprintln!("subject over the road ahead a {a}: (subject on the road, road in the subject) {b:?} -> {f:?}");
+            assert!(f.0 <= b.0 && f.1 <= b.1, "a {a}: PATH pulled one side over the other ({b:?} -> {f:?})");
+            assert_eq!(f.1, 0, "a {a}: the subject whole");
+        }
+    }
+
+    // ---- NEXT (`nextstash`, plan #3 of research/lookahead/gdfg-for-mudvision.md): N+1's early motion and depth through
+    // GDFG's own stash pass (`twin::gdfg_stash`, as `inputs::record_copy` makes it), mode 0 landing on that. Each test
+    // measures STEADY off (50443946's mode 0), NEXT alone, the default set (`ALL`, 50443946's default) and the set with
+    // NEXT, and the set with NEXT less the parts NEXT might stand in for (DIL, ACROSS, NEEDLE, HALO).
+
+    const NX: u32 = flag::NEXT;
+    const ALL_NX: u32 = flag::ALL | flag::NEXT;
+
+    /// The power line of `a_thin_wire_stays_whole_in_the_slides`: N+1's stash holds the wire whole (its 3 x 3 nearest),
+    /// so NEXT alone lands on it in every column; DIL and ACROSS add nothing on top.
+    #[test]
+    fn next_alone_keeps_a_thin_wire_whole() {
+        for pan in [0.0, 1.0] {
+            let s = wire(pan);
+            let lost = |f: u32| wire_lost(&s.slide(0.75, BASE | f));
+            let (off, next, all, both, no_dil) = (lost(0), lost(NX), lost(flag::ALL), lost(ALL_NX), lost(ALL_NX & !flag::DIL & !flag::ACROSS));
+            eprintln!("NEXT wire pan {pan}: lost off {off}, NEXT alone {next}, ALL {all}, ALL+NEXT {both}, ALL+NEXT without DIL and ACROSS {no_dil} of 40");
+            assert!(off >= 15, "the scene shows the dashes: {off}");
+            assert_eq!((next, both, no_dil), (0, 0, 0));
+            // (No sky pixel turned dark: the wire's dilated texels carry the sky beside it, N's sky.)
+            let n = s.slide(0.75, BASE | NX);
+            let dark = (4..W - 4).flat_map(|x| (0..H).map(move |y| (x, y))).filter(|&(x, y)| y != 11 && n.at(x, y)[0] < 0.85).count();
+            assert_eq!(dark, 0);
+        }
+    }
+
+    /// The diagonal drop wires of `a_diagonal_drop_wire_under_parallax_stays_whole`, every scene and slide time: the
+    /// gaps in the wire and the road wrong beside it (within 2 pixels of its edge) and past it, summed per flag set.
+    #[test]
+    fn next_against_the_drop_wires() {
+        let sets = [("off", 0), ("NEXT", NX), ("ALL", flag::ALL), ("ALL+NEXT", ALL_NX), ("ALL+NEXT-ACROSS", ALL_NX & !flag::ACROSS), ("ALL+NEXT-DIL-ACROSS", ALL_NX & !flag::DIL & !flag::ACROSS)];
+        let mut sums = [[0usize; 3]; 6];
+        for vw in [3.0f32, 2.0] {
+            for slope in [0.5f32, 0.3, 1.5] {
+                for y0 in [4.0f32, 4.5, 5.0, 5.5] {
+                    let w = Drop { vw, slope, y0: if slope > 1.0 { y0 - 20.0 } else { y0 } };
+                    let s = w.scene();
+                    for a in [0.25f32, 0.5, 0.75] {
+                        let truth = w.picture(a);
+                        for (k, (_, f)) in sets.iter().enumerate() {
+                            let img = s.slide(a, BASE | f);
+                            sums[k][0] += w.gaps(&img, &truth, a).0;
+                            sums[k][1] += w.road_wrong(&img, &truth, a, 0.0, 2.0);
+                            sums[k][2] += w.road_wrong(&img, &truth, a, 2.0, 99.0);
+                        }
+                    }
+                }
+            }
+        }
+        for (k, (name, _)) in sets.iter().enumerate() {
+            eprintln!("NEXT drop wires {name}: gaps {}, road wrong within 2 px {}, past {}", sums[k][0], sums[k][1], sums[k][2]);
+        }
+        let [off, next, all, both, no_across, no_dil] = sums;
+        assert!(off[0] > 0 && all[0] < off[0], "the scenes show the gaps: {off:?} -> {all:?}");
+        // (NEXT alone closes the gaps ACROSS closes, and ACROSS and DIL add nothing on top of it.)
+        assert!(next[0] <= all[0] && both[0] <= all[0], "{all:?} -> {next:?} / {both:?}");
+        assert_eq!((no_across[0], no_dil[0]), (both[0], both[0]));
+    }
+
+    /// The pine needles of `pine_needles_over_sand_keep_no_sand_dots`: (dots, inner dots, needle pasted on the sand)
+    /// summed per flag set.
+    #[test]
+    fn next_against_the_pine_needles() {
+        let sets = [("off", 0), ("NEXT", NX), ("ALL", flag::ALL), ("ALL+NEXT", ALL_NX), ("ALL+NEXT-NEEDLE", ALL_NX & !flag::NEEDLE), ("ALL-NEEDLE", flag::ALL & !flag::NEEDLE)];
+        let mut sums = [[0usize; 3]; 6];
+        for v in [2.0f32, 3.0, 4.0, 5.0] {
+            for wpx in [2.0f32, 4.0] {
+                for class in [0.0f32, 8.0] {
+                    let (h, at) = needles(v, wpx, class, true);
+                    let (w, _) = needles(v, wpx, class, false);
+                    for a in [0.25f32, 0.5, 0.75] {
+                        for (k, (_, f)) in sets.iter().enumerate() {
+                            let (hs, ws) = (h.slide(a, BASE | f), w.slide(a, BASE | f));
+                            let ((d, g), (i, _)) = (puncture_dots(&hs, &ws, &at, a, false), puncture_dots(&hs, &ws, &at, a, true));
+                            sums[k][0] += d;
+                            sums[k][1] += i;
+                            sums[k][2] += g;
+                        }
+                    }
+                }
+            }
+        }
+        for (k, (name, _)) in sets.iter().enumerate() {
+            eprintln!("NEXT needles {name}: dots {}, inner dots {}, needle on the sand {}", sums[k][0], sums[k][1], sums[k][2]);
+        }
+        let [off, next, all, both, _, no_needle] = sums;
+        assert!(no_needle[0] > all[0], "the scene shows the dots without NEEDLE: {no_needle:?} -> {all:?}");
+        // (NEXT alone takes most of the punctures away: N+1's stash closes a hole of 1 texel; ALL with it no worse.)
+        assert!(next[0] * 3 <= off[0].max(1) * 2, "{off:?} -> {next:?}");
+        assert!(both[0] <= all[0] && both[1] <= all[1], "{all:?} -> {both:?}");
+    }
+
+    /// The treetop of `a_treetop_against_the_sky_has_no_halo_in_slide_2`: sky pixels wrong over the canopy per flag set.
+    #[test]
+    fn next_against_the_treetop_halo() {
+        let t = treetop();
+        let sets = [("off", 0), ("NEXT", NX), ("ALL", flag::ALL), ("ALL+NEXT", ALL_NX), ("ALL+NEXT-HALO", ALL_NX & !flag::HALO), ("ALL-HALO-CHASE", flag::ALL & !flag::HALO & !flag::CHASE)];
+        let mut sums = [0usize; 6];
+        for a in [0.25f32, 0.5, 0.75] {
+            for (k, (_, f)) in sets.iter().enumerate() {
+                sums[k] += sky_wrong(&t.slide(a, BASE | f), a).0;
+            }
+        }
+        for (k, (name, _)) in sets.iter().enumerate() {
+            eprintln!("NEXT treetop {name}: sky wrong {}", sums[k]);
+        }
+        let [_, _, all, both, _, no_halo] = sums;
+        assert!(no_halo > all, "the scene shows the halo without HALO: {no_halo} -> {all}");
+        assert!(both <= all, "{all} -> {both}");
+    }
+
+    /// A thin limb (an arm, 2 picture pixels: one render texel) swinging right 3 texels a frame over a still textured
+    /// floor; N's stash has it dilated (GDFG's 3 x 3), N+1's raw depth only on every other row (the jitter missed it on
+    /// the rest). (Limb pixels lost to the floor where the limb is at a, floor pixels the limb's colour where it is not.)
+    fn limb_scene() -> (Scene, impl Fn(f32, f32, f32) -> bool) {
+        const VEL: f32 = 3.0;
+        let on = |x: f32, y: f32, t: f32| (4.0..20.0).contains(&y) && (16.0..18.0).contains(&(x - 2.0 * VEL * t));
+        let n = Img::new(W, H, |x, y| {
+            let v = if on(x as f32 + 0.5, y as f32 + 0.5, 0.0) { 0.05 } else { road(x as f32 + 0.5) + 0.3 };
+            [v, v, v, 1.0]
+        });
+        let raw = |tx: i32, ty: i32, t: f32| on((tx * 2 + 1) as f32, (ty * 2 + 1) as f32, t);
+        let stash = Img::new(RW, RH, |tx, ty| {
+            let hit = (-1..=1).any(|dx| (-1..=1).any(|dy| raw(tx as i32 + dx, ty as i32 + dy, 0.0)));
+            if hit { [VEL / RW as f32, 0.0, 0.6, 0.0] } else { [0.0, 0.0, 0.1, 0.0] }
+        });
+        let seen = |tx: i32, ty: i32| raw(tx, ty, 1.0) && ty % 2 == 0;
+        let motion = Img::new(RW, RH, |tx, ty| if seen(tx as i32, ty as i32) { [-VEL, 0.0, 0.0, 0.0] } else { [0.0; 4] });
+        let depth = Img::new(RW, RH, |tx, ty| [if seen(tx as i32, ty as i32) { 0.6 } else { 0.1 }, 0.0, 0.0, 0.0]);
+        (Scene { n, stash, motion, depth, n_depth: None }, on)
+    }
+
+    #[test]
+    fn next_against_a_thin_limb() {
+        let (s, on) = limb_scene();
+        let sets = [("off", 0), ("NEXT", NX), ("ALL", flag::ALL), ("ALL+NEXT", ALL_NX), ("ALL+NEXT-DIL-ACROSS", ALL_NX & !flag::DIL & !flag::ACROSS)];
+        let mut sums = [[0usize; 2]; 5];
+        for a in [0.25f32, 0.5, 0.75] {
+            for (k, (_, f)) in sets.iter().enumerate() {
+                let img = s.slide(a, BASE | f);
+                for y in 2..H - 2 {
+                    for x in 4..W - 4 {
+                        let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let c = img.at(x, y)[0];
+                        if on(xc, yc, a) && c > 0.15 {
+                            sums[k][0] += 1;
+                        }
+                        // (Floor not next to the limb's edge: the resample's softening there is no copy.)
+                        if !on(xc, yc, a) && !on(xc - 1.0, yc, a) && !on(xc + 1.0, yc, a) && c < 0.12 {
+                            sums[k][1] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (k, (name, _)) in sets.iter().enumerate() {
+            eprintln!("NEXT thin limb {name}: limb lost {}, limb copied on the floor {}", sums[k][0], sums[k][1]);
+        }
+        let [off, next, all, both, _] = sums;
+        assert!(off[0] > 0, "the scene shows the limb in dashes: {off:?}");
+        assert!(next[0] <= off[0] && both[0] <= all[0], "{off:?} -> {next:?}; {all:?} -> {both:?}");
+    }
+
+    /// Why NEXT is not in `ALL`: review 1's still pole beside where a car was. N+1's stash dilates the pole over the
+    /// road the car uncovered, the covered test then finds N's stash (the pole, its own 3 x 3) as near and calls the road
+    /// seen: N's car pasted in a band beside the pole, the band `a_car_that_left_a_still_pole_leaves_no_band_beside_it`
+    /// keeps out (N+1's raw texels).
+    #[test]
+    fn next_brings_back_the_band_beside_a_still_pole() {
+        let layers = [
+            Layer { near: 0.1, vel: 0.0, span: None, tex: road },
+            Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car },
+            Layer { near: 0.5, vel: 0.0, span: Some((24.0, 28.0)), tex: pole },
+        ];
+        let s = layered(&layers);
+        let band = |img: &Img| (20..24).filter(|&x| img.at(x, 12)[0] > 0.8).count();
+        for a in [0.5f32, 0.75] {
+            let (all, both) = (band(&s.slide(a, BASE | flag::ALL)), band(&s.slide(a, BASE | ALL_NX)));
+            eprintln!("NEXT left pole a {a}: car pixels in the band ALL {all}, ALL+NEXT {both} of 4");
+            assert_eq!(all, 0);
+            if a == 0.5 {
+                assert!(both > 0, "the band is back with NEXT: if this fails NEXT may go into ALL");
+            }
+        }
+    }
+
+    /// The guarded scenes' "after" counts with NEXT added to `ALL` (what a default-on NEXT would change): a moving
+    /// car's window, a fast car's tyre band and a classed car's rear: none comes back.
+    #[test]
+    fn next_against_the_guarded_scenes() {
+        let g = glass_car();
+        let (mut win, mut tyre, mut rear) = ([0usize; 2], [0usize; 2], [0usize; 2]);
+        for a in [0.25f32, 0.5, 0.75] {
+            win[0] += window_wrong(&g.slide(a, BASE | flag::ALL), a).0;
+            win[1] += window_wrong(&g.slide(a, BASE | ALL_NX), a).0;
+        }
+        let t = 0.102f32;
+        let tyres = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: t, vel: -6.0, span: Some((20.0, 32.0)), tex: car }];
+        let ts = layered(&tyres);
+        let cars = [Layer { near: 0.1, vel: 0.0, span: None, tex: road }, Layer { near: 0.3, vel: -4.0, span: Some((16.0, 24.0)), tex: car }];
+        let mut cs = layered(&cars);
+        cs.stash = Img::new(RW, RH, |x, y| {
+            let mut v = cs.stash.at(x, y);
+            if v[2] == 0.3 {
+                v[3] = 8.0;
+            }
+            v
+        });
+        for a in [0.5f32, 0.75] {
+            for (k, f) in [flag::ALL, ALL_NX].into_iter().enumerate() {
+                let from = (32.0 - 12.0 * a).ceil() as u32;
+                let img = ts.slide(a, BASE | f);
+                tyre[k] += (from..32).filter(|&x| img.at(x, 12)[0] > 0.8).count();
+                let from = (24.0 - 8.0 * a).ceil() as u32;
+                let img = cs.slide(a, BASE | f);
+                rear[k] += (from..24).filter(|&x| img.at(x, 12)[0] > 0.8).count();
+            }
+        }
+        eprintln!("NEXT guarded: window wrong ALL {}, ALL+NEXT {}; tyre smear {}, {}; classed car rear copy {}, {}", win[0], win[1], tyre[0], tyre[1], rear[0], rear[1]);
+        assert_eq!((win[0], tyre[0], rear[0]), (0, 0, 0));
+        assert_eq!((win[1], tyre[1], rear[1]), (0, 0, 0), "NEXT broke a guarded scene");
     }
 }

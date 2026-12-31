@@ -19,6 +19,9 @@
 //!   is the background's and the mover lies that way, that is the mover, pulled out over what it reveals (the
 //!   dark specks beyond the trailing side). Now of the starts' sources the nearest to x whose surface is clearly
 //!   farther (by 5 %) than that fallback's; none, the fallback as before.
+//! - **gap-ahead** (`CMAC_AMD_MUDVISION_GAPAHEAD`, `super::gapahead`): GDFG's classed, reactive and thin rules: a
+//!   classed, reactive or thin point whose own surface is still at x - s v(x) keeps it, never a farther surface
+//!   (the hair specks on slides 0-1); a reactive one is pulled toward N's own point as mode 0 pulls.
 
 #[cfg(test)]
 pub(crate) mod twin {
@@ -73,9 +76,19 @@ pub(crate) mod twin {
         /// `CMAC_AMD_MUDVISION_STEADY`'s chase (the ahead pass's ext.w bit 8 with `reveal`, the mending pass's
         /// prm.w bit 4 with `dilate`): a chase camera's subject still on the picture over a streaming background.
         pub chase: bool,
-        /// `CMAC_AMD_MUDVISION_STEADY`'s ground (the ahead pass's ext.w bit 16, with `chase`): the CHASE walk takes
+        /// `CMAC_AMD_MUDVISION_STEADY`'s ground (the ahead pass's ext.w bit 1024, with `chase`): the CHASE walk takes
         /// only a texel moving the background's way (GDFG's 0.35 edge guard), over the whole band.
         pub ground: bool,
+        /// `CMAC_AMD_MUDVISION_GAPAHEAD`'s class (ext.w bit 16, `gapframe.rs`' hold): a classed point still on its
+        /// surface along its own motion keeps it, never a farther surface.
+        pub class: bool,
+        /// Its react (bit 32): a reactive point (half or more) holds as a classed one, and is pulled toward N's own
+        /// point by its level. Sent only while mode 0 pulls (STEADY's REACT off), so not in [`ALL`].
+        pub react: bool,
+        /// Its thin (bit 64): a point on a thin run of the stash (1 + 2 rims or fewer) holds as a classed one.
+        pub thin: bool,
+        /// Its point read (bit 128, by name only): a thin source read as one point of the picture.
+        pub point: bool,
     }
 
     /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
@@ -90,8 +103,22 @@ pub(crate) mod twin {
         a[0] * b[0] + a[1] * b[1] > GROUND_COS * la * lb && la >= GROUND_SPEED * lb
     }
 
-    pub(crate) const NONE: Parts = Parts { holes: false, dilate: false, reveal: false, shadow: false, sharp: false, chase: false, ground: false };
-    pub(crate) const ALL: Parts = Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, ground: true };
+    pub(crate) const NONE: Parts = Parts {
+        holes: false,
+        dilate: false,
+        reveal: false,
+        shadow: false,
+        sharp: false,
+        chase: false,
+        ground: false,
+        class: false,
+        react: false,
+        thin: false,
+        point: false,
+    };
+    /// What the slides get by default (STEADY's REACT on, so no react).
+    pub(crate) const ALL: Parts =
+        Parts { holes: true, dilate: true, reveal: true, shadow: false, sharp: false, chase: true, ground: true, class: true, react: false, thin: true, point: false };
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -154,10 +181,17 @@ pub(crate) mod twin {
     /// frame ago is not on the ground in N's stash (under a still caster: a chase camera's own car) votes in the
     /// caster's frame instead.
     pub(crate) fn follow_field_with(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool) -> Img {
+        follow_field_back(stash, pic, last, k, gates, chase, None)
+    }
+
+    /// [`follow_field_with`] with N's BACK mask (`back::twin::mask` at the stash's size, the field pass's T5 with prm.y
+    /// 1): an edge's vote is moved only where the mask's change detector says its light changed the right way
+    /// (lighter behind, darker ahead), and still where it says unchanged.
+    pub(crate) fn follow_field_back(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>) -> Img {
         let now = light(stash, pic);
         let prev = last.map(|l| light(stash, l));
         let grown = bounds(stash, k);
-        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase));
+        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase, mask));
         zone(&raw, &now, k)
     }
 
@@ -196,7 +230,8 @@ pub(crate) mod twin {
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
     #[allow(clippy::too_many_arguments)]
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool) -> [f32; 4] {
+    #[allow(clippy::too_many_arguments)]
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -384,9 +419,13 @@ pub(crate) mod twin {
                 } else if same(v2(te), vg, size) {
                     let (n, l) = (at(now, e), at(prev, el));
                     let (lighter, darker) = if side == 0 { (n, l) } else { (l, n) };
-                    if darker < SHADOW_MOVED * lighter {
+                    // (BACK: the change detector at e; none given, 24: every vote as before.)
+                    let sh = mask.map_or(24, |mk| mk.load(e[0].floor() as i32, e[1].floor() as i32)[0] as u32);
+                    let want = if side == 0 { 16 } else { 8 };
+                    let changed = sh & want != 0;
+                    if darker < SHADOW_MOVED * lighter && changed {
                         moved += 1;
-                    } else if darker > SHADOW_STILL * lighter {
+                    } else if darker > SHADOW_STILL * lighter || sh & 24 == 0 {
                         still += 1;
                     }
                 }
@@ -650,9 +689,67 @@ pub(crate) mod twin {
         (c + 1.0 * (c - b)).clamp(lo, hi)
     }
 
-    /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
-    /// the caller with `parts.holes`), with N's follow field when given (the shadows' step, with `parts.shadow`).
+    /// `MV_SAME_SURFACE`: GDFG's same surface, nearness within 12 % of the larger.
+    const SAME_SURFACE: f32 = 0.12;
+    /// `mv_rim`: the texels the stash grew things by, 1 (the stash pass's 3 x 3), 2 with the mending pass's dilation.
+    fn rim(parts: Parts) -> i32 {
+        if parts.dilate { 2 } else { 1 }
+    }
+
+    fn same_surface(a: f32, b: f32) -> bool {
+        (a - b).abs() <= SAME_SURFACE * a.max(b) + 1e-7
+    }
+    /// `mv_class_w` and `mv_level_w`: the stash's fourth channel, class x 8 + level (0 to 7).
+    pub(crate) fn class_w(w: f32) -> u32 {
+        ((w + 0.5) / 8.0).floor() as u32
+    }
+    pub(crate) fn level_w(w: f32) -> f32 {
+        ((w - 8.0 * ((w + 0.5) / 8.0).floor()) / 7.0).clamp(0.0, 1.0)
+    }
+
+    /// `mv_thin_at`: the stash texel at uv in a run of one surface at most 1 + 2 `rim` texels long along its row or
+    /// column (a step or the side past both ends).
+    pub(crate) fn thin_at(stash: &Img, uv: [f32; 2], rim: i32) -> bool {
+        let most = 1 + 2 * rim;
+        let m = [stash.w as i32 - 1, stash.h as i32 - 1];
+        let t = [
+            ((uv[0].clamp(0.0, 1.0) * stash.w as f32).floor() as i32).clamp(0, m[0]),
+            ((uv[1].clamp(0.0, 1.0) * stash.h as f32).floor() as i32).clamp(0, m[1]),
+        ];
+        let z = stash.load(t[0], t[1])[2];
+        [[1, 0], [0, 1]].iter().any(|d| {
+            let mut run = 1;
+            for sd in [1, -1] {
+                for k in 1..=most {
+                    let q = [t[0] + sd * d[0] * k, t[1] + sd * d[1] * k];
+                    if q[0] < 0 || q[1] < 0 || q[0] > m[0] || q[1] > m[1] || !same_surface(stash.load(q[0], q[1])[2], z) {
+                        break;
+                    }
+                    run += 1;
+                }
+            }
+            run <= most
+        })
+    }
+
+    /// `mv_whole_at`: the stash texels within `rim` of uv's all of its surface (same_surface): no rim the stash grew a
+    /// thing by (its picture is what lies beside the thing).
+    pub(crate) fn whole_at(stash: &Img, uv: [f32; 2], rim: i32) -> bool {
+        let t = [(uv[0].clamp(0.0, 1.0) * stash.w as f32).floor() as i32, (uv[1].clamp(0.0, 1.0) * stash.h as f32).floor() as i32];
+        let z = stash.load(t[0], t[1])[2];
+        (-rim..=rim).all(|j| (-rim..=rim).all(|i| same_surface(stash.load(t[0] + i, t[1] + j)[2], z)))
+    }
+
+    /// [`ahead_back`] without N's BACK mask (the ahead pass with ext.w bit 512 unset).
     pub(crate) fn ahead_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
+        ahead_back(stash, pic, s, parts, field, None)
+    }
+
+    /// The `ahead` pass: `pic` (one channel in .0) carried on `s` of a frame along `stash` (raw, or mended by
+    /// the caller with `parts.holes`), with N's follow field when given (the shadows' step, with `parts.shadow`), and
+    /// N's BACK mask when given (`back::twin::mask`, the stash's size; the ahead pass's T5 with ext.w bit 512): a
+    /// STATIC point N's own, unmoved, no shadow step on it.
+    pub(crate) fn ahead_back(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>) -> Img {
         let t = tiles(stash, [pic.w, pic.h]);
         let rs = [stash.w as f32, stash.h as f32];
         let at_b = |pu: [f32; 2]| stash.point(sat(pu));
@@ -769,7 +866,34 @@ pub(crate) mod twin {
                     }
                 }
             }
-            if let Some(f) = field.filter(|_| parts.shadow) {
+            // (The gap-ahead hold: x's own surface still at x - s v(x), bp a farther one: that point instead.)
+            if parts.class || parts.react || parts.thin {
+                let q = sub(x, xs(own_v, s));
+                let (o, b) = (at_b(q), at_b(bp));
+                if inside(q) && same_surface(o[2], own[2]) && b[2] < own[2] && !same_surface(b[2], own[2]) && whole_at(stash, x, rim(parts)) {
+                    let keep = (parts.class && class_w(own[3]) != 0 && class_w(o[3]) == class_w(own[3]))
+                        || (parts.react && level_w(own[3]) >= 0.5)
+                        || (parts.thin && thin_at(stash, x, rim(parts)));
+                    if keep {
+                        bp = q;
+                    }
+                }
+            }
+            // (BACK's STATIC: N's own point, unmoved; not where the follow field moves x, `mv_follow_q` at x.)
+            let moves = |p: [f32; 2]| {
+                field.filter(|_| parts.shadow).is_some_and(|f| {
+                    let fa = |uv: [f32; 2]| f.point(sat(uv));
+                    let fp = fa(p);
+                    let cp = code(fp[2]);
+                    let q = sub(p, xs([fp[0], fp[1]], s));
+                    !(cp < 0.5 || !inside(q)) && (cp > 1.5 || code(fa(q)[2]) > 1.5)
+                })
+            };
+            let held = mask.is_some_and(|mk| mk.point(x)[0] as u32 & 1 != 0) && !moves(x);
+            if held {
+                bp = x;
+            }
+            if let Some(f) = field.filter(|_| parts.shadow && !held) {
                 let fa = |uv: [f32; 2]| f.point(sat(uv));
                 let fp = fa(bp);
                 let cp = code(fp[2]);
@@ -784,6 +908,13 @@ pub(crate) mod twin {
             if parts.sharp {
                 c = sharp(pic, bp, c);
             }
+            if parts.point && thin_at(stash, bp, rim(parts)) {
+                c = pic.point(bp)[0].max(0.0);
+            }
+            if parts.react {
+                let k = ((level_w(own[3]) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0);
+                c += (pic.load(px as i32, py as i32)[0].max(0.0) - c) * k;
+            }
             [c, c, c, 1.0]
         })
     }
@@ -795,10 +926,15 @@ pub(crate) mod twin {
 
     /// [`slide`] with N's follow field (the shadows' step, with `parts.shadow`).
     pub(crate) fn slide_with(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>) -> Img {
+        slide_back(stash, pic, s, parts, field, None)
+    }
+
+    /// [`slide_with`] with N's BACK mask.
+    pub(crate) fn slide_back(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>) -> Img {
         if parts.holes || parts.dilate {
-            ahead_with(&mend_by(stash, parts.holes, parts.dilate, parts.chase), pic, s, parts, field)
+            ahead_back(&mend_by(stash, parts.holes, parts.dilate, parts.chase), pic, s, parts, field, mask)
         } else {
-            ahead_with(stash, pic, s, parts, field)
+            ahead_back(stash, pic, s, parts, field, mask)
         }
     }
 }
@@ -823,6 +959,9 @@ mod tests {
         size: [f32; 2],
         /// Stash texels the motion edge lies inside the visible one (the upscaler's soft, lagging edge).
         shrink: f32,
+        /// The stash's fourth channel on the car (class x 8 + level; 1.0: no class, as GDFG's stash without the
+        /// stencil plane).
+        car_w: f32,
     }
 
     #[derive(PartialEq, Clone, Copy)]
@@ -844,6 +983,7 @@ mod tests {
                 at: [0.4, 0.4],
                 size: [72.0 / out[0] as f32, 40.0 / out[1] as f32],
                 shrink: 0.0,
+                car_w: 1.0,
             }
         }
 
@@ -903,8 +1043,8 @@ mod tests {
                 let uv = [(x as f32 + 0.75) / w as f32, (y as f32 + 0.25) / h as f32];
                 match self.part_in(uv, 0.0, self.shrink / w as f32) {
                     Part::Road => [self.bg[0], self.bg[1], 0.2, 1.0],
-                    Part::Glass => [self.bg[0], self.bg[1], 0.5, 1.0],
-                    _ => [self.car[0], self.car[1], 0.5, 1.0],
+                    Part::Glass => [self.bg[0], self.bg[1], 0.5, self.car_w],
+                    _ => [self.car[0], self.car[1], 0.5, self.car_w],
                 }
             });
             Img::new(w, h, |x, y| {
@@ -1870,5 +2010,300 @@ mod tests {
         }
         eprintln!("gap drive (v, s, (car colour, own, band) before, after): {rows:?}");
         assert!(rows.iter().any(|r| r.2.0 > 0), "the band took the car's colour before: {rows:?}");
+    }
+
+    // ---- GAPAHEAD (`super::super::gapahead`): GDFG's classed, reactive and thin rules on the gap slides.
+
+    /// A made scene for the gap-ahead rules: `w` x `h` pixels, the stash at the same size; a far background
+    /// (nearness 0.2, no class), textured, panning `pan` pixels a frame; a still near thing (0.6) where `thing` says,
+    /// coloured by `ink`, its fourth channel `word`, whose stash motion is noise of `noise` pixels a frame, its sign
+    /// texel by texel (the game's motion on hair strands, or on a thing thinner than a texel, differs texel to
+    /// texel). The stash is dilated 3 x 3 by the nearest after, as the stash pass does.
+    struct Noisy {
+        w: usize,
+        h: usize,
+        pan: f32,
+        noise: f32,
+        word: f32,
+        /// The noise spread evenly over -noise .. noise (else either sign of it).
+        spread: bool,
+        thing: fn(f32, f32) -> bool,
+        ink: fn(f32, f32) -> f32,
+    }
+
+    impl Noisy {
+        fn back(&self, x: f32, y: f32, t: f32) -> f32 {
+            let u = x - t * self.pan;
+            0.75 + 0.08 * (0.9 * u).sin() * (0.6 * y).cos()
+        }
+        fn colour(&self, x: f32, y: f32, t: f32) -> f32 {
+            if (self.thing)(x, y) { (self.ink)(x, y) } else { self.back(x, y, t) }
+        }
+        fn picture(&self, t: f32) -> Img {
+            Img::new(self.w, self.h, |x, y| {
+                let mut c = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        c += self.colour(x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0, t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        }
+        fn stash(&self) -> Img {
+            let raw = Img::new(self.w, self.h, |x, y| {
+                if (self.thing)(x as f32 + 0.5, y as f32 + 0.5) {
+                    let h = ((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract().abs();
+                    let sign = if self.spread { 2.0 * h - 1.0 } else if h < 0.5 { 1.0 } else { -1.0 };
+                    [sign * self.noise / self.w as f32, 0.0, 0.6, self.word]
+                } else {
+                    [self.pan / self.w as f32, 0.0, 0.2, 1.0]
+                }
+            });
+            Img::new(self.w, self.h, |x, y| {
+                let mut best = raw.load(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw.load(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// Cuts: pixels whose truth at a is dark (the thing, 0.25 or less) shown 0.3 or more lighter (what lies behind
+        /// it); and of how many such pixels.
+        fn cuts(&self, got: &Img, a: f32) -> (usize, usize) {
+            let truth = self.picture(a);
+            let dark: Vec<usize> = (0..truth.px.len()).filter(|&i| truth.px[i][0] <= 0.25).collect();
+            (dark.iter().filter(|&&i| got.px[i][0] >= truth.px[i][0] + 0.3).count(), dark.len())
+        }
+
+        /// Wrong pixels (by more than 0.12 against the truth at a) whose truth is the thing, of all such pixels; and
+        /// wrong pixels elsewhere.
+        fn wrong(&self, got: &Img, a: f32) -> (usize, usize, usize) {
+            let truth = self.picture(a);
+            let (mut on, mut of, mut off) = (0, 0, 0);
+            for y in 0..self.h {
+                for x in 0..self.w {
+                    let bad = (got.load(x as i32, y as i32)[0] - truth.load(x as i32, y as i32)[0]).abs() > 0.12;
+                    if (self.thing)(x as f32 + 0.5, y as f32 + 0.5) {
+                        of += 1;
+                        on += usize::from(bad);
+                    } else {
+                        off += usize::from(bad);
+                    }
+                }
+            }
+            (on, of, off)
+        }
+    }
+
+    /// Hair (stencil class 0x45) standing still over a background the view pans past at 10 pixels a frame, the
+    /// game's motion on the strands 3 pixels either way texel by texel: no start lands on the hair, and the
+    /// background's start lands past the hair's edge, so on base the hair along that edge took the background (the
+    /// hair specks of slides 0-1). With the class rule the hair keeps its own point.
+    fn hair() -> Noisy {
+        Noisy {
+            w: 128,
+            h: 64,
+            pan: -30.0,
+            noise: 3.0,
+            word: (0x45 * 8) as f32,
+            spread: false,
+            thing: |x, y| (40.0..80.0).contains(&x) && (16.0..48.0).contains(&y),
+            ink: |x, _| 0.15 + 0.04 * (1.3 * x).sin(),
+        }
+    }
+
+    #[test]
+    fn hair_with_noisy_motion_keeps_no_background_specks() {
+        let scene = hair();
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        for a in [0.25f32, 0.5, 0.75] {
+            let before = scene.wrong(&twin::slide(&stash, &pic, a, Parts { class: false, thin: false, ..twin::ALL }), a);
+            let after = scene.wrong(&twin::slide(&stash, &pic, a, twin::ALL), a);
+            let class = scene.wrong(&twin::slide(&stash, &pic, a, Parts { thin: false, ..twin::ALL }), a);
+            let cut = |p: Parts| scene.cuts(&twin::slide(&stash, &pic, a, p), a);
+            eprintln!("hair a {a}: cuts base {:?} all {:?}", cut(Parts { class: false, thin: false, ..twin::ALL }), cut(twin::ALL));
+            eprintln!("hair a {a}: (wrong on the hair, of, wrong elsewhere) base {before:?} class {class:?} all {after:?}");
+            assert!(before.0 >= 40, "a {a}: the base shows the specks {before:?}");
+            assert!(class.0 * 2 <= before.0, "a {a}: the class rule keeps the hair {class:?} against {before:?}");
+            assert!(after.0 <= class.0 && after.2 <= before.2, "a {a}: and nothing else worse {after:?} {before:?}");
+        }
+    }
+
+    /// The same hair without a class: the class rule changes nothing (and it is no thin thing).
+    #[test]
+    fn unclassed_noise_is_left_as_it_was() {
+        let scene = Noisy { word: 1.0, ..hair() };
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        let base = twin::slide(&stash, &pic, 0.5, Parts { class: false, thin: false, ..twin::ALL });
+        let all = twin::slide(&stash, &pic, 0.5, twin::ALL);
+        assert!(base.px == all.px, "unclassed and thick: as before");
+    }
+
+    /// A wire 2 pixels wide, still, over a background the view pans past at 30 pixels a frame, its stash (as the
+    /// ahead pass reads it: grown to 5 texels by the stash pass's and the mending pass's dilation) with the game's
+    /// motion on it 3 pixels one way on its left two texels and the other way on its right three (a thing under a
+    /// texel wide: its motion differs texel to texel). No start lands on the wire's middle, the background's start
+    /// lands 7 pixels on, and the wire is cut. The thin rule keeps the wire's own point there.
+    fn wire() -> (Noisy, Img) {
+        let scene = Noisy { w: 128, h: 64, pan: -30.0, noise: 3.0, spread: false, word: 1.0, thing: |x, _| (63.5..65.5).contains(&x), ink: |_, _| 0.1 };
+        let stash = Img::new(scene.w, scene.h, |x, _| match x {
+            62 | 63 => [-3.0 / 128.0, 0.0, 0.6, 1.0],
+            64..=66 => [3.0 / 128.0, 0.0, 0.6, 1.0],
+            _ => [-30.0 / 128.0, 0.0, 0.2, 1.0],
+        });
+        (scene, stash)
+    }
+
+    #[test]
+    fn a_thin_wire_whose_motion_differs_texel_to_texel_is_not_cut() {
+        let (scene, stash) = wire();
+        let pic = scene.picture(0.0);
+        assert!(twin::thin_at(&stash, [64.5 / 128.0, 0.5], 2) && twin::whole_at(&stash, [64.5 / 128.0, 0.5], 2));
+        assert!(!twin::thin_at(&stash, [30.5 / 128.0, 0.5], 2) && !twin::whole_at(&stash, [63.5 / 128.0, 0.5], 2));
+        let a = 0.25;
+        // (The stash as the ahead pass reads it: mended already.)
+        let slide = |p: Parts| twin::ahead_with(&stash, &pic, a, p, None);
+        let (base, thin, point) = (slide(Parts { class: false, thin: false, ..twin::ALL }), slide(twin::ALL), slide(Parts { point: true, ..twin::ALL }));
+        let truth = scene.picture(a);
+        let cut = |s: &Img| (0..64).filter(|&y| s.load(64, y)[0] >= truth.load(64, y)[0] + 0.3).count();
+        let (b, t, p) = (scene.wrong(&base, a), scene.wrong(&thin, a), scene.wrong(&point, a));
+        eprintln!("wire: cut rows base {} thin {} thin+point {}; (wrong on, of, elsewhere) base {b:?} thin {t:?} thin+point {p:?}", cut(&base), cut(&thin), cut(&point));
+        assert_eq!(cut(&base), 64, "the base cuts the wire's middle in every row");
+        assert_eq!(cut(&thin), 0, "the thin rule keeps it");
+        assert!(t.2 <= b.2, "nothing else worse {t:?} {b:?}");
+    }
+
+    /// The car scene with the car classed (vehicles, 0x42): its trailing band still reveals the road (x's own motion
+    /// steps off the car there), so every count is the unclassed car's.
+    #[test]
+    fn a_classed_car_still_reveals_its_road() {
+        for shrink in [0.0f32, 1.0, 2.0] {
+            let plain = Scene { shrink, ..Scene::flight_like() };
+            let classed = Scene { shrink, car_w: (0x42 * 8) as f32, ..Scene::flight_like() };
+            for a in [0.25f32, 0.5, 0.75] {
+                let (base, ..) = run(&classed, a, Parts { class: false, thin: false, ..twin::ALL });
+                let (with, ..) = run(&classed, a, twin::ALL);
+                let (unclassed, ..) = run(&plain, a, twin::ALL);
+                eprintln!("classed car shrink {shrink} a {a}: base {base:?} class {with:?} unclassed {unclassed:?}");
+                assert!(with.0 <= base.0 + 2, "shrink {shrink} a {a}: {with:?} against {base:?}");
+            }
+        }
+    }
+
+    /// Water marked fully reactive by the game's masks (level 7 of 7), moving 4 pixels a frame: with the reactive
+    /// part (sent only while mode 0 pulls) the gap slide is N's own point there, as mode 0's pull makes it; level 1
+    /// (the stash without masks) is never pulled.
+    #[test]
+    fn reactive_water_is_pulled_to_ns_own_point_as_mode_0_pulls() {
+        for (word, pulled) in [(7.0f32, true), (1.0, false)] {
+            let scene = Noisy { pan: 4.0, noise: 4.0, word, thing: |_, y| y >= 32.0, ink: |x, y| 0.4 + 0.1 * (0.7 * x + 0.2 * y).sin(), ..hair() };
+            // (The water moves with the background here: one motion, no noise.)
+            let stash = Img::new(scene.w, scene.h, |_, y| [4.0 / scene.w as f32, 0.0, if y >= 32 { 0.6 } else { 0.2 }, if y >= 32 { word } else { 1.0 }]);
+            let pic = scene.picture(0.0);
+            let off = twin::slide(&stash, &pic, 0.5, twin::ALL);
+            let on = twin::slide(&stash, &pic, 0.5, Parts { react: true, ..twin::ALL });
+            let moved = (40..60).filter(|&y| (0..128).any(|x| (off.load(x, y)[0] - pic.load(x, y)[0]).abs() > 0.02)).count();
+            let kept = (40..60).filter(|&y| (0..128).all(|x| (on.load(x, y)[0] - pic.load(x, y)[0]).abs() < 1e-4)).count();
+            assert_eq!(moved, 20, "word {word}: without the part the water moves");
+            if pulled {
+                assert_eq!(kept, 20, "level 7: N's own point");
+            } else {
+                assert!(on.px == off.px, "level 1: never pulled");
+            }
+            assert_eq!(twin::level_w(word) >= 0.5, pulled);
+        }
+    }
+
+    // ---- Mud-Vision's BACK on the gap path (`back.rs`; `gapframe.rs`'s ahead pass ext.w bit 512, the follow field's
+    // prm.y): N's backward mask from N, N-1 and N's stash (`back::twin::mask`, the card's maths).
+
+    /// BACK's mask of N (`back::twin::mask` over N-1 kept at the stash's size), in this twin's pictures.
+    fn back_mask(stash: &Img, n: &Img, last: &Img) -> Img {
+        use crate::gdfg::mudvision::{back, twin as slide_twin};
+        let to = |i: &Img| slide_twin::Img::new(i.w as u32, i.h as u32, |x, y| i.load(x as i32, y as i32));
+        let s = to(stash);
+        let m = back::twin::mask(&s, &to(n), Some(&back::twin::keep(&to(last), [s.w, s.h])));
+        Img::new(m.w as usize, m.h as usize, |x, y| m.at(x as u32, y as u32))
+    }
+
+    /// A minimap drawn into the HUD-less picture (pixels 20-80 x 20-60, its own texture, fixed on the screen) over
+    /// the road of [`ShadowScene::new`] streaming down 2 pixels a frame, the motion pass's road motion under it:
+    /// the gap slides carried it down with the road. BACK's STATIC holds it; the road and the box as before.
+    #[test]
+    fn a_panel_stays_put_on_the_gap_path() {
+        let scene = ShadowScene { bg: [0.0, 6.0 / 136.0], ..ShadowScene::new() };
+        let on = |x: usize, y: usize| (20..80).contains(&x) && (20..60).contains(&y);
+        let pic = |t: f32| {
+            let p = scene.picture(t);
+            Img::new(p.w, p.h, |x, y| if on(x, y) { let v = 0.8 + 0.12 * (0.7 * x as f32 + 0.45 * y as f32).sin(); [v, v, v, 1.0] } else { p.load(x as i32, y as i32) })
+        };
+        let (stash, n) = (scene.stash(), pic(0.0));
+        let mask = back_mask(&stash, &n, &pic(-1.0));
+        // (With N's follow field, on by default: the base's, and BACK's with its change detector.)
+        let last = pic(-1.0);
+        let (field_before, field_after) = (twin::follow_field(&stash, &n, Some(&last), 1.0), twin::follow_field_back(&stash, &n, Some(&last), 1.0, true, true, Some(&mask)));
+        for a in [0.25f32, 0.5, 0.75] {
+            let truth = pic(a);
+            let before = twin::slide_with(&stash, &n, a, twin::ALL, Some(&field_before));
+            let after = twin::slide_back(&stash, &n, a, twin::ALL, Some(&field_after), Some(&mask));
+            let count = |got: &Img, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+                ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| (got.load(x as i32, y as i32)[0] - truth.load(x as i32, y as i32)[0]).abs() > 0.05).count()
+            };
+            let (wb, wa) = (count(&before, 24..76, 24..56), count(&after, 24..76, 24..56));
+            eprintln!("gap panel a {a}: wrong panel pixels {wb} -> {wa} of {}", 52 * 32);
+            assert!(wb >= 52 * 32 / 2, "a {a}: the base moves the panel with the road ({wb})");
+            assert!(wa * 20 <= wb, "a {a}: the panel held ({wb} -> {wa})");
+            // (The road and the box away from the panel: about as before. Known cost: the lit band of faint road a
+            // moving shadow just left, where N-1 and N agree at the point and not along the road's motion, is held: its
+            // texture stands for the slide; up to 5 % more pixels off by 0.05 there.)
+            let (rb, ra) = (count(&before, 90..240, 0..136), count(&after, 90..240, 0..136));
+            eprintln!("gap panel a {a}: wrong pixels beside it {rb} -> {ra}");
+            assert!(ra <= rb + rb / 20, "a {a}: beside the panel {rb} -> {ra}");
+        }
+    }
+
+    /// The follow field with BACK's change detector (fgshadow v4's, the field pass's prm.y): N-1 drawn half a pixel
+    /// off (the title's jitter left in the HUD-less picture) on the still-shadow scene. The still shadows stay
+    /// unmarked, and the box's own shadow is still marked and still moves.
+    #[test]
+    fn the_change_detector_keeps_still_shadows_still_and_moving_ones_marked() {
+        let scene = ShadowScene { tree: true, parked: true, patch: true, line: true, ..ShadowScene::new() };
+        let (tree, parked, parked_shadow) = scene.still();
+        let jittered = |t: f32, j: [f32; 2]| {
+            let [w, h] = scene.out;
+            Img::new(w, h, |x, y| {
+                let mut c = 0.0;
+                for jy in 0..4 {
+                    for jx in 0..4 {
+                        c += scene.colour([x as f32 + (jx as f32 + 0.5) / 4.0 + j[0], y as f32 + (jy as f32 + 0.5) / 4.0 + j[1]], t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        };
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        for j in [[0.0f32, 0.0], [0.5, 0.0], [0.0, 0.5], [0.5, 0.5]] {
+            let last = jittered(-1.0, j);
+            let mask = back_mask(&stash, &pic, &last);
+            let before = twin::follow_field(&stash, &pic, Some(&last), 1.0);
+            let after = twin::follow_field_back(&stash, &pic, Some(&last), 1.0, true, true, Some(&mask));
+            let still = |f: &Img| scene.marked(f, tree) + scene.marked(f, parked) + scene.marked(f, parked_shadow);
+            let (_, own) = scene.rects(0.0);
+            let (ob, oa) = (scene.marked(&before, own), scene.marked(&after, own));
+            eprintln!("jitter {j:?}: still shadows marked {} -> {}, own shadow marked {ob} -> {oa}", still(&before), still(&after));
+            assert_eq!(still(&after), 0, "jitter {j:?}: the still shadows unmarked");
+            assert!(still(&after) <= still(&before), "jitter {j:?}");
+            assert!(oa * 10 >= ob * 9, "jitter {j:?}: the own shadow still marked ({ob} -> {oa})");
+            let slide = |f: &Img| twin::slide_with(&stash, &pic, 0.75, twin::ALL, Some(f));
+            let (wb, wa) = (scene.wrong_in(&slide(&before), 0.75, scene.around(0.75)), scene.wrong_in(&slide(&after), 0.75, scene.around(0.75)));
+            eprintln!("jitter {j:?}: wrong round the own shadow {wb} -> {wa}");
+            assert!(wa <= wb + wb / 10 + 4, "jitter {j:?}: the own shadow still moves ({wb} -> {wa})");
+        }
     }
 }
