@@ -824,10 +824,17 @@ const RUNTIME_ONLY_TICK_PACE: [&str; 1] = ["CMAC_TICK_PACE"];
 const RUNTIME_ONLY_FEED_CARD: [&str; 3] = ["CMAC_CARD_DRY_COUNTS", "CMAC_CARD_PRIORITY", "CMAC_ASYNC_COMPUTE"];
 /// The title's stages on the processor, timed (`crate::stagetimes`), how many of its job workers
 /// stay ready while the game ticks (`apps/cmac` `jobsleep/standby.rs`), and how many run at a higher
-/// priority, and at which, while the frame waits for it (`cmac-hle` `placement/raise.rs`; 2026-12-30).
-/// And whether its idle threads run below normal instead (`cmac-hle` `placement.rs`).
-const RUNTIME_ONLY_PROCESSOR: [&str; 5] =
-    ["CMAC_STAGE_TIMES", "CMAC_JOB_STANDBY", "CMAC_JOB_RAISE", "CMAC_JOB_RAISE_LEVEL", "CMAC_IDLE_LIFT"];
+/// priority, at which and how long after the last time, while the frame waits for it (`cmac-hle`
+/// `placement/raise.rs`; 2026-12-30). And whether its idle threads run below normal instead
+/// (`cmac-hle` `placement.rs`).
+const RUNTIME_ONLY_PROCESSOR: [&str; 6] = [
+    "CMAC_STAGE_TIMES",
+    "CMAC_JOB_STANDBY",
+    "CMAC_JOB_RAISE",
+    "CMAC_JOB_RAISE_LEVEL",
+    "CMAC_JOB_RAISE_REST",
+    "CMAC_IDLE_LIFT",
+];
 /// Whether the swap chain is Streamline's with frame generation off too (`crate::slfg`; 2026-12-24).
 const RUNTIME_ONLY_SL_CHAIN: [&str; 1] = ["CMAC_SL_SWAP_CHAIN"];
 /// Where the memory lies that the CPU writes and the card copies from (`crate::staging`; 2026-12-24).

@@ -87,6 +87,26 @@ fn the_words_of_the_switches() {
     for (raw, level) in [(None, 1), (Some("x"), 1), (Some("0"), 1), (Some("1"), 1), (Some(" 2 "), 2), (Some("15"), 2)] {
         assert_eq!(how_high(raw), level, "{raw:?}");
     }
+    for (raw, rest) in [(None, REST[1]), (Some("x"), REST[1]), (Some("9999"), REST[1]), (Some(" 512 "), 512), (Some("0"), REST[0])] {
+        assert_eq!(how_long(raw), rest, "{raw:?}");
+    }
+}
+
+/// With a shorter longest rest the raises come back sooner, never sooner than the first rest.
+#[test]
+fn the_longest_rest_can_be_shorter() {
+    let starved = |raised, i| match raised {
+        false => (0, 18_000 + uneven(i), 8_000 + uneven(i * 7)),
+        true => (0, 19_000 + uneven(i), 20_000 + uneven(i * 7)),
+    };
+    for longest in [REST[0], 512, REST[1]] {
+        let mut title = Title::new();
+        title.rule.longest = longest;
+        let changes = title.run(40_000, 16, starved);
+        let gaps: Vec<u32> = changes.windows(2).skip(1).step_by(2).map(|w| w[1].0 - w[0].0).collect();
+        let most = *gaps.iter().max().unwrap();
+        assert!((longest..longest + 80).contains(&most), "{longest}: {gaps:?}");
+    }
 }
 
 /// Nothing to do where the workers are at the level already, or run as the title asks, or sleep as it

@@ -1,6 +1,7 @@
 //! Ours, 2026-12-30: the first job pool's workers a step higher while the frame waits for the
 //! title's tick (`CMAC_JOB_RAISE`, how many of them, or `all`; [`MOST`] unless set, `0` is off) and
 //! their old level at any other time. `CMAC_JOB_RAISE_LEVEL`, 1 (unless set) or 2: how high.
+//! `CMAC_JOB_RAISE_REST`, 128 to 4096 (unless set) frames: the longest rest between two raises.
 //!
 //! [`super::roles`] keeps the job workers below the threads that record and submit. Measured on one
 //! PC of 8 cores, two flights each way (average / 1% low): with the processor at its limit all
@@ -46,6 +47,7 @@ use super::roles;
 
 const SWITCH: &str = "CMAC_JOB_RAISE";
 const SWITCH_LEVEL: &str = "CMAC_JOB_RAISE_LEVEL";
+const SWITCH_REST: &str = "CMAC_JOB_RAISE_REST";
 /// So many workers with nothing set.
 const MOST: usize = 6;
 
@@ -203,6 +205,8 @@ struct Rule {
     /// Frames to go until the next raise, and to go after one that does not last.
     rest: u32,
     longer: u32,
+    /// The most frames until the next raise ([`SWITCH_REST`]).
+    longest: u32,
     processors: u32,
     looked: u32,
     counts: Counts,
@@ -226,6 +230,7 @@ impl Rule {
         compared: None,
         rest: 0,
         longer: REST[0],
+        longest: REST[1],
         processors: 0,
         looked: 0,
         counts: Counts {
@@ -398,8 +403,8 @@ impl Rule {
     fn end(&mut self, why: Why) -> Change {
         let failed = matches!(why, Why::NoShorter | Why::Longer | Why::Hitches);
         if failed || matches!(why, Why::Held | Why::Render) {
-            self.rest = self.longer;
-            self.longer = (2 * self.rest).min(REST[1]);
+            self.rest = self.longer.min(self.longest);
+            self.longer = (2 * self.rest).min(self.longest);
         }
         self.counts.failed += u32::from(failed);
         (self.fors, self.against, self.seen) = (0, 0, 0);
@@ -550,6 +555,13 @@ fn how_high(raw: Option<&str>) -> i32 {
     raw.and_then(|v| v.trim().parse().ok()).unwrap_or(1).clamp(1, 2)
 }
 
+/// The most frames until the next raise: a long drive on a PC whose processor is the limit has one
+/// raise after another end for the recording, also those that made the frames shorter, and at 28 frames
+/// a second [`REST`]'s last is two and a half minutes (a player's log, 2026-12-31).
+fn how_long(raw: Option<&str>) -> u32 {
+    raw.and_then(|v| v.trim().parse().ok()).unwrap_or(REST[1]).clamp(REST[0], REST[1])
+}
+
 /// The plan, or why there is none. `asked`: the level asked for; `cap`: what the cap for small
 /// processors leaves of one; `jobs`: the job workers' level, `None` where each thread has the title's;
 /// `ours`: whether they sleep by the layer.
@@ -584,6 +596,8 @@ pub fn start(ours: bool) {
             return None;
         }
         let level = how_high(var(SWITCH_LEVEL).as_deref());
+        let longest = how_long(var(SWITCH_REST).as_deref());
+        lock(&RULE).longest = longest;
         let plan = planned(most, level, super::capped_title_priority, roles::jobs(), ours);
         match plan {
             Ok(Plan { most, level }) => tracing::info!(
@@ -591,8 +605,9 @@ pub fn start(ours: bool) {
                 level,
                 otherwise = roles::jobs().map(super::capped_title_priority),
                 recording = super::capped_title_priority(roles::HIGHEST),
+                longest_rest = longest,
                 "job workers: so many of the first pool are raised while the frame waits for the title's tick \
-                 ({SWITCH}, {SWITCH_LEVEL})"
+                 ({SWITCH}, {SWITCH_LEVEL}, {SWITCH_REST})"
             ),
             Err(why) => tracing::info!("job workers: {SWITCH} does nothing: {why}"),
         }
