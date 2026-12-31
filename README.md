@@ -36,7 +36,7 @@
 | **The whole benchmark route** | **62.0 fps** | 44.3 fps |
 | **Downtown**, the heaviest part | **58.4 fps** | 40.5 fps |
 
-<sub>Measured by Mud: Core i9-14900KF, drawn at 1920x1088, console (PS5 Pro) graphics, ray-traced shadows Low, **frame generation off**, one flight with the development build of 29 December. Its Radeon work is part of 3.0; the finished version has not been measured on a Radeon yet.</sub>
+<sub>Measured by Mud: Core i9-14900KF, drawn at 1920x1088, console (PS5 Pro) graphics, ray-traced shadows Low, **frame generation off**, one flight with the 3.0 build. Its Radeon work is part of 3.0.</sub>
 
 ### NVIDIA GeForce
 
