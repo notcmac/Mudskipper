@@ -506,38 +506,6 @@ pub(crate) fn quantile(us: &mut [u32], p: f64) -> u64 {
     u64::from(us[i.min(us.len() - 1)])
 }
 
-// ----- The hitch line's hook (lane 4) -----
-
-/// The two places of a submission that took the most µs since the last
-/// present (`crate::submitzones`, lane 4's sub-timers): called at every
-/// present on an AMD card, said in the hitch line. Lane 4 sets it.
-pub(crate) type HitchPlaces = fn() -> [(&'static str, u64); 2];
-static HITCH_PLACES: OnceLock<HitchPlaces> = OnceLock::new();
-
-/// Lane 4's sub-timers: `places` from here on (the first set wins).
-#[allow(dead_code)]
-pub(crate) fn set_hitch_places(places: HitchPlaces) {
-    let _ = HITCH_PLACES.set(places);
-}
-
-/// At a present (the hitch line): the frame's two heaviest places of a
-/// submission, on an AMD card with lane 4's hook set; `None` otherwise (the
-/// line is as it was).
-pub(super) fn hitch_places() -> Option<[(&'static str, u64); 2]> {
-    let places = HITCH_PLACES.get()?;
-    host_if_initialized().is_some_and(Host::is_amd).then(places)
-}
-
-/// [`hitch_places`] for the line: `"place 1.2 ms, place 0.4 ms"`. Pure.
-pub(crate) fn hitch_places_said(places: [(&'static str, u64); 2]) -> String {
-    places
-        .iter()
-        .filter(|(name, us)| !name.is_empty() && *us > 0)
-        .map(|(name, us)| format!("{name} {:.1} ms", *us as f64 / 1e3))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 // ----- The window -----
 
 /// The black box's `aux` for the lane's events: the window's frames (low 12
@@ -839,11 +807,5 @@ mod tests {
             assert!(!copy_signal::on());
             assert_eq!(tracked(latency_on(), copy_signal::on()), latency_on());
         });
-    }
-
-    #[test]
-    fn the_hitch_places_are_said_by_name() {
-        assert_eq!(hitch_places_said([("steps", 41_200), ("card_before", 3_400)]), "steps 41.2 ms, card_before 3.4 ms");
-        assert_eq!(hitch_places_said([("steps", 1_000), ("", 0)]), "steps 1.0 ms");
     }
 }

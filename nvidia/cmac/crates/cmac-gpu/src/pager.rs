@@ -1916,7 +1916,7 @@ impl Drop for WaiterGuard<'_> {
 /// the pool budget or arena room is exhausted (`g_xmem_pager_lock` contention
 /// and core burn). Must be called AFTER dropping [`Locked`] and [`state()`].
 /// Wakes immediately when [`free_map`] advances the matching signal.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait: impl FnOnce()) {
     if backoff.is_zero() {
         return;
@@ -1942,7 +1942,7 @@ fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait
     kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait);
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn backoff_refusal_with(kind: RefusalKind, backoff: Duration) {
     backoff_refusal_with_hook(kind, backoff, || {});
 }

@@ -92,8 +92,6 @@ impl Counts {
         }
     }
 
-    // (Called from the hooks the registry applies.)
-    #[cfg_attr(not(test), allow(dead_code))]
     fn moved(&self, pool: bool, sparse_maps: usize) {
         if !pool && sparse_maps == 0 {
             return;
@@ -128,7 +126,6 @@ static COUNTS: Counts = Counts::new();
 /// alias pool and of the reserved buffers go now. `true` where the alias pool sent any, so the
 /// caller puts the copy queue behind them (`Host::copies_behind_tiles`), as the texture step did.
 /// Off (and on every other card): one atomic load, nothing sent.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn send_first(host: &crate::host::Host, folding: bool) -> bool {
     if !early_for(folding, on) {
         return false;

@@ -70,7 +70,6 @@ fn parse_mode(value: Option<&OsStr>) -> Mode {
 
 /// The start of the player's movie structure (`HBINK` points at it).
 #[repr(C)]
-#[allow(dead_code)] // the layout; not every field is read
 struct Movie {
     width: u32,
     height: u32,

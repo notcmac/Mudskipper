@@ -110,41 +110,6 @@ pub(super) fn smooth(pad: &mut PadState, vehicle: bool) {
     [pad.left_trigger, pad.right_trigger, pad.left_x, pad.left_y] = r.values;
 }
 
-/// At an aircraft's controls: the keys' pad, `held` telling whether a key
-/// is down; `up`, `down`, `left`, `right` the move keys (`controls.ini`).
-// Upstream's keyboard flight keys (`mouse.rs`) took this one's place in the
-// R5-3 merge (2026-12-07); kept for `CMAC_SITUATIONS`' own tests.
-#[allow(dead_code)]
-pub(super) fn aircraft(held: impl Fn(u8) -> bool, [up, down, left, right]: [u8; 4], pad: &mut PadState) {
-    let on = |vk: u8| if held(vk) { 1.0 } else { 0.0 };
-    pad.right_trigger = pad.right_trigger.max(on(up));
-    pad.left_trigger = pad.left_trigger.max(on(down));
-    if held(left) {
-        pad.buttons |= X;
-    }
-    if held(right) {
-        pad.buttons |= B;
-    }
-    if held(b'G') {
-        pad.buttons |= LEFT_STICK;
-    }
-    // Roll: numpad 4 / 6; pitch: numpad 8 / 5 and Shift / Ctrl (stick up is
-    // nose down).
-    let shift = held(0x10) || held(0xA0) || held(0xA1);
-    let ctrl = held(0x11) || held(0xA2) || held(0xA3);
-    pad.left_x = on(0x66) - on(0x64);
-    pad.left_y = (on(0x68) - on(0x65) + f32::from(u8::from(shift)) - f32::from(u8::from(ctrl))).clamp(-1.0, 1.0);
-}
-
-/// Keys a bicycle takes for its own ([`bicycle`]): Space, E and R (Shift
-/// and Ctrl are the lean keys, left out already).
-// Not read since the R5-3 merge (2026-12-07): upstream's key reader
-// passes the keys; kept for the bicycle's own row.
-#[allow(dead_code)]
-pub(super) fn bicycle_key(vk: u8) -> bool {
-    matches!(vk, 0x20 | b'E' | b'R')
-}
-
 /// On a bicycle: the keys' buttons and lean, over the driving keys' pad
 /// (the pedals and steering stay), `held` telling whether a key is down.
 pub(super) fn bicycle(held: impl Fn(u8) -> bool, pad: &mut PadState) {
@@ -189,23 +154,5 @@ mod tests {
         bicycle(held(&[0xA2, b'E', b'R']), &mut pad);
         assert_eq!(pad.buttons, LEFT_STICK | X);
         assert_eq!(pad.left_y, -1.0);
-        assert!(bicycle_key(0x20) && bicycle_key(b'E') && bicycle_key(b'R') && !bicycle_key(b'W'));
-    }
-
-    #[test]
-    fn an_aircraft_flies_on_the_move_keys_and_the_number_pad() {
-        let held = |keys: &'static [u8]| move |vk: u8| keys.contains(&vk);
-        // (Tidied for the code checker, 2026-12-07: same behaviour.)
-        let moves = *b"WSAD";
-        let mut pad = PadState::default();
-        aircraft(held(&[b'W', b'A', 0x66, 0xA0]), moves, &mut pad);
-        assert_eq!((pad.right_trigger, pad.left_trigger), (1.0, 0.0));
-        assert_eq!(pad.buttons, X);
-        assert_eq!((pad.left_x, pad.left_y), (1.0, 1.0));
-        let mut pad = PadState::default();
-        aircraft(held(&[b'S', b'D', b'G', 0x65, 0x64]), moves, &mut pad);
-        assert_eq!((pad.right_trigger, pad.left_trigger), (0.0, 1.0));
-        assert_eq!(pad.buttons, B | LEFT_STICK);
-        assert_eq!((pad.left_x, pad.left_y), (-1.0, -1.0));
     }
 }

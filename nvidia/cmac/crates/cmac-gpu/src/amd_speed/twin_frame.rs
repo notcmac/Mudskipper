@@ -279,8 +279,6 @@ static RT_FRAMES: super::w0::Counter = super::w0::Counter::new();
 /// A title present (`crate::host`'s frame meter, next to `crate::twinreaders::frame`):
 /// counted while [`super::w0::on`].
 #[inline]
-// (Called once the registry applies the host.rs hook.)
-#[allow(dead_code)]
 pub(crate) fn rt_post_frame() {
     // (p09-s3's window counts its frames with `CMAC_AMD_CLEAR_HINT` alone.)
     clear_hint::frame();
@@ -298,7 +296,6 @@ pub(crate) fn rt_post_frame() {
 /// `crate::host`'s every-second report (next to `crate::twinreaders::report`):
 /// every 5 s, with frames and slots counted, [`rt_post_report`].
 /// Off it returns at once.
-#[allow(dead_code)]
 pub(crate) fn rt_post_window() {
     // (p09-s3: the clear hints' own 5 s window, with `CMAC_AMD_CLEAR_HINT` alone.)
     clear_hint::window();

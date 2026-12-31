@@ -539,12 +539,6 @@ pub(crate) fn take_pending_zeros() -> Vec<(ID3D12Resource, u64)> {
     std::mem::take(&mut *queue)
 }
 
-/// Copies' bytes alive and heaps' bytes kept.
-#[allow(dead_code)]
-pub(crate) fn stats() -> (u64, u64) {
-    (COUNTS.live.load(Relaxed), COUNTS.kept.load(Relaxed))
-}
-
 /// Idle bump heaps placed in no more, unless a copy in them lives: for the
 /// caller to let go, with no lock held.
 #[must_use = "the caller lets them go, with no lock held"]

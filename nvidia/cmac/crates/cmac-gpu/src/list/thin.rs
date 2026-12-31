@@ -1806,7 +1806,6 @@ pub(crate) fn for_external(this: This) -> This {
 /// surfaces the evaluate reads. `run` is given the list of ours to record on; `resources`
 /// are kept alive until then. False, and nothing kept, for a list that is not open or not
 /// written down: the caller records at once.
-#[allow(dead_code)]
 pub(crate) fn defer_rr_evaluate(this: This, resources: &[This], run: impl FnOnce(This) + Send + 'static) -> bool {
     is_front(this) && defer_rr_on_front(front(this), resources, Box::new(run))
 }

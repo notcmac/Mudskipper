@@ -617,7 +617,7 @@ pub(crate) fn key_of_described<'a>(
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
 /// container hash, and all its graphics state holds.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn key_of<'a>(
     shaders: impl Iterator<Item = (&'a str, &'a str)>,
     graphics: Option<&GraphicsState>,

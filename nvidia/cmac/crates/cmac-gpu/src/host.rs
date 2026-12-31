@@ -1509,6 +1509,7 @@ mod copy_waits_event_tests {
 }
 
 /// A retired object, dropped on whatever thread finishes the submission.
+// (Held only to be dropped: nothing reads it.)
 struct Retired(#[allow(dead_code)] Box<dyn std::any::Any>);
 // SAFETY: what is retired is D3D12 objects (free-threaded) and the
 // reference-counted wrappers holding them, dropped once.
@@ -2587,6 +2588,7 @@ const MIN_ENTRY_BYTES: usize = 4096;
 // work reduce that allowance too. This limits count, not physical allocation size.
 const UNKNOWN_ENTRY_BYTES: usize = REAPER_BYTE_BUDGET / 64;
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReaperStats {
     pub(crate) queued_entries: usize,
@@ -2607,7 +2609,7 @@ fn reaper_entry_charge(entries: usize, bytes: usize) -> (usize, usize) {
     (entries, bytes.max(min_bytes))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn reaper_stats() -> ReaperStats {
     let pending = REAPER_PENDING_TIMESTAMPS.lock().unwrap_or_else(|e| e.into_inner());
     let queued_entries = REAPER_ENTRIES.load(Ordering::Acquire);
@@ -4092,8 +4094,6 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     crate::thinhitch::present(interval);
     let thresh = hitch_threshold_us();
     let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
-    // (Taken at every present, said in a hitch line; lane idle2-copy's hook for lane 4, 2026-12-23.)
-    let places = copylane::hitch_places();
     let smooth_us = SMOOTH_US.swap(0, Ordering::Relaxed);
     // (The frame's waits for the black box's wait columns, 2026-12-22.)
     crate::blackbox::note_waits(&h_us);
@@ -4159,9 +4159,6 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
         ds_polled_ms = ds.map(|s| ms(s.polled_us())),
         ds_work_ms = ds.map(|s| ms(s.work_us)),
         ds_detile_ms = ds.map(|s| ms(s.detile_us)),
-        // (Lane 4's sub-timers: the frame's two heaviest places of a submission, AMD cards only;
-        // the hook is lane idle2-copy's, 2026-12-23.)
-        prep_places = places.map(copylane::hitch_places_said).as_deref(),
         "hitch: frame interval exceeded threshold (CMAC_HITCH_MS; the times overlap across threads)"
     );
 }
@@ -6586,8 +6583,6 @@ pub(crate) struct HostList {
     /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
     rt_read: std::sync::atomic::AtomicBool,
     rt_write: std::sync::atomic::AtomicBool,
-    /// Ray-tracing writes noted ([`HostList::rt_write_epoch`]); never reset.
-    rt_write_epoch: std::sync::atomic::AtomicU64,
     /// A side list of ray-tracing structure builds (`crate::rtq`, `CMAC_AMD_RT_BUILD_QUEUE`): a
     /// graphics submission sends it to the second host queue ([`Host::execute_late_group`]).
     side: std::sync::atomic::AtomicBool,
@@ -12599,7 +12594,6 @@ impl Host {
                 indirect_args: Mutex::default(),
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
-                rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
                 side: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
@@ -18222,7 +18216,6 @@ impl HostList {
     pub(crate) fn note_rt_write(&self) {
         self.rt_write.store(true, Ordering::Relaxed);
         self.dirty.store(true, Ordering::Relaxed);
-        self.rt_write_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Marks the list a side list of ray-tracing structure builds (`crate::rtq`): a graphics
@@ -18246,14 +18239,6 @@ impl HostList {
             return Run::Behind(Behind::Structures);
         }
         if crate::rtq::beside_only(self.list.phases()) { Run::Beside } else { Run::Behind(Behind::Phase) }
-    }
-
-    /// 2026-12-20. How many ray-tracing writes the list has noted: a consumer compares it
-    /// to tell a structure write since.
-    #[inline(always)]
-    #[allow(dead_code)]
-    pub(crate) fn rt_write_epoch(&self) -> u64 {
-        self.rt_write_epoch.load(Ordering::Relaxed)
     }
 
     /// A command of the title's about to be recorded uses title texture
@@ -30066,7 +30051,6 @@ pub(crate) mod pix_test_support {
             indirect_args: Mutex::default(),
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
-            rt_write_epoch: std::sync::atomic::AtomicU64::new(0),
             side: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
             hudless: std::sync::atomic::AtomicU64::new(0),

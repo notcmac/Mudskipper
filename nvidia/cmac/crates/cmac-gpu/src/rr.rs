@@ -478,7 +478,6 @@ impl View {
     /// The camera of a reflection trace (`crate::rrraw`; 2026-12-22), for
     /// [`gather_raw`]: its rotation is laid out as this pass's is, and its
     /// position is the eye already (`hit::Camera::of_bytes` turns the sign).
-    #[allow(dead_code)]
     pub(crate) fn of_trace(camera: &crate::rrraw::hit::Camera) -> View {
         let (rotation, eye) = (camera.world_to_view, camera.position);
         let mut world_to_view = rotation;
@@ -950,7 +949,6 @@ impl Guides {
     /// them, the diffuse albedo the glass layer darkens (`crate::rrraw`;
     /// 2026-12-22). Only a conversion's own textures: without one the guides
     /// are the title's G-buffer itself, which nothing of ours may write.
-    #[allow(dead_code)]
     pub(crate) fn raw_targets(&self) -> Result<(crate::rrraw::guides::Targets<'_>, &ID3D12Resource), &'static str> {
         if !(self.converted && self.packed) {
             return Err("raw reflections need the converted guides");

@@ -6,6 +6,7 @@
 //! binary is part of this repository; the library is loaded at run time
 //! (`super::load`). The offsets the SDK asserts in `sl.api/sl.cpp` are asserted
 //! again in the tests below.
+// (Kept whole as the headers have it, the names no call uses too.)
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_void};

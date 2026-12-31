@@ -438,6 +438,7 @@ struct Upload {
 
 /// Objects removed from `State` during [`State::settle`] to be dropped
 /// after releasing `STATE` (and offloaded to `cmac-reaper` on the submit path).
+// (Held only to be dropped: nothing reads them.)
 #[allow(dead_code)]
 enum SettledDrop {
     Span(crate::sparse::Span),
@@ -921,7 +922,7 @@ impl State {
     /// Room for a piece of `len` bytes: its slot and offset, and the chunks
     /// it holds of a reserved buffer. `None` too (counted with no buffer)
     /// where the card has no memory for a chunk it needs.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn room(&mut self, len: u64) -> Option<Room> {
         self.room_in(len, false).unwrap_or(None)
     }

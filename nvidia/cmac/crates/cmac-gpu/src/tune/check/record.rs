@@ -469,9 +469,10 @@ pub(crate) trait Waits {
 }
 
 /// [`Waits`] as plain global barriers on a list of the layer's own.
-#[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
+#[cfg(test)]
 pub(crate) struct PlainWaits<'a>(pub(crate) &'a ID3D12GraphicsCommandList7);
 
+#[cfg(test)]
 impl Waits for PlainWaits<'_> {
     fn before_copy(&self, _: bool) {
         global(self.0, BEFORE_COPY);
@@ -482,7 +483,7 @@ impl Waits for PlainWaits<'_> {
 }
 
 /// Anything before, then copies.
-#[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
+#[cfg(test)]
 const BEFORE_COPY: Global = Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] };
 /// Copies, then anything.
 const AFTER_COPY: Global = Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] };

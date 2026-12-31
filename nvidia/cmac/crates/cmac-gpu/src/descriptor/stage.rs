@@ -888,6 +888,7 @@ impl Order {
 /// list that may name it has ended: the slots are given back and the
 /// resources let go then.
 enum Ended {
+    // (Held only to be dropped: nothing reads it.)
     Kept(#[allow(dead_code)] Arc<Kept>),
     Set(SetInner),
 }
@@ -3198,7 +3199,7 @@ pub(crate) mod ways {
 
 /// Counts for the report (diagnostics builds; nothing otherwise).
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 enum N {
     /// Kept views made: table entries' buffer views, their texture views,
     /// placed buffer views, placed texture views (kept by address); the

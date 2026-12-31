@@ -306,7 +306,6 @@ thread_local! {
 /// the clear value to make it with, `given` the title's (format first,
 /// `None` for none). Off, and for a texture that is no target: `given` as it is, after one load.
 #[allow(clippy::too_many_arguments)] // (the host description's own fields)
-#[allow(dead_code)] // (called once the registry applies this lane's hook)
 pub(crate) fn at_creation(
     given: Option<[u32; 5]>,
     format: u32,

@@ -376,8 +376,6 @@ fn switch_on(value: Option<&str>) -> bool {
 /// `Host::mips_send` asks it for its grouped flag and for retiring each piece's range with its
 /// submission (both lines together). Off this is one
 /// cached read and the scratch order is not asked.
-// (Called by the host.rs hook once the registry applies it.)
-#[allow(dead_code)]
 pub(crate) fn grouping_alone() -> bool {
     crate::amd_speed::mips::detile_group::on() && scratch_order() == Order::Ranges
 }

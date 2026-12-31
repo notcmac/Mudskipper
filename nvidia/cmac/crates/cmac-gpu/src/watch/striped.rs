@@ -595,6 +595,7 @@ fn journal_clear_range(first: usize, last: usize) {
     }
 }
 
+// (Held only to be dropped: nothing reads them.)
 #[allow(dead_code)]
 enum WwGuard {
     One(std::sync::MutexGuard<'static, ()>),
@@ -1276,6 +1277,7 @@ fn wait_off_lock_open_range(from: usize, to: usize) {
     }
 }
 
+// (Held only to be dropped: nothing reads them.)
 #[allow(dead_code)]
 enum BlockStripeGuard {
     One(std::sync::MutexGuard<'static, ()>),
@@ -2615,7 +2617,7 @@ fn try_open_guarded_inner(at: usize) -> (bool, bool, bool) {
     let _stripe = BLOCK_LOCKS[stripe_idx]
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    #[allow(unused_mut)]
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
     let mut observed_any = false;
     for _ in 0..2 {
         let mut g = guards_mut();

@@ -79,7 +79,6 @@ pub const fn start_for(before_world: bool, warp_on: bool) -> Option<Start> {
 /// called from the waiting thread, and then this says no, so the build goes on as before.
 ///
 /// Off (and on every other card): false, one atomic load; nothing is started.
-#[cfg_attr(not(test), allow(dead_code))] // until the registry applies the hook
 pub fn defer(warp_on: bool, make: fn() -> bool) -> bool {
     // The waiting thread's own call back: build now.
     if STATE.load(Ordering::Acquire) == BUILDING {

@@ -100,7 +100,6 @@ pub(crate) struct Batch<'a> {
 
 /// Opens a batch on `list` when `want` and the switch is on, and no batch is open on this thread;
 /// else a batch that does nothing. Records nothing and does not count as a command on `list`.
-#[allow(dead_code)] // until the registry applies the hooks
 pub(crate) fn open(list: &crate::rec::Rec, want: bool) -> Batch<'_> {
     if !(want && on()) {
         return Batch { list: None };
@@ -166,14 +165,12 @@ fn put_in(list: &ID3D12GraphicsCommandList, barrier: D3D12_RESOURCE_BARRIER, now
 /// A transition of the layer's own about to be recorded on `list` (`HostList::own_use`, and the
 /// through buffer's COPY_SOURCE -> COMMON): held while a batch is open on it, else recorded as
 /// one call, as before.
-#[allow(dead_code)] // until the registry applies the hooks
 pub(crate) fn put(list: &ID3D12GraphicsCommandList, barrier: D3D12_RESOURCE_BARRIER) {
     put_in(list, barrier, false);
 }
 
 /// A transition ahead of a command (the through buffer's COMMON -> COPY_DEST, COPY_DEST ->
 /// COPY_SOURCE): recorded now, with what a batch open on `list` holds ahead of it in the one call.
-#[allow(dead_code)] // until the registry applies the hooks
 pub(crate) fn put_now(list: &ID3D12GraphicsCommandList, barrier: D3D12_RESOURCE_BARRIER) {
     put_in(list, barrier, true);
 }

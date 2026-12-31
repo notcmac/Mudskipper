@@ -1669,7 +1669,6 @@ pub(crate) fn generated_each() -> u32 {
 /// a menu.
 static RESERVED_EACH: AtomicU32 = AtomicU32::new(0);
 
-#[allow(dead_code)]
 pub(crate) fn reserved_generated_each() -> u32 {
     if live() { RESERVED_EACH.load(Relaxed) } else { 0 }
 }
@@ -1721,7 +1720,7 @@ pub(crate) fn status() -> Option<String> {
 }
 
 /// A line for the frame-rate report.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn line(frames: f64) {
     if !live() {
         return;

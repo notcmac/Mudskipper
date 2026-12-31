@@ -145,7 +145,7 @@ pub(super) enum Kind {
 /// `SetGraphicsRootSignature(`, `SetDescriptorHeaps(`, `SetPipelineState(`, `SetPipelineState1(`.)
 pub(super) const SITES: &[(&str, usize, Kind)] = &[
     ("indirect.rs", 6, Kind::Injected),
-    ("light.rs", 10, Kind::Injected),
+    ("light.rs", 6, Kind::Injected),
     // The purple-smoke clean-up after the see-through light's dispatch (in-dev-2.2.5, 2026-12-25).
     ("light/smoke.rs", 3, Kind::Injected),
     // Two in `Pass::bind`; one in a self test on a list of its own.

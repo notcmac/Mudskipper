@@ -28,8 +28,6 @@
 //! exist, so that the callers need no conditions (the byte since 2026-12-10,
 //! for `crate::cardmem::placeline`).
 
-#![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
-
 /// Who scheduled a refresh of a host copy.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]

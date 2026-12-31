@@ -508,7 +508,6 @@ pub(crate) fn meeting(from: usize, to: usize) -> Vec<Arc<Final>> {
 #[repr(u8)]
 pub(crate) enum Ended {
     /// An event of the title's over them (counted only).
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     Replaced,
     /// `xmem_stream_free_single_chunk_q`.
     Released,

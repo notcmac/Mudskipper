@@ -55,7 +55,7 @@
 //!
 //! The call sites are the dispatch-path integration lane's (wave 3): B2's pick reads
 //! [`ticket`] (or [`confirm_ticket`]); `draw.rs` calls [`before`] / [`after`] around the host
-//! `Dispatch` (and [`list_before`] / [`list_after`] while [`listing`]); `host.rs` calls
+//! `Dispatch` (and [`list_before`] / [`after`] while [`listing`]); `host.rs` calls
 //! [`close`] beside `cardzones::close`, [`landed`] in the landing loop (with `uses` counted while
 //! [`active`]), and [`frame`] beside `cardzones::frame`. The list's reset is already wired:
 //! `cardzones::OnList::reset` calls [`OnList::reset`] (never harvests; see there).
@@ -926,26 +926,10 @@ pub(crate) fn poll() -> Option<Verdict> {
     lock(&DONE).take()
 }
 
-/// The A/A check's state saved from an earlier run (B5's file): `true` passed, `false` failed.
-/// A failure refuses real duels for its own run only: a saved one is not a failure of this run
-/// but one strike of it ([`aa_loaded`]), so the check runs again, a pass clears it, and one more
-/// failure marks this run failed.
-#[allow(dead_code)] // (`tuning.bin` keeps no A/A result yet: each run checks once; wave 4.)
-pub(crate) fn aa_known(passed: bool) {
-    let (state, fails) = aa_loaded(passed);
-    AA.store(state, Relaxed);
-    AA_FAILS.store(fails, Relaxed);
-}
-
 /// Whether the A/A check of `program`'s kind passed on this PC: the draws' own for a pixel
 /// program (§5b), else [`aa_passed`]'s. B2's driver asks this before a duel of `program`.
 pub(crate) fn aa_passed_for(program: u64) -> bool {
     aa_of(is_draw_program(program)).0.load(Relaxed) == AA_PASSED
-}
-
-/// The A/A state and this run's failures from a saved result ([`aa_known`]).
-const fn aa_loaded(passed: bool) -> (u8, u8) {
-    if passed { (AA_PASSED, 0) } else { (0, AA_TRIES - 1) }
 }
 
 /// The A/A state and this run's failures after one A/A verdict (`passed`), from `state` and
@@ -1033,20 +1017,6 @@ pub(crate) fn confirm_start(set: &[(u64, u8, VariantId)], card_bound: bool) -> R
 /// B6: the finished confirmation's verdict, once.
 pub(crate) fn confirm_poll() -> Option<ConfirmVerdict> {
     lock(&CONFIRMED).take()
-}
-
-/// Ends a confirmation with nothing kept (inconclusive).
-#[allow(dead_code)] // (No early stop is wired in v1: a confirmation runs to its verdict.)
-pub(crate) fn confirm_stop() {
-    let mut g = lock(&CONFIRM);
-    if MODE.load(Relaxed) == CONFIRMING {
-        MODE.store(IDLE, Relaxed);
-    }
-    if let Some(c) = g.take() {
-        let v = c.verdict(ConfirmOutcome::Inconclusive, stats(&c.q.quads));
-        drop(g);
-        confirm_finished(v);
-    }
 }
 
 fn confirm_finished(v: ConfirmVerdict) {
@@ -1309,13 +1279,6 @@ fn close_open(list: &HostList, m: &mut DuelMarks) {
     m.open = false;
 }
 
-/// [`after`] for the listing.
-#[inline]
-#[allow(dead_code)] // (`draw.rs` calls [`after`] for both.)
-pub(crate) fn list_after(list: &HostList) {
-    after(list);
-}
-
 /// At the close of `list` (beside `cardzones::close`): its pairs into its read-back buffer.
 pub(crate) fn close(list: &HostList) {
     let on = &list.zones.duel;
@@ -1440,7 +1403,7 @@ static LISTING_FRAMES: AtomicU64 = AtomicU64::new(0);
 static LISTED_LISTS: AtomicU64 = AtomicU64::new(0);
 static LISTING_FULL: AtomicU64 = AtomicU64::new(0);
 
-/// Whether the listing runs: then `draw.rs` calls [`list_before`] / [`list_after`] around
+/// Whether the listing runs: then `draw.rs` calls [`list_before`] / [`after`] around
 /// every compute dispatch. One load.
 #[inline(always)]
 pub(crate) fn listing() -> bool {
@@ -2150,21 +2113,15 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_aa_failure_is_one_strike_of_this_run_not_a_failure_for_ever() {
-        // In a run: two failures fail it, and a later pass does not undo that.
+    fn one_aa_failure_is_a_strike_and_two_stay_for_the_run() {
         let (s, f) = aa_after(0, 0, false);
         assert_eq!((s, f), (0, 1));
+        // A pass after one failure clears it.
+        assert_eq!(aa_after(s, f, true).0, AA_PASSED);
+        // Two failures fail the run, and a later pass does not undo that.
         let (s, f) = aa_after(s, f, false);
         assert_eq!(s, AA_FAILED);
         assert_eq!(aa_after(s, f, true).0, AA_FAILED);
-        // A failure saved from an earlier run: real duels wait, the check runs again, and a
-        // pass now clears it.
-        let (s, f) = aa_loaded(false);
-        assert_ne!(s, AA_FAILED);
-        assert_eq!(aa_after(s, f, true).0, AA_PASSED);
-        // One more failure in this run marks it failed.
-        assert_eq!(aa_after(s, f, false).0, AA_FAILED);
-        assert_eq!(aa_loaded(true), (AA_PASSED, 0));
     }
 
     #[test]

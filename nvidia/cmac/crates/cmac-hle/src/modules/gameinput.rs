@@ -1061,7 +1061,6 @@ pub struct Device {
 /// follows the public layout and is zero where we have nothing to say.
 #[repr(C)]
 #[derive(Default)]
-#[allow(dead_code)] // read by title code
 struct DeviceInfo {
     size: u32,
     vendor: u16,

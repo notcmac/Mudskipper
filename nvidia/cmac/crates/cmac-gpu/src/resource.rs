@@ -1404,7 +1404,6 @@ pub(crate) struct HostTexture {
     flags: u32,
     /// Whether its contents come from title memory ([`fills`]), for the
     /// memory line ([`census`]).
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     filled: bool,
     /// Its contents went up at one of the title's events (`crate::texevents`,
     /// the video write-back) since it was made.

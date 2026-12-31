@@ -3,6 +3,7 @@
 //! `bcpack.rs` must give the bytes this one gives, and the same errors, on
 //! every input. Left as it was; do not speed it up.
 
+// (The whole decoder is kept to compare with; the tests in the tree use a part of it.)
 #![allow(dead_code)]
 
 use std::fmt;

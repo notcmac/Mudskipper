@@ -150,7 +150,6 @@ impl<T> KeptSlots<T> {
         self.stripes[s].0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
     fn len(&self) -> usize {
         self.slots.len()
     }
@@ -235,7 +234,6 @@ fn sweep_released<T>(
 }
 
 impl<T: Clone> KeptSlots<T> {
-    #[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
     fn get_cloned(&self, index: usize) -> Option<T> {
         self.with_slot(index, |slot| slot.clone()).flatten()
     }
@@ -1305,7 +1303,6 @@ pub(crate) mod drawstat {
     /// The processor's tick count.
     pub(crate) fn ticks() -> u64 {
         // SAFETY: reads the time stamp counter.
-        #[allow(unused_unsafe)]
         unsafe {
             core::arch::x86_64::_rdtsc()
         }
@@ -5351,7 +5348,6 @@ pub(crate) struct TextureUse {
     pub(crate) placed: Option<View>,
     /// The host side of the view (as placed).
     pub(crate) side: TextureSide,
-    #[allow(dead_code)]
     _pin: Option<crate::resource::PlacedPin>,
 }
 

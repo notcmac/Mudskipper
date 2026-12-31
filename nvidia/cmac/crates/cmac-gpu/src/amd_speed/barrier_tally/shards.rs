@@ -110,7 +110,6 @@ fn shard_add(plain: &AtomicU64, slot: usize, n: u64) {
 /// One add, `on` the caller's reading of [`on`]: off, the plain shared add of before.
 #[inline]
 // (`drawn`, `dispatched`, `read`: `crate::draw`'s, through a hook there.)
-#[allow(dead_code)]
 pub(crate) fn add_in(on: bool, plain: &AtomicU64, slot: usize, n: u64) {
     if on {
         shard_add(plain, slot, n);
@@ -133,20 +132,17 @@ pub(crate) fn tally(plain: &AtomicU64, slot: usize, n: u64) {
 
 /// `crate::draw`'s draw: `DRAWN` (`plain`) plus one.
 #[inline]
-#[allow(dead_code)]
 pub(crate) fn drawn(plain: &AtomicU64) {
     add_in(on(), plain, DRAWN, 1);
 }
 
 /// `crate::draw`'s dispatch: `DISPATCHED` (`plain`) plus one.
 #[inline]
-#[allow(dead_code)]
 pub(crate) fn dispatched(plain: &AtomicU64) {
     add_in(on(), plain, DISPATCHED, 1);
 }
 
 /// Every shard's count of `slot` (0, and no lock, while no shard was made).
-#[allow(dead_code)]
 pub(crate) fn sum(slot: usize) -> u64 {
     if !ANY.load(Relaxed) {
         return 0;
@@ -159,7 +155,6 @@ pub(crate) fn sum(slot: usize) -> u64 {
 
 /// A reading of a sharded counter: the shared one and every shard's.
 #[inline]
-#[allow(dead_code)]
 pub(crate) fn read(plain: &AtomicU64, slot: usize) -> u64 {
     plain.load(Relaxed).wrapping_add(sum(slot))
 }

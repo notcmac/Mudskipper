@@ -1821,7 +1821,6 @@ impl Drop for Feature {
 }
 
 /// Whether a Ray Reconstruction feature is held.
-#[allow(dead_code)]
 pub(crate) fn rr_resident() -> bool {
     keep::rr_resident()
 }

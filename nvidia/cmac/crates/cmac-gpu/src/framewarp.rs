@@ -1748,20 +1748,13 @@ impl Drop for NgxLatewarpState {
 // Exactly one query pair can be in flight. The list holds a unique ticket
 // and the engine owns the slot. Dropping a list never locks the engine.
 #[derive(Debug, PartialEq, Eq)]
-enum Gate<F> {
-    Reserved,
-    Private { owner: F, sent: u64 },
+enum Gate {
     Direct { before: u64 },
     Sealed(u64),
     Quarantined,
 }
 
-impl<F: PartialEq> Gate<F> {
-    fn private_ready(&self, fence: &F, finished: u64) -> bool {
-        matches!(self, Self::Private { owner, sent }
-            if owner == fence && finished != u64::MAX && finished >= *sent)
-    }
-
+impl Gate {
     fn direct_ready(&mut self, live: bool, started: u64, finished: u64) -> bool {
         if let Self::Direct { before } = *self {
             // This is the next serialized host present. Its predecessor
@@ -1779,30 +1772,18 @@ impl<F: PartialEq> Gate<F> {
 }
 
 struct Ticket {
-    // Read by `bind_private`.
-    #[allow(dead_code)]
-    serial: u64,
     _heap: ID3D12QueryHeap,
     _readback: ID3D12Resource,
 }
 
-struct Sample<T, F> {
+struct Sample<T> {
     ticket: Weak<T>,
-    serial: u64,
     generation: u64,
     publish: bool,
-    gate: Gate<F>,
+    gate: Gate,
 }
 
-impl<T, F: PartialEq> Sample<T, F> {
-    fn abandoned(&self) -> bool {
-        self.gate == Gate::Reserved && self.ticket.upgrade().is_none()
-    }
-
-    fn matches(&self, ticket: &Arc<T>, serial: u64) -> bool {
-        self.serial == serial && self.ticket.as_ptr() == Arc::as_ptr(ticket) && self.gate == Gate::Reserved
-    }
-
+impl<T> Sample<T> {
     fn read(self, generation: u64, read: impl FnOnce() -> Option<[u64; 2]>, freq: u64) -> Option<u32> {
         if !self.publish || self.generation != generation {
             return None;
@@ -1815,7 +1796,7 @@ struct GpuTimer {
     heap: ID3D12QueryHeap,
     readback: ID3D12Resource,
     freq: u64,
-    pending: Option<Sample<Ticket, ID3D12Fence>>,
+    pending: Option<Sample<Ticket>>,
 }
 
 fn sample_us([start, end]: [u64; 2], freq: u64) -> Option<u32> {
@@ -1842,22 +1823,16 @@ impl GpuTimer {
         Some(Self { heap, readback, freq, pending: None })
     }
 
-    fn reserve(&mut self, serial: u64, _path: WarpPath, generation: u64) -> Option<Arc<Ticket>> {
-        if let Some(sample) = &self.pending {
-            if !sample.abandoned() {
-                return None;
-            }
-            // A private recording abandoned before submission.
-            self.pending = None;
+    fn reserve(&mut self, _path: WarpPath, generation: u64) -> Option<Arc<Ticket>> {
+        if self.pending.is_some() {
+            return None;
         }
         let ticket = Arc::new(Ticket {
-            serial,
             _heap: self.heap.clone(),
             _readback: self.readback.clone(),
         });
         self.pending = Some(Sample {
             ticket: Arc::downgrade(&ticket),
-            serial,
             generation,
             publish: false,
             // Every path is recorded on the host's present list here: the host's flight
@@ -1934,24 +1909,6 @@ pub(crate) struct WarpWork {
     ticket: Option<Arc<Ticket>>,
 }
 
-impl WarpWork {
-    // Own-list DLSS-G path; here every warp is on the host's list (eserve).
-    #[allow(dead_code)]
-    pub(crate) fn bind_private(&self, fence: &ID3D12Fence, sent: u64, ran: bool) {
-        let Some(ticket) = &self.ticket else { return };
-        with_timer(|timer| {
-            let Some(sample) = timer.pending.as_mut() else { return };
-            if sample.matches(ticket, ticket.serial) {
-                if ran {
-                    sample.gate = Gate::Private { owner: fence.clone(), sent };
-                } else {
-                    timer.pending = None;
-                }
-            }
-        });
-    }
-}
-
 fn with_timer(f: impl FnOnce(&mut GpuTimer)) {
     if let Some(engine) = ENGINE.get() {
         let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());
@@ -1959,16 +1916,6 @@ fn with_timer(f: impl FnOnce(&mut GpuTimer)) {
             f(timer);
         }
     }
-}
-
-// Own-list DLSS-G path; here every warp is on the host's list (eserve).
-#[allow(dead_code)]
-pub(crate) fn finish_private(fence: &ID3D12Fence, finished: u64) {
-    with_timer(|timer| {
-        if timer.pending.as_ref().is_some_and(|s| s.gate.private_ready(fence, finished)) {
-            timer.harvest();
-        }
-    });
 }
 
 pub(crate) fn finish_direct(host: &Host) {
@@ -2298,9 +2245,8 @@ pub(crate) fn record_warp(
     if eng.timer.is_none() {
         eng.timer = GpuTimer::new(host);
     }
-    let serial = eng.frame_counter;
-    if serial % 8 == 1 && let Some(timer) = &mut eng.timer {
-        work.ticket = timer.reserve(serial, path, c.generation);
+    if eng.frame_counter % 8 == 1 && let Some(timer) = &mut eng.timer {
+        work.ticket = timer.reserve(path, c.generation);
     }
     let time_this = work.ticket.is_some();
 
@@ -2419,27 +2365,15 @@ mod tests {
     }
 
     #[test]
-    fn tickets_cancel_only_unsubmitted_work_and_harvest_once() {
-        let ticket = Arc::new(());
-        let sample = |publish, gate: Gate<u64>| Sample {
-            ticket: Arc::downgrade(&ticket), serial: 1, generation: 3, publish, gate,
-        };
-        let reserved = sample(false, Gate::Reserved);
-        assert!(!reserved.abandoned());
-        assert!(reserved.matches(&ticket, 1));
-        assert!(!reserved.matches(&ticket, 9));
-        assert!(!reserved.matches(&Arc::new(()), 1));
-        let submitted = || Gate::Private { owner: 1, sent: 7 };
-        assert_eq!(sample(false, submitted()).read(3, || panic!(), 1), None);
-        assert_eq!(sample(true, submitted()).read(4, || panic!(), 1), None);
-        assert_eq!(sample(true, submitted()).read(3, || None, 1), None);
-        let mut pending = Some(sample(true, submitted()));
-        drop(ticket);
-        assert!(reserved.abandoned());
-        assert!(!pending.as_ref().unwrap().abandoned());
+    fn a_sample_is_read_once_and_only_for_its_own_generation() {
+        let sample = |publish| Sample { ticket: Weak::<()>::new(), generation: 3, publish, gate: Gate::Sealed(7) };
+        assert_eq!(sample(false).read(3, || panic!(), 1), None);
+        assert_eq!(sample(true).read(4, || panic!(), 1), None);
+        assert_eq!(sample(true).read(3, || None, 1), None);
+        let mut pending = Some(sample(true));
         let mut reads = 0;
         for done in [6, 7, 8] {
-            if pending.as_ref().is_some_and(|s| s.gate.private_ready(&1, done)) {
+            if pending.as_mut().is_some_and(|s| s.gate.direct_ready(false, 9, done)) {
                 let us = pending.take().unwrap().read(3, || { reads += 1; Some([1, 11]) }, 1_000_000);
                 assert_eq!(us, Some(10));
             }
@@ -2468,32 +2402,20 @@ mod tests {
 
     #[test]
     fn direct_timer_seals_one_conservative_bound_or_quarantines() {
-        let mut direct = Gate::<u64>::Direct { before: 6 };
+        let mut direct = Gate::Direct { before: 6 };
         assert!(!direct.direct_ready(true, 9, 7));
         assert_eq!(direct, Gate::Sealed(9));
         assert!(!direct.direct_ready(false, 12, 8));
         assert!(direct.direct_ready(false, 15, 9));
         assert!(!direct.direct_ready(false, 15, u64::MAX));
-        let mut sync = Gate::<u64>::Direct { before: 6 };
+        let mut sync = Gate::Direct { before: 6 };
         assert!(sync.direct_ready(true, 7, 7));
         for (live, started) in [(false, 7), (true, 6), (true, u64::MAX)] {
-            let mut abandoned = Gate::<u64>::Direct { before: 6 };
+            let mut abandoned = Gate::Direct { before: 6 };
             assert!(!abandoned.direct_ready(live, started, 7));
             assert_eq!(abandoned, Gate::Quarantined);
             assert!(!abandoned.direct_ready(true, 20, 20));
         }
-    }
-
-    #[test]
-    fn private_timer_requires_matching_owner_and_valid_fence() {
-        let mut gate = Gate::Private { owner: 1, sent: 7 };
-        assert!(!gate.direct_ready(true, 8, 8));
-        assert!(!gate.private_ready(&2, 7));
-        assert!(!gate.private_ready(&1, 6));
-        assert!(!gate.private_ready(&1, u64::MAX));
-        assert!(gate.private_ready(&1, 7));
-        assert!(gate.private_ready(&1, 8));
-        assert!(!Gate::Reserved.private_ready(&1, 8));
     }
 
     #[test]

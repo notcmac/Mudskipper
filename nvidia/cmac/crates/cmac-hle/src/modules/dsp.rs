@@ -37,8 +37,6 @@ use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
-// (Mudskipper's analysis fields and counts for its log: not all read here.)
-#[allow(dead_code)]
 mod convolve;
 
 use convolve::{Convolver, Layout, Ramp};

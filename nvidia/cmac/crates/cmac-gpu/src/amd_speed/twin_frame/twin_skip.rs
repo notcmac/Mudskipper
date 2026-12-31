@@ -13,7 +13,7 @@
 //! With the switch on, the copy in is not recorded at the barrier but held for the list
 //! ([`defer`]); it is recorded later, at the first of:
 //! - a use of the depth texture on the list (`HostList::uses`, before anything of the use is
-//!   recorded, [`at_use`]);
+//!   recorded, [`at_use_as`]);
 //! - any other title barrier call on the list (enhanced or console, [`at_barrier`]);
 //! - a copy out of the twin with another range ([`at_out`]);
 //! - the list's close (`HostList::prepare_close`, first thing, [`at_close`]).
@@ -35,10 +35,6 @@
 //! [`EVENT`] every 5 s window with anything held. Off (unset, or any other card, NVIDIA's included)
 //! [`defer`] answers false at its first load, nothing is ever held, and every `at_*` returns at one
 //! atomic load with nothing: the recorded commands are today's.
-
-// (The entries are called once the registry applies the hook requests,
-// p04-a1; drop this line then.)
-#![allow(dead_code)]
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -211,13 +207,6 @@ pub(crate) fn defer(list: usize, depth: &std::sync::Arc<HostTexture>, twin: &std
     mirror(&book);
     HELD.fetch_add(1, Relaxed);
     true
-}
-
-/// The held copies in of the depth texture `depth` (its host texture's raw pointer) on `list`, to
-/// record now, for a use of no known state ([`at_use_as`] with none). One load with none held.
-#[inline]
-pub(crate) fn at_use(list: usize, depth: usize) -> Vec<Due> {
-    at_use_as(list, depth, 0)
 }
 
 /// `crate::host`'s `HostList::uses` (hook request), first thing: the held copies in of the depth
@@ -407,7 +396,7 @@ mod tests {
             crate::amd_speed::test_card(amd, || {
                 assert!(!on());
                 assert_eq!(COUNT.load(Relaxed), 0);
-                assert!(at_use(1, 2).is_empty());
+                assert!(at_use_as(1, 2, 0).is_empty());
                 assert!(at_barrier(1).is_empty());
                 assert!(at_close(1).is_empty());
                 at_open(1);

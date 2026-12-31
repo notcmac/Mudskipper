@@ -27,9 +27,6 @@ use std::sync::Mutex;
 use super::w0;
 
 // p15-a1: the mip handles' lists and the CPU's detiles (its own module comment).
-// (`Host::mips_send`'s two calls wait on the registry's host.rs hook: until then only the detile
-// counts are called.)
-#[cfg_attr(not(test), allow(dead_code))]
 mod sends;
 // p17-a4: the AMD default for the kept mip textures' ceiling (its own module comment).
 pub(crate) mod kept_default;
@@ -47,9 +44,7 @@ pub(crate) mod detile_group;
 pub(crate) mod budget;
 // sc-streaming-07: the filled-levels watch with fewer memory looks (its own module comment).
 pub(crate) mod filled;
-#[allow(unused_imports)]
-pub(crate) use sends::{EV_CPU_DETILE, EV_CPU_DETILE_WHY, EV_LIST_KINDS, EV_LIST_LONG, EV_LISTS, list_began, list_sent};
-pub(crate) use sends::{Why, cpu_began, cpu_took, declined, to_card, to_cpu};
+pub(crate) use sends::{Why, cpu_began, cpu_took, declined, list_began, list_sent, to_card, to_cpu};
 
 /// `amd.w0.kept_drops`: the kept mip textures dropped since the start, by cause. Words: for the
 /// ceiling, for the budget, by age, all three. aux 0.

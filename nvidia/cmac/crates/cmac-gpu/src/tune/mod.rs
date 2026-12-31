@@ -1812,12 +1812,6 @@ pub(crate) fn chosen() -> Vec<(u64, VariantId)> {
     with_run(Run::chosen).unwrap_or_default()
 }
 
-/// What to try of `program`, in order: the starting pack's first, then B1's.
-#[cfg_attr(not(test), allow(dead_code))] // (Its callers are tests; wave 3.)
-pub(crate) fn candidates(program: u64) -> Vec<VariantId> {
-    with_run(|r| if r.mode.works() { r.candidates(program) } else { Vec::new() }).unwrap_or_default()
-}
-
 /// B2, making a rewrite search candidate (`spare` not 0, §6c): its chain as the translator's,
 /// `None` when the chain is not known or banned (it is not made then).
 pub(crate) fn search_chain(program: u64, variant: VariantId) -> Option<cmac_shader::emit::RewriteChain> {
@@ -2923,7 +2917,7 @@ mod tests {
         assert!(!dir.exists(), "no folder, no file, no marker");
         assert!(!may_run_live(1, v(1), LiveUse::Chosen));
         assert_eq!((ARMED.load(Relaxed), ACTIVE.load(Relaxed)), (0, 0));
-        assert!(chosen().is_empty() && candidates(1).is_empty());
+        assert!(chosen().is_empty());
         assert_eq!(made(1, v(1), [0; 16], [0; 16]), Use::Original);
     }
 
