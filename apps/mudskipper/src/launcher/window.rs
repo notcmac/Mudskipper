@@ -2601,11 +2601,26 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
 /// run is over (`DONE`).
 fn saved(window: HWND) {
     if !BUSY.load(Ordering::Acquire) {
-        let _ = keep(&chosen(window));
+        let kept = keep(&chosen(window));
+        if let Err(e) = &kept {
+            tracing::warn!(error = %format!("{e:#}"), "the settings could not be written");
+        }
+        // (The profile in use is written before, where one was picked.)
+        if to_say_not_kept(kept.is_ok() & !profiles::BASE_NOT_KEPT.swap(false, Ordering::AcqRel)) {
+            let said = format!("{}\n{}", t("launcher.pop.not_saved.title"), t("launcher.pop.not_saved.text"));
+            ask::toast_about(window, "not-saved", Tone::Bad, &said);
+        }
     }
     // (2026-12-10, the shell's joins: a choice that changes what the next
     // run needs, the engine or DLSS, is looked at again at once.)
     look_again(window, false);
+}
+
+/// Whether to say that what was chosen was not `kept`: once a run (2026-12-31; nothing was said,
+/// and the next start had the old settings).
+fn to_say_not_kept(kept: bool) -> bool {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    !kept && !SAID.swap(true, Ordering::AcqRel)
 }
 
 /// The Components page and the PC checks looked at again for the choices
@@ -2899,8 +2914,7 @@ pub(super) fn playing(window: HWND, pid: u32) {
         }
     });
     super::music::listen(pid);
-    // (2026-12-08: the launcher no longer closes with the game; see
-    // `closes_with_the_game`.)
+    // (2026-12-08: the launcher no longer closes with the game.)
     // (2026-12-22. A box that asked about the preparing has nothing left to ask.)
     // SAFETY: a message to our window (gone: not delivered).
     unsafe { PostMessageW(window, ask::WAKE, 1, 0) };
@@ -2919,16 +2933,6 @@ fn game_shows(window: HWND) {
             PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
         }
     }
-}
-
-/// Whether the launcher closes when a run of `job` ends with `code`, the
-/// game having been played. Never since 2026-12-08. From 2026-12-07 it closed when the game ended as a
-/// player closing it ends it (Alt+F4 or its window: exit code 0); now the
-/// launcher stays open and comes to the front, saying the game ended, ready
-/// to play again. Closing the launcher itself while the game runs still
-/// closes it once the game has ended (`CLOSE_WHEN_DONE`). Both engines.
-fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
-    false
 }
 
 /// The player pressed Check for updates and has not been answered yet.
@@ -4244,15 +4248,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             unsafe { DestroyWindow(window) };
             0
         }
-        DONE if closes_with_the_game(PLAYING.swap(false, Ordering::AcqRel), l == Job::Play as LPARAM, w as u32) => {
-            // The game was closed (Alt+F4 or its window): the launcher
-            // closes too, choices kept, and does not come back (2026-12-07). Both engines.
-            let _ = keep(&chosen(window));
-            // SAFETY: our window.
-            unsafe { DestroyWindow(window) };
-            0
-        }
+        // (However the game ended, the launcher stays open and says so, 2026-12-08.)
         DONE => {
+            PLAYING.store(false, Ordering::Release);
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             // The compile before play is over (2026-12-06): PLAY again. A box
             // that asked about it goes, and what was said of it (2026-12-22).
@@ -4837,14 +4835,12 @@ mod tests {
         assert_eq!(picked_game(&game), Picked::PcGame);
     }
 
-    /// The launcher stays open when the game ends, however it ends
-    /// (2026-12-08; it closed on Alt+F4 from 2026-12-07).
+    /// What could not be written is said once a run.
     #[test]
-    fn the_launcher_stays_open_when_the_played_game_is_closed() {
-        assert!(!closes_with_the_game(true, true, 0), "Alt+F4: the launcher stays open");
-        assert!(!closes_with_the_game(true, true, 0xC000_0005), "a crash: the launcher shows what went wrong");
-        assert!(!closes_with_the_game(false, true, 0), "the game never started");
-        assert!(!closes_with_the_game(true, false, 0), "a compile job, not the game");
+    fn settings_not_kept_are_said_once() {
+        assert!(!to_say_not_kept(true));
+        assert!(to_say_not_kept(false));
+        assert!(!to_say_not_kept(false) && !to_say_not_kept(true));
     }
 
     #[test]
