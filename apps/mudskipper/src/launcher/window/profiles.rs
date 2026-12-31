@@ -279,12 +279,13 @@ const POTATO_KEYS: [(&str, &str); 9] = [
 
 /// Potato's levels of the game's own settings: every one of them off or at its lowest
 /// (2026-12-24), but those of
-/// [`POTATO_LEFT`].
+/// [`POTATO_LEFT`], and since 2026-12-31 the three of the light, one level up: at Low black
+/// spots come and go on walls and pillars from one frame to the next.
 const POTATO_LEVELS: [(&str, &str); 72] = [
-    ("ambient_lighting_quality", "low"),
-    ("global_illumination_quality", "low"),
+    ("ambient_lighting_quality", "medium"),
+    ("global_illumination_quality", "medium"),
     ("hair_quality", "low"),
-    ("lighting_quality", "low"),
+    ("lighting_quality", "medium"),
     ("particle_quality", "low"),
     ("reflection_quality", "low"),
     ("subsurface_scatter_quality", "low"),
@@ -1172,7 +1173,7 @@ const OLD_IDS: [&str; 5] = ["cmac", "max_fps", "performance", "balanced", "quali
 const BASE_FILE: &str = "profile-in-use.txt";
 /// The day the presets' own settings last changed, the second line of [`BASE_FILE`] (2026-12-26):
 /// a preset kept there without it was picked in an earlier launcher.
-const PRESETS_OF: &str = "2026-12-30";
+const PRESETS_OF: &str = "2026-12-31";
 /// The day from which a row of [`START_LAYERED`] set beside a preset is a change of it
 /// ([`same_layers`]).
 const LAYERS_OF: &str = "2026-12-29";
@@ -1183,10 +1184,11 @@ const LAYERS_OF: &str = "2026-12-29";
 /// Best picture's upscaler mode, on every card. On 2026-12-29 Performance, on every card, and
 /// Balanced's rays from High to Medium: no change on an RTX card, where the two are the same
 /// ([`rt_level_on`]), nor on a small card, which has none; and Potato on an AMD card
-/// ([`AMD_POTATO_LEFT`]). On 2026-12-30 Best picture, on every card ([`best_picture`]).
+/// ([`AMD_POTATO_LEFT`]). On 2026-12-30 Best picture, on every card ([`best_picture`]). On
+/// 2026-12-31 Potato's light, on every card ([`POTATO_LEVELS`]).
 fn renewed(index: usize, maker: Maker, small: bool) -> Option<&'static str> {
     match index {
-        POTATO if maker == Maker::Amd => Some("2026-12-29"),
+        POTATO => Some("2026-12-31"),
         LOW => Some("2026-12-29"),
         MEDIUM if maker != Maker::NvidiaRtx && !small => Some("2026-12-29"),
         MEDIUM | HIGH => Some("2026-12-26"),
@@ -1937,7 +1939,7 @@ fn renew_text(index: usize, maker: Maker) -> &'static str {
     match index {
         LOW | MEDIUM => "launcher.pop.renew.faster",
         ULTRA => "launcher.pop.renew.best",
-        _ if maker == Maker::NvidiaRtx => "launcher.pop.renew.finer",
+        _ if maker == Maker::NvidiaRtx && index != POTATO => "launcher.pop.renew.finer",
         _ => "launcher.pop.renew.sharper",
     }
 }
@@ -2632,6 +2634,8 @@ mod tests {
             let least = match key {
                 // (Shaded in larger blocks: the coarser picture.)
                 "vrs_enabled" => "on",
+                // (Black spots at Low.)
+                "ambient_lighting_quality" | "global_illumination_quality" | "lighting_quality" => "medium",
                 _ if last => f.values[f.values.len() - 1],
                 _ => f.values[0],
             };
@@ -2793,15 +2797,15 @@ mod tests {
                 for n in 0..CUSTOM {
                     // Picked in a launcher of 2026-12-26: Performance everywhere; Balanced only where
                     // its rays went from High to Medium, so on no RTX card and on none under 10.5 GB.
-                    // And Potato on an AMD card (2026-12-30: it was never asked about).
-                    let amd_potato = n == POTATO && maker == Maker::Amd;
-                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small || amd_potato || n == ULTRA;
+                    // And Potato, whose light went up on 2026-12-31.
+                    let new = n == LOW || n == MEDIUM && maker != Maker::NvidiaRtx && !small || n == POTATO || n == ULTRA;
                     assert_eq!(asked(maker, small, &format!("{}\n2026-12-26\n", IDS[n])), new.then_some(n), "{maker:?} small={small}");
-                    // Picked in one of 2026-12-29: Best picture alone.
-                    assert_eq!(asked(maker, small, &format!("{}\n2026-12-29\n", IDS[n])), (n == ULTRA).then_some(n), "{maker:?} small={small}");
-                    // Picked before that: every one but another card's Potato.
+                    // Picked in one of 2026-12-29: Best picture and Potato; of 2026-12-30: Potato alone.
+                    assert_eq!(asked(maker, small, &format!("{}\n2026-12-29\n", IDS[n])), (n == ULTRA || n == POTATO).then_some(n), "{maker:?} small={small}");
+                    assert_eq!(asked(maker, small, &format!("{}\n2026-12-30\n", IDS[n])), (n == POTATO).then_some(n), "{maker:?} small={small}");
+                    // Picked before that: every one.
                     for kept in [IDS[n].to_owned(), format!("{}\n", IDS[n]), format!("{}\r\n2026-01-01\r\n", IDS[n])] {
-                        assert_eq!(asked(maker, small, &kept), (n != POTATO || amd_potato).then_some(n), "{maker:?} small={small} {kept:?}");
+                        assert_eq!(asked(maker, small, &kept), Some(n), "{maker:?} small={small} {kept:?}");
                     }
                     // Picked in this one: never.
                     assert_eq!(asked(maker, small, &format!("{}\n{PRESETS_OF}\n", IDS[n])), None);
@@ -3369,13 +3373,13 @@ mod tests {
     }
 
     /// 2026-12-30: the question about a preset's new settings speaks of RTX cards to their
-    /// players alone (Potato's asks AMD cards only); Best picture's has words of its own.
+    /// players alone, and not to Potato's; Best picture's has words of its own.
     #[test]
     fn the_new_settings_question_names_no_other_makers_cards() {
         for maker in [Maker::NvidiaRtx, Maker::Amd, Maker::Other] {
             for index in 0..CUSTOM {
                 let says = t(renew_text(index, maker)).contains("RTX");
-                assert_eq!(says, maker == Maker::NvidiaRtx && ![LOW, MEDIUM, ULTRA].contains(&index), "{maker:?} {index}");
+                assert_eq!(says, maker == Maker::NvidiaRtx && ![POTATO, LOW, MEDIUM, ULTRA].contains(&index), "{maker:?} {index}");
                 assert_eq!(renew_text(index, maker) == "launcher.pop.renew.best", index == ULTRA, "{maker:?} {index}");
             }
         }
