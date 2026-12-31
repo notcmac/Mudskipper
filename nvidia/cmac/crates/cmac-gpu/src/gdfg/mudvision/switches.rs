@@ -2,7 +2,7 @@
 //!
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
-//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING, CATCHUP) are on only
+//! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING, CATCHUP, BACK) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).

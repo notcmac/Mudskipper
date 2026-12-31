@@ -15,8 +15,9 @@
 //!   or the content's time off its step by more than 0.5 ms, at the 99th percentile; the pacer's windows (`aux` 0)
 //!   and the card's (`aux` 1, every picture where it flips), the worse of the two.
 //! - `mudvision_inputs_missing` (1012): a warning when a switch is on but its input was not found
-//!   (1008 copies that were not the upscaler's targets, 1012 no shadow maps, 1013 no reflection
-//!   layer, 1014 nothing filled, 1015 no turns).
+//!   (1008 copies that were not the upscaler's targets, 1008 aux 3 no N+1 stash made, 1012 no shadow
+//!   maps, 1012 aux 2 backward masks no slide read, 1013 no reflection layer, 1014 nothing filled,
+//!   1015 no turns).
 //! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
 //! - `mudvision_slides_made` (1021, with 1022): info with slide 1's counts and the pacer's; a warning when
 //!   more than [`NOT_MADE_WARN_PCT`] % of the slides asked for were not made.
@@ -80,6 +81,18 @@ pub const PACE_RING: u16 = 3;
 /// Every slide keeps its own path: the field is a step both paths read.
 /// Not the shadow maps' line (aux 0): `inputs_missing` reads aux 0 only.
 pub const SHADOW_FOLLOW: u16 = 1;
+/// 1012's `aux` for the backward checks' line (`CMAC_AMD_MUDVISION_BACK`, 2026-12-31): N's backward masks made (N-1
+/// against N, one per real frame at most), gap-path slides made with the mask, N+1 (mode 0) slides made with it,
+/// frames. Not the shadow maps' line (aux 0).
+pub const SHADOW_BACK: u16 = 2;
+/// 1012's `aux` for the gap-ahead rules' line (`CMAC_AMD_MUDVISION_GAPAHEAD`, 2026-12-31): gap slides the edge passes
+/// made with any of the rules (class, reactive, thin, point), of them with the reactive pull, with the point read,
+/// frames. Not the shadow maps' line (aux 0).
+pub const SHADOW_GAPAHEAD: u16 = 3;
+/// 1008's `aux` for N+1's stash line (`CMAC_AMD_MUDVISION_STEADY=nextstash`, 2026-12-31): N+1's stashes made, not made
+/// (the pass refused, no size known, or GDFG's interpolator not ready: never waited for), mode-0 slides that bound
+/// one, slides that asked and dropped it. Not the target check (aux 0).
+pub const TARGET_NEXT: u16 = 3;
 /// 1021's `aux` for slide 1's even line (`CMAC_AMD_MUDVISION_SLIDE1=even`, 2026-12-30): uneven camera steps
 /// made with N+1's camera, uneven ones (or not judged, a camera missing) made as gap frames (N+1's camera not known
 /// yet, or its matrices did not form), steady ones, and of all of them those that found N+1's camera known when
@@ -381,6 +394,18 @@ pub fn inputs_missing(view: &View<'_>) -> Vec<Verdict> {
     if sum(&shadow, 3) > 0 && sum(&shadow, 0) == 0 {
         missing.push(format!("shadow maps: none found in {} frames", sum(&shadow, 3)));
         cited.extend(shadow.iter().copied());
+    }
+    // (1012 aux 2: BACK's masks made, but no slide of either path read one.)
+    let back: Vec<&EventRec> = of(view, EventKind::MudvisionShadow).into_iter().filter(|e| e.aux == SHADOW_BACK).collect();
+    if sum(&back, 0) > 0 && sum(&back, 1) + sum(&back, 2) == 0 {
+        missing.push(format!("backward mask: {} made, read by no slide", sum(&back, 0)));
+        cited.extend(back.iter().copied());
+    }
+    // (1008 aux 3: N+1's stash asked for, never made.)
+    let next: Vec<&EventRec> = of(view, EventKind::MudvisionTarget).into_iter().filter(|e| e.aux == TARGET_NEXT).collect();
+    if sum(&next, 1) > 0 && sum(&next, 0) == 0 {
+        missing.push(format!("next-frame stash: none made, {} not stashed", sum(&next, 1)));
+        cited.extend(next.iter().copied());
     }
     let reflect = of(view, EventKind::MudvisionReflect);
     if sum(&reflect, 2) > 0 && sum(&reflect, 0) == 0 {
@@ -766,6 +791,29 @@ mod tests {
             ev(2, EventKind::MudvisionTarget, 1, [4, 0, 0, 900]),
         ];
         assert!(inputs_missing(&view(&skips)).is_empty());
+    }
+
+    /// BACK's line (1012 aux 2), the gap-ahead line (1012 aux 3) and N+1's stash line (1008 aux 3): healthy lines
+    /// say nothing and are not read as the maps or the target check; a mask no slide read, or no N+1 stash made, is
+    /// named.
+    #[test]
+    fn the_back_gapahead_and_next_stash_lines() {
+        let ok = [
+            ev(1, EventKind::MudvisionShadow, SHADOW_BACK, [300, 600, 300, 300]),
+            ev(2, EventKind::MudvisionShadow, SHADOW_GAPAHEAD, [600, 0, 0, 300]),
+            ev(3, EventKind::MudvisionTarget, TARGET_NEXT, [290, 10, 280, 5]),
+        ];
+        assert!(inputs_missing(&view(&ok)).is_empty());
+        let unread = [ev(1, EventKind::MudvisionShadow, SHADOW_BACK, [300, 0, 0, 300])];
+        let v = inputs_missing(&view(&unread));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].what.contains("backward mask: 300 made, read by no slide"), "{}", v[0].what);
+        let never = [ev(1, EventKind::MudvisionTarget, TARGET_NEXT, [0, 300, 0, 300])];
+        let v = inputs_missing(&view(&never));
+        assert_eq!(v.len(), 1);
+        assert!(v[0].what.contains("next-frame stash: none made, 300 not stashed"), "{}", v[0].what);
+        assert_ne!(SHADOW_BACK, SHADOW_FOLLOW);
+        assert_ne!(SHADOW_GAPAHEAD, SHADOW_BACK);
     }
 
     #[test]

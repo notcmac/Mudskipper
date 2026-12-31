@@ -595,6 +595,20 @@ fn back_line() -> Option<[u64; 3]> {
     d
 }
 
+/// 1012 aux for the gap-ahead rules' line (`CMAC_AMD_MUDVISION_GAPAHEAD`, `super::gapahead`): [gap slides the edge
+/// passes made with any rule, with the reactive pull, with the point read, frames].
+const SHADOW_GAPAHEAD: u16 = 3;
+/// The gap-ahead counts as last said ([rules, react, point]).
+static GAPAHEAD_SAID: Mutex<[u64; 3]> = Mutex::new([0; 3]);
+
+fn gapahead_line() -> Option<[u64; 3]> {
+    let now = super::gapahead::counts();
+    let mut said = GAPAHEAD_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let d = follow_delta(now, *said);
+    *said = now;
+    d
+}
+
 /// Slide 1's even mode (`CMAC_AMD_MUDVISION_SLIDE1=even`): its counts as last said.
 static EVEN_SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
@@ -2094,6 +2108,9 @@ pub(crate) fn say() {
     if let Some([masks, next, gap]) = back_line() {
         events::emit(events::SHADOW, SHADOW_BACK, [masks, gap, next, l.spacing[3]]);
     }
+    if let Some([rules, react, point]) = gapahead_line() {
+        events::emit(events::SHADOW, SHADOW_GAPAHEAD, [rules, react, point, l.spacing[3]]);
+    }
     if l.pace.iter().any(|&v| v != 0) {
         // (aux 1: fence mode; 2: the card grid.)
         let aux = if card { 2 } else { u16::from(switches::config().frac == switches::Frac::Fence) };
@@ -2141,6 +2158,15 @@ pub(crate) fn title_waited(waited: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines' `aux` numbers are the black box's (its detectors and schema text read them by these).
+    #[test]
+    fn the_aux_lines_are_the_black_boxs() {
+        use mudskipper_blackbox::detect::mudvision as bb;
+        assert_eq!(SHADOW_FOLLOW, bb::SHADOW_FOLLOW);
+        assert_eq!(SHADOW_BACK, bb::SHADOW_BACK);
+        assert_eq!(SHADOW_GAPAHEAD, bb::SHADOW_GAPAHEAD);
+    }
 
     /// The shadows' line says only what is new since it last spoke, and nothing when nothing is.
     #[test]
