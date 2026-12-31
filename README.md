@@ -78,7 +78,7 @@ The two tables use different routes, resolutions and settings, so they do not co
 ## New for GeForce in 3.0
 
 - **About 10% more fps than 2.2.4** on our RTX 5070 Ti, as the table above shows.
-- **CMAC Native**, a second engine, now the default on RTX cards.
+- **CMAC Native**, a new mode of our engine and the default on RTX cards. It does some of the console's drawing work directly for your card, which takes load off the processor. The average fps is about the same ([how it works](nvidia/cmac/docs/native-path.md)).
 - **Faster shaders for RTX 50** built in, and **Tune my card** to find them on RTX 20, 30 and 40.
 - **Less video memory** needed on cards under 14 GB.
 
