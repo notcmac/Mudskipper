@@ -2221,6 +2221,22 @@ pub(crate) fn stash(g: &GameMotion) -> bool {
     interp.stash(g)
 }
 
+/// [`stash`] for Mud-Vision's NEXT (AMD only) that never waits: false (nothing recorded) while [`prepare`]'s build
+/// runs, before the interpolator is built (it is not built here), or while another thread holds it (the pacer
+/// recording a slide). GDFG's own [`stash`] is unchanged.
+pub(crate) fn stash_if_ready(g: &GameMotion) -> bool {
+    if WARMING.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let Ok(mut slot) = INTERP.try_lock() else {
+        return false;
+    };
+    let Some(Ok(interp)) = slot.as_mut() else {
+        return false;
+    };
+    interp.stash(g)
+}
+
 /// A stash of the game's motion as a gap frame reads it (`crate::gapframe`):
 /// its texture (in a state compute shaders read), the share of it used,
 /// whether depth is larger near, and whether it holds log2 of nearness.

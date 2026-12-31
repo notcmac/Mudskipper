@@ -33,6 +33,8 @@
 //! switches' (`0`, `off`, `false`, `no`). Any other card, or the master off: off.
 
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 pub(crate) const GAPAHEAD: &str = "CMAC_AMD_MUDVISION_GAPAHEAD";
 
@@ -73,6 +75,31 @@ pub(crate) fn parse(raw: Option<&str>, master: bool) -> u32 {
 /// STEADY's flags: its REACT part on), so slides 0-1 and slide 2 treat reactive points alike.
 pub(crate) fn ahead_bits(parts: u32, steady: u32) -> u32 {
     if steady & super::steady::flag::REACT != 0 { parts & !bit::REACT } else { parts }
+}
+
+/// Gap slides recorded by the edge passes since the start: [with any rule sent, with REACT's pull, with POINT's
+/// read] (1012 aux [`super::present`]'s gap-ahead line).
+static SLIDES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// One gap slide recorded by `gapframe::record_edges` with `rules` (the [`ahead_bits`] it was given; only
+/// [`bit::EVERY`] is sent). Nothing counted with none.
+pub(crate) fn count_slide(rules: u32) {
+    let rules = rules & bit::EVERY;
+    if rules == 0 {
+        return;
+    }
+    SLIDES[0].fetch_add(1, Relaxed);
+    if rules & bit::REACT != 0 {
+        SLIDES[1].fetch_add(1, Relaxed);
+    }
+    if rules & bit::POINT != 0 {
+        SLIDES[2].fetch_add(1, Relaxed);
+    }
+}
+
+/// [`SLIDES`] since the start: [with any rule, with the reactive pull, with the point read].
+pub(crate) fn counts() -> [u64; 3] {
+    std::array::from_fn(|i| SLIDES[i].load(Relaxed))
 }
 
 static FLAGS: OnceLock<u32> = OnceLock::new();

@@ -931,9 +931,18 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
     // (BACK, ext.w bit 512: N's point screen-fixed by N-1 against N (STATIC, T5, `mudvision/back.hlsl`): N's own,
     // unmoved, and no shadow step on it; not where the follow field moves x (a moving caster's shadow, whose step
     // is its caster's, not none).)
-    bool mv_held = (mv_bits & 512u) != 0u && (mv_back_at(x) & 1u) != 0u && !((mv_bits & 2u) != 0u && mv_follow_q(x, s, mv_fq, mv_fg));
+    // (Nested: HLSL's && does not short-circuit; the mask and the follow field are read only with their bits.)
+    bool mv_held = false;
+    if ((mv_bits & 512u) != 0u) {
+        if ((mv_back_at(x) & 1u) != 0u) {
+            mv_held = true;
+            if ((mv_bits & 2u) != 0u) mv_held = !mv_follow_q(x, s, mv_fq, mv_fg);
+        }
+    }
     if (mv_held) bp = x;
-    if (!mv_held && (mv_bits & 2u) != 0u && mv_follow_q(bp, s, mv_fq, mv_fg) && mv_same(at_b(mv_fq).xy, mv_fg, rs) && mv_same(at_b(bp).xy, mv_fg, rs)) bp = mv_fq;
+    if (!mv_held && (mv_bits & 2u) != 0u) {
+        if (mv_follow_q(bp, s, mv_fq, mv_fg) && mv_same(at_b(mv_fq).xy, mv_fg, rs) && mv_same(at_b(bp).xy, mv_fg, rs)) bp = mv_fq;
+    }
     float3 o = cubic(T2, bp);
     // (STEADY's sharp: ext.w bit 4.)
     if ((mv_bits & 4u) != 0u) o = mv_sharp(T2, bp, o);
@@ -1830,12 +1839,16 @@ fn edges_warm(device: &ID3D12Device, camera: bool) -> bool {
     fill_outside(slot, || build_edges(device, camera))
 }
 
+/// The ahead pass's ext.w bit for Mud-Vision's BACK mask in T5 (`EDGE_EDITS`' `mv_bits & 512u`), above every bit
+/// [`edge_ahead_bits`] sends (tested: `the_back_bit_matches_the_shader`).
+const EDGE_BACK_BIT: u32 = 512;
+
 /// The ahead pass's bits (ext.w; [`EDGE_EDITS`]): 1 reveal, 2 the shadows' step (a follow field in T4), 4 sharp,
 /// 8 chase (`CMAC_AMD_MUDVISION_STEADY`'s parts; chase only with reveal), and `rules`, the gap-ahead rules' bits
 /// (`mudvision::gapahead::ahead_bits`: 16 class, 32 reactive, 64 thin, 128 thin's point read), with 256 when any is on and the
 /// mending pass dilates the stash once more (`edges.dilate`: the rules' rim is 2 texels then); 1024 ground
 /// ([`EDGE_GROUND_BIT`]; ground only with chase), 2048 edge motion ([`EDGE_MOTION_BIT`], `CMAC_AMD_MUDVISION_EDGEMOTION`).
-/// (512, BACK's mask in T5, is added by `record_edges`.)
+/// (512, BACK's mask in T5, is added by `record_edges`: [`EDGE_BACK_BIT`].)
 fn edge_ahead_bits(
     edges: crate::gdfg::mudvision::switches::Edges,
     follow: bool,
@@ -1962,9 +1975,10 @@ pub(crate) fn record_edges(
         } else {
             raw_in
         };
+        // (ext.w bit 512 (EDGE_BACK_BIT): BACK's mask in T5; the gap-ahead rules hold 16 to 256, GROUND 1024, EDGEMOTION
+        // 2048.)
         let edge_motion = crate::gdfg::mudvision::steady::flags2() & crate::gdfg::mudvision::steady::flag2::EDGEMOTION != 0;
-        // (ext.w bit 512: BACK's mask in T5; the gap-ahead rules hold 16 to 256, GROUND 1024, EDGEMOTION 2048.)
-        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground, edge_motion, rules) + if mask.is_some() { 512.0 } else { 0.0 };
+        let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground, edge_motion, rules) + if mask.is_some() { EDGE_BACK_BIT as f32 } else { 0.0 };
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.
@@ -2011,6 +2025,7 @@ pub(crate) fn record_edges(
         if mask.is_some() {
             crate::gdfg::mudvision::back::count_slide(false);
         }
+        crate::gdfg::mudvision::gapahead::count_slide(rules);
         true
     })
     .unwrap_or(false)
@@ -2057,6 +2072,29 @@ mod tests {
     use super::*;
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::Interface;
+
+    /// BACK's ext.w bit added by `record_edges` is the one the ahead pass tests (`EDGE_EDITS`' `mv_bits & 512u`), and
+    /// no bit `edge_ahead_bits` can send (the edge parts' 1 to 8, the gap-ahead rules' 16 to 256, GROUND's 1024 and
+    /// EDGEMOTION's 2048) is it, so the sum is a plain bitwise or (and exact in a float: all under 2^24).
+    #[test]
+    fn the_back_bit_matches_the_shader() {
+        use crate::gdfg::mudvision::gapahead::bit;
+        use crate::gdfg::mudvision::switches::Edges;
+        assert_eq!(EDGE_BACK_BIT, 512);
+        let src = include_str!("gapframe.rs");
+        assert!(src.contains(&format!("(mv_bits & {EDGE_BACK_BIT}u)")), "the ahead pass's BACK test");
+        assert!((bit::EVERY | bit::DILATED) < EDGE_BACK_BIT, "the gap-ahead bits below BACK's");
+        assert!(bit::DILATED <= 256 && bit::EVERY < bit::DILATED);
+        for k in 0..8u32 {
+            let edges = Edges { holes: k & 1 != 0, dilate: k & 2 != 0, reveal: k & 4 != 0 };
+            for (follow, sharp, chase, ground, edge_motion) in [(false, false, false, false, false), (true, true, true, true, true)] {
+                let b = edge_ahead_bits(edges, follow, sharp, chase, ground, edge_motion, u32::MAX) as u32;
+                assert_eq!(b & EDGE_BACK_BIT, 0, "{b}");
+                assert!(b < 1 << 24, "{b}");
+                assert_eq!((b as f32 + EDGE_BACK_BIT as f32) as u32, b | EDGE_BACK_BIT);
+            }
+        }
+    }
 
     /// The follow field is taken as sent only with its slide made: one not made is dropped (the next slide makes
     /// it again, and the next frame has no last light from it); a made one keeps the sent before as the undo,

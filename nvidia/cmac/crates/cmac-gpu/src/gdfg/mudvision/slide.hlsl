@@ -311,11 +311,14 @@ bool mv_find_next(float2 x, out float2 src, out float n1, out float2 land, out b
             [unroll] for (int r = 4; r <= 32; r *= 2) {
                 [unroll] for (int d = 0; d < 4; d++) {
                     float2 t = was + dirs[d] * float(r);
+                    // (BACK's GHOST read nested: HLSL's && does not short-circuit; only for a candidate that passes.)
                     if (!near_found && all(t >= 0.0) && all(t <= 1.0) && mv_near_stash(mv_stash_at(t).z) <= bn * (1.0 + MV_DEPTH_TOL) + 1e-6
-                        && !(behind && mv_steady_behind(t, bm, bn)) && mv_steady_ground(t, bm) && (mv_back_at(t) & MV_BACK_GHOST) == 0u) {
-                        src = t;
-                        near_found = true;
-                        searched = true;
+                        && !(behind && mv_steady_behind(t, bm, bn)) && mv_steady_ground(t, bm)) {
+                        if ((mv_back_at(t) & MV_BACK_GHOST) == 0u) {
+                            src = t;
+                            near_found = true;
+                            searched = true;
+                        }
                     }
                 }
             }
@@ -393,7 +396,9 @@ void slide(uint3 id : SV_DispatchThreadID) {
     // (BACK's STATIC: screen-fixed by N-1 against N (a panel in the HUD-less picture, the followed car's shadow):
     // N's own point, unmoved; no shadow step on it. Not where the follow moves x: a moving caster's shadow, whose
     // step is its caster's, not none.)
-    bool held = (mv_back_at(x) & MV_BACK_STATIC) != 0u && all(mv_follow_src(x) == x);
+    // (Nested: HLSL's && does not short-circuit; the follow field is read only on a STATIC texel.)
+    bool held = false;
+    if ((mv_back_at(x) & MV_BACK_STATIC) != 0u) held = all(mv_follow_src(x) == x);
     if (held) {
         found = true;
         landed = true;

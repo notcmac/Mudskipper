@@ -2225,6 +2225,11 @@ mod tests {
         steady2: u32,
         /// N+1 another scene (a camera cut): its depth 0.5 everywhere, no motion.
         cut: bool,
+        /// STEADY's other parts asked of `slide::record` (NEXT aside): with any of `OWN_DEPTH` N's own depth is bound
+        /// at t5, with STEP the ratio [`STEP_R`].
+        steady: u32,
+        /// BACK's mask ([`back_bits`]) bound at t16.
+        back: bool,
     }
 
     /// What `slide::record` makes of a case's STEADY2 (mode 0 with N+1's copies; CUTS only with N's stash; CUTS_OWN
@@ -2241,6 +2246,29 @@ mod tests {
             b |= flag::STEADY2_CUTS_OWN;
         }
         b
+    }
+
+    /// STEP's ratio in the card cases that ask for it.
+    const STEP_R: f32 = 1.5;
+
+    /// The card cases' BACK mask (by stash texel: the stash's used part, top left, is the render grid): STATIC over the square's left
+    /// half where N had it (held there: N's own, the square, not the revealed floor) and over the floor just ahead of it
+    /// (x 56..60: held floor where the gap mode carries the square), GHOST on the floor beside it on both sides (a
+    /// landing there revealed, and the reveal search skips it).
+    fn back_bits(x: u32, y: u32) -> u8 {
+        use crate::gdfg::mudvision::back::bit;
+        if ((40..48).contains(&x) || (56..60).contains(&x)) && (20..44).contains(&y) {
+            bit::STATIC as u8
+        } else if ((24..40).contains(&x) || (72..88).contains(&x)) && (16..48).contains(&y) {
+            bit::GHOST as u8
+        } else {
+            0
+        }
+    }
+
+    /// N's own phase-82 depth as the card cases bind it (N's stash's depth: the square at x 40..56 near).
+    fn depth_n(x: u32, y: u32) -> f32 {
+        if on_sq(x, y, 40) { 0.9 } else { 0.1 }
     }
 
     /// The stash as read back, with what `with_stash` said of it.
@@ -2424,7 +2452,29 @@ mod tests {
                 &floats(&|x, y| if on_sq(x, y, 40) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] }),
                 read,
             )?;
-            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![if on_sq(x, y, 40) { 0.9 } else { 0.1 }]), read)?;
+            let dp_n = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n(x, y)]), read)?;
+            // (BACK's mask, R8_UINT, at the stash texture's size (a ring texture may be larger than the render: its
+            // used part the share), as `back::mask_for` makes it; with its upload, kept until the list has run. Rows
+            // padded to the copy's 256-byte pitch.)
+            let make_mask = |size: [u32; 2]| -> Option<(ID3D12Resource, ID3D12Resource)> {
+                let pitch = size[0].div_ceil(256) * 256;
+                let desc = D3D12_RESOURCE_DESC { Width: u64::from(size[0]), Height: size[1], ..tex_desc(crate::gdfg::mudvision::back::MASK_FORMAT, false) };
+                let t = resource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let bytes: Vec<u8> = (0..size[1]).flat_map(|y| (0..pitch).map(move |x| if x < size[0] { back_bits(x, y) } else { 0 })).collect();
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                let fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: crate::gdfg::mudvision::back::MASK_FORMAT, Width: size[0], Height: size[1], Depth: 1, RowPitch: pitch },
+                };
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &footprint(&up, fp), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+                Some((t, up))
+            };
+            let mut mask: Option<(ID3D12Resource, ID3D12Resource)> = None;
             let mv_n1 = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &floats(&|x, y| motion_n1(x, y, case.cut).to_vec()), read)?;
             let dp_n1 = filled(DXGI_FORMAT_R32_FLOAT, 4, &floats(&|x, y| vec![depth_n1(x, y, case.cut)]), read)?;
             let layer = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &layer_rgba(), read)?;
@@ -2487,13 +2537,19 @@ mod tests {
             let mut stash_back: Option<Back> = None;
             let mut next_back: Option<Back> = None;
             let copy = |st: &crate::gdfg::StashRead| crate::gdfg::StashRead { tex: st.tex.clone(), share: st.share, near_larger: st.near_larger, log_depth: st.log_depth };
-            let flags = case.next.then_some(crate::gdfg::mudvision::steady::flag::NEXT);
+            let flags = Some(case.steady | if case.next { crate::gdfg::mudvision::steady::flag::NEXT } else { 0 });
             crate::gdfg::mudvision::steady::TEST_FLAGS.with(|t| t.set(flags));
             let made = crate::gdfg::with_stash_pair(&list, game, if case.next { egame } else { 0 }, |st, e| {
                 let st = st?;
                 if case.next && e.is_none() {
                     return None;
                 }
+                let m = if case.back {
+                    let d = st.tex.GetDesc();
+                    make_mask([d.Width as u32, d.Height])
+                } else {
+                    None
+                };
                 let made = slide::record(&slide::SlideInputs {
                     list: &list,
                     n_hudless: (&hudless, common),
@@ -2510,15 +2566,16 @@ mod tests {
                         reflect: case.reflect.then_some(&layer),
                         rot: None,
                         follow: None,
-                        n_depth: (case.steady2 & flag::STEADY2_CUTS != 0).then_some(&dp_n),
-                        step: None,
+                        n_depth: (case.steady2 & flag::STEADY2_CUTS != 0 || case.steady & crate::gdfg::mudvision::steady::flag::OWN_DEPTH != 0).then_some(&dp_n),
+                        step: (case.steady & crate::gdfg::mudvision::steady::flag::STEP != 0).then_some(STEP_R),
                         next_stash: e.map(copy),
-                        back: None,
+                        back: m.as_ref().map(|(t, _)| t),
                         tiles: case.tiles,
                         two_cam: None,
                         steady2: Some(case.steady2),
                     },
                 });
+                mask = m;
                 if case.stash {
                     stash_back = Some(back_of(st));
                 }
@@ -2560,7 +2617,7 @@ mod tests {
             };
             let stash = stash_back.map(read_out);
             let next_stash = next_back.map(read_out);
-            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next));
+            drop((fin, hudless, mv_n, dp_n, mv_n1, dp_n1, layer, out, held, next, mask));
             Some(Some((img_of_rgba8(&bytes, w, h), stash, next_stash)))
         }
     }
@@ -2575,8 +2632,6 @@ mod tests {
             [m[0], m[1], 0.0, 0.0]
         });
         let depth = Img::new(CW, CH, |x, y| [depth_n1(x, y, case.cut), 0.0, 0.0, 0.0]);
-        // (N's own depth, as the card case binds it for the cut pass: N's depth.)
-        let own = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         // (What `slide::record` sets: the flags from its inputs, GDFG's tolerance, every class.)
         let mut c = Consts::plain([CW, CH], case.a.clamp(0.0, 1.0 + crate::gdfg::gapframe::MOST_AHEAD), case.mode, 0);
         let mut flags = flag::HUDLESS;
@@ -2607,17 +2662,34 @@ mod tests {
         if case.mode == 2 {
             c.cam_override = cam();
         }
+        // (STEADY's other parts, mode 0 only, as `slide::record` keeps them: N's own depth and STEP's ratio bound.)
+        use crate::gdfg::mudvision::steady::flag as steady;
+        // (N's own depth as the card binds it (`depth_n`): for the cut pass (CUTS_OWN) or STEADY's parts that read it.)
+        let own = Img::new(CW, CH, |x, y| [depth_n(x, y), 0.0, 0.0, 0.0]);
+        if case.mode == 0 {
+            flags |= case.steady & !steady::NEXT;
+            if case.steady & steady::STEP != 0 {
+                c.cam_override[0][0] = STEP_R;
+            }
+        }
+        // (BACK: the mask bound only with N's stash, as `slide::record` binds it.)
+        let mask = stash.filter(|_| case.back).map(|s| Img::new(s.img.w, s.img.h, |x, y| [f32::from(back_bits(x, y)), 0.0, 0.0, 0.0]));
         c.flags = flags;
         c.steady2 = steady2_of(case);
+        if mask.is_some() {
+            c.steady2 |= crate::gdfg::mudvision::back::S2_BACK;
+        }
+        let own_bound = c.steady2 & flag::STEADY2_CUTS_OWN != 0 || (case.mode == 0 && case.steady & steady::OWN_DEPTH != 0);
         let i = Inputs {
             n: &hudless,
             fin: &fin,
-            n_depth: (c.steady2 & flag::STEADY2_CUTS_OWN != 0).then_some(&own),
             stash: stash.map(|s| &s.img),
             next_motion: (case.mode == 0).then_some(&motion),
             next_depth: (case.mode == 0).then_some(&depth),
+            n_depth: own_bound.then_some(&own),
             reflect: case.reflect.then_some(&layer),
             next_stash: next.map(|s| &s.img),
+            back: mask.as_ref(),
             c,
             ..Default::default()
         };
@@ -2629,6 +2701,11 @@ mod tests {
             return Inputs { tiles: Some(&tiles), ..i }.slide();
         }
         i.slide()
+    }
+
+    /// `twin_of` without BACK's mask, to show a BACK case's mask changes the slide (so the card compare checks it).
+    fn twin_without_back(case: Case, stash: Option<&StashBack>, next: Option<&StashBack>) -> Img {
+        twin_of(Case { back: false, ..case }, stash, next)
     }
 
     /// N+1's stash as the card's GDFG pass made it (`card`) is `gdfg_stash` of the same motion and depth, to a half
@@ -2665,7 +2742,7 @@ mod tests {
         let dp_n = Img::new(CW, CH, |x, y| [if on_sq(x, y, 40) { 0.9 } else { 0.1 }, 0.0, 0.0, 0.0]);
         let n_stash = StashBack { img: gdfg_stash(&mv_n, &dp_n, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
         let next = StashBack { img: gdfg_stash(&motion, &depth, [1.0, 1.0], true, false), share: [1.0, 1.0], near_larger: true, log_depth: false };
-        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false };
+        let case = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: true, tiles: false, steady2: 0, cut: false, steady: 0, back: false };
         let (with, without) = (twin_of(case, Some(&n_stash), Some(&next)), twin_of(case, Some(&n_stash), None));
         let changed = with.px.iter().zip(&without.px).filter(|(a, b)| a != b).count();
         assert!(changed > 0, "NEXT changes nothing in the card scene");
@@ -2673,12 +2750,14 @@ mod tests {
 
     /// Every pixel of the card's slide against the twin's (RGBA8): mode 0 with and without N's stash (the seventh
     /// start at a = 0, the reveal at a = 0.25 and 0.5), with N+1's stash (STEADY's NEXT), reflections, the gap mode
-    /// and the camera mode.
+    /// and the camera mode; STEADY's ALL with and without NEXT (PATH and the parts reading N's own depth); BACK's mask
+    /// bound (t16: STATIC held, GHOST), alone, under ALL and in the gap mode.
     #[test]
     fn the_twin_matches_the_card() {
         const E: u32 = flag::STEADY2_EDGEMOTION;
         const C: u32 = flag::STEADY2_CUTS;
-        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false };
+        const ALL: u32 = crate::gdfg::mudvision::steady::flag::ALL;
+        let plain = Case { mode: 0, stash: true, a: 0.5, reflect: false, next: false, tiles: false, steady2: 0, cut: false, steady: 0, back: false };
         let cases = [
             plain,
             Case { a: 0.0, ..plain },
@@ -2701,6 +2780,15 @@ mod tests {
             Case { stash: false, tiles: true, ..plain },
             // (TILES in another mode: nothing made or read.)
             Case { mode: 1, tiles: true, ..plain },
+            // (STEADY's ALL: PATH and the rest; N's own depth and STEP's ratio bound so no part is dropped.)
+            Case { steady: ALL, ..plain },
+            Case { a: 0.25, steady: ALL, ..plain },
+            Case { next: true, steady: ALL, ..plain },
+            // (BACK's mask bound: STATIC held, GHOST landings revealed and skipped by the reveal search.)
+            Case { back: true, ..plain },
+            Case { steady: ALL, back: true, ..plain },
+            Case { a: 0.25, next: true, steady: ALL, back: true, ..plain },
+            Case { mode: 1, back: true, ..plain },
         ];
         for (k, case) in cases.into_iter().enumerate() {
             let Some((got, stash, next)) = card(case, 930_000 + 4 * k as u64) else {
@@ -2711,6 +2799,16 @@ mod tests {
                 next_stash_is_gdfgs(e);
             }
             let want = twin_of(case, stash.as_ref(), next.as_ref());
+            if case.back {
+                let plain = twin_without_back(case, stash.as_ref(), next.as_ref());
+                let st = stash.as_ref().map(|s| (s.img.at(44, 30), s.img.at(58, 30), s.share, s.near_larger, s.log_depth, s.img.w, s.img.h));
+                assert!(
+                    want.px.iter().zip(&plain.px).any(|(a, b)| a != b),
+                    "{case:?}: BACK's mask changes nothing in the card scene (stash {st:?}; card at 58,30 {:?}, twin {:?})",
+                    got.at(58, 30),
+                    want.at(58, 30)
+                );
+            }
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
             let mut off = Vec::new();
             let mut worst = 0;
