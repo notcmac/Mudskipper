@@ -32,6 +32,18 @@
 //!
 //! Hooks: `dlssfg` `show` ([`record`] in the show list, [`presented`] after the Present), `present` `tick`
 //! ([`next`] before each show), `overlay::record` ([`begin`], [`end`], [`save`]).
+//!
+//! **The slide's inputs** (`CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`, a debug option; only with the recorder on, F2
+//! recording, an AMD card): a few slides, spaced (`1`/`on`: one a second, at most 20 a recording; `<n>`: at most n,
+//! 2 to 200, one a second; `<n>/<ms>`: at most n, one per ms), have every input they read copied out on the slide's
+//! own list right after the slide pass (the gap path: `gapframe::record_edges`; N+1's path: `present::record_next`),
+//! with the gap path's per-pixel decision (a debug variant of its ahead pass writing, for each output pixel, where it
+//! read and which rule chose it: [`DECISION_BITS`]). Read back once the show list's fence is reached (never waited
+//! for), they are written on a thread of their own beside the slide pictures: `<stem>_in-<part>.bin` (a 32-byte
+//! header, [`DUMP_MAGIC`], then the used part's rows packed tight), `<stem>_in-<part>.png` (false colour, a quick
+//! look) and `<stem>_inputs.txt` (what the slide was given), `<stem>` the slide picture's name where the same present
+//! was taken. Event 1020 aux 3 for each. Off: [`inputs_wanted`] is one atomic load, and the passes are byte for byte
+//! as they were (the debug variant is a pipeline of its own, built only with the switch).
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -233,11 +245,27 @@ struct State {
     /// Of the copies held at the last stop, those still retiring (said when the last is let go).
     stop_held: u64,
     free: Vec<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    /// The slide's inputs ([`inputs_record`]): recorded in the show list on its way (until [`presented`]); then
+    /// waiting for the card; given up past [`GIVE_UP`] (let go only once their fence is reached); recorded in a list
+    /// with no fence value behind it (kept for the run).
+    dump_recorded: Option<Dump>,
+    dumps: Vec<Dump>,
+    dumps_retiring: Vec<Dump>,
+    dumps_lost: Vec<Dump>,
+    /// When the last dump was recorded.
+    last_dump: Option<Instant>,
+    /// Read-back buffers of dumps written, for use again (with their byte size).
+    dump_free: Vec<(u64, ID3D12Resource)>,
 }
 
 impl State {
     fn held(&self) -> bool {
-        self.recorded.is_some() || !self.flying.is_empty() || !self.retiring.is_empty()
+        self.recorded.is_some()
+            || !self.flying.is_empty()
+            || !self.retiring.is_empty()
+            || self.dump_recorded.is_some()
+            || !self.dumps.is_empty()
+            || !self.dumps_retiring.is_empty()
     }
 }
 
@@ -319,9 +347,10 @@ pub(crate) fn begin(log: &Path, began: Instant) -> Option<String> {
         s.retiring.extend(left);
         s.planned = Planned::default();
     });
-    for c in [&SEEN, &TAKEN, &MISSED] {
+    for c in [&SEEN, &TAKEN, &MISSED, &DUMPS] {
         c.store(0, Relaxed);
     }
+    with(|s| s.last_dump = None);
     ACTIVE.store(true, Relaxed);
     Some(format!(
         "PRESENTED PICTURES on ({SWITCH}): the back buffer of each Mud-Vision present (real, slide, kept), {}, the last {} GB kept in memory, saved when F2 stops into {}: a PNG each, presented.csv and presented-flipbook.html",
@@ -393,6 +422,12 @@ pub(crate) fn unsent() -> Option<Box<dyn std::any::Any + Send>> {
     if !HELD.load(Relaxed) {
         return None;
     }
+    // (The slide's inputs recorded in that list: kept for the run, never let go while the list may still run.)
+    with(|s| {
+        if let Some(d) = s.dump_recorded.take() {
+            s.dumps_lost.push(d);
+        }
+    });
     let c = with(|s| s.recorded.take())?;
     if active() {
         // (After the stop it was counted there.)
@@ -531,18 +566,29 @@ pub(crate) fn presented(fence: &ID3D12Fence, value: u64, entered: Instant, hr: i
         return;
     }
     with(|s| {
-        let Some(mut c) = s.recorded.take() else { return };
-        if !active() {
-            // (Recorded before F2 stopped, presented after: counted missed at the stop; retires behind its fence.)
-            let tags = tags_of(c.kind, c.planned, entered, entered, hr, 0, clock(), 0);
-            c.done = Some((fence.clone(), value, tags));
-            s.retiring.push(c);
-            return;
+        let line = crate::overlay::pictures::FRAMES.load(Relaxed) + 1;
+        let now = clock();
+        let mut picture = None;
+        if let Some(mut c) = s.recorded.take() {
+            if !active() {
+                // (Recorded before F2 stopped, presented after: counted missed at the stop; retires behind its fence.)
+                let tags = tags_of(c.kind, c.planned, entered, entered, hr, 0, now, 0);
+                c.done = Some((fence.clone(), value, tags));
+                s.retiring.push(c);
+            } else {
+                let began = s.log.as_ref().map_or(entered, |(_, b)| *b);
+                let tags = tags_of(c.kind, c.planned, began, entered, hr, line, now, TAKEN.fetch_add(1, Relaxed));
+                picture = Some(file_name(&tags));
+                c.done = Some((fence.clone(), value, tags));
+                s.flying.push(c);
+            }
         }
-        let began = s.log.as_ref().map_or(entered, |(_, b)| *b);
-        let tags = tags_of(c.kind, c.planned, began, entered, hr, crate::overlay::pictures::FRAMES.load(Relaxed) + 1, clock(), TAKEN.fetch_add(1, Relaxed));
-        c.done = Some((fence.clone(), value, tags));
-        s.flying.push(c);
+        // (The slide's inputs copied in the same list: behind the same fence, named as the slide's picture.)
+        if let Some(mut d) = s.dump_recorded.take() {
+            let stem = dump_stem(picture.as_deref(), d.planned.slide, line, now);
+            d.done = Some((fence.clone(), value, stem));
+            s.dumps.push(d);
+        }
     });
     poll(Instant::now());
 }
@@ -577,6 +623,7 @@ pub(crate) fn tags_of(kind: Kind, planned: Planned, began: Instant, entered: Ins
 /// Copies whose lists have run go to the reading thread; those stuck past [`GIVE_UP`] retire (missed). Those
 /// retiring whose fence is reached are let go (their buffers kept for use again). Polled: nothing waits.
 fn poll(now: Instant) {
+    let mut ready_dumps = Vec::new();
     let (ready, let_go) = with(|s| {
         let (ready, given_up) = sort_flying(&mut s.flying, &mut s.retiring, copy_ran, |c| now.saturating_duration_since(c.since) > GIVE_UP);
         MISSED.fetch_add(given_up as u64, Relaxed);
@@ -587,8 +634,18 @@ fn poll(now: Instant) {
             }
         }
         let let_go = (s.retiring.is_empty() && s.recorded.is_none()).then(|| std::mem::take(&mut s.stop_held)).filter(|&n| n > 0);
+        // (The slide's inputs: as the pictures, each read only once its fence is reached, never let go before.)
+        let (dumps, given_up) = sort_flying(&mut s.dumps, &mut s.dumps_retiring, dump_ran, |d| now.saturating_duration_since(d.since) > GIVE_UP);
+        if given_up > 0 {
+            tracing::warn!(dumps = given_up, "Mud-Vision slide recorder: a slide's inputs not read back in time; let go after their fence");
+        }
+        drop(take_ran(&mut s.dumps_retiring, dump_ran));
+        ready_dumps = dumps;
         (ready, let_go)
     });
+    for d in ready_dumps {
+        tell_dump(d);
+    }
     if let Some(n) = let_go {
         tracing::info!(copies = n, "Mud-Vision slide recorder: the copies held at F2's stop were let go, each after its own fence");
         super::events::emit_note(super::events::CAPTURE, 2, [n, 0, 0, 0], "slide recorder: copies held at F2's stop let go after their fences");
@@ -864,6 +921,562 @@ fn save_all(kept: VecDeque<Picture>, log: &Path) {
     tracing::info!(kept = total, missed = MISSED.load(Relaxed), not_saved = failed.load(Relaxed), folder = %folder.display(), "Mud-Vision slide recorder: saved");
 }
 
+// ---- The slide's inputs (`CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`; the module's head) ----
+
+/// The switch.
+pub(crate) const INPUTS_SWITCH: &str = "CMAC_AMD_MUDVISION_SLIDECAP_INPUTS";
+
+/// How many slides' inputs a recording takes, at most, and the least time between two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InputsRate {
+    pub most: u32,
+    pub every_ms: u32,
+}
+
+/// `1` / `on`: one a second, at most 20.
+pub(crate) const INPUTS_DEFAULT: InputsRate = InputsRate { most: 20, every_ms: 1000 };
+/// The most a recording takes whatever the switch says.
+const INPUTS_MOST: u32 = 200;
+
+/// The inputs switch's value (pure): off (unset, `0`, `off`, anything not known), `1`/`on`, `<n>` (2 to 200, one a
+/// second) or `<n>/<ms>`.
+pub(crate) fn inputs_rate_of(value: Option<&str>) -> Option<InputsRate> {
+    let v = value?.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" | "0" | "off" => None,
+        "1" | "on" => Some(INPUTS_DEFAULT),
+        _ => {
+            let (n, ms) = match v.split_once('/') {
+                Some((n, ms)) => (n.trim(), Some(ms.trim())),
+                None => (v.as_str(), None),
+            };
+            let most = n.parse::<u32>().ok().filter(|&n| n > 0)?.min(INPUTS_MOST);
+            let every_ms = match ms {
+                Some(ms) => ms.parse::<u32>().ok()?,
+                None => INPUTS_DEFAULT.every_ms,
+            };
+            Some(InputsRate { most, every_ms })
+        }
+    }
+}
+
+/// Read once: the switch's, on an AMD card with the slide recorder on.
+fn inputs_rate() -> Option<InputsRate> {
+    static R: OnceLock<Option<InputsRate>> = OnceLock::new();
+    *R.get_or_init(|| {
+        let value = std::env::var(INPUTS_SWITCH).ok()?;
+        let r = inputs_rate_of(Some(&value)).filter(|_| crate::amd_speed::amd() && rate() != Rate::Off);
+        match r {
+            Some(r) => tracing::info!(most = r.most, every_ms = r.every_ms, "Mud-Vision slide recorder: the slides' inputs are copied out too ({INPUTS_SWITCH})"),
+            None => tracing::info!(value = %value, "Mud-Vision slide recorder: no slide inputs ({INPUTS_SWITCH} not known, the recorder off, or not an AMD card)"),
+        }
+        r
+    })
+}
+
+/// Whether the switch asks for the slides' inputs (the debug passes are built at the warm-up then).
+pub(crate) fn inputs_asked() -> bool {
+    inputs_rate().is_some()
+}
+
+/// Dumps recorded this recording.
+static DUMPS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the slide being recorded now has its inputs copied out: F2 records with the recorder on (one atomic
+/// load when not), the switch asks, dumps are left and the last was long enough ago, none already in this show.
+pub(crate) fn inputs_wanted() -> bool {
+    if !active() {
+        return false;
+    }
+    let Some(r) = inputs_rate() else { return false };
+    if DUMPS.load(Relaxed) >= u64::from(r.most) {
+        return false;
+    }
+    let every = Duration::from_millis(u64::from(r.every_ms));
+    with(|s| s.dump_recorded.is_none() && s.last_dump.is_none_or(|t| t.elapsed() >= every))
+}
+
+/// The gap path's per-pixel decision (`gapframe`'s debug ahead pass; its `decision` part, R16G16B16A16_FLOAT at the
+/// output's size): x, y where the colour was read less the pixel's own centre, output pixels; z the rule bits below;
+/// w the extra bits ([`DECISION_EXTRA`]).
+pub(crate) const DECISION_BITS: [(u32, &str); 11] = [
+    (1, "landed: a start's fixed point landed (the nearest surface of those that did)"),
+    (2, "landed on a background start (the tiles' farthest surface's motion)"),
+    (4, "nothing landed: x - s v(x), then the rules below"),
+    (8, "EDGEMOTION: every start off the picture, x itself"),
+    (16, "RINGBACK: the stash's ring, the background's own motion"),
+    (32, "reveal: the pick moved the point (a start's source clearly farther)"),
+    (64, "CHASE: the walk along the background's motion took a texel"),
+    (128, "CHASE with GROUND: no texel on the walk, x itself"),
+    (256, "BACKFILL: the background's edge past the occluder"),
+    (512, "BACKFILL: mirrored past that edge (with 256)"),
+    (1024, "gap-ahead hold: x's own surface along its own motion"),
+];
+/// The decision's w bits.
+pub(crate) const DECISION_EXTRA: [(u32, &str); 4] = [
+    (1, "BACK held: N's own point (screen-fixed by N-1 against N)"),
+    (2, "the shadows' step moved the point (the follow field)"),
+    (4, "HUD: the frame's own point, nothing else asked"),
+    (8, "HUD in part: blended toward the frame's own point"),
+];
+
+/// The first word of each part's file.
+pub(crate) const DUMP_MAGIC: [u8; 4] = *b"MVIN";
+/// The header's bytes: magic, version 1, width, height, DXGI format (the copy's), bytes a texel, bytes a row, 0
+/// (each a little-endian 32-bit word).
+pub(crate) const DUMP_HEADER: usize = 32;
+
+/// One input given to [`inputs_record`]: its name in the files, the texture and the state it is in on the list (left
+/// in it), and the part of it the slide used (None: all).
+pub(crate) struct Part<'a> {
+    pub name: &'static str,
+    pub res: &'a ID3D12Resource,
+    pub state: D3D12_RESOURCE_STATES,
+    pub used: Option<[u32; 2]>,
+}
+
+struct DumpPart {
+    name: &'static str,
+    buffer: ID3D12Resource,
+    bytes: u64,
+    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    used: [u32; 2],
+}
+
+/// A slide's inputs copied out, on their way back.
+struct Dump {
+    parts: Vec<DumpPart>,
+    /// What the slide was given (`key=value` lines).
+    meta: String,
+    path: &'static str,
+    folder: PathBuf,
+    planned: Planned,
+    /// After [`presented`]: the show list's fence value, and the files' stem.
+    done: Option<(ID3D12Fence, u64, String)>,
+    since: Instant,
+}
+
+// SAFETY: D3D12 resources and fences are free-threaded; the buffers are mapped only once their list has run.
+unsafe impl Send for Dump {}
+
+fn dump_ran(d: &Dump) -> bool {
+    // SAFETY: a live fence's completed value.
+    d.done.as_ref().is_some_and(|(f, v, _)| unsafe { f.GetCompletedValue() } >= *v)
+}
+
+/// The files' stem (pure): the slide picture's own name where the same present was taken, else the clock, the
+/// recording's frame line and the slide.
+pub(crate) fn dump_stem(picture: Option<&str>, slide: Option<u8>, line: u64, c: [u16; 7]) -> String {
+    match picture {
+        Some(p) => p.strip_suffix(".png").unwrap_or(p).to_owned(),
+        None => format!("{:02}-{:02}-{:02}.{:03}_f{line:06}_inputs_slide{}", c[3], c[4], c[5], c[6], slide.map_or_else(String::new, |k| k.to_string())),
+    }
+}
+
+/// On the slide's list, right after its pass and before its inputs go back to their states between uses: a read-back
+/// copy of each of `parts` (each moved to the copy's state and back), kept until the show list's fence (`path`: "B"
+/// the gap path, "A" N+1's; `meta`: what the slide was given, `key=value` lines). Only where [`inputs_wanted`].
+pub(crate) fn inputs_record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, path: &'static str, meta: &str, parts: &[Part]) {
+    if !inputs_wanted() {
+        return;
+    }
+    let Some(folder) = with(|s| s.log.as_ref().map(|(l, _)| crate::overlay::pictures::folder_of(l))) else { return };
+    let mut out = Vec::new();
+    for p in parts {
+        // SAFETY: a live resource's description.
+        let desc = unsafe { p.res.GetDesc() };
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 {
+            continue;
+        }
+        let mut of = desc;
+        (of.MipLevels, of.DepthOrArraySize) = (1, 1);
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut total = 0;
+        // SAFETY: a plain query for one subresource.
+        unsafe { device.GetCopyableFootprints(&of, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total)) };
+        if total == 0 || total == u64::MAX {
+            continue;
+        }
+        let reused = with(|s| s.dump_free.iter().position(|(b, _)| *b == total).map(|i| s.dump_free.swap_remove(i).1));
+        let Some(buffer) = reused.or_else(|| readback_buffer(device, total)) else { continue };
+        let to = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: a borrowed pointer the location never releases.
+            pResource: unsafe { std::mem::transmute_copy(&buffer) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+        };
+        let from = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { std::mem::transmute_copy(p.res) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let moved = p.state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0;
+        // SAFETY: an open list; the input in the state the caller gave, to the copy's and back; the read-back buffer
+        // in the copy destination's state for good, held here until its list has run.
+        unsafe {
+            if moved {
+                list.ResourceBarrier(&[crate::host::transition(p.res, p.state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            }
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            if moved {
+                list.ResourceBarrier(&[crate::host::transition(p.res, D3D12_RESOURCE_STATE_COPY_SOURCE, p.state)]);
+            }
+        }
+        let full = [footprint.Footprint.Width, footprint.Footprint.Height];
+        let used = p.used.map_or(full, |u| [u[0].clamp(1, full[0]), u[1].clamp(1, full[1])]);
+        out.push(DumpPart { name: p.name, buffer, bytes: total, footprint, used });
+    }
+    if out.is_empty() {
+        return;
+    }
+    DUMPS.fetch_add(1, Relaxed);
+    let now = Instant::now();
+    with(|s| {
+        s.last_dump = Some(now);
+        let planned = s.planned;
+        s.dump_recorded = Some(Dump { parts: out, meta: meta.to_owned(), path, folder, planned, done: None, since: now });
+    });
+}
+
+/// N+1's path (`present::record_next`, after `slide::record` made the slide): its inputs copied out, each in the state
+/// the slide pass takes and leaves it in (`slide::record`'s), with the slide's root constants. Only where
+/// [`inputs_wanted`].
+pub(crate) fn inputs_path_a(i: &super::slide::SlideInputs) {
+    const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let Some(host) = crate::host::host() else { return };
+    let Some(next) = i.next else { return };
+    let used_of = |share: [f32; 2], t: &ID3D12Resource| {
+        // SAFETY: a live resource's description.
+        let d = unsafe { t.GetDesc() };
+        [((share[0] * d.Width as f32).round() as u32).max(1), ((share[1] * d.Height as f32).round() as u32).max(1)]
+    };
+    let mut meta = format!(
+        "a={}\nmode={}\nrender={}x{}\nscale={} {}\ninverted={}\nsteady={}\nsteady2={}\n",
+        i.a,
+        i.mode,
+        next.render[0],
+        next.render[1],
+        next.scale[0],
+        next.scale[1],
+        u8::from(next.inverted),
+        super::steady::flags(),
+        super::steady::flags2()
+    );
+    let mut parts = Vec::new();
+    if let Some(st) = &i.n_stash {
+        let _ = writeln!(meta, "share={} {}\nlog_depth={}\nnear_larger={}", st.share[0], st.share[1], u8::from(st.log_depth), u8::from(st.near_larger));
+        parts.push(Part { name: "stash", res: &st.tex, state: READ, used: Some(used_of(st.share, &st.tex)) });
+    }
+    parts.push(Part { name: "n1-motion", res: &next.motion, state: READ, used: Some(next.render) });
+    parts.push(Part { name: "n1-depth", res: &next.depth, state: READ, used: Some(next.render) });
+    if let Some(e) = &i.extra.next_stash {
+        parts.push(Part { name: "next-stash", res: &e.tex, state: READ, used: Some(used_of(e.share, &e.tex)) });
+    }
+    if let Some(d) = i.extra.n_depth {
+        parts.push(Part { name: "n-depth", res: d, state: READ, used: Some(next.render) });
+    }
+    let used = i.n_stash.as_ref().map(|st| used_of(st.share, &st.tex));
+    if let Some(f) = i.extra.follow {
+        parts.push(Part { name: "field", res: f, state: READ, used });
+    }
+    if let Some(m) = i.extra.back {
+        parts.push(Part { name: "mask", res: m, state: READ, used });
+    }
+    parts.push(Part { name: "slide", res: i.out.0, state: i.out.1, used: None });
+    parts.push(Part { name: "hudless", res: i.n_hudless.0, state: i.n_hudless.1, used: None });
+    if i.n_final.0 != i.n_hudless.0 {
+        parts.push(Part { name: "kept", res: i.n_final.0, state: i.n_final.1, used: None });
+    }
+    if let Some(c) = super::slide::last_constants() {
+        let _ = writeln!(meta, "constants={}", c.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" "));
+    }
+    inputs_record(&host.device, i.list, "A", &meta, &parts);
+}
+
+/// A read-back buffer of `bytes`.
+fn readback_buffer(device: &ID3D12Device, bytes: u64) -> Option<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation.
+    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).ok()? };
+    buffer
+}
+
+/// Dumps written this run (for the event).
+static DUMPS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+fn tell_dump(d: Dump) {
+    static THREAD: OnceLock<Option<Mutex<mpsc::Sender<Dump>>>> = OnceLock::new();
+    let sent = THREAD
+        .get_or_init(|| {
+            let (to, from) = mpsc::channel::<Dump>();
+            std::thread::Builder::new()
+                .name("Mud-Vision slide inputs".into())
+                .spawn(move || {
+                    lowest();
+                    while let Ok(d) = from.recv() {
+                        write_dump(d);
+                    }
+                })
+                .ok()
+                .map(|_| Mutex::new(to))
+        })
+        .as_ref()
+        .and_then(|to| to.lock().unwrap_or_else(|e| e.into_inner()).send(d).err());
+    // (No thread: the buffers are let go here, their list has run.)
+    drop(sent);
+}
+
+/// One part's file (pure): the header, then `rows` (packed tight).
+pub(crate) fn dump_file(width: u32, height: u32, format: i32, texel: u32, rows: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(DUMP_HEADER + rows.len());
+    out.extend_from_slice(&DUMP_MAGIC);
+    for w in [1, width, height, format as u32, texel, width * texel, 0] {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out.extend_from_slice(rows);
+    out
+}
+
+/// A part's file read (pure): width, height, format, bytes a texel and the rows. None: not one.
+pub(crate) fn read_dump_file(bytes: &[u8]) -> Option<(u32, u32, i32, u32, &[u8])> {
+    if bytes.len() < DUMP_HEADER || bytes[..4] != DUMP_MAGIC {
+        return None;
+    }
+    let w = |k: usize| u32::from_le_bytes([bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]]);
+    let (width, height, format, texel, row) = (w(2), w(3), w(4) as i32, w(5), w(6));
+    let rows = &bytes[DUMP_HEADER..];
+    (w(1) == 1 && row == width * texel && rows.len() >= (row * height) as usize).then_some((width, height, format, texel, rows))
+}
+
+/// A half float.
+pub(crate) fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let e = i32::from((h >> 10) & 0x1f);
+    let m = f32::from(h & 0x3ff);
+    sign * match e {
+        0 => m * 2f32.powi(-24),
+        31 if m == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// An unsigned small float of `bits` (`man` mantissa bits, 5 exponent bits; R11G11B10's).
+fn small_float(bits: u32, man: u32) -> f32 {
+    let (e, m) = ((bits >> man) & 31, (bits & ((1 << man) - 1)) as f32);
+    let scale = (1u32 << man) as f32;
+    match e {
+        0 => m / scale * 2f32.powi(-14),
+        31 => f32::INFINITY,
+        _ => (1.0 + m / scale) * 2f32.powi(e as i32 - 15),
+    }
+}
+
+/// One texel of `format` (the copy's) as four floats (pure; missing channels 0, alpha 1). None: not known here.
+pub(crate) fn texel_of(format: i32, b: &[u8]) -> Option<[f32; 4]> {
+    let f32_at = |k: usize| f32::from_le_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]]);
+    let h_at = |k: usize| half_to_f32(u16::from_le_bytes([b[2 * k], b[2 * k + 1]]));
+    let u32_at = |k: usize| u32::from_le_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]]);
+    let n8 = |k: usize| f32::from(b[k]) / 255.0;
+    Some(match format {
+        1 | 2 => [f32_at(0), f32_at(1), f32_at(2), f32_at(3)],
+        9 | 10 => [h_at(0), h_at(1), h_at(2), h_at(3)],
+        15 | 16 => [f32_at(0), f32_at(1), 0.0, 1.0],
+        19 | 20 | 21 => [f32_at(0), 0.0, 0.0, 1.0],
+        23 | 24 => {
+            let v = u32_at(0);
+            [(v & 1023) as f32 / 1023.0, ((v >> 10) & 1023) as f32 / 1023.0, ((v >> 20) & 1023) as f32 / 1023.0, (v >> 30) as f32 / 3.0]
+        }
+        26 => {
+            let v = u32_at(0);
+            [small_float(v & 0x7ff, 6), small_float((v >> 11) & 0x7ff, 6), small_float(v >> 22, 5), 1.0]
+        }
+        27..=29 => [n8(0), n8(1), n8(2), n8(3)],
+        33 | 34 => [h_at(0), h_at(1), 0.0, 1.0],
+        39..=41 => [f32_at(0), 0.0, 0.0, 1.0],
+        44..=46 => [(u32_at(0) & 0x00ff_ffff) as f32 / 16_777_215.0, 0.0, 0.0, 1.0],
+        53 | 54 => [h_at(0), 0.0, 0.0, 1.0],
+        55 | 56 => [f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0, 0.0, 0.0, 1.0],
+        60 | 61 => [n8(0), 0.0, 0.0, 1.0],
+        62 => [f32::from(b[0]), 0.0, 0.0, 1.0],
+        87 | 88 | 90..=93 => [n8(2), n8(1), n8(0), n8(3)],
+        _ => return None,
+    })
+}
+
+/// The colour of a rule's decision (pure): by its highest rule bit; the shadow step tints it red, the HUD black.
+pub(crate) fn decision_colour(code: u32, extra: u32) -> [u8; 3] {
+    if extra & 4 != 0 {
+        return [0, 0, 0];
+    }
+    let c = match code {
+        c if c & 1024 != 0 => [150, 60, 220],
+        c if c & 512 != 0 => [60, 255, 60],
+        c if c & 256 != 0 => [20, 140, 20],
+        c if c & 128 != 0 => [255, 120, 200],
+        c if c & 64 != 0 => [255, 150, 0],
+        c if c & 32 != 0 => [255, 255, 0],
+        c if c & 16 != 0 => [0, 230, 230],
+        c if c & 8 != 0 => [230, 0, 230],
+        c if c & 4 != 0 => [255, 255, 255],
+        c if c & 2 != 0 => [60, 90, 255],
+        c if c & 1 != 0 => [70, 70, 70],
+        _ => [0, 0, 40],
+    };
+    if extra & 2 != 0 { [c[0].max(200), c[1] / 2, c[2] / 2] } else if extra & 1 != 0 { [c[0] / 2, c[1].max(120), c[2] / 2] } else { c }
+}
+
+/// A false-colour picture of a part's texels (pure): motion (red, green: x, y about grey, scaled to their 99th
+/// percentile) and nearness (blue) for the stashes, tiles and N+1's motion; the follow field by its code (red a moving
+/// shadow, orange its soft end, blue beside one, grey voted still); BACK's mask by its bits; the decision by its rule
+/// ([`decision_colour`]); pictures as they are; anything else its first channel, grey.
+pub(crate) fn false_colour(name: &str, w: usize, h: usize, px: &[[f32; 4]]) -> Vec<u8> {
+    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let pct = |f: &dyn Fn(&[f32; 4]) -> f32| {
+        let mut v: Vec<f32> = px.iter().map(|p| clean(f(p)).abs()).collect();
+        v.sort_by(f32::total_cmp);
+        v.get(v.len().saturating_sub(1) * 99 / 100).copied().unwrap_or(0.0).max(1e-12)
+    };
+    let range = |f: &dyn Fn(&[f32; 4]) -> f32| {
+        let mut v: Vec<f32> = px.iter().map(|p| clean(f(p))).collect();
+        v.sort_by(f32::total_cmp);
+        let at = |q: usize| v.get(v.len().saturating_sub(1) * q / 100).copied().unwrap_or(0.0);
+        (at(1), at(99).max(at(1) + 1e-12))
+    };
+    let b8 = |v: f32| (clean(v).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    match name {
+        "stash" | "mended" | "n1-motion" | "tiles" | "next-stash" => {
+            let m = pct(&|p| p[0].abs().max(p[1].abs()));
+            let (lo, hi) = range(&|p| p[2]);
+            for p in px {
+                rgb.extend([b8(0.5 + 0.5 * clean(p[0]) / m), b8(0.5 + 0.5 * clean(p[1]) / m), b8((clean(p[2]) - lo) / (hi - lo))]);
+            }
+        }
+        "field" | "field-raw" => {
+            for p in px {
+                let code = ((clean(p[2]) + 8.0) / 16.0).floor();
+                let d = (clean(p[0]).abs() + clean(p[1]).abs()).min(1.0);
+                rgb.extend(match code as i32 {
+                    2 => [255, (60.0 * d) as u8, 0],
+                    3 => [255, 160, 0],
+                    1 => [0, 90, 255],
+                    _ if p[2] < -1.0 => [90, 90, 90],
+                    _ => [0, 0, 0],
+                });
+            }
+        }
+        "mask" => {
+            for p in px {
+                let m = clean(p[0]) as u32;
+                rgb.extend([if m & 2 != 0 { 255 } else if m & 8 != 0 { 120 } else { 0 }, if m & 1 != 0 { 255 } else if m & 16 != 0 { 120 } else { 0 }, if m & 4 != 0 { 255 } else { 0 }]);
+            }
+        }
+        "decision" => {
+            for p in px {
+                rgb.extend(decision_colour(clean(p[2]) as u32, clean(p[3]) as u32));
+            }
+        }
+        "hudless" | "slide" | "kept" => {
+            for p in px {
+                rgb.extend([srgb(clean(p[0])), srgb(clean(p[1])), srgb(clean(p[2]))]);
+            }
+        }
+        _ => {
+            let (lo, hi) = range(&|p| p[0]);
+            for p in px {
+                let v = b8((clean(p[0]) - lo) / (hi - lo));
+                rgb.extend([v, v, v]);
+            }
+        }
+    }
+    rgb
+}
+
+/// Maps a dump's buffers (their list has run), writes its files, gives the buffers back for use again; event 1020
+/// aux 3.
+fn write_dump(d: Dump) {
+    let Some((_, _, stem)) = d.done.as_ref() else { return };
+    let stem = stem.clone();
+    if std::fs::create_dir_all(&d.folder).is_err() {
+        tracing::warn!(folder = %d.folder.display(), "Mud-Vision slide recorder: no folder for the slide's inputs");
+        return;
+    }
+    let mut listed = format!("path={}\nmudvision frame={}\nslide={}\n{}", d.path, d.planned.frame.map_or(-1, |f| f.0 as i64), d.planned.slide.map_or(-1, i32::from), d.meta);
+    if !listed.ends_with('\n') {
+        listed.push('\n');
+    }
+    if d.parts.iter().any(|p| p.name == "decision") {
+        // (The decision part's legend: z the rules' bits, w the extra bits.)
+        for (bit, what) in DECISION_BITS {
+            let _ = writeln!(listed, "decision z bit {bit}: {what}");
+        }
+        for (bit, what) in DECISION_EXTRA {
+            let _ = writeln!(listed, "decision w bit {bit}: {what}");
+        }
+    }
+    let mut bytes = 0u64;
+    for p in &d.parts {
+        let f = p.footprint.Footprint;
+        let Some(texel) = super::capture::bytes_per_pixel(f.Format) else {
+            let _ = writeln!(listed, "part {}: format {} not known, not written", p.name, f.Format.0);
+            continue;
+        };
+        let (uw, uh, pitch) = (p.used[0] as usize, p.used[1] as usize, f.RowPitch as usize);
+        let len = pitch * (f.Height as usize - 1) + f.Width as usize * texel as usize;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the list that copied into the buffer has run; the mapping spans the footprint's rows.
+        let rows = unsafe {
+            if p.buffer.Map(0, None, Some(&mut data)).is_err() || data.is_null() {
+                continue;
+            }
+            let all = std::slice::from_raw_parts(data.cast::<u8>().add(p.footprint.Offset as usize), len);
+            let (packed, _) = super::capture::pack_rows(all, pitch, uw, uh, Some(texel));
+            p.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+            packed
+        };
+        let file = format!("{stem}_in-{}.bin", p.name);
+        let body = dump_file(uw as u32, uh as u32, f.Format.0, texel, &rows);
+        bytes += body.len() as u64;
+        let _ = std::fs::write(d.folder.join(&file), &body);
+        let px: Option<Vec<[f32; 4]>> = rows.chunks_exact(texel as usize).map(|t| texel_of(f.Format.0, t)).collect();
+        if let Some(px) = px {
+            let _ = std::fs::write(d.folder.join(format!("{stem}_in-{}.png", p.name)), crate::overlay::pictures::png(uw as u32, uh as u32, &false_colour(p.name, uw, uh, &px)));
+        }
+        let _ = writeln!(listed, "part {}: file {file} width {uw} height {uh} texture {}x{} format {} texel {texel} bytes {}", p.name, f.Width, f.Height, f.Format.0, body.len());
+    }
+    let _ = std::fs::write(d.folder.join(format!("{stem}_inputs.txt")), &listed);
+    let n = DUMPS_WRITTEN.fetch_add(1, Relaxed) + 1;
+    tracing::info!(stem = %stem, path = d.path, parts = d.parts.len(), bytes, "Mud-Vision slide recorder: a slide's inputs written");
+    super::events::emit_note(
+        super::events::CAPTURE,
+        3,
+        [n, bytes, u64::from(d.path == "A"), d.planned.slide.map_or(u64::MAX, u64::from)],
+        "slide recorder: a slide's inputs written (dumps, bytes, path A, slide)",
+    );
+    with(|s| {
+        for p in d.parts {
+            s.dump_free.push((p.bytes, p.buffer));
+        }
+        // (A few for use again: one dump's worth.)
+        while s.dump_free.len() > 16 {
+            s.dump_free.remove(0);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1032,6 +1645,54 @@ mod tests {
         assert_eq!(kept.iter().map(|p| p.rgb[0]).collect::<Vec<_>>(), [3, 4]);
         make_room(&mut kept, 0);
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn the_inputs_switch_reads_its_options() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("x"), Some("5/x"), Some("0/100")] {
+            assert_eq!(inputs_rate_of(off), None, "{off:?}");
+        }
+        assert_eq!(inputs_rate_of(Some("1")), Some(INPUTS_DEFAULT));
+        assert_eq!(inputs_rate_of(Some(" ON ")), Some(INPUTS_DEFAULT));
+        assert_eq!(inputs_rate_of(Some("8")), Some(InputsRate { most: 8, every_ms: 1000 }));
+        assert_eq!(inputs_rate_of(Some("5/250")), Some(InputsRate { most: 5, every_ms: 250 }));
+        assert_eq!(inputs_rate_of(Some("9999")), Some(InputsRate { most: 200, every_ms: 1000 }));
+        // (Off in the test's environment: nothing is wanted, nothing recorded.)
+        assert!(!inputs_wanted());
+    }
+
+    #[test]
+    fn a_dump_file_reads_back_as_written() {
+        let rows: Vec<u8> = (0..24).collect();
+        let f = dump_file(3, 2, 2, 4, &rows);
+        assert_eq!(f.len(), DUMP_HEADER + 24);
+        assert_eq!(read_dump_file(&f), Some((3, 2, 2, 4, &rows[..])));
+        assert_eq!(read_dump_file(&f[..DUMP_HEADER + 10]), None);
+        assert_eq!(read_dump_file(b"nope"), None);
+    }
+
+    #[test]
+    fn texels_read_in_their_formats() {
+        let halves: Vec<u8> = [0x3c00u16, 0xc000, 0x3800, 0x0000].iter().flat_map(|h| h.to_le_bytes()).collect();
+        assert_eq!(texel_of(10, &halves), Some([1.0, -2.0, 0.5, 0.0]));
+        let floats: Vec<u8> = [1.5f32, -3.0, 0.25, 7.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(texel_of(2, &floats), Some([1.5, -3.0, 0.25, 7.0]));
+        assert_eq!(texel_of(41, &floats[..4]), Some([1.5, 0.0, 0.0, 1.0]));
+        assert_eq!(texel_of(62, &[17]), Some([17.0, 0.0, 0.0, 1.0]));
+        assert_eq!(texel_of(87, &[0, 0, 255, 255]), Some([1.0, 0.0, 0.0, 1.0]));
+        // R11G11B10: 1.0 in each (exponent 15, no mantissa).
+        let one = (15u32 << 6) | ((15 << 6) << 11) | ((15 << 5) << 22);
+        assert_eq!(texel_of(26, &one.to_le_bytes()), Some([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(texel_of(71, &[0; 16]), None);
+    }
+
+    #[test]
+    fn a_dump_is_named_as_its_slide() {
+        let c = [2026, 12, 31, 15, 51, 50, 123];
+        assert_eq!(dump_stem(Some("15-51-50.123_f000140_00012_slide0.png"), Some(0), 140, c), "15-51-50.123_f000140_00012_slide0");
+        assert_eq!(dump_stem(None, Some(1), 140, c), "15-51-50.123_f000140_inputs_slide1");
+        assert_eq!(decision_colour(4 | 256 | 512, 0), [60, 255, 60]);
+        assert_eq!(decision_colour(1, 4), [0, 0, 0]);
     }
 
     #[test]

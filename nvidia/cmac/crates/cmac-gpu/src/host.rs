@@ -6904,6 +6904,12 @@ pub(crate) fn compile(
     entry: windows::core::PCSTR,
     target: windows::core::PCSTR,
 ) -> windows::core::Result<Vec<u8>> {
+    // (Mud-Vision's warm-up threads only, AMD only: its passes' bytecode kept on disk. Off on every other thread.)
+    if crate::gdfg::mudvision::shadercache::active() {
+        // SAFETY: the callers' names are NUL-terminated literals (`s!`).
+        let (e, t) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
+        return crate::gdfg::mudvision::shadercache::compile(source, &e, &t, || compile_untimed(source, entry, target));
+    }
     if !crate::amd_speed::o66_measure::on() {
         return compile_untimed(source, entry, target);
     }

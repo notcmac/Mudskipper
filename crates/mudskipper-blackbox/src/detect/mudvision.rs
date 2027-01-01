@@ -18,7 +18,9 @@
 //!   (1008 copies that were not the upscaler's targets, 1008 aux 3 no N+1 stash made, 1012 no shadow
 //!   maps, 1012 aux 2 backward masks no slide read, 1013 no reflection layer, 1014 nothing filled,
 //!   1015 no turns).
-//! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated.
+//! - `mudvision_gate_storm` (1016): a warning when more than 30 % of the frames were gated; the stall line
+//!   (aux [`GATES_STALL`]) beside it: a warning when slides were held off 10 s or more for a reason not expected
+//!   outside play (the slide passes' warm-up above all).
 //! - `mudvision_slides_made` (1021, with 1022): info with slide 1's counts and the pacer's; a warning when
 //!   more than [`NOT_MADE_WARN_PCT`] % of the slides asked for were not made.
 //! - `mudvision_anchor` (1023): info with the card lag of N's own picture; a warning when it had not run on
@@ -86,6 +88,17 @@ pub const SHADOW_FOLLOW: u16 = 1;
 /// N+1's motion with the edge motion, frames. Not the gates' line (aux 0): `gate_storm` counts aux 0 only and says
 /// this line's cuts beside it.
 pub const GATES_CARD_CUTS: u16 = 1;
+/// 1016's `aux` for the stall line (2026-12-31, the GPU crate's `present::GATES_STALL`): said when no slide was
+/// planned for 2 s or more while Mud-Vision was on (again on a new reason, every 30 s, and once when slides came
+/// again): the reason's code ([`STALL_WARMING`] 1, 2 GDFG made no frame to slide for, 3 no frame reached the
+/// planner, 10 + the gate's number: 11 cut, 12 jump, 13 no velocity, 14 paused, 15 fast real, 16 remaking,
+/// 17 unfocused, 18 memory, 19 no picture), ms with no slide, frames blocked, 1 when slides came again. The note
+/// names the reason. Not the gates' line (aux 0).
+pub const GATES_STALL: u16 = 2;
+/// The stall line's code for the slide passes' warm-up (built off the pacer; no slide until it is done).
+pub const STALL_WARMING: u64 = 1;
+/// A stall at least this long (ms) is a warning when its reason is not one expected outside play.
+pub const STALL_WARN_MS: u64 = 10_000;
 /// 1012's `aux` for the backward checks' line (`CMAC_AMD_MUDVISION_BACK`, 2026-12-31): N's backward masks made (N-1
 /// against N, one per real frame at most), gap-path slides made with the mask, N+1 (mode 0) slides made with it,
 /// frames. Not the shadow maps' line (aux 0).
@@ -103,6 +116,10 @@ pub const TARGET_NEXT: u16 = 3;
 /// yet, or its matrices did not form), steady ones, and of all of them those that found N+1's camera known when
 /// recorded. Made slides only. Not the counts' line (aux 0).
 pub const SLIDE1_EVEN: u16 = 1;
+/// 1021's `aux` for the slide paths line (2026-12-31): slides drawn along N+1's motion (mode 0), along N's own (the gap
+/// path) because N+1's motion copy was not recorded yet, because it was recorded but not done on the card yet, and the
+/// frames. Not the counts' line (aux 0).
+pub const SLIDE1_PATHS: u16 = 2;
 /// Slides the picture ring lost (1022 aux 3) past this share of the slides shown (1006), per cent: a warning.
 pub const RING_LOST_WARN_PCT: u64 = 2;
 /// 1022's `aux` for the ring's safety line (2026-12-29 night): the swap chain's presentation mode at the window's end
@@ -448,9 +465,13 @@ pub fn gated(e: &EventRec) -> (u64, u64) {
 
 /// `mudvision_gate_storm` (1016).
 pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
-    let (cards, gates): (Vec<&EventRec>, Vec<&EventRec>) = of(view, EventKind::MudvisionGates).into_iter().partition(|e| e.aux == GATES_CARD_CUTS);
+    let all = of(view, EventKind::MudvisionGates);
+    let stalls: Vec<&EventRec> = all.iter().copied().filter(|e| e.aux == GATES_STALL).collect();
+    let mut out: Vec<Verdict> = stall_verdict(&stalls).into_iter().collect();
+    let (cards, gates): (Vec<&EventRec>, Vec<&EventRec>) =
+        all.into_iter().filter(|e| e.aux != GATES_STALL).partition(|e| e.aux == GATES_CARD_CUTS);
     if gates.is_empty() {
-        return Vec::new();
+        return out;
     }
     let (judged, cuts) = cards.iter().fold((0u64, 0u64), |(j, c), e| (j + e.p[0], c + e.p[1]));
     let (mut g, mut frames) = (0, 0);
@@ -483,18 +504,62 @@ pub fn gate_storm(view: &View<'_>) -> Vec<Verdict> {
         Verdict::new(Severity::Info, "Mud-Vision's gates within 30 % of the frames")
     };
     v.what = what;
-    vec![cite(v, &gates, "gate_storm")]
+    out.insert(0, cite(v, &gates, "gate_storm"));
+    out
+}
+
+/// The stall line's reason by its code (pure; tested).
+pub fn stall_reason(code: u64) -> String {
+    const GATES: [&str; 10] =
+        ["open", "cut", "jump", "no velocity", "paused", "fast real", "remaking", "unfocused", "memory", "no picture"];
+    match code {
+        STALL_WARMING => "the slide passes still being built (warm-up)".into(),
+        2 => "GDFG made no frame to slide for".into(),
+        3 => "no frame reached the planner".into(),
+        c if (10..20).contains(&c) => format!("gate: {}", GATES[(c - 10) as usize]),
+        c => format!("reason {c}"),
+    }
+}
+
+/// Reasons expected outside play (menus, loading, the window in the back, paused): no frame, no velocity,
+/// paused, unfocused.
+fn stall_expected(code: u64) -> bool {
+    matches!(code, 3 | 13 | 14 | 17)
+}
+
+/// The stall lines (1016 aux [`GATES_STALL`]): the longest and its reason; a warning when a stall of
+/// [`STALL_WARN_MS`] or more had a reason not expected outside play (the warm-up above all).
+fn stall_verdict(stalls: &[&EventRec]) -> Option<Verdict> {
+    let longest = stalls.iter().max_by_key(|e| e.p[1])?;
+    let bad = stalls.iter().filter(|e| !stall_expected(e.p[0]) && e.p[1] >= STALL_WARN_MS).max_by_key(|e| e.p[1]);
+    let what = format!(
+        "{} stall lines; the longest {:.1} s with no slide, blocked by {}",
+        stalls.len(),
+        longest.p[1] as f64 / 1000.0,
+        stall_reason(longest.p[0])
+    );
+    let mut v = match bad {
+        Some(b) => warning(
+            format!("Mud-Vision made no slides for {:.0} s: {}", b.p[1] as f64 / 1000.0, stall_reason(b.p[0])),
+            "the reason named kept slides off while Mud-Vision was on (the warm-up: its passes still compiling)",
+            "the reason's input or switch; for the warm-up, the shader cache (mudvision-shaders) and the warm-up's log line",
+        ),
+        None => Verdict::new(Severity::Info, "Mud-Vision's stalls: none long outside menus and loading"),
+    };
+    v.what = what;
+    Some(cite(v, stalls, "stall"))
 }
 
 /// `mudvision_slides_made` (1021 `mudvision_slide1`, with 1022 `mudvision_pace`).
 pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     let (s1, even): (Vec<&EventRec>, Vec<&EventRec>) =
         of(view, EventKind::MudvisionSlide1).into_iter().partition(|e| e.aux != SLIDE1_EVEN);
+    let (paths, s1): (Vec<&EventRec>, Vec<&EventRec>) = s1.into_iter().partition(|e| e.aux == SLIDE1_PATHS);
     let (safety, rest): (Vec<&EventRec>, Vec<&EventRec>) =
         of(view, EventKind::MudvisionPace).into_iter().partition(|e| e.aux == PACE_SAFETY);
     let (catchup, rest): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux == PACE_CATCHUP);
     let (pace, ring): (Vec<&EventRec>, Vec<&EventRec>) = rest.into_iter().partition(|e| e.aux != PACE_RING);
-    if s1.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() && catchup.is_empty() {
+    if s1.is_empty() && paths.is_empty() && even.is_empty() && pace.is_empty() && ring.is_empty() && safety.is_empty() && catchup.is_empty() {
         return Vec::new();
     }
     let (camera, gap, fell_back, not_made) = (sum(&s1, 0), sum(&s1, 1), sum(&s1, 2), sum(&s1, 3));
@@ -523,6 +588,15 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
             sum(&even, 1),
             sum(&even, 2),
             sum(&even, 3)
+        ));
+    }
+    if !paths.is_empty() {
+        what.push_str(&format!(
+            "; slide paths: along N+1's motion {}, along N's own with no copy of N+1's motion yet {}, with N+1's copy not done on the card {} ({} frames)",
+            sum(&paths, 0),
+            sum(&paths, 1),
+            sum(&paths, 2),
+            sum(&paths, 3)
         ));
     }
     if !catchup.is_empty() {
@@ -569,6 +643,7 @@ pub fn slides_made(view: &View<'_>) -> Vec<Verdict> {
     v.what = what;
     let mut cited = s1;
     cited.extend(even);
+    cited.extend(paths);
     cited.extend(pace);
     cited.extend(ring);
     cited.extend(safety);
@@ -871,6 +946,13 @@ mod tests {
         assert!(v[0].what.contains("made camera 12, made gap 188, fell back 0, not made 0"), "{}", v[0].what);
         assert!(v[0].what.contains("uneven with N+1's camera 12, uneven made as gap 9, steady 179, N+1's camera known 110"), "{}", v[0].what);
         assert_eq!(v[0].events.len(), 2);
+        // The paths line (1021 aux 2) is read apart too: no slides added, said with its reasons.
+        let e = [ev(1, EventKind::MudvisionSlide1, 0, [0, 225, 0, 0]), ev(2, EventKind::MudvisionSlide1, SLIDE1_PATHS, [3, 1, 222, 230])];
+        let v = slides_made(&view(&e));
+        assert_eq!(v[0].severity, Severity::Info, "{}", v[0].title);
+        assert!(v[0].what.contains("made camera 0, made gap 225, fell back 0, not made 0"), "{}", v[0].what);
+        assert!(v[0].what.contains("along N+1's motion 3, along N's own with no copy of N+1's motion yet 1, with N+1's copy not done on the card 222 (230 frames)"), "{}", v[0].what);
+        assert_eq!(v[0].events.len(), 2);
         // The picture ring's line (1022 aux 3) is apart from the pacer's: info, then a warning past 2 % lost.
         let e = [
             ev(1, EventKind::MudvisionPace, 2, [0, 0, 0, 300]),
@@ -943,6 +1025,29 @@ mod tests {
         assert!(v[0].what.contains("15 of 100") && v[0].what.contains("3 cuts of 90 slides judged"), "{}", v[0].what);
         // (The card line alone is no gate window.)
         assert!(gate_storm(&view(&[card])).is_empty());
+    }
+
+    #[test]
+    fn a_long_warm_up_stall_is_a_warning_never_a_gate_window() {
+        // (2026-12-31: 91 s of play with no slide while the slide passes compiled.)
+        let warm = ev(1, EventKind::MudvisionGates, GATES_STALL, [STALL_WARMING, 91_000, 4_400, 1]);
+        let menu = ev(2, EventKind::MudvisionGates, GATES_STALL, [3, 120_000, 3_000, 1]);
+        let v = gate_storm(&view(&[warm, menu]));
+        assert_eq!(v.len(), 1, "no gate window: the stall verdict alone");
+        assert_eq!(v[0].severity, Severity::Warning);
+        assert!(v[0].title.contains("91 s") && v[0].title.contains("warm-up"), "{}", v[0].title);
+        assert!(v[0].what.contains("120.0 s") && v[0].what.contains("no frame reached the planner"), "{}", v[0].what);
+        // (Menus and loading alone: info.)
+        let v = gate_storm(&view(&[menu]));
+        assert_eq!(v[0].severity, Severity::Info);
+        // (Beside a gate window: the gates' verdict first, its counts without the stall line.)
+        let gates = ev(3, EventKind::MudvisionGates, 0, [pack_u16x4(10, 5, 0, 0), 0, 0, 100]);
+        let v = gate_storm(&view(&[gates, warm]));
+        assert_eq!(v.len(), 2);
+        assert!(v[0].what.contains("15 of 100"), "{}", v[0].what);
+        assert_eq!(stall_reason(13), "gate: no velocity");
+        assert_eq!(stall_reason(19), "gate: no picture");
+        assert_eq!(stall_reason(99), "reason 99");
     }
 
     #[test]

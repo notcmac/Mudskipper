@@ -4950,7 +4950,10 @@ event_kinds! {
     /// N+1 (u16).
     MudvisionInputcam = 1015, "mudvision_inputcam", ["turns", "capped", "snapback_px_p99", "frames"];
     /// Speed plan mud-vision (`mudvision_gates`): frames gated, by gate: `pack_u16x4(cut, jump, no
-    /// velocity, paused)`, `pack_u16x4(fast real, remaking, unfocused, memory)`, no picture, the frames.
+    /// velocity, paused)`, `pack_u16x4(fast real, remaking, unfocused, memory)`, no picture, the frames. `aux` 1: the card's
+    /// cut line (`detect::mudvision::GATES_CARD_CUTS`). `aux` 2 (2026-12-31, `GATES_STALL`): no slide for 2 s or more
+    /// while Mud-Vision was on: the reason's code (1 the slide passes' warm-up, 2 nothing made, 3 no frame reached the
+    /// planner, 10 + a gate), ms with no slide, frames blocked, 1 when slides came again (note: the reason).
     MudvisionGates = 1016, "mudvision_gates", ["cut_jump_velocity_paused", "fast_remaking_unfocused_memory", "no_picture", "frames"];
     /// Speed plan mud-vision (`mudvision_antilag`): Anti-Lag 2 under Mud-Vision (`aux` the variant):
     /// marks sent, refused, frames with the driver on, frames.
@@ -4964,13 +4967,17 @@ event_kinds! {
     /// Speed plan mud-vision (`mudvision_capture`, `CMAC_AMD_MUDVISION_CAPTURE`): frames of slide
     /// inputs written for the offline shader test, their bytes. `aux` 1 (the slide recorder at F2's stop,
     /// 2026-12-30): copies out, read, held until their own fence, recorded and not yet presented, in the four
-    /// fields; `aux` 2: the copies held at the stop, let go after their fences (first field).
+    /// fields; `aux` 2: the copies held at the stop, let go after their fences (first field); `aux` 3
+    /// (`CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`, 2026-12-31): a slide's inputs written beside the slide pictures, in the
+    /// four fields the dumps written so far, their bytes, 1 for N+1's path (0 the gap path), the slide index.
     MudvisionCapture = 1020, "mudvision_capture", ["frames_written", "bytes", "", ""];
     /// Speed plan mud-vision (`mudvision_slide1`): slide 1 over the window: made in camera mode, made
     /// in gap mode, fell back (from N+1's motion to slide 1), not made (also the slides with N+1's
     /// motion that were not made). `aux` 1 (`CMAC_AMD_MUDVISION_SLIDE1=even`): uneven camera steps made with
     /// N+1's camera, uneven ones (or not judged) made as gap frames (N+1's camera not known yet, or no matrix),
-    /// steady ones, and of all of them those that found N+1's camera known. Made slides only.
+    /// steady ones, and of all of them those that found N+1's camera known. Made slides only. `aux` 2 (2026-12-31): the
+    /// slides by path: along N+1's motion, along N's own with no copy of N+1's motion yet, with it not done on the
+    /// card yet; and the frames.
     MudvisionSlide1 = 1021, "mudvision_slide1", ["made_camera", "made_gap", "fell_back", "not_made"];
     /// Speed plan mud-vision (`mudvision_pace`): the pacer over the window (`aux` 1 with
     /// `CMAC_AMD_MUDVISION_FRAC=fence`, `aux` 2 on the card grid `CMAC_AMD_MUDVISION_GRID=card`, where the last
