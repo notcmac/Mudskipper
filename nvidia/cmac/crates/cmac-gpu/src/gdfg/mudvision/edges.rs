@@ -120,6 +120,12 @@ pub(crate) mod twin {
         /// and its x takes ground (moving the background's way) at any depth farther than that part, not only 5 %
         /// farther: the road right behind a part hanging low is barely farther than it.
         pub under: bool,
+        /// `CMAC_AMD_MUDVISION_BUMPER` (the ahead pass's ext.w bit 65536, with `backfill` and the follow field's `ground`):
+        /// a revealed point whose background source lies under a chase camera's own car (hardly moving on the picture while
+        /// the background streams) reads N beside the car, x - s v(car): as far from its edge as x is, so road N shows, in
+        /// the car's shadow, with no walk, mirror or shadow step. Only ground (the follow field's plane), and not in a
+        /// frame whose field had no last light: the rest of that shadow slides with the road there.
+        pub bumper: bool,
     }
 
     /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
@@ -127,6 +133,14 @@ pub(crate) mod twin {
     const GROUND_COS: f32 = 0.7;
     /// `MV_GROUND_REACH`: GROUND's 4 points around, pixels off.
     const GROUND_REACH: f32 = 2.0;
+    /// `MV_BUMPER_*`: BUMPER's occluder moves at most STILL of the picture's height a frame and SLOW of the background's
+    /// motion, which is FAST of the height or more; the road beside it is at most NEARER times as near as it (else that is
+    /// the near thing) and at least BY (else ground far behind it).
+    const BUMPER_STILL: f32 = 0.011;
+    const BUMPER_SLOW: f32 = 0.25;
+    const BUMPER_FAST: f32 = 0.015;
+    const BUMPER_NEARER: f32 = 1.3;
+    const BUMPER_BY: f32 = 0.6;
     /// `mv_ground`: motion v goes background motion g's way (size: texels a share).
     fn ground_way(v: [f32; 2], g: [f32; 2], size: [f32; 2]) -> bool {
         let (a, b) = (mul(v, size), mul(g, size));
@@ -152,6 +166,7 @@ pub(crate) mod twin {
         flow: false,
         fill: false,
         under: false,
+        bumper: false,
     };
     /// What the slides get by default (STEADY's REACT on, so no react).
     pub(crate) const ALL: Parts = Parts {
@@ -172,6 +187,7 @@ pub(crate) mod twin {
         flow: true,
         fill: true,
         under: true,
+        bumper: true,
     };
 
     /// `mv_same_motion`: GDFG's same_motion, within 2 texels and 30 % of the faster (size: texels a share).
@@ -280,6 +296,9 @@ pub(crate) mod twin {
         // (SHADOWGROUND: no plane found, (0, 0, -1): no texel on it.)
         let plane = ground.then(|| ground_plane(stash).unwrap_or([0.0, 0.0, -1.0]));
         let grown = bounds(stash, k);
+        // (No last light, nothing to tell a moving shadow by: every texel none, its w 1, BUMPER's stop; `fill` gives it to
+        // what is no ground too.)
+        let none = [0.0, 0.0, 0.0, if prev.is_none() { 1.0 } else { 0.0 }];
         let raw = Img::new(stash.w, stash.h, |x, y| {
             let p = [x as i32, y as i32];
             let plain = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, false, plane);
@@ -287,9 +306,9 @@ pub(crate) mod twin {
                 plain
             } else {
                 let fl = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, true, plane);
-                if code(fl[2]) > 0.5 { fl } else if plain[2] < 0.0 || fl[2] < 0.0 { STILL } else { [0.0; 4] }
+                if code(fl[2]) > 0.5 { fl } else if plain[2] < 0.0 || fl[2] < 0.0 { STILL } else { none }
             };
-            if f[2] < 0.0 && !fill_on { [0.0; 4] } else { f }
+            if code(f[2]) < 0.5 && (f[2] == 0.0 || !fill_on) { none } else { f }
         });
         let filled = (fill_on || ground).then(|| fill(stash, &raw, now, k, plane, fill_on));
         let field = zone(filled.as_ref().unwrap_or(&raw), now, k, plane.map(|pl| (stash, pl)));
@@ -322,10 +341,12 @@ pub(crate) mod twin {
             if code(f[2]) > 1.5 {
                 return f;
             }
+            // (None, its w kept.)
+            let none = [0.0, 0.0, 0.0, if f[2] < 0.0 { 0.0 } else { f[3] }];
             if plane.is_some() {
                 let own = stash.load(p[0], p[1]);
                 if !on_plane(plane, own[2], p, size) {
-                    return [0.0; 4];
+                    return [0.0, 0.0, 0.0, 1.0];
                 }
                 // (The closing: among marked texels, whatever its own votes, and no lighter than twice their mean.)
                 let (mut looks, mut sum, mut first) = (0, 0.0f32, [0.0f32; 4]);
@@ -348,12 +369,12 @@ pub(crate) mod twin {
                     return [first[0] + first[2] - 32.0 - own[0], first[1] + first[3] - own[1], own[0] + 32.0, own[1]];
                 }
                 if !fill_on {
-                    return [0.0; 4];
+                    return none;
                 }
             }
             // (A texel whose edges voted still is none, never filled.)
             if f[2] < 0.0 {
-                return [0.0; 4];
+                return none;
             }
             let lp = now.load(p[0], p[1])[0];
             let mut a = [0.0f32; 3];
@@ -1356,6 +1377,7 @@ pub(crate) mod twin {
             }
             // (BACKFILL: the background source h = x - s vb on what does not move as the background: walked away from
             // the occluder to the first texel that does (it and the 4 around) and is farther; then mirrored past it.)
+            let mut beside = false;
             if !found && !em && !rg && parts.backfill {
                 let vb = back[4];
                 let h = sub(x, xs(vb, s));
@@ -1381,7 +1403,25 @@ pub(crate) mod twin {
                                 && m([q[0], q[1] + off[1]])
                                 && m([q[0], q[1] - off[1]])
                         };
-                        let most = ((s * lr).ceil() as i32 + 2).min(CHASE_MOST);
+                        // (BUMPER: the occluder a chase camera's own car: x - s v(h), beside it as x is.)
+                        let lb = len(mul(vb, rs));
+                        if parts.bumper && lb >= BUMPER_FAST * rs[1] && len(mul(ov, rs)) <= (BUMPER_STILL * rs[1]).min(BUMPER_SLOW * lb) {
+                            let c = sub(x, xs(ov, s));
+                            let b = at_b(c);
+                            // (Ground, in a field that had the last light: the rest of the car's shadow stays with it too.)
+                            let road = field.filter(|_| parts.shadow).is_some_and(|f| {
+                                let t = f.point(sat(c));
+                                code(t[2]) > 0.5 || t[3] < 0.5
+                            });
+                            let (nb, no) = (nearness(b[2]), nearness(o[2]));
+                            beside = inside(c) && road && nb >= BUMPER_BY * no && nb <= BUMPER_NEARER * no && !mover([b[0], b[1]], vb, rs);
+                            if beside {
+                                bp = c;
+                                dbg |= 256;
+                                dbx |= 16;
+                            }
+                        }
+                        let most = if beside { 0 } else { ((s * lr).ceil() as i32 + 2).min(CHASE_MOST) };
                         for k in 1..=most {
                             let q = [h[0] + k as f32 * stp[0], h[1] + k as f32 * stp[1]];
                             if !inside(q) {
@@ -1427,7 +1467,7 @@ pub(crate) mod twin {
                 bp = x;
                 dbx |= 1;
             }
-            if let Some(f) = field.filter(|_| parts.shadow && !held && !(parts.under && dbg & 128 != 0)) {
+            if let Some(f) = field.filter(|_| parts.shadow && !held && !beside && !(parts.under && dbg & 128 != 0)) {
                 let fa = |uv: [f32; 2]| f.point(sat(uv));
                 let fp = fa(bp);
                 let cp = code(fp[2]);
@@ -1527,6 +1567,7 @@ pub(crate) mod twin {
             flow: bits & 16384 != 0,
             fill: false,
             under: bits & 32768 != 0,
+            bumper: bits & 65536 != 0,
         }
     }
 
@@ -3706,13 +3747,14 @@ mod tests {
     /// (the road there barely farther than the part, never 5 %): at least a fifth fewer of the band's pixels wrong and
     /// half fewer in a part's colour; without them (the plain car) it changes at most 3 pixels. Drawn with the camera's
     /// motion only (`under` 2) they are the road to every rule: no rule tells them, and UNDERPART changes nothing.
+    /// BUMPER off: with it that whole band is its own, and UNDERPART is for the cars it leaves.
     /// Measured 2026-12-31 (wrong, part colour): u 1 s 0.75 147, 62 -> 115, 31; u 1.6 s 0.75 172, 27 -> 142, 27.
     #[test]
     fn the_parts_under_a_chased_cars_bumper_stay_on_it() {
         for (under, u, s) in [(1u8, 1.0f32, 0.75f32), (1, 0.6, 0.75), (0, 1.0, 0.75), (2, 1.0, 0.75)] {
             let d = Tail { low: true, under, ..Tail::clip(u) };
             let sum = |p: Parts| d.band_by_rule(s, p).values().fold([0usize; 3], |a, v| [a[0] + v[0], a[1] + v[1], a[2] + v[2]]);
-            let (off, on) = (sum(Parts { under: false, ..GAME }), sum(GAME));
+            let (off, on) = (sum(Parts { under: false, bumper: false, ..GAME }), sum(Parts { bumper: false, ..GAME }));
             eprintln!("under {under} u {u} s {s}: band [pixels, wrong, a part's colour] UNDERPART off {off:?} on {on:?}");
             match under {
                 1 => {
@@ -3986,7 +4028,7 @@ mod tests {
     const CARD_STEADY: u32 = crate::gdfg::mudvision::steady::flag::CHASE | crate::gdfg::mudvision::steady::flag::GROUND;
 
     fn card_parts(extra: [bool; 5], follow: bool) -> Parts {
-        Parts { class: false, thin: false, edge_motion: false, shadow: follow, backfill: extra[0], ring: extra[2], flow: extra[3], fill: extra[4], under: false, ..twin::ALL }
+        Parts { class: false, thin: false, edge_motion: false, shadow: follow, backfill: extra[0], ring: extra[2], flow: extra[3], fill: extra[4], under: false, bumper: false, ..twin::ALL }
     }
 
     /// Pixels of the card's slide off the twin's by more than 2.5 of 255 (the card's 8-bit picture and filtering), and the
@@ -4176,6 +4218,229 @@ mod tests {
         assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "UNDERPART changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
     }
 
+    // ---- BUMPER: the road a chase camera's own car uncovers, read beside the car; and the shipped set.
+
+    /// What the game runs with (`switches::config` under the master): [`GAME`] without SHADOWFILL, its field with
+    /// SHADOWGROUND ([`Tail::shipped`]).
+    const SHIPPED: Parts = Parts { fill: false, ..GAME };
+
+    /// [`SHIPPED`] is the switches' defaults: a default changed there is changed here, so what ships is what is tested.
+    #[test]
+    fn the_shipped_parts_are_the_switches_defaults() {
+        use crate::gdfg::mudvision::switches::{Edges, MASTER, config_for};
+        let c = config_for(|n| (n == MASTER).then(|| "1".to_owned()), true);
+        assert_eq!(c.edges, Edges::ALL);
+        assert!(c.shadow_ground && c.shadow_hold && c.back, "the shipped field's parts");
+        let shipped = [SHIPPED.shadow, SHIPPED.flow, SHIPPED.fill, SHIPPED.backfill, SHIPPED.ring, SHIPPED.under, SHIPPED.edge_motion, SHIPPED.bumper];
+        assert_eq!(shipped, [c.shadow_follow, c.shadow_flow, c.shadow_fill, c.backfill, c.ring_back, c.under_part, c.edge_motion, c.bumper]);
+    }
+
+    impl Tail {
+        /// N's slide at s traced, as shipped: the follow field with its hold, BACK's mask and SHADOWGROUND; `blind`: N's
+        /// field without the last frame's light.
+        fn shipped(&self, s: f32, parts: Parts, blind: bool) -> Img {
+            let stash = self.stash();
+            let k = stash.h as f32 / 1440.0;
+            let mut held: Option<Img> = None;
+            let mut mask = None;
+            for t in [-2.0f32, -1.0, 0.0] {
+                let (pic, last) = (self.picture(t), self.picture(t - 1.0));
+                let m = back_mask(&stash, &pic, &last);
+                let light = Some(twin::light(&stash, &last)).filter(|_| !(blind && t == 0.0));
+                let shadow = [parts.flow, parts.fill];
+                held = Some(twin::follow_field_lights(&stash, &twin::light(&stash, &pic), light.as_ref(), k, true, parts.chase, Some(&m), held.as_ref(), shadow, true).1);
+                mask = Some(m);
+            }
+            let mended = twin::mend_by(&stash, parts.holes, parts.dilate, parts.chase);
+            twin::ahead_traced(&mended, &self.picture(0.0), s, parts, held.as_ref(), mask.as_ref(), None)
+        }
+        /// The band's pixels (kind 2, and the next one too) of a traced slide: [all, wrong (by more than 0.12), torn from
+        /// the next one (the read point jumping more than 2 pixels)].
+        fn band(&self, got: &Img, s: f32) -> [usize; 3] {
+            let truth = self.picture(s);
+            let mut n = [0usize; 3];
+            for y in 0..self.out[1] {
+                for x in 0..self.out[0] - 1 {
+                    let i = y * self.out[0] + x;
+                    if self.kind([x as f32 + 0.5, y as f32 + 0.5], s) != 2 || self.kind([x as f32 + 1.5, y as f32 + 0.5], s) != 2 {
+                        continue;
+                    }
+                    let (p, r) = (got.px[i], got.px[i + 1]);
+                    n[0] += 1;
+                    n[1] += usize::from((p[0] - truth.px[i][0]).abs() > 0.12);
+                    n[2] += usize::from((p[1] - r[1]).abs().max((p[2] - r[2]).abs()) > 2.0);
+                }
+            }
+            n
+        }
+    }
+
+    fn bumped(got: &Img) -> usize {
+        got.px.iter().filter(|p| twin::trace_bits(p[3]).1 & 16 != 0).count()
+    }
+
+    /// The road a chased car reveals under its bumper, hitch and exhaust (2027-01-01's dumps: vertical stripes and blocks in
+    /// the parts' shapes, the car's shadow lost), with the shipped set: BUMPER reads it beside the car: no more of the band
+    /// wrong or torn, and at speed fewer. No shadow step on its points, and no other point changes.
+    #[test]
+    fn bumper_keeps_the_road_under_a_chased_car_whole() {
+        for (under, u, s) in [(1u8, 0.6f32, 0.5f32), (1, 1.0, 0.5), (1, 1.6, 0.5), (1, 1.0, 0.75), (0, 1.0, 0.5)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, false), d.shipped(s, SHIPPED, false));
+            let (a, b) = (d.band(&off, s), d.band(&on, s));
+            let (ra, rb) = (d.score(&off, s), d.score(&on, s));
+            eprintln!("bumper under {under} u {u} s {s}: band [pixels, wrong, torn] off {a:?} on {b:?}; score off {ra:?} on {rb:?}; taken {}", bumped(&on));
+            assert!(b[1] <= a[1] && b[2] <= a[2], "u {u} s {s}: no worse: {a:?} -> {b:?}");
+            assert!(u < 1.0 || under == 0 || (b[1] < a[1] && b[2] * 5 <= a[2] * 3), "u {u} s {s}: fewer wrong, two fifths fewer torn: {a:?} -> {b:?}");
+            assert!(rb[0] <= ra[0] && rb[3] <= ra[3] + 5 && rb[5] <= ra[5] + ra[5] / 100, "u {u} s {s}: the car's colour, the shadow's edge and the rest: {ra:?} -> {rb:?}");
+            assert!(bumped(&on) > 0 && bumped(&off) == 0, "BUMPER took none");
+            for (p, q) in on.px.iter().zip(&off.px) {
+                let (z, w) = twin::trace_bits(p[3]);
+                assert!(w & 16 == 0 || (w & 2 == 0 && z & 256 != 0), "BUMPER's point: BACKFILL's bit, no shadow step");
+                assert!(w & 16 != 0 || p == q, "only BUMPER's own points change: {p:?} {q:?}");
+            }
+        }
+    }
+
+    /// Where the field had nothing to tell shadows by (no last light: the first slide after frames without one; no ground
+    /// in the stash) BUMPER takes nothing: the slide is the one without it, its shadow all one way.
+    #[test]
+    fn bumper_takes_nothing_in_a_field_that_could_not_see() {
+        let s = 0.5;
+        let d = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, true), d.shipped(s, SHIPPED, true));
+        assert_eq!(bumped(&on), 0);
+        assert_eq!(off.px, on.px, "no last light");
+        let (stash, pic) = (d.stash(), d.picture(0.0));
+        let flat = Img { px: stash.px.iter().map(|p| [p[0], p[1], 0.2, 0.0]).collect(), ..d.stash() };
+        let field = |st: &Img| twin::follow_field_lights(st, &twin::light(&stash, &pic), Some(&twin::light(&stash, &d.picture(-1.0))), 0.0625, true, true, None, None, [true, false], true).1;
+        assert!(field(&flat).px.iter().all(|t| *t == [0.0, 0.0, 0.0, 1.0]), "no ground: every texel none, w 1");
+        let take = |f: &Img| bumped(&twin::ahead_traced(&stash, &pic, s, SHIPPED, Some(f), None, None));
+        assert_eq!(take(&field(&flat)), 0, "no ground");
+        assert!(take(&field(&stash)) > 0, "the same slide with the ground seen");
+    }
+
+    /// BUMPER is a chase camera's own car's: a car moving on the picture (3 pixels a frame here, 1.5 texels of 90) keeps
+    /// BACKFILL's walk, and a large near mover filling whole tiles (their farthest motion its own, so the still road is the
+    /// one that hardly moves) is never pasted over its road.
+    #[test]
+    fn bumper_leaves_cars_that_move_on_the_picture() {
+        let s = 0.5;
+        for wobble in [[3.0f32, 0.0], [0.0, -3.0]] {
+            let d = Tail { low: true, under: 1, wobble, ..Tail::clip(1.0) };
+            let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, false), d.shipped(s, SHIPPED, false));
+            assert_eq!(bumped(&on), 0, "wobble {wobble:?}");
+            assert_eq!(off.px, on.px, "wobble {wobble:?}");
+        }
+        let scene = ShadowScene::large();
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        let field = twin::follow_field(&stash, &pic, Some(&scene.picture(-1.0)), 1.0);
+        for a in [0.25f32, 0.5, 0.75] {
+            let go = |bumper: bool| twin::slide_with(&stash, &pic, a, Parts { shadow: true, bumper, ..twin::ALL }, Some(&field));
+            assert_eq!(go(false).px, go(true).px, "a {a}: the mover that fills its tile");
+        }
+    }
+
+    /// The shipped set on the chased car at every speed: the shadow's edge wrong at most half of what it was before FLOW from
+    /// 0.6 metres a frame on, no worse when slow, and the band and the rest of the road no worse. Measured 2027-01-01 (the
+    /// edge wrong before, shipped, with SHADOWFILL as [`GAME`]): u 0.3 249, 234, 85; u 0.6 400, 190, 58; u 1 330, 135, 105:
+    /// what SHADOWFILL's being off costs on this small scene.
+    #[test]
+    fn the_shipped_set_keeps_a_chased_car_and_its_shadow_whole() {
+        let s = 0.5;
+        for (under, u) in [(0u8, 0.3f32), (0, 0.6), (0, 1.0), (1, 1.0), (1, 1.6)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let (before, got) = (d.score(&d.slide(s, Parts { bumper: false, ..BEFORE }, true).0, s), d.score(&d.shipped(s, SHIPPED, false), s));
+            eprintln!("shipped under {under} u {u}: before {before:?} shipped {got:?}");
+            let share = if u < 0.5 { 1 } else { 2 };
+            assert!(share * got[3] <= before[3], "u {u}: the shadow's edge: {before:?} -> {got:?}");
+            assert!(got[0] <= before[0] && got[1] <= before[1] && got[5] <= before[5], "u {u}: the band and the rest: {before:?} -> {got:?}");
+        }
+    }
+
+    /// On the card: the shipped passes (SHADOWGROUND on, SHADOWFILL off, UNDERPART on) with BUMPER (the ahead pass's ext.w
+    /// bit 65536) off and on: the card's slide within 2.5 of 255 of the twin's, and what BUMPER changes on the card where
+    /// it changes the twin; with one frame only (no last light) it changes nothing on either.
+    #[test]
+    fn bumper_matches_its_twin_on_the_card() {
+        use crate::gdfg::gapframe::{TEST_BUMPER, TEST_SHADOW_GROUND, TEST_UNDER, card};
+        let s = 0.5;
+        let tail = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let all = [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)];
+        let raw = tail.raw();
+        let extra = [true, true, true, true, false];
+        let mut game = 960_000u64;
+        for frames in [3usize, 1] {
+            let pics: Vec<&Img> = all[3 - frames..].iter().collect();
+            let mut outs = Vec::new();
+            for on in [false, true] {
+                game += 1;
+                TEST_BUMPER.with(|c| c.set(Some(on)));
+                TEST_UNDER.with(|c| c.set(Some(true)));
+                TEST_SHADOW_GROUND.with(|c| c.set(Some(true)));
+                let run = card::slide(&pics, &raw, s, game, &card::Ask { steady: CARD_STEADY, extra, follow: true });
+                TEST_BUMPER.with(|c| c.set(None));
+                TEST_UNDER.with(|c| c.set(None));
+                TEST_SHADOW_GROUND.with(|c| c.set(None));
+                let Some(run) = run else { return };
+                let k = run.stash.h as f32 / 1440.0;
+                let mut held: Option<Img> = None;
+                for i in 0..frames {
+                    let light = |p: &Img| twin::light(&run.stash, p);
+                    let last = (i > 0).then(|| light(&run.pics[i - 1]));
+                    held = Some(twin::follow_field_lights(&run.stash, &light(&run.pics[i]), last.as_ref(), k, true, true, None, held.as_ref(), [true, false], true).1);
+                }
+                let tw = twin::slide_with(&run.stash, &run.pics[frames - 1], s, Parts { bumper: on, under: true, ..card_parts(extra, true) }, held.as_ref());
+                let (n, most) = off_twin(&run.out, &tw);
+                eprintln!("card against twin, {frames} frames, BUMPER {on}: {n} pixels off, most {most}");
+                assert!(n * 500 <= tw.px.len(), "{frames} frames, BUMPER {on}: {n} pixels off the twin (most {most})");
+                outs.push((run.out, tw));
+            }
+            let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+            let both = tw.iter().filter(|i| card.contains(i)).count();
+            eprintln!("{frames} frames: BUMPER changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert_eq!(tw.is_empty(), frames == 1, "{frames} frames: BUMPER changes {} pixels", tw.len());
+            assert!(frames == 3 || card.is_empty(), "no last light: BUMPER changes {} card pixels", card.len());
+            assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "BUMPER changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+        }
+    }
+
+    /// The card's time of one slide's passes (mending, tiles, ahead; the field is made before) at 3840 x 2160 from a 1920 x
+    /// 1080 render, the shipped passes on the chased car, BUMPER off and on. Prints only.
+    #[test]
+    #[ignore = "a timing: run alone on a quiet card"]
+    fn the_ahead_pass_card_time() {
+        use crate::gdfg::gapframe::{TEST_BUMPER, TEST_SHADOW_GROUND, TEST_UNDER, card};
+        let small = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let tail = Tail { out: [3840, 2160], ..small };
+        let pics: Vec<Img> = [-1.0f32, 0.0]
+            .iter()
+            .map(|&t| {
+                let p = small.picture(t);
+                Img::new(3840, 2160, |x, y| p.load(x as i32 / 12, y as i32 / 12))
+            })
+            .collect();
+        let raw = tail.raw();
+        for round in 0..3u64 {
+            for on in [false, true] {
+                TEST_BUMPER.with(|c| c.set(Some(on)));
+                TEST_UNDER.with(|c| c.set(Some(true)));
+                TEST_SHADOW_GROUND.with(|c| c.set(Some(true)));
+                card::TIMES.with(|t| *t.borrow_mut() = Some(Vec::new()));
+                let ask = card::Ask { steady: CARD_STEADY, extra: [true, true, true, true, false], follow: true };
+                let run = card::slide(&[&pics[0], &pics[1]], &raw, 0.5, 970_001 + 2 * round + u64::from(on), &ask);
+                let ms = card::TIMES.with(|t| t.borrow_mut().take()).unwrap_or_default();
+                TEST_BUMPER.with(|c| c.set(None));
+                TEST_UNDER.with(|c| c.set(None));
+                TEST_SHADOW_GROUND.with(|c| c.set(None));
+                if run.is_none() {
+                    return;
+                }
+                println!("round {round} BUMPER {on}: least {:.4} median {:.4} most {:.4} ms of {}", ms[0], ms[ms.len() / 2], ms[ms.len() - 1], ms.len());
+            }
+        }
+    }
+
     // ---- The slide recorder's dumps (`slidecap`'s `CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`) replayed in the twin.
 
     /// Writes `img` as a dump part of full floats (DXGI 2) into `dir`, and its line for `_inputs.txt`.
@@ -4192,7 +4457,7 @@ mod tests {
         let b = |on: bool, bit: u32| if on { bit } else { 0 };
         let ahead = b(p.reveal, 1) + b(p.sharp, 4) + b(p.chase && p.reveal, 8) + b(p.class, 16) + b(p.react, 32) + b(p.thin, 64) + b(p.point, 128)
             + b((p.class || p.react || p.thin || p.ring) && p.dilate, 256) + b(p.ground && p.chase, 1024) + b(p.edge_motion, 2048)
-            + b(p.backfill, 4096) + b(p.ring, 8192) + b(p.under && p.ground && p.chase, 32768);
+            + b(p.backfill, 4096) + b(p.ring, 8192) + b(p.under && p.ground && p.chase, 32768) + b(p.bumper && p.backfill, 65536);
         (ahead, b(p.holes, 1) + b(p.dilate, 2) + b(p.chase && p.dilate, 4))
     }
 

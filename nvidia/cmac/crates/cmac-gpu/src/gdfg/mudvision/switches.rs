@@ -3,7 +3,7 @@
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
 //! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING (the card
-//! grid's only), SHADOW_FOLLOW (with an EDGES part on), BACK, CATCHUP, TILES, CUTS, EDGEMOTION, BACKFILL, SHADOWHOLD, SHADOWFLOW, SHADOWGROUND, RINGBACK, UNDERPART; EDGES `all`) are on only
+//! grid's only), SHADOW_FOLLOW (with an EDGES part on), BACK, CATCHUP, TILES, CUTS, EDGEMOTION, BACKFILL, SHADOWHOLD, SHADOWFLOW, SHADOWGROUND, RINGBACK, UNDERPART, BUMPER; EDGES `all`) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
@@ -76,6 +76,10 @@ pub(crate) const RINGBACK: &str = "CMAC_AMD_MUDVISION_RINGBACK";
 /// ground behind it when it moves the background's way and is farther at all (not 5 %), and no shadow step on it: the part
 /// is never pulled down over the road it uncovers.
 pub(crate) const UNDERPART: &str = "CMAC_AMD_MUDVISION_UNDERPART";
+/// The gap slides' road beside a chase camera's own car (`gapframe.rs` ext.w bit 65536, with BACKFILL and the follow
+/// field): road the car uncovers is read beside the car as the point lies beside it in the slide, in the car's shadow,
+/// never walked or mirrored from the car's outline. That strip of road stands still beside the car until the next frame.
+pub(crate) const BUMPER: &str = "CMAC_AMD_MUDVISION_BUMPER";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -245,6 +249,9 @@ pub(crate) struct Config {
     /// The gap slides' low parts rule (`CMAC_AMD_MUDVISION_UNDERPART`, 1 under the master; with the edges' passes and
     /// STEADY's GROUND): x itself behind a low part that does not move the background's way, unstepped. 0: as before.
     pub under_part: bool,
+    /// The gap slides' road beside a chase camera's own car (`CMAC_AMD_MUDVISION_BUMPER`, 1 under the master; with
+    /// BACKFILL and SHADOW_FOLLOW). 0: BACKFILL's walk and mirror there, as before.
+    pub bumper: bool,
 }
 
 
@@ -290,13 +297,15 @@ const OFF: Config = Config {
     shadow_ground: false,
     ring_back: false,
     under_part: false,
+    bumper: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 39] = [
+const ALL: [&str; 40] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
     SHADOW_FOLLOW, BACK, CATCHUP, TILES, CUTS, EDGEMOTION, BACKFILL, SHADOWHOLD, SHADOWFLOW, SHADOWFILL, SHADOWGROUND, RINGBACK, UNDERPART,
+    BUMPER,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -496,6 +505,7 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         shadow_ground: master && edges.any() && under(SHADOW_FOLLOW, true) && under(SHADOWGROUND, true),
         ring_back: under(RINGBACK, true),
         under_part: under(UNDERPART, true),
+        bumper: edges.any() && under(SHADOW_FOLLOW, true) && under(BACKFILL, true) && under(BUMPER, true),
     }
 }
 
@@ -901,6 +911,16 @@ mod tests {
         assert!(!cfg(&[(MASTER, "1"), (UNDERPART, "0")], true).under_part);
         assert!(!cfg(&[(UNDERPART, "1")], true).under_part, "nothing without the master");
         assert!(!cfg(&[(MASTER, "1"), (UNDERPART, "1")], false).under_part, "nothing on another card");
+    }
+
+    #[test]
+    fn bumper_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).bumper, "on under the master");
+        assert!(!cfg(&[(MASTER, "1"), (BUMPER, "0")], true).bumper);
+        assert!(!cfg(&[(MASTER, "1"), (BACKFILL, "0")], true).bumper, "nothing without BACKFILL");
+        assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true).bumper, "nothing without the follow field");
+        assert!(!cfg(&[(BUMPER, "1")], true).bumper, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (BUMPER, "1")], false).bumper, "nothing on another card");
     }
 
     #[test]

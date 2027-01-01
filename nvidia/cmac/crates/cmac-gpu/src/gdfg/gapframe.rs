@@ -902,6 +902,14 @@ const EDGE_EDITS: [(&str, &str); 7] = [
 #define MV_GROUND_SPEED 0.35
 #define MV_GROUND_COS 0.7
 #define MV_GROUND_REACH 2.0
+// (BUMPER, ext.w bit 65536: its occluder moves at most MV_BUMPER_STILL of the picture's height a frame and
+// MV_BUMPER_SLOW of the background's motion, which is MV_BUMPER_FAST of the height or more; the road beside it between
+// MV_BUMPER_BY and MV_BUMPER_NEARER times as near as it.)
+#define MV_BUMPER_STILL 0.011
+#define MV_BUMPER_SLOW 0.25
+#define MV_BUMPER_FAST 0.015
+#define MV_BUMPER_NEARER 1.3
+#define MV_BUMPER_BY 0.6
 // (RINGBACK, ext.w bit 8192: its colour samples each side, and the background samples' range widened by this share of
 // N's colour's distance to the mover's.)
 #define MV_RING_SAMPLES 4
@@ -1185,6 +1193,28 @@ float3 mv_sharp(Texture2D<float4> T, float2 uv, float3 c) {
                 float2 mv_bstp = mv_brel / mv_blr / rs;
                 float2 mv_boff = MV_GROUND_REACH * sz.zw;
                 int mv_bmost = min((int)ceil(s * mv_blr) + 2, MV_CHASE_MOST);
+                // (BUMPER, ext.w bit 65536, a chase camera's own car: the occluder hardly moves on the picture while the
+                // background streams. x stepped back the occluder's way, x - s v(h), lies beside it in N just as x does in
+                // the slide: road N shows, in the car's own shadow, whatever the car's outline. Only ground (the follow
+                // field's w 1: no ground, or nothing to tell shadows by, where the rest of that shadow slides with the
+                // road), no mover, about as near as the occluder (much nearer: the car fills x's tile and h is the
+                // background). No walk, no mirror, no shadow step. Nested: HLSL's && does not short-circuit.)
+                if ((mv_bits & 65536u) != 0u) {
+                    float mv_bl = length(mv_bv * rs);
+                    float2 mv_bc = x - s * mv_bo.xy;
+                    if (mv_bl >= MV_BUMPER_FAST * rs.y && length(mv_bo.xy * rs) <= min(MV_BUMPER_STILL * rs.y, MV_BUMPER_SLOW * mv_bl)
+                        && all(mv_bc >= 0.0) && all(mv_bc <= 1.0)) {
+                        float4 mv_bb = at_b(mv_bc);
+                        float4 mv_bf = mv_follow_at(mv_bc);
+                        float mv_bn = mv_nearness(mv_bb.z), mv_bon = mv_nearness(mv_bo.z);
+                        if ((mv_follow_code(mv_bf.z) > 0.5 || mv_bf.w < 0.5) && mv_bn >= MV_BUMPER_BY * mv_bon && mv_bn <= MV_BUMPER_NEARER * mv_bon
+                            && length((mv_bb.xy - mv_bv) * rs) <= max(2.0, 0.5 * mv_bl)) {
+                            bp = mv_bc;
+                            mv_xs = true;
+                            mv_bmost = 0;
+                        }
+                    }
+                }
                 [loop] for (int mv_bk = 1; mv_bk <= mv_bmost; mv_bk++) {
                     float2 q = mv_bh + float(mv_bk) * mv_bstp;
                     if (any(q < 0.0) || any(q > 1.0)) break;
@@ -1826,8 +1856,9 @@ float4 mv_field_at(int2 p, bool flow) {
 [numthreads(8, 8, 1)]
 void follow_field(uint3 di : SV_DispatchThreadID) {
     BEGIN
-    // (Without the last frame's light there is no evidence: nothing moves, nothing is read.)
-    if (!(prm.z > 0.5)) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
+    // (Without the last frame's light there is no evidence: nothing moves, nothing is read; w 1: BUMPER's stop, as
+    // follow_fill gives what is no ground.)
+    if (!(prm.z > 0.5)) { O[id] = float4(0.0, 0.0, 0.0, 1.0); return; }
     uint mv_fb = (uint)(ext.w + 0.5);
     float4 f = mv_field_at(int2(id), false);
     if ((mv_fb & 2u) != 0u && !(mv_follow_code(f.z) > 0.5)) {
@@ -1866,7 +1897,7 @@ void follow_fill(uint3 di : SV_DispatchThreadID) {
     float3 gpl = gnd ? mv_plane() : float3(0.0, 0.0, -1.0);
     if (gnd) {
         float4 own = T0.Load(int3(p, 0));
-        if (!mv_on_plane(gpl, own.z, p)) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
+        if (!mv_on_plane(gpl, own.z, p)) { O[id] = float4(0.0, 0.0, 0.0, 1.0); return; }
         int2 mv_cd[8] = { int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1) };
         int looks = 0;
         float light = 0.0;
@@ -1886,7 +1917,7 @@ void follow_fill(uint3 di : SV_DispatchThreadID) {
             O[id] = float4(first.xy + mv_follow_ground(first) - own.xy, own.x + 32.0, own.y);
             return;
         }
-        if ((mv_fb & 4u) == 0u) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
+        if ((mv_fb & 4u) == 0u) { O[id] = float4(0.0, 0.0, 0.0, f.z < 0.0 ? 0.0 : f.w); return; }
     }
     // (A texel whose edges voted still is none, never filled.)
     if (f.z < 0.0) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
@@ -2015,7 +2046,8 @@ fn edges_source(base: &str) -> Option<String> {
 /// pixel, in place of its colour, where it read (x, y: the point less the pixel's centre, output pixels), the rules
 /// that chose it (z: `slidecap::DECISION_BITS`) and the extra bits (w: `slidecap::DECISION_EXTRA`). Each found exactly
 /// once in [`edges_source`]'s text (with or without the camera); the plain edge passes never see them.
-const DECISION_EDITS: [(&str, &str); 13] = [
+const DECISION_EDITS: [(&str, &str); 14] = [
+    ("                            mv_bmost = 0;\n", "                            mv_bmost = 0;\n                            mv_dbg |= 256u;\n                            mv_dbx |= 16u;\n"),
     ("    if (hud > 0.999) { O[id] = float4(c0, 1.0); return; }\n", "    if (hud > 0.999) { O[id] = float4(0.0, 0.0, 0.0, 4.0); return; }\n"),
     ("    if (!found) {\n        float fd = 3.4e38;", "    uint mv_dbg = found ? 1u : 0u;\n    uint mv_dbx = 0u;\n    if (!found) {\n        float fd = 3.4e38;"),
     ("    if (!found) bp = saturate(x - s * own.xy);\n", "    if (found && mv_dbg == 0u) mv_dbg = 2u;\n    if (!found) mv_dbg = 4u;\n    if (!found) bp = saturate(x - s * own.xy);\n"),
@@ -2479,6 +2511,25 @@ fn edge_under_on() -> bool {
     crate::gdfg::mudvision::switches::config().under_part
 }
 
+/// The ahead pass's ext.w bit for BUMPER (`CMAC_AMD_MUDVISION_BUMPER`, with BACKFILL and the follow field): the road a
+/// chase camera's own car uncovers is read beside the car, with no walk, mirror or shadow step.
+pub(crate) const EDGE_BUMPER_BIT: u32 = 65536;
+
+#[cfg(test)]
+thread_local! {
+    /// The card tests' BUMPER on this thread, in place of the switch's: None, as the switch says.
+    pub(crate) static TEST_BUMPER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The ahead pass's BUMPER (`CMAC_AMD_MUDVISION_BUMPER`).
+fn edge_bumper_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_BUMPER.with(std::cell::Cell::get) {
+        return on;
+    }
+    crate::gdfg::mudvision::switches::config().bumper
+}
+
 fn edge_extra_parts() -> (bool, bool) {
     #[cfg(test)]
     if let Some([backfill, _, ring, _, _]) = TEST_EXTRA.with(std::cell::Cell::get) {
@@ -2635,7 +2686,8 @@ pub(crate) fn record_edges(
         let bits = edge_ahead_bits(edges, field.is_some(), sharp, chase, ground, edge_motion, backfill, ring, rules)
             + if mask.is_some() { EDGE_BACK_BIT as f32 } else { 0.0 }
             + if flow { EDGE_FLOW_BIT as f32 } else { 0.0 }
-            + if ground && chase && edge_under_on() { EDGE_UNDER_BIT as f32 } else { 0.0 };
+            + if ground && chase && edge_under_on() { EDGE_UNDER_BIT as f32 } else { 0.0 }
+            + if backfill && field.is_some() && edge_bumper_on() { EDGE_BUMPER_BIT as f32 } else { 0.0 };
         let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
         p.dispatch_with(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0, depth[0], depth[1], 0.0], words.as_ref());
         // SAFETY: an open list; the tiles of ours, written then read.
@@ -2820,6 +2872,14 @@ pub(crate) mod card {
         pub follow: bool,
     }
 
+    /// [`slide`]'s timed repeats of the last slide (3 descriptor sets each of the passes' 64).
+    const TIMED: u32 = 16;
+    thread_local! {
+        /// Set to Some before [`slide`]: the last slide's card times (mending, tiles and ahead passes; its field is made
+        /// before), milliseconds, least first.
+        pub(crate) static TIMES: std::cell::RefCell<Option<Vec<f64>>> = const { std::cell::RefCell::new(None) };
+    }
+
     fn half(h: u16) -> f32 {
         let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
         let e = i32::from((h >> 10) & 0x1f);
@@ -2945,9 +3005,24 @@ pub(crate) mod card {
                 assert!(fill_outside(&FOLLOW, || build_follow(device)), "the follow passes build");
             }
             let mut made_all = true;
+            let mut stamps = None;
             for (k, t) in textures.iter().enumerate() {
                 let request = Request { list: &list, game, frame: (t, common), hudless: (t, common), ui: None, out: (&out, common), ahead };
                 let made = record_edges(&request, None, crate::gdfg::mudvision::switches::Edges::ALL, ask.follow.then_some(4 * game + k as u64), None);
+                // (The ahead pass's time: the last slide again and again, its field made.)
+                if k + 1 == textures.len() && TIMES.with(|t| t.borrow().is_some()) {
+                    let n = 2 * TIMED;
+                    let mut heap: Option<ID3D12QueryHeap> = None;
+                    device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: n, NodeMask: 0 }, &mut heap).ok()?;
+                    let times = resource(buf_desc(u64::from(n) * 8), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                    for i in 0..TIMED {
+                        list.EndQuery(heap.as_ref()?, D3D12_QUERY_TYPE_TIMESTAMP, 2 * i);
+                        made_all &= record_edges(&request, None, crate::gdfg::mudvision::switches::Edges::ALL, ask.follow.then_some(4 * game + k as u64), None);
+                        list.EndQuery(heap.as_ref()?, D3D12_QUERY_TYPE_TIMESTAMP, 2 * i + 1);
+                    }
+                    list.ResolveQueryData(heap.as_ref()?, D3D12_QUERY_TYPE_TIMESTAMP, 0, n, &times, 0);
+                    stamps = Some((heap, times));
+                }
                 if ask.follow {
                     mudvision_follow_settle(made);
                 }
@@ -2987,6 +3062,16 @@ pub(crate) mod card {
                 [v, v, v, 1.0]
             });
             back.Unmap(0, None);
+            if let Some((_, times)) = &stamps {
+                let ticks = queue.GetTimestampFrequency().ok()? as f64;
+                let mut data = std::ptr::null_mut();
+                times.Map(0, None, Some(&mut data)).ok()?;
+                let s = std::slice::from_raw_parts(data.cast::<u64>(), 2 * TIMED as usize);
+                let mut ms: Vec<f64> = s.chunks(2).map(|p| (p[1] - p[0]) as f64 * 1000.0 / ticks).collect();
+                times.Unmap(0, None);
+                ms.sort_by(f64::total_cmp);
+                TIMES.with(|t| *t.borrow_mut() = Some(ms));
+            }
             let (buf, fp, share, near_larger, log_depth) = stash_back;
             let (sw, sh, spitch) = (fp.Footprint.Width as usize, fp.Footprint.Height as usize, fp.Footprint.RowPitch as usize);
             let used = [((share[0] * sw as f32).round() as usize).clamp(1, sw), ((share[1] * sh as f32).round() as usize).clamp(1, sh)];
@@ -3038,6 +3123,8 @@ mod tests {
         assert!(EDGE_FLOW_BIT > EDGE_RING_BIT && EDGE_FLOW_BIT < 1 << 24);
         assert!(src.contains(&format!("(mv_bits & {EDGE_UNDER_BIT}u)")), "the ahead pass's UNDERPART test");
         assert!(EDGE_UNDER_BIT > EDGE_FLOW_BIT && EDGE_UNDER_BIT < 1 << 24);
+        assert!(src.contains(&format!("(mv_bits & {EDGE_BUMPER_BIT}u)")), "the ahead pass's BUMPER test");
+        assert!(EDGE_BUMPER_BIT > EDGE_UNDER_BIT && EDGE_BUMPER_BIT < 1 << 24);
         assert!((bit::EVERY | bit::DILATED) < EDGE_BACK_BIT, "the gap-ahead bits below BACK's");
         assert!(bit::DILATED <= 256 && bit::EVERY < bit::DILATED);
         for k in 0..8u32 {

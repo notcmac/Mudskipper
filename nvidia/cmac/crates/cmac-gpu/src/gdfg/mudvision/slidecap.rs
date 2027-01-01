@@ -1013,11 +1013,12 @@ pub(crate) const DECISION_BITS: [(u32, &str); 11] = [
     (1024, "gap-ahead hold: x's own surface along its own motion"),
 ];
 /// The decision's w bits.
-pub(crate) const DECISION_EXTRA: [(u32, &str); 4] = [
+pub(crate) const DECISION_EXTRA: [(u32, &str); 5] = [
     (1, "BACK held: N's own point (screen-fixed by N-1 against N)"),
     (2, "the shadows' step moved the point (the follow field)"),
     (4, "HUD: the frame's own point, nothing else asked"),
     (8, "HUD in part: blended toward the frame's own point"),
+    (16, "BUMPER: the road beside the chase camera's own car, as the point lies beside it (no walk, no shadow step)"),
 ];
 
 /// The first word of each part's file.
@@ -1323,6 +1324,7 @@ pub(crate) fn decision_colour(code: u32, extra: u32) -> [u8; 3] {
     }
     let c = match code {
         c if c & 1024 != 0 => [150, 60, 220],
+        _ if extra & 16 != 0 => [0, 170, 140],
         c if c & 512 != 0 => [60, 255, 60],
         c if c & 256 != 0 => [20, 140, 20],
         c if c & 128 != 0 => [255, 120, 200],
