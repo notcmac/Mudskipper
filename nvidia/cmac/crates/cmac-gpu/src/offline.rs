@@ -271,9 +271,8 @@ pub fn program_save(container: &[u8], hash: &str) -> Result<ProgramSave, String>
         // (2026-12-25, the cut plan's PO-K7: an entry's rewrite chain, `<hash>.<stage>.tuned-<knobs>-r<chain>.dxil`.)
         let chain = f.rewrite_chain();
         let tuned = emit::AmdKnobs::from_word(f.knobs).map_err(|r| r.words().to_owned()).and_then(|knobs| {
-            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || match chain {
-                Some(c) => emit::translate_amd_searched(container, knobs, c).map(|r| (r.shader, Some(r.outcome))).map_err(|e| e.refusal.words().to_owned()),
-                None => emit::translate_amd_tuned(container, knobs).map(|t| (t.shader, None)).map_err(|e| e.refusal.words().to_owned()),
+            emit::with_new_work(emit::new_work_bits() | emit::NEW_WORK_TUNE, || {
+                crate::pipeline::abi::tuned_translation(container, knobs, chain)
             })
         });
         let name = match chain {

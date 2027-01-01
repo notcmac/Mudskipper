@@ -6210,16 +6210,10 @@ fn tuned_pixel(
     let mut rewrite = None;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
-            match chain {
-                // (2026-12-25, the cut plan's PO-K7: a forced rewrite chain over the knobs.)
-                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain)
-                    .map(|t| {
-                        rewrite = Some((chain, t.outcome));
-                        t.shader
-                    })
-                    .map_err(|e| e.refusal.words().to_owned()),
-                None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
-            }
+            // (2026-12-25, the cut plan's PO-K7: a forced rewrite chain over the knobs.)
+            let (shader, outcome) = super::abi::tuned_translation(c, knobs, chain)?;
+            rewrite = chain.zip(outcome);
+            Ok(shader)
         })
     })
     .map_err(Refused::NotTranslated)?;

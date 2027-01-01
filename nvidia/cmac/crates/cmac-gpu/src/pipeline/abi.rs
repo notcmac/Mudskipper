@@ -229,6 +229,24 @@ pub(crate) fn tuned_refusal(replaced: bool, other_translator: bool) -> Option<Re
     None
 }
 
+/// A tuned or forced translation of `container`, with what a rewrite chain did. Every sibling is translated here:
+/// the screen effects left out of the stock translation (`crate::shader_cache::postfx_strips`) are left out of it
+/// too. Without that the local-exposure grid's forced sibling kept the dark screen edges the composite had lost,
+/// and the sky showed squares of the grid's size (2027-01-01). With every effect kept nothing changes.
+pub(crate) fn tuned_translation(
+    container: &[u8],
+    knobs: cmac_shader::emit::AmdKnobs,
+    chain: Option<cmac_shader::emit::RewriteChain>,
+) -> Result<(cmac_shader::emit::HostShader, Option<cmac_shader::emit::RewriteOutcome>), String> {
+    use cmac_shader::emit;
+    emit::with_postfx_strips(crate::shader_cache::postfx_strips(container), || match chain {
+        Some(chain) => emit::translate_amd_searched(container, knobs, chain)
+            .map(|t| (t.shader, Some(t.outcome)))
+            .map_err(|e| e.refusal.words().to_owned()),
+        None => emit::translate_amd_tuned(container, knobs).map(|t| (t.shader, None)).map_err(|e| e.refusal.words().to_owned()),
+    })
+}
+
 /// The self-tuning's sibling of compute program `stock` (the stage of stock pipeline `shape`) with B1's `knobs`:
 /// translated by `cmac_shader::emit::translate_amd_tuned` (never the stock code under another name), its bindings
 /// checked against the stock translation's, made as a whole pipeline of its own under the compiler guard, and
@@ -255,15 +273,9 @@ pub(crate) fn tuned_sibling(
     let mut rewrite = None;
     let variant = super::catch_translation(stock.stage, &stock.hash, false, || {
         super::translation_of(&container, |c| {
-            match chain {
-                Some(chain) => cmac_shader::emit::translate_amd_searched(c, knobs, chain)
-                    .map(|t| {
-                        rewrite = Some(t.outcome);
-                        t.shader
-                    })
-                    .map_err(|e| e.refusal.words().to_owned()),
-                None => cmac_shader::emit::translate_amd_tuned(c, knobs).map(|t| t.shader).map_err(|e| e.refusal.words().to_owned()),
-            }
+            let (shader, outcome) = tuned_translation(c, knobs, chain)?;
+            rewrite = outcome;
+            Ok(shader)
         })
     })
     .map_err(Refused::NotTranslated)?;
@@ -450,6 +462,21 @@ mod abi_tests {
 #[cfg(test)]
 mod shape_tests {
     use super::*;
+
+    #[test]
+    fn every_sibling_is_translated_with_the_screen_effects_left_out() {
+        // (Split so that this test does not count itself.)
+        let calls = [concat!("translate_amd_", "tuned("), concat!("translate_amd_", "searched(")];
+        for (file, source, want) in [
+            ("abi.rs", include_str!("abi.rs"), 1),
+            ("make.rs", include_str!("make.rs"), 0),
+            ("offline.rs", include_str!("../offline.rs"), 0),
+        ] {
+            for call in calls {
+                assert_eq!(source.matches(call).count(), want, "{file}: {call} only in tuned_translation");
+            }
+        }
+    }
 
     // 2026-12-28 (translator plan phase 3): a program run by its replacement (a hand program taken by
     // `CMAC_AMD_HAND` sets `replaced` as a folder's file does) gets no tuned or forced sibling, so the
