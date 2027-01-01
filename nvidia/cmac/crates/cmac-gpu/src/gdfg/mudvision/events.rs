@@ -37,6 +37,8 @@ pub(crate) const FILL: u16 = 1014;
 /// aux slides with no tie for their N+1 (u16); p turns, capped, snapback_px_p99, frames.
 pub(crate) const INPUTCAM: u16 = 1015;
 /// p pack_u16x4(cut, jump, no_velocity, paused), pack_u16x4(fast_real, remaking, unfocused, memory), no_picture, frames.
+/// aux 1 the card's cut line (`present`); aux 2 the stall line (`present::GATES_STALL`, 2026-12-31): p reason code,
+/// ms with no slide, frames blocked, 1 when slides came again; the note names the reason.
 pub(crate) const GATES: u16 = 1016;
 /// aux variant; p marks, refused, frames_on, frames.
 pub(crate) const ANTILAG: u16 = 1017;

@@ -173,8 +173,10 @@ pub(super) const SITES: &[(&str, usize, Kind)] = &[
     // (Mud-Vision's BACK mask and keep passes, their own heap, on either slide path's list before its passes set
     // theirs, 2026-12-31.)
     ("gdfg/mudvision/back.rs", 3, Kind::OwnList),
-    // (5 + the shadows' follow field's own heap, made or reused, on either slide path's list, 2026-12-30.)
-    ("gdfg/gapframe.rs", 7, Kind::OwnList),
+    // (5 + the shadows' follow field's own heap, made or reused, on either slide path's list, 2026-12-30; + the slide
+    // recorder's decision pass's own heap, set before it and the edge passes' heap set back after it, on the gap
+    // path's list, only with CMAC_AMD_MUDVISION_SLIDECAP_INPUTS, 2026-12-31.)
+    ("gdfg/gapframe.rs", 9, Kind::OwnList),
     ("mvfg.rs", 6, Kind::OwnList),
     ("overlay.rs", 2, Kind::OwnList),
     ("overlay/stage.rs", 4, Kind::OwnList),

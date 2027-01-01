@@ -26,6 +26,7 @@ pub(crate) mod present;
 pub(crate) mod probe;
 pub(crate) mod queue;
 pub(crate) mod reflect;
+pub(crate) mod shadercache;
 pub(crate) mod shadow;
 pub(crate) mod simstep;
 pub(crate) mod slide;

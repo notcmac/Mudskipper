@@ -3,7 +3,7 @@
 //! All switches are read once ([`config`]) and only on an AMD card (vendor 0x1002, `crate::amd_speed::amd`): on
 //! any other card every reader returns the off value, so NVIDIA's and Intel's paths are as they were. The master
 //! is off by default. The sub-switches that default to on ("1 under the master": WAITABLE, CUT, LATE, RING (the card
-//! grid's only), SHADOW_FOLLOW (with an EDGES part on), BACK, CATCHUP, TILES, CUTS, EDGEMOTION; EDGES `all`) are on only
+//! grid's only), SHADOW_FOLLOW (with an EDGES part on), BACK, CATCHUP, TILES, CUTS, EDGEMOTION, BACKFILL, SHADOWHOLD, SHADOWFLOW, SHADOWGROUND, RINGBACK, UNDERPART, BUMPER; EDGES `all`) are on only
 //! while the master is asked, and the feature switches (SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, CAPTURE)
 //! read off without the master. The measuring switches (STAMPS, PROBE, CAMLEAD) also run beside plain GDFG;
 //! each alone brings the phase words and the stamps it needs ([`wants_phases`]).
@@ -49,6 +49,37 @@ pub(crate) const CUTS: &str = "CMAC_AMD_MUDVISION_CUTS";
 /// GDFG's FG3e edge motion (`edgemotion.hlsl`; `gapframe.rs` ext.w bit 2048): what comes in at the picture's edge, or
 /// from under the held subject, never takes the subject's colour.
 pub(crate) const EDGEMOTION: &str = "CMAC_AMD_MUDVISION_EDGEMOTION";
+/// The gap slides' BACKFILL (`gapframe.rs` ext.w bit 4096): a revealed point takes the background past the occluder's
+/// edge that moves as the background (GDFG's BACKFILL and same_motion), mirrored, never one texel stretched.
+pub(crate) const BACKFILL: &str = "CMAC_AMD_MUDVISION_BACKFILL";
+/// The follow field's hold (`gapframe.rs`' `follow_field`, ext.w 1): a moving shadow the last frame's field marked
+/// stays marked through one edge's noisy vote; only both edges voting still let it go.
+pub(crate) const SHADOWHOLD: &str = "CMAC_AMD_MUDVISION_SHADOWHOLD";
+/// The follow field's flow (`gapframe.rs`' `follow_field`, ext.w 2; the ahead pass's ext.w bit 16384): where one ground
+/// motion marks no moving shadow, the ground is told by a flow (a chased car's road streams down and out at speed).
+pub(crate) const SHADOWFLOW: &str = "CMAC_AMD_MUDVISION_SHADOWFLOW";
+/// The follow field's fill (`gapframe.rs`' `follow_fill`): a dark texel joined to a moving shadow by dark ground is that
+/// shadow, so it moves as one piece with its caster.
+/// Off by default since 2027-01-01: on real frames it marked car bodies, glass, walls and trees, and on the ground alone
+/// (SHADOWGROUND) it still made the slides worse than without it.
+pub(crate) const SHADOWFILL: &str = "CMAC_AMD_MUDVISION_SHADOWFILL";
+/// The follow field's ground (`gapframe.rs`' `follow_plane`; ext.w 8 of the field's passes): only a texel on the ground's
+/// plane in N's stash can be a moving shadow, cast only by what stands in front of it; and a texel among marked ones is
+/// marked too. Never a car's body, glass, a wall or a tree.
+pub(crate) const SHADOWGROUND: &str = "CMAC_AMD_MUDVISION_SHADOWGROUND";
+/// The gap slides' ring rule (`gapframe.rs` ext.w bit 8192): a point on the ring the stash's dilations gave a mover,
+/// whose colour in N is the background's, moves as the background: the road behind a passing car is never dragged along.
+/// (Not `RING`, the card grid's picture ring.)
+pub(crate) const RINGBACK: &str = "CMAC_AMD_MUDVISION_RINGBACK";
+/// The gap slides' low parts rule (`gapframe.rs` ext.w bit 32768, with STEADY's GROUND): where the revealed point's
+/// source is a part that does not move the background's way (a hitch, an exhaust, a bumper's underside), x itself is the
+/// ground behind it when it moves the background's way and is farther at all (not 5 %), and no shadow step on it: the part
+/// is never pulled down over the road it uncovers.
+pub(crate) const UNDERPART: &str = "CMAC_AMD_MUDVISION_UNDERPART";
+/// The gap slides' road beside a chase camera's own car (`gapframe.rs` ext.w bit 65536, with BACKFILL and the follow
+/// field): road the car uncovers is read beside the car as the point lies beside it in the slide, in the car's shadow,
+/// never walked or mirrored from the car's outline. That strip of road stands still beside the car until the next frame.
+pub(crate) const BUMPER: &str = "CMAC_AMD_MUDVISION_BUMPER";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlideQueue {
@@ -193,6 +224,34 @@ pub(crate) struct Config {
     /// leaves the picture, or the gap slides' source falls on what does not move the ground's way, only a point moving
     /// the ground's way (GDFG's 0.35 rule) or the ground walked to, never the chased car's colour. 0: as before.
     pub edge_motion: bool,
+    /// The gap slides' BACKFILL (`CMAC_AMD_MUDVISION_BACKFILL`, 1 under the master; with the edges' passes): a revealed
+    /// point whose background source lies on the occluder takes the background past the occluder's edge that moves as
+    /// the background, mirrored at that edge. 0: as before.
+    pub backfill: bool,
+    /// The follow field's hold (`CMAC_AMD_MUDVISION_SHADOWHOLD`, 1 under the master; with SHADOW_FOLLOW): a moving
+    /// shadow the last frame's field marked (where it was a frame ago) stays marked unless both its edges vote still.
+    /// 0: as before.
+    pub shadow_hold: bool,
+    /// The follow field's flow (`CMAC_AMD_MUDVISION_SHADOWFLOW`, 1 under the master; with SHADOW_FOLLOW): where the
+    /// ground's one motion marks no moving shadow, the ground is told by a flow (a chased car's shadow at speed), and
+    /// the shadows' step lands on what is no mover against the ground. 0: as before.
+    pub shadow_flow: bool,
+    /// The follow field's fill (`CMAC_AMD_MUDVISION_SHADOWFILL`, 0 by default; with SHADOW_FOLLOW): a dark texel
+    /// joined to a moving shadow by dark ground moves as that shadow. 0: as before.
+    pub shadow_fill: bool,
+    /// The follow field's ground (`CMAC_AMD_MUDVISION_SHADOWGROUND`, 1 under the master; with SHADOW_FOLLOW): moving
+    /// shadows on the ground's plane only, never on a body, glass, a wall or a tree. 0: as before.
+    pub shadow_ground: bool,
+    /// The gap slides' ring rule (`CMAC_AMD_MUDVISION_RINGBACK`, 1 under the master; with the edges' passes): a point no
+    /// surface lands on, on the ring the stash's dilations gave a mover, whose colour in N is the background's, takes the
+    /// background's own motion, never the mover's. 0: as before.
+    pub ring_back: bool,
+    /// The gap slides' low parts rule (`CMAC_AMD_MUDVISION_UNDERPART`, 1 under the master; with the edges' passes and
+    /// STEADY's GROUND): x itself behind a low part that does not move the background's way, unstepped. 0: as before.
+    pub under_part: bool,
+    /// The gap slides' road beside a chase camera's own car (`CMAC_AMD_MUDVISION_BUMPER`, 1 under the master; with
+    /// BACKFILL and SHADOW_FOLLOW). 0: BACKFILL's walk and mirror there, as before.
+    pub bumper: bool,
 }
 
 
@@ -231,13 +290,22 @@ const OFF: Config = Config {
     tiles: false,
     cuts: false,
     edge_motion: false,
+    backfill: false,
+    shadow_hold: false,
+    shadow_flow: false,
+    shadow_fill: false,
+    shadow_ground: false,
+    ring_back: false,
+    under_part: false,
+    bumper: false,
 };
 
 /// Every switch's name, for the once-only log and meta of the ones set.
-const ALL: [&str; 32] = [
+const ALL: [&str; 40] = [
     MASTER, STAMPS, PROBE, CAMLEAD, QUEUE, LATENCY, BUFFERS, WAITABLE, CUT, FRAC, ANTILAG, SLIDES, SLIDE1, SIMSTEP,
     LATE, JUMP, SHADOW, SHADOW_MASK, REFLECT, FILL, INPUT_CAM, LOWMEM, CAPTURE, GRID, RING, EDGES,
-    SHADOW_FOLLOW, BACK, CATCHUP, TILES, CUTS, EDGEMOTION,
+    SHADOW_FOLLOW, BACK, CATCHUP, TILES, CUTS, EDGEMOTION, BACKFILL, SHADOWHOLD, SHADOWFLOW, SHADOWFILL, SHADOWGROUND, RINGBACK, UNDERPART,
+    BUMPER,
 ];
 
 /// The card grid's back buffers and frame latency when they are not set: N's slides are presented with N and
@@ -429,6 +497,15 @@ pub(crate) fn config_for(get: impl Fn(&str) -> Option<String>, amd: bool) -> Con
         tiles: under(TILES, true),
         cuts: under(CUTS, true),
         edge_motion: under(EDGEMOTION, true),
+        backfill: under(BACKFILL, true),
+        // (The follow field's own: only where it is made.)
+        shadow_hold: master && edges.any() && under(SHADOW_FOLLOW, true) && under(SHADOWHOLD, true),
+        shadow_flow: master && edges.any() && under(SHADOW_FOLLOW, true) && under(SHADOWFLOW, true),
+        shadow_fill: master && edges.any() && under(SHADOW_FOLLOW, true) && under(SHADOWFILL, false),
+        shadow_ground: master && edges.any() && under(SHADOW_FOLLOW, true) && under(SHADOWGROUND, true),
+        ring_back: under(RINGBACK, true),
+        under_part: under(UNDERPART, true),
+        bumper: edges.any() && under(SHADOW_FOLLOW, true) && under(BACKFILL, true) && under(BUMPER, true),
     }
 }
 
@@ -787,6 +864,63 @@ mod tests {
         let c = cfg(&[(MASTER, "1"), (CUTS, "1"), (EDGEMOTION, "1")], false);
         assert!(!c.cuts && !c.edge_motion, "nothing on another card");
         assert!(cfg(&[(MASTER, "1"), (CUTS, "typo")], true).cuts, "a typo keeps the default");
+    }
+
+    #[test]
+    fn backfill_and_shadow_hold_are_on_under_the_master_only() {
+        let c = cfg(&[(MASTER, "1")], true);
+        assert!(c.backfill && c.shadow_hold, "on under the master");
+        let c = cfg(&[(MASTER, "1"), (BACKFILL, "0"), (SHADOWHOLD, "off")], true);
+        assert!(!c.backfill && !c.shadow_hold);
+        assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true).shadow_hold, "only with the follow field");
+        let c = cfg(&[(BACKFILL, "1"), (SHADOWHOLD, "1")], true);
+        assert!(!c.backfill && !c.shadow_hold, "nothing without the master");
+        let c = cfg(&[(MASTER, "1"), (BACKFILL, "1"), (SHADOWHOLD, "1")], false);
+        assert!(!c.backfill && !c.shadow_hold, "nothing on another card");
+    }
+
+    #[test]
+    fn shadow_flow_and_ground_are_on_under_the_master_only_and_fill_by_name() {
+        let c = cfg(&[(MASTER, "1")], true);
+        assert!(c.shadow_flow && c.shadow_ground, "on under the master");
+        assert!(!c.shadow_fill, "the fill only by name");
+        let all = [(SHADOWFLOW, "1"), (SHADOWFILL, "1"), (SHADOWGROUND, "1")];
+        let on = |c: Config| [c.shadow_flow, c.shadow_fill, c.shadow_ground];
+        let with = |first: &[(&'static str, &'static str)], amd: bool| on(cfg(&[first, &all[..]].concat(), amd));
+        assert_eq!(with(&[(MASTER, "1")], true), [true; 3]);
+        assert_eq!(on(cfg(&[(MASTER, "1"), (SHADOWFLOW, "0"), (SHADOWGROUND, "off")], true)), [false; 3]);
+        assert_eq!(with(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true), [false; 3], "only with the follow field");
+        assert_eq!(with(&[], true), [false; 3], "nothing without the master");
+        assert_eq!(with(&[(MASTER, "1")], false), [false; 3], "nothing on another card");
+    }
+
+    #[test]
+    fn ringback_is_on_under_the_master_only_and_apart_from_the_picture_ring() {
+        let c = cfg(&[(MASTER, "1")], true);
+        assert!(c.ring_back, "on under the master");
+        assert!(!cfg(&[(MASTER, "1"), (RINGBACK, "0")], true).ring_back);
+        assert!(cfg(&[(MASTER, "1"), (RING, "0")], true).ring_back, "the card grid's ring is another switch");
+        assert!(!cfg(&[(RINGBACK, "1")], true).ring_back, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (RINGBACK, "1")], false).ring_back, "nothing on another card");
+        assert_ne!(RINGBACK, RING);
+    }
+
+    #[test]
+    fn underpart_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).under_part, "on under the master");
+        assert!(!cfg(&[(MASTER, "1"), (UNDERPART, "0")], true).under_part);
+        assert!(!cfg(&[(UNDERPART, "1")], true).under_part, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (UNDERPART, "1")], false).under_part, "nothing on another card");
+    }
+
+    #[test]
+    fn bumper_is_on_under_the_master_only() {
+        assert!(cfg(&[(MASTER, "1")], true).bumper, "on under the master");
+        assert!(!cfg(&[(MASTER, "1"), (BUMPER, "0")], true).bumper);
+        assert!(!cfg(&[(MASTER, "1"), (BACKFILL, "0")], true).bumper, "nothing without BACKFILL");
+        assert!(!cfg(&[(MASTER, "1"), (SHADOW_FOLLOW, "0")], true).bumper, "nothing without the follow field");
+        assert!(!cfg(&[(BUMPER, "1")], true).bumper, "nothing without the master");
+        assert!(!cfg(&[(MASTER, "1"), (BUMPER, "1")], false).bumper, "nothing on another card");
     }
 
     #[test]

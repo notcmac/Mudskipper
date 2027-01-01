@@ -457,6 +457,9 @@ struct Window {
     waitable_timeouts: u64,
     /// Slides with N+1's motion not made (N shown again in their place).
     next_not_made: u64,
+    /// Slides recorded by path ([`SlidePath`]): along N+1's motion (mode 0), along N's own because N+1's copy was not
+    /// recorded yet, because it was not done on the card yet.
+    paths: [u64; 3],
     /// N+1's picture held for the early-N+1 rule.
     kept_held: u64,
     /// The grid moved onto N's run on the card / gave up waiting for it.
@@ -575,6 +578,11 @@ impl Window {
 /// 1021 `mudvision_slide1` over a window (pure; tested): slide 1's counts since the last window (made with
 /// N+1's camera, made as a plain gap frame, of those camera mode asked but fell back, not made) with the
 /// N+1-motion slides not made added to the last. None when nothing happened.
+/// 1021 aux [`PATHS_LINE`] over a window (pure; tested): the slides by path and the frames. None when no slide was recorded.
+fn paths_line(paths: [u64; 3], frames: u64) -> Option<[u64; 4]> {
+    (paths.iter().sum::<u64>() > 0).then_some([paths[0], paths[1], paths[2], frames])
+}
+
 fn slide1_line(now: [u64; 4], said: [u64; 4], next_not_made: u64) -> Option<[u64; 4]> {
     let mut d: [u64; 4] = std::array::from_fn(|i| now[i].saturating_sub(said[i]));
     d[3] += next_not_made;
@@ -951,6 +959,30 @@ struct Current {
     index: u8,
     /// The shadow maps' copy has finished on the card.
     shadow_waited: bool,
+    /// Which path the slide takes, and why ([`slide_path`]).
+    path: SlidePath,
+}
+
+/// Which pass draws a slide (1021 aux [`PATHS_LINE`]): mode 0 along N+1's motion (`slide::record`), or the gap path along
+/// N's own (`slide1::record`) because N+1's motion copy was not recorded yet, or recorded but not done on the card yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlidePath {
+    Next = 0,
+    NoCopy = 1,
+    NotDone = 2,
+}
+
+/// 1021's `aux` for the paths line (the black box's `detect::mudvision::SLIDE1_PATHS`): [N+1's motion, N's own with no
+/// copy of N+1's yet, N's own with N+1's copy not done on the card, frames] over the window.
+pub(crate) const PATHS_LINE: u16 = 2;
+
+/// The path for a slide (pure; tested): whether N+1's copy is recorded, and whether it is done on the card.
+fn slide_path(copied: bool, done: bool) -> SlidePath {
+    match (copied, done) {
+        (false, _) => SlidePath::NoCopy,
+        (true, false) => SlidePath::NotDone,
+        (true, true) => SlidePath::Next,
+    }
 }
 
 static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
@@ -1318,6 +1350,10 @@ pub(crate) fn title_presented(host: &Host, queue: Option<&std::sync::Arc<crate::
         switches::turn_off(super::OffReason::NotThin);
         return;
     }
+    if mv {
+        warm_early(host);
+        stall(|w| w.tick(Instant::now()));
+    }
     let cfg = switches::config();
     if let Some(q) = queue {
         super::probe::use_present_queue(q);
@@ -1443,6 +1479,26 @@ fn plan_slides(p: &impl PresentingMv, host: &Host, shown_n: Instant) {
             None => s.window.skipped_gate += u64::from(made.max(1)),
         }
     });
+    let now = Instant::now();
+    match blocked_by(gate, made, warm, planned) {
+        None => stall(|w| w.planned(now)),
+        Some(reason) => stall(|w| w.blocked(now, reason)),
+    }
+}
+
+/// Why no slide was planned for N (pure; tested), None when slides were planned.
+fn blocked_by(gate: Gate, made: u8, warm: bool, planned: u8) -> Option<Blocked> {
+    if gate != Gate::Open {
+        Some(Blocked::Gate(gate))
+    } else if made == 0 {
+        Some(Blocked::NothingMade)
+    } else if !warm {
+        Some(Blocked::Warming)
+    } else if planned == 0 {
+        Some(Blocked::NothingMade)
+    } else {
+        None
+    }
 }
 
 /// The slide passes' warm-up: not started, being built (on a thread of its own), built, failed.
@@ -1475,17 +1531,30 @@ fn passes_warm(host: &Host) -> bool {
         // (Camera and even mode use both: the camera passes where N+1's camera is taken, the plain ones where it is
         // not (even mode's steady frames, camera mode's fall-back). Both built here, never in a present.)
         let camera = switches::config().slide1 != switches::Slide1::Gap;
+        // (2026-12-31: every independent build on a thread of its own, through Mud-Vision's shader cache. One after
+        // another, compiled each start, they kept slides off for the first 60-95 s of play: the slide shader alone is
+        // about 19 s of FXC on an idle CPU.)
         let spawned = std::thread::Builder::new().name("mud-vision warm".into()).spawn(move || {
-            let gap = crate::gdfg::gapframe::mudvision_warm(&device, false)
-                && (!camera || crate::gdfg::gapframe::mudvision_warm(&device, true));
-            let slide = super::slide::warm(&device);
-            if !gap {
-                // (No slide 1 without them: off for the run, as `slide::warm` does, so GDFG generates.)
-                switches::turn_off(super::OffReason::PassesFailed);
-            }
-            // (BACK's passes: a build that fails leaves the slides without the mask, never off.)
-            let _ = super::back::warm(&device);
-            WARM.store(if gap && slide { WARM_DONE } else { WARM_FAILED }, Release);
+            let began = Instant::now();
+            let (slide_device, back_device) = (device.clone(), device.clone());
+            let (gap, slide) = std::thread::scope(|s| {
+                let slide = s.spawn(move || super::shadercache::scope(|| super::slide::warm(&slide_device)));
+                // (BACK's passes: a build that fails leaves the slides without the mask, never off.)
+                let back = s.spawn(move || super::shadercache::scope(|| super::back::warm(&back_device)));
+                let gap = crate::gdfg::gapframe::mudvision_warm_all(&device, camera);
+                let _ = back.join();
+                (gap, slide.join().unwrap_or(false))
+            });
+            let ok = gap && slide;
+            let (read, compiled) = super::shadercache::counts();
+            tracing::info!(
+                ms = began.elapsed().as_millis() as u64,
+                built = ok,
+                from_cache = read,
+                compiled,
+                "Mud-Vision: the slide passes built off the pacer (slides wait for them)"
+            );
+            WARM.store(if ok { WARM_DONE } else { WARM_FAILED }, Release);
         });
         if spawned.is_err() {
             // (No thread: built in the first slide's present, as before.)
@@ -1495,8 +1564,167 @@ fn passes_warm(host: &Host) -> bool {
     ready
 }
 
-/// N's list was seen run on the card at `ran`: the grid moves onto it while no slide of N was shown.
-/// Not gated again, nothing counted again.
+/// The warm-up's state for the stall line: 0 not started, 1 building, 2 built, 3 failed.
+fn warm_state() -> u8 {
+    WARM.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Starts the slide passes' build as soon as Mud-Vision is on (at the title's presents, in its menus and loading
+/// screens), not at the first open gate of play (2026-12-31: started there, slides waited 60-95 s of play for it).
+fn warm_early(host: &Host) {
+    if WARM.load(std::sync::atomic::Ordering::Acquire) == WARM_NOT && super::memory::allowed() {
+        let _ = passes_warm(host);
+    }
+}
+
+/// Why no slide was planned for a frame (the stall line, 1016 aux [`GATES_STALL`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocked {
+    /// The slide passes were still being built ([`passes_warm`]).
+    Warming,
+    /// A gate held ([`gates::slides_allowed`]).
+    Gate(Gate),
+    /// GDFG made no frame to slide for N (`made` 0).
+    NothingMade,
+    /// No frame reached the planner (frame generation off or not set up yet, no interval yet).
+    NoFrame,
+}
+
+impl Blocked {
+    /// The stall line's code (pure; tested): 1 warming, 2 nothing made, 3 no frame, 10 + the gate's `repr`.
+    fn code(self) -> u64 {
+        match self {
+            Blocked::Warming => 1,
+            Blocked::NothingMade => 2,
+            Blocked::NoFrame => 3,
+            Blocked::Gate(g) => 10 + g as u64,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Blocked::Warming => "the slide passes still being built (warm-up)",
+            Blocked::NothingMade => "GDFG made no frame to slide for",
+            Blocked::NoFrame => "no frame reached the planner (frame generation off, not set up yet, or no interval)",
+            Blocked::Gate(Gate::Open) => "open",
+            Blocked::Gate(Gate::CameraCut) => "gate: camera cut",
+            Blocked::Gate(Gate::CameraJump) => "gate: camera jump",
+            Blocked::Gate(Gate::NoVelocityPass) => "gate: no velocity pass (menu, map or loading)",
+            Blocked::Gate(Gate::Paused) => "gate: paused",
+            Blocked::Gate(Gate::FastReal) => "gate: real frames too fast for the refresh",
+            Blocked::Gate(Gate::Remaking) => "gate: swap chain being remade",
+            Blocked::Gate(Gate::Unfocused) => "gate: window not focused",
+            Blocked::Gate(Gate::MemoryOff) => "gate: memory level off",
+            Blocked::Gate(Gate::NoPicture) => "gate: no picture of N",
+        }
+    }
+
+    /// Expected outside play (menus, loading, the window in the back): said at info, the rest as warnings.
+    fn expected(self) -> bool {
+        matches!(self, Blocked::NoFrame | Blocked::Gate(Gate::NoVelocityPass | Gate::Unfocused | Gate::Paused))
+    }
+}
+
+/// No slide for this long while Mud-Vision is on: the stall line names why.
+const STALL_AFTER: Duration = Duration::from_secs(2);
+/// The same reason said again at most this often while it holds.
+const STALL_AGAIN: Duration = Duration::from_secs(30);
+/// 1016's `aux` for the stall line (the black box's `detect::mudvision::GATES_STALL`): the reason's code
+/// ([`Blocked::code`]), ms with no slide, frames blocked, 1 when slides came again (the reason the last one held).
+const GATES_STALL: u16 = 2;
+
+/// What the stall watch says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StallSay {
+    /// No slide for `for_` (frames blocked `frames`), the latest reason `reason`.
+    Blocked { reason: Blocked, for_: Duration, frames: u64 },
+    /// Slides planned again after `after` with no slide, the last reason `reason`.
+    Again { reason: Blocked, after: Duration, frames: u64 },
+}
+
+/// The stall watch (pure; tested): fed every planner verdict and every title present.
+#[derive(Debug, Default)]
+struct Stall {
+    since: Option<Instant>,
+    reason: Option<Blocked>,
+    frames: u64,
+    said_at: Option<Instant>,
+    said: Option<Blocked>,
+    /// The planner's last verdict (planned or blocked).
+    verdict_at: Option<Instant>,
+}
+
+impl Stall {
+    /// Slides planned for a frame.
+    fn planned(&mut self, now: Instant) -> Option<StallSay> {
+        self.verdict_at = Some(now);
+        let since = self.since.take()?;
+        let said = self.said_at.take().is_some();
+        self.said = None;
+        let (reason, frames) = (self.reason.take()?, std::mem::take(&mut self.frames));
+        said.then(|| StallSay::Again { reason, after: now.saturating_duration_since(since), frames })
+    }
+
+    /// No slide planned for a frame, for `reason`.
+    fn blocked(&mut self, now: Instant, reason: Blocked) -> Option<StallSay> {
+        self.verdict_at = Some(now);
+        self.hold(now, reason)
+    }
+
+    /// At a title present: no planner verdict for [`STALL_AFTER`] counts as [`Blocked::NoFrame`].
+    fn tick(&mut self, now: Instant) -> Option<StallSay> {
+        match self.verdict_at {
+            Some(at) if now.saturating_duration_since(at) < STALL_AFTER => None,
+            _ => self.hold(now, Blocked::NoFrame),
+        }
+    }
+
+    fn hold(&mut self, now: Instant, reason: Blocked) -> Option<StallSay> {
+        let since = *self.since.get_or_insert(now);
+        self.reason = Some(reason);
+        self.frames += 1;
+        let for_ = now.saturating_duration_since(since);
+        if for_ < STALL_AFTER {
+            return None;
+        }
+        let due = match (self.said_at, self.said) {
+            (Some(at), Some(r)) => r != reason || now.saturating_duration_since(at) >= STALL_AGAIN,
+            _ => true,
+        };
+        due.then(|| {
+            self.said_at = Some(now);
+            self.said = Some(reason);
+            StallSay::Blocked { reason, for_, frames: self.frames }
+        })
+    }
+}
+
+static STALL: Mutex<Option<Stall>> = Mutex::new(None);
+
+/// Feeds the stall watch and says what it says (log line and 1016 aux [`GATES_STALL`]).
+fn stall(f: impl FnOnce(&mut Stall) -> Option<StallSay>) {
+    let said = f(STALL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Stall::default));
+    let Some(said) = said else { return };
+    let warm = warm_state();
+    match said {
+        StallSay::Blocked { reason, for_, frames } => {
+            let ms = for_.as_millis() as u64;
+            if reason.expected() {
+                tracing::info!(ms, frames, warm, "Mud-Vision: no slides, blocked by: {}", reason.name());
+            } else {
+                tracing::warn!(ms, frames, warm, "Mud-Vision: no slides, blocked by: {}", reason.name());
+            }
+            events::emit_note(events::GATES, GATES_STALL, [reason.code(), ms, frames, 0], reason.name());
+        }
+        StallSay::Again { reason, after, frames } => {
+            let ms = after.as_millis() as u64;
+            tracing::info!(ms, frames, warm, "Mud-Vision: slides again after a stall, last blocked by: {}", reason.name());
+            events::emit_note(events::GATES, GATES_STALL, [reason.code(), ms, frames, 1], reason.name());
+        }
+    }
+}
+
+/// N's list was seen run on the card at `ran`: the grid moves onto it while no slide of N was shown Not gated again, nothing counted again.
 fn replan(host: &Host, ran: Instant) {
     let Some((n, mut times, made, open)) = state(|s| {
         let f = s.frame.as_ref()?;
@@ -1798,7 +2026,9 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     let offset = slide.target.saturating_duration_since(times.shown_n);
     let next = FrameId(n.0 + 1);
     // (N+1's motion only once its copy has finished on the card: no GPU wait behind a slide.)
-    let uses_next = super::inputs::next_motion(next).is_some_and(|m| done_on_card(host, m.ready));
+    let next_copy = super::inputs::next_motion(next);
+    let path = slide_path(next_copy.is_some(), next_copy.is_some_and(|m| done_on_card(host, m.ready)));
+    let uses_next = path == SlidePath::Next;
     let index = slide_index(shown, made);
     let shadow_waited =
         cfg.shadow && uses_next && super::shadow::maps_for(n).is_some_and(|m| done_on_card(host, m.ready));
@@ -1844,7 +2074,7 @@ pub(crate) fn tick(p: &mut impl PresentingMv, host: &Host) -> Option<std::time::
     } else {
         None
     };
-    set_current(Some(Current { n, a, uses_next, index, shadow_waited }));
+    set_current(Some(Current { n, a, uses_next, index, shadow_waited, path }));
     MADE.with(|m| m.set(None));
     // (`dlssfg` records what is staged in the list that shows the slide, into `generated[index]`.)
     crate::dlssfg::stage_slide(crate::dlssfg::SlideStage {
@@ -1968,6 +2198,7 @@ fn record_chosen(list: &ID3D12GraphicsCommandList, src: &SlideSources, k: u8) ->
         return false;
     }
     let Some(c) = current().filter(|c| c.index == k) else { return false };
+    state(|s| s.window.paths[c.path as usize] += 1);
     if !c.uses_next {
         return super::slide1::record(list, c.n, src, c.a);
     }
@@ -2079,6 +2310,11 @@ fn record_next(
         },
     };
     let made = super::slide::record(&inputs);
+    // (The slide recorder's debug option, `CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`: this slide's inputs copied out. Off:
+    // one atomic load.)
+    if made && super::slidecap::inputs_wanted() {
+        super::slidecap::inputs_path_a(&inputs);
+    }
     if made && let Some(own) = own {
         super::inputs::hold_for_list(own);
     }
@@ -2136,10 +2372,11 @@ pub(crate) fn say() {
         let slide1_now = super::slide1::counts();
         let slide1 = slide1_line(slide1_now, s.slide1_said, s.window.next_not_made);
         s.slide1_said = slide1_now;
+        let paths = paths_line(s.window.paths, s.window.frames);
         let frac_timeouts = take_frac_timeouts();
-        s.window.take(switches::config(), frac_timeouts).map(|l| (l, slide1))
+        s.window.take(switches::config(), frac_timeouts).map(|l| (l, slide1, paths))
     });
-    let Some((l, slide1)) = lines else { return };
+    let Some((l, slide1, paths)) = lines else { return };
     let card = switches::config().grid == switches::Grid::Card;
     // 1010 aux 1: every picture of ours on the card's timeline (`cardgrid`); on the card grid it is also aux 0's.
     let (card_line, card_timeouts) = super::cardgrid::take_line();
@@ -2173,6 +2410,10 @@ pub(crate) fn say() {
     }
     if let Some(p) = even_line() {
         events::emit(events::SLIDE1, super::slide1::EVEN_LINE, p);
+    }
+    if let Some(p) = paths {
+        events::emit(events::SLIDE1, PATHS_LINE, p);
+        tracing::info!(next = p[0], no_copy = p[1], not_done = p[2], frames = p[3], "Mud-Vision slide paths (5 s): N+1's motion, N's own with no N+1 copy yet, N's own with N+1's copy not done on the card");
     }
     // 1016 aux 1 (the card's own cut verdicts, `CMAC_AMD_MUDVISION_CUTS`; EDGEMOTION's slides): since the last line.
     if let Some(cl) = card_cut_line() {
@@ -2247,6 +2488,78 @@ mod tests {
         assert_eq!(SHADOW_FOLLOW, bb::SHADOW_FOLLOW);
         assert_eq!(SHADOW_BACK, bb::SHADOW_BACK);
         assert_eq!(SHADOW_GAPAHEAD, bb::SHADOW_GAPAHEAD);
+        assert_eq!(GATES_CARD_CUTS, bb::GATES_CARD_CUTS);
+        assert_eq!(GATES_STALL, bb::GATES_STALL);
+    }
+
+    /// The stall line's reasons: a closed gate first, then nothing made, then the warm-up, then an empty plan.
+    #[test]
+    fn blocked_by_names_the_first_that_holds() {
+        assert_eq!(blocked_by(Gate::Open, 1, true, 1), None);
+        assert_eq!(blocked_by(Gate::Open, 1, false, 0), Some(Blocked::Warming));
+        assert_eq!(blocked_by(Gate::Unfocused, 1, true, 0), Some(Blocked::Gate(Gate::Unfocused)));
+        assert_eq!(blocked_by(Gate::Open, 0, true, 0), Some(Blocked::NothingMade));
+        assert_eq!(blocked_by(Gate::Open, 2, true, 0), Some(Blocked::NothingMade));
+    }
+
+    /// Every reason has its own code (the black box reads them back), every gate included.
+    #[test]
+    fn blocked_codes_are_distinct() {
+        let gates = [
+            Gate::Open, Gate::CameraCut, Gate::CameraJump, Gate::NoVelocityPass, Gate::Paused, Gate::FastReal,
+            Gate::Remaking, Gate::Unfocused, Gate::MemoryOff, Gate::NoPicture,
+        ];
+        let mut all: Vec<Blocked> = vec![Blocked::Warming, Blocked::NothingMade, Blocked::NoFrame];
+        all.extend(gates.into_iter().map(Blocked::Gate));
+        let mut codes: Vec<u64> = all.iter().map(|b| b.code()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), all.len());
+        assert_eq!(Blocked::Warming.code(), mudskipper_blackbox::detect::mudvision::STALL_WARMING);
+        assert!(!Blocked::Warming.expected() && Blocked::NoFrame.expected());
+    }
+
+    /// Nothing under 2 s; said at 2 s, again on a new reason or after 30 s; "again" only after a stall was said.
+    #[test]
+    fn the_stall_watch_says_long_stalls_only() {
+        let t0 = Instant::now();
+        let mut w = Stall::default();
+        assert_eq!(w.blocked(t0, Blocked::Warming), None);
+        assert_eq!(w.blocked(t0 + ms(1_999), Blocked::Warming), None);
+        assert_eq!(
+            w.blocked(t0 + ms(2_000), Blocked::Warming),
+            Some(StallSay::Blocked { reason: Blocked::Warming, for_: ms(2_000), frames: 3 })
+        );
+        assert_eq!(w.blocked(t0 + ms(3_000), Blocked::Warming), None, "said once");
+        assert!(matches!(w.blocked(t0 + ms(4_000), Blocked::Gate(Gate::Paused)), Some(StallSay::Blocked { .. })), "a new reason");
+        assert_eq!(w.blocked(t0 + ms(5_000), Blocked::Gate(Gate::Paused)), None);
+        assert!(w.blocked(t0 + ms(34_000), Blocked::Gate(Gate::Paused)).is_some(), "30 s on");
+        assert_eq!(
+            w.planned(t0 + ms(35_000)),
+            Some(StallSay::Again { reason: Blocked::Gate(Gate::Paused), after: ms(35_000), frames: 7 })
+        );
+        // (A short stall: nothing said either way.)
+        assert_eq!(w.blocked(t0 + ms(36_000), Blocked::Warming), None);
+        assert_eq!(w.planned(t0 + ms(37_000)), None);
+        assert_eq!(w.planned(t0 + ms(38_000)), None);
+    }
+
+    /// Title presents with no planner verdict for 2 s count as no frame; a recent verdict keeps them quiet.
+    #[test]
+    fn the_stall_watch_ticks_to_no_frame() {
+        let t0 = Instant::now();
+        let mut w = Stall::default();
+        assert_eq!(w.tick(t0), None);
+        assert_eq!(
+            w.tick(t0 + ms(2_000)),
+            Some(StallSay::Blocked { reason: Blocked::NoFrame, for_: ms(2_000), frames: 2 })
+        );
+        let mut w = Stall::default();
+        assert_eq!(w.planned(t0), None);
+        assert_eq!(w.tick(t0 + ms(1_000)), None);
+        assert_eq!(w.tick(t0 + ms(1_500)), None, "the planner spoke within 2 s");
+        assert_eq!(w.tick(t0 + ms(2_500)), None, "blocked from 2.5 s: not yet 2 s");
+        assert!(w.tick(t0 + ms(4_500)).is_some());
     }
 
     /// The shadows' line says only what is new since it last spoke, and nothing when nothing is.
@@ -2523,6 +2836,18 @@ mod tests {
     }
 
     /// 1021: slide 1's counts per window, with the N+1-motion slides not made added to `not made`.
+    #[test]
+    fn the_slide_path_is_said_with_its_reason() {
+        assert_eq!(slide_path(false, false), SlidePath::NoCopy);
+        assert_eq!(slide_path(false, true), SlidePath::NoCopy, "no copy: nothing to be done");
+        assert_eq!(slide_path(true, false), SlidePath::NotDone);
+        assert_eq!(slide_path(true, true), SlidePath::Next);
+        assert_eq!([SlidePath::Next as usize, SlidePath::NoCopy as usize, SlidePath::NotDone as usize], [0, 1, 2]);
+        assert_eq!(paths_line([3, 0, 225], 230), Some([3, 0, 225, 230]));
+        assert_eq!(paths_line([0, 0, 0], 230), None, "no slide recorded: nothing said");
+        assert_ne!(PATHS_LINE, super::super::slide1::EVEN_LINE);
+    }
+
     #[test]
     fn slide1_line_is_the_windows_change() {
         assert_eq!(slide1_line([5, 9, 2, 1], [3, 4, 2, 0], 2), Some([2, 5, 0, 3]));

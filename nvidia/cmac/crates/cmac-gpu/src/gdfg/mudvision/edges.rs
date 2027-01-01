@@ -22,6 +22,14 @@
 //! - **gap-ahead** (`CMAC_AMD_MUDVISION_GAPAHEAD`, `super::gapahead`): GDFG's classed, reactive and thin rules: a
 //!   classed, reactive or thin point whose own surface is still at x - s v(x) keeps it, never a farther surface
 //!   (the hair specks on slides 0-1); a reactive one is pulled toward N's own point as mode 0 pulls.
+//! - **ringback** (`CMAC_AMD_MUDVISION_RINGBACK`, 2026-12-31): the road behind a car driving past a still camera was
+//!   dragged along with it. The ring the stash's dilations gave the car carries its motion over road N shows; no
+//!   start lands there and the fallback x - s v(x) took the road s v further behind. A ring texel whose colour in N
+//!   is the background's (past its edge) rather than the car's (past the rim) takes the background's own motion.
+//! - **shadow ground** (`CMAC_AMD_MUDVISION_SHADOWGROUND`, 2027-01-01): on real frames about half of what the follow
+//!   field called a moving shadow was no ground: car bodies, glass, walls, signs, trees, torn by the shadows' step. The
+//!   ground's plane is found in the stash each frame; only what lies on it can be a moving shadow, cast only by what
+//!   stands in front of it, and holes among the marks are closed. SHADOWFILL, the worst of it, is off by default.
 
 #[cfg(test)]
 pub(crate) mod twin {
@@ -30,7 +38,7 @@ pub(crate) mod twin {
     //! Depth: larger near (the stash's nearness is its depth).
 
     /// A picture or a stash: w x h of four channels.
-    #[derive(Clone)]
+    #[derive(Clone, Default)]
     pub(crate) struct Img {
         pub w: usize,
         pub h: usize,
@@ -47,7 +55,7 @@ pub(crate) mod twin {
             self.px[y * self.w + x]
         }
         /// Point sample at uv (the static point sampler, clamped).
-        fn point(&self, uv: [f32; 2]) -> [f32; 4] {
+        pub(crate) fn point(&self, uv: [f32; 2]) -> [f32; 4] {
             self.load((uv[0] * self.w as f32).floor() as i32, (uv[1] * self.h as f32).floor() as i32)
         }
         /// Bilinear sample at uv (clamped).
@@ -93,6 +101,31 @@ pub(crate) mod twin {
         /// left the picture a fallback source that does not go x's own way (the 0.35 rule) walked off toward x, the
         /// reveal's pick and CHASE not asked.
         pub edge_motion: bool,
+        /// `CMAC_AMD_MUDVISION_BACKFILL` (the ahead pass's ext.w bit 4096): a revealed point whose background source lies
+        /// on what does not move as the background takes the background past the occluder's edge, mirrored.
+        pub backfill: bool,
+        /// `CMAC_AMD_MUDVISION_RINGBACK` (the ahead pass's ext.w bit 8192): a point no surface lands on whose own texel
+        /// is the ring the stash's dilations gave a mover (the background's edge within the rim and a texel, and N's
+        /// colour there nearer the background's than the mover's) is background: it takes x - s g, the background's
+        /// own motion, never x - s v(x) (the road behind a passing car dragged along with it).
+        pub ring: bool,
+        /// `CMAC_AMD_MUDVISION_SHADOWFLOW` (the follow field pass's ext.w bit 2, the ahead pass's ext.w bit 16384): the follow field
+        /// under a forward flow ([`follow_field_flow`]), and the shadows' step onto what is no mover against the ground's motion.
+        pub flow: bool,
+        /// `CMAC_AMD_MUDVISION_SHADOWFILL` (the follow field's `follow_fill` pass): a dark texel joined to a moving shadow by
+        /// dark ground the votes left unmarked is that shadow ([`follow_field_flow`]).
+        pub fill: bool,
+        /// `CMAC_AMD_MUDVISION_UNDERPART` (the ahead pass's ext.w bit 32768, with `ground`): where the fallback's source
+        /// is a part that does not move the background's way (a hitch, an exhaust, a bumper's underside), the CHASE walk
+        /// and its x takes ground (moving the background's way) at any depth farther than that part, not only 5 %
+        /// farther: the road right behind a part hanging low is barely farther than it.
+        pub under: bool,
+        /// `CMAC_AMD_MUDVISION_BUMPER` (the ahead pass's ext.w bit 65536, with `backfill` and the follow field's `ground`):
+        /// a revealed point whose background source lies under a chase camera's own car (hardly moving on the picture while
+        /// the background streams) reads N beside the car, x - s v(car): as far from its edge as x is, so road N shows, in
+        /// the car's shadow, with no walk, mirror or shadow step. Only ground (the follow field's plane), and not in a
+        /// frame whose field had no last light: the rest of that shadow slides with the road there.
+        pub bumper: bool,
     }
 
     /// `MV_GROUND_SPEED` and `MV_GROUND_COS`: GROUND's share of the background's speed and its angle's cosine.
@@ -100,6 +133,14 @@ pub(crate) mod twin {
     const GROUND_COS: f32 = 0.7;
     /// `MV_GROUND_REACH`: GROUND's 4 points around, pixels off.
     const GROUND_REACH: f32 = 2.0;
+    /// `MV_BUMPER_*`: BUMPER's occluder moves at most STILL of the picture's height a frame and SLOW of the background's
+    /// motion, which is FAST of the height or more; the road beside it is at most NEARER times as near as it (else that is
+    /// the near thing) and at least BY (else ground far behind it).
+    const BUMPER_STILL: f32 = 0.011;
+    const BUMPER_SLOW: f32 = 0.25;
+    const BUMPER_FAST: f32 = 0.015;
+    const BUMPER_NEARER: f32 = 1.3;
+    const BUMPER_BY: f32 = 0.6;
     /// `mv_ground`: motion v goes background motion g's way (size: texels a share).
     fn ground_way(v: [f32; 2], g: [f32; 2], size: [f32; 2]) -> bool {
         let (a, b) = (mul(v, size), mul(g, size));
@@ -120,6 +161,12 @@ pub(crate) mod twin {
         thin: false,
         point: false,
         edge_motion: false,
+        backfill: false,
+        ring: false,
+        flow: false,
+        fill: false,
+        under: false,
+        bumper: false,
     };
     /// What the slides get by default (STEADY's REACT on, so no react).
     pub(crate) const ALL: Parts = Parts {
@@ -135,7 +182,18 @@ pub(crate) mod twin {
         thin: true,
         point: false,
         edge_motion: true,
+        backfill: true,
+        ring: true,
+        flow: true,
+        fill: true,
+        under: true,
+        bumper: true,
     };
+
+    /// `mv_same_motion`: GDFG's same_motion, within 2 texels and 30 % of the faster (size: texels a share).
+    pub(crate) fn same_motion(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> bool {
+        len(mul(sub(a, b), size)) <= 2.0 + 0.3 * len(mul(a, size)).max(len(mul(b, size)))
+    }
 
     const SHADOW_DARK: f32 = 0.5;
     const SHADOW_RING: f32 = 40.0;
@@ -173,7 +231,7 @@ pub(crate) mod twin {
     }
 
     /// `follow_lum`: a picture's light at each stash texel.
-    fn light(stash: &Img, pic: &Img) -> Img {
+    pub(crate) fn light(stash: &Img, pic: &Img) -> Img {
         let size = [stash.w as f32, stash.h as f32];
         Img::new(stash.w, stash.h, |x, y| {
             let l = pic.linear([(x as f32 + 0.5) / size[0], (y as f32 + 0.5) / size[1]])[0];
@@ -205,11 +263,162 @@ pub(crate) mod twin {
     /// 1): an edge's vote is moved only where the mask's change detector says its light changed the right way
     /// (lighter behind, darker ahead), and still where it says unchanged.
     pub(crate) fn follow_field_back(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>) -> Img {
-        let now = light(stash, pic);
-        let prev = last.map(|l| light(stash, l));
+        follow_field_held(stash, pic, last, k, gates, chase, mask, None)
+    }
+
+    /// [`follow_field_back`] with the last frame's field (SHADOWHOLD, the field pass's T4 with ext.w 1): a texel whose
+    /// votes did not mark it, but not both edges voting still, stays a moving shadow where the last field marked one a
+    /// frame ago (at p - vo, the caster's motion) with the same d.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn follow_field_held(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>) -> Img {
+        follow_field_flow(stash, pic, last, k, gates, chase, mask, held, [false, false])
+    }
+
+    /// [`follow_field_held`] with FLOW and FILL (`shadow`). FLOW (`CMAC_AMD_MUDVISION_SHADOWFLOW`, the field pass's ext.w
+    /// bit 2), where the texel is no moving shadow without it: the ground's
+    /// motion at p is p's own, and the ground is told by a flow, not one motion (a car driven forward: the road streams
+    /// down and outward, its motion growing with nearness, so no two ring texels 24 texels apart move within a fifth of
+    /// each other and no shadow under a chased car was ever marked at speed). A plane: an opposite pair of the inner
+    /// ring at p's depth whose mean motion is p's; the ground: what is no mover against p's motion; an edge's evidence
+    /// point on the ground the same way, the same ground point a frame ago along its own motion.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn follow_field_flow(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, shadow: [bool; 2]) -> Img {
+        let (now, prev) = (light(stash, pic), last.map(|l| light(stash, l)));
+        follow_field_lights(stash, &now, prev.as_ref(), k, gates, chase, mask, held, shadow, false).1
+    }
+
+    /// [`follow_field_flow`] from the two frames' lights at the stash's size (`follow_lum`'s, as a slide dump holds
+    /// them): the raw field (FILL's input, a dump's `field-raw`) and the frame's field. `ground`: SHADOWGROUND
+    /// (`CMAC_AMD_MUDVISION_SHADOWGROUND`, ext.w 8): moving shadows on the ground's plane only, and the marks' holes closed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn follow_field_lights(stash: &Img, now: &Img, prev: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, shadow: [bool; 2], ground: bool) -> (Img, Img) {
+        let [flow, fill_on] = shadow;
+        // (SHADOWGROUND: no plane found, (0, 0, -1): no texel on it.)
+        let plane = ground.then(|| ground_plane(stash).unwrap_or([0.0, 0.0, -1.0]));
         let grown = bounds(stash, k);
-        let raw = Img::new(stash.w, stash.h, |x, y| field_texel(stash, &now, prev.as_ref(), &grown, k, [x as i32, y as i32], gates, chase, mask));
-        zone(&raw, &now, k)
+        // (No last light, nothing to tell a moving shadow by: every texel none, its w 1, BUMPER's stop; `fill` gives it to
+        // what is no ground too.)
+        let none = [0.0, 0.0, 0.0, if prev.is_none() { 1.0 } else { 0.0 }];
+        let raw = Img::new(stash.w, stash.h, |x, y| {
+            let p = [x as i32, y as i32];
+            let plain = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, false, plane);
+            let f = if !flow || code(plain[2]) > 0.5 {
+                plain
+            } else {
+                let fl = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, true, plane);
+                if code(fl[2]) > 0.5 { fl } else if plain[2] < 0.0 || fl[2] < 0.0 { STILL } else { none }
+            };
+            if code(f[2]) < 0.5 && (f[2] == 0.0 || !fill_on) { none } else { f }
+        });
+        let filled = (fill_on || ground).then(|| fill(stash, &raw, now, k, plane, fill_on));
+        let field = zone(filled.as_ref().unwrap_or(&raw), now, k, plane.map(|pl| (stash, pl)));
+        (raw, field)
+    }
+
+    /// FILL joins only where the joined texel's ground and the texel's own motion differ by more than this many texels a
+    /// frame (`MV_FILL_FLOW`): a flow, not one ground motion.
+    const FILL_FLOW: f32 = 0.25;
+    /// `MV_CLOSE_LEAST`, `MV_CLOSE_LIGHT`: SHADOWGROUND's closing of the marks' holes: marked looks of 16, and the most light.
+    const CLOSE_LEAST: i32 = 5;
+    const CLOSE_LIGHT: f32 = 2.0;
+
+    /// `follow_fill`'s radii: its looks along each of 8 directions, scale texels.
+    const FILL_RADII: [i32; 8] = [2, 4, 8, 16, 32, 64, 128, 256];
+
+    /// `follow_fill` (SHADOWFILL): a texel the votes left unmarked, darker than half the third brightest of its 16 ring
+    /// texels (the field's first gate) and joined to a moving shadow's texel along one of 8 directions by dark ground
+    /// (every look on the way as dark, none a mover against its own motion), is that shadow: its caster's motion (the
+    /// nearest such texel's d plus its ground) against its own. The votes are per texel and the mover search reaches 192
+    /// scale texels: a shadow moved as one piece, never part with its caster and part with the road.
+    fn fill(stash: &Img, raw: &Img, now: &Img, k: f32, plane: Option<[f32; 3]>, fill_on: bool) -> Img {
+        let size = [stash.w as f32, stash.h as f32];
+        let m = [stash.w as i32 - 1, stash.h as i32 - 1];
+        let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
+        let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
+        Img::new(stash.w, stash.h, |x, y| {
+            let p = [x as i32, y as i32];
+            let f = raw.load(p[0], p[1]);
+            if code(f[2]) > 1.5 {
+                return f;
+            }
+            // (None, its w kept.)
+            let none = [0.0, 0.0, 0.0, if f[2] < 0.0 { 0.0 } else { f[3] }];
+            if plane.is_some() {
+                let own = stash.load(p[0], p[1]);
+                if !on_plane(plane, own[2], p, size) {
+                    return [0.0, 0.0, 0.0, 1.0];
+                }
+                // (The closing: among marked texels, whatever its own votes, and no lighter than twice their mean.)
+                let (mut looks, mut sum, mut first) = (0, 0.0f32, [0.0f32; 4]);
+                for j in 0..16 {
+                    let rr = 1.max((if j < 8 { 8.0 } else { 16.0 } * k + 0.5) as i32);
+                    let q = [p[0] + RING[j & 7][0] * rr, p[1] + RING[j & 7][1] * rr];
+                    if q != clamp(q) {
+                        continue;
+                    }
+                    let t = raw.load(q[0], q[1]);
+                    if code(t[2]) > 1.5 {
+                        if looks == 0 {
+                            first = t;
+                        }
+                        looks += 1;
+                        sum += now.load(q[0], q[1])[0];
+                    }
+                }
+                if looks >= CLOSE_LEAST && now.load(p[0], p[1])[0] * looks as f32 <= CLOSE_LIGHT * sum {
+                    return [first[0] + first[2] - 32.0 - own[0], first[1] + first[3] - own[1], own[0] + 32.0, own[1]];
+                }
+                if !fill_on {
+                    return none;
+                }
+            }
+            // (A texel whose edges voted still is none, never filled.)
+            if f[2] < 0.0 {
+                return none;
+            }
+            let lp = now.load(p[0], p[1])[0];
+            let mut a = [0.0f32; 3];
+            for j in 0..16 {
+                let r = if j < 8 { r1 } else { 3 * r1 };
+                let q = clamp([p[0] + RING[j & 7][0] * r, p[1] + RING[j & 7][1] * r]);
+                top3(&mut a, now.load(q[0], q[1])[0]);
+            }
+            let lit = SHADOW_DARK * a[2];
+            if !(lp < lit) {
+                return f;
+            }
+            let c = stash.load(p[0], p[1]);
+            let vc = [c[0], c[1]];
+            let (mut bd, mut got) = (i32::MAX, None);
+            for dir in RING {
+                for r in FILL_RADII {
+                    let rr = 1.max((r as f32 * k + 0.5) as i32);
+                    let q = clamp([p[0] + dir[0] * rr, p[1] + dir[1] * rr]);
+                    let t = stash.load(q[0], q[1]);
+                    if !(now.load(q[0], q[1])[0] < lit) || mover([t[0], t[1]], vc, size) || rr >= bd || !on_plane(plane, t[2], q, size) {
+                        break;
+                    }
+                    let g = raw.load(q[0], q[1]);
+                    // (A still shadow's voted texel on the way: no join through it.)
+                    if g[2] < 0.0 {
+                        break;
+                    }
+                    if code(g[2]) > 1.5 {
+                        bd = rr;
+                        got = Some(g);
+                        break;
+                    }
+                }
+            }
+            let Some(g) = got else { return f };
+            let vo = [g[0] + g[2] - 32.0, g[1] + g[3]];
+            // (Only where the ground is no one motion: the joined texel's ground not the texel's own motion (a flow, as under a
+            // chased car at speed); over ground of one motion the votes mark every texel they can.)
+            if !mover(vo, vc, size) || len(mul(sub([g[2] - 32.0, g[3]], vc), size)) <= FILL_FLOW {
+                return f;
+            }
+            [vo[0] - vc[0], vo[1] - vc[1], vc[0] + 32.0, vc[1]]
+        })
     }
 
     /// `follow_tiles` then `follow_grow`: the least (0, 1) and most (2, 3) motion of each 32 x 32 tile's texels,
@@ -244,11 +453,110 @@ pub(crate) mod twin {
         })
     }
 
+    /// `MV_PLANE_*`: SHADOWGROUND's samples across and down, candidates a thread, the samples each is scored on, the samples' first row (a share of the
+    /// height), the share off the plane a sample and a texel may be, a caster's least share over it, the least samples
+    /// on it.
+    const PLANE_GRID: [u32; 2] = [32, 16];
+    const PLANE_TRIES: u32 = 16;
+    const PLANE_SCORED: u32 = 128;
+    const PLANE_TOP: f32 = 0.3;
+    const PLANE_FIT: f32 = 0.025;
+    pub(crate) const PLANE_ON: f32 = 0.05;
+    const PLANE_OVER: f32 = 0.03;
+    const PLANE_LEAST: u32 = 41;
+
+    /// `follow_plane`: the ground's plane in N's stash, its nearness a x + b y + c over the picture's shares (x, y): a
+    /// flat thing's nearness is linear on the picture, and the ground's grows downward, hardly across, from 0 at the
+    /// horizon. The best of 1024 planes through three of 512 samples (most of 128 of them, spread evenly, within PLANE_FIT),
+    /// then the least squares of all its samples. None: the best holds under a twelfth of the samples.
+    pub(crate) fn ground_plane(stash: &Img) -> Option<[f32; 3]> {
+        let n = PLANE_GRID[0] * PLANE_GRID[1];
+        let pts: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let u = ((i % PLANE_GRID[0]) as f32 + 0.5) / PLANE_GRID[0] as f32;
+                let v = PLANE_TOP + (1.0 - PLANE_TOP) * ((i / PLANE_GRID[0]) as f32 + 0.5) / PLANE_GRID[1] as f32;
+                let q = [(u * stash.w as f32) as i32, (v * stash.h as f32) as i32];
+                // (The plane is over texel centres: the sample's own.)
+                [(q[0] as f32 + 0.5) / stash.w as f32, (q[1] as f32 + 0.5) / stash.h as f32, stash.load(q[0], q[1])[2]]
+            })
+            .collect();
+        let on = |pl: [f32; 3], p: [f32; 3]| {
+            let q = pl[0] * p[0] + pl[1] * p[1] + pl[2];
+            q > 0.0 && (p[2] - q).abs() < PLANE_FIT * q
+        };
+        let sound = |pl: [f32; 3]| {
+            let horizon = -(pl[2] + 0.5 * pl[0]);
+            pl[1] > 0.0 && pl[0].abs() <= 0.5 * pl[1] && horizon >= -pl[1] && horizon <= 0.75 * pl[1]
+        };
+        let (mut best, mut got) = (0u32, [0.0f32; 3]);
+        for i in 0..64 * PLANE_TRIES {
+            let mut r = i.wrapping_mul(0x9e37_79b9) ^ 0x1234_5678;
+            let mut pick = || {
+                r ^= r << 13;
+                r ^= r >> 17;
+                r ^= r << 5;
+                pts[(r % n) as usize]
+            };
+            let (a, b, c) = (pick(), pick(), pick());
+            let (x1, y1, z1) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let (x2, y2, z2) = (c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+            let det = x1 * y2 - x2 * y1;
+            if !(det.abs() > 0.004) {
+                continue;
+            }
+            let (gx, gy) = ((z1 * y2 - z2 * y1) / det, (x1 * z2 - x2 * z1) / det);
+            let pl = [gx, gy, a[2] - gx * a[0] - gy * a[1]];
+            if !sound(pl) {
+                continue;
+            }
+            let count = (0..PLANE_SCORED).filter(|j| on(pl, pts[(j * 5 % n) as usize])).count() as u32;
+            if count > best {
+                best = count;
+                got = pl;
+            }
+        }
+        if best == 0 || (pts.iter().filter(|&&p| on(got, p)).count() as u32) < PLANE_LEAST {
+            return None;
+        }
+        // (The least squares over its samples, each off by a share of its nearness.)
+        let (mut m, mut t) = ([0.0f32; 6], [0.0f32; 3]);
+        for &p in pts.iter().filter(|&&p| on(got, p)) {
+            let (x, y, w) = ((p[0] - 0.5) / p[2], (p[1] - 0.5) / p[2], 1.0 / p[2]);
+            m = [m[0] + x * x, m[1] + x * y, m[2] + x * w, m[3] + y * y, m[4] + y * w, m[5] + w * w];
+            t = [t[0] + x, t[1] + y, t[2] + w];
+        }
+        let c0 = [m[3] * m[5] - m[4] * m[4], m[2] * m[4] - m[1] * m[5], m[1] * m[4] - m[2] * m[3]];
+        let det = m[0] * c0[0] + m[1] * c0[1] + m[2] * c0[2];
+        let (c11, c12, c22) = (m[0] * m[5] - m[2] * m[2], m[1] * m[2] - m[0] * m[4], m[0] * m[3] - m[1] * m[1]);
+        let a = (c0[0] * t[0] + c0[1] * t[1] + c0[2] * t[2]) / det;
+        let b = (c0[1] * t[0] + c11 * t[1] + c12 * t[2]) / det;
+        let c = (c0[2] * t[0] + c12 * t[1] + c22 * t[2]) / det;
+        let fit = [a, b, c - 0.5 * (a + b)];
+        Some(if det > 0.0 && sound(fit) { fit } else { got })
+    }
+
+    /// `mv_plane_at`: the ground plane's nearness at texel q.
+    fn plane_at(pl: [f32; 3], q: [i32; 2], size: [f32; 2]) -> f32 {
+        pl[0] * (q[0] as f32 + 0.5) / size[0] + pl[1] * (q[1] as f32 + 0.5) / size[1] + pl[2]
+    }
+
+    /// `mv_on_plane`: a texel of nearness z at q lies on the ground (None: every texel may).
+    fn on_plane(plane: Option<[f32; 3]>, z: f32, q: [i32; 2], size: [f32; 2]) -> bool {
+        plane.is_none_or(|pl| {
+            let g = plane_at(pl, q, size);
+            g > 0.0 && (z - g).abs() <= PLANE_ON * g
+        })
+    }
+
+    /// `mv_over_plane`: a texel of nearness z at q stands in front of the ground (a caster does; None: any may).
+    fn above_plane(plane: Option<[f32; 3]>, z: f32, q: [i32; 2], size: [f32; 2]) -> bool {
+        plane.is_none_or(|pl| z > (1.0 + PLANE_OVER) * plane_at(pl, q, size))
+    }
+
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>) -> [f32; 4] {
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, flow: bool, plane: Option<[f32; 3]>) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -286,6 +594,9 @@ pub(crate) mod twin {
             }
         }
         let c = stash.load(p[0], p[1]);
+        if !on_plane(plane, c[2], p, size) {
+            return none;
+        }
         let rt: Vec<[f32; 4]> = rq.iter().map(|q| stash.load(q[0], q[1])).collect();
         let (mut bk, mut bn) = (0usize, -1i32);
         for k1 in 0..8 {
@@ -295,11 +606,27 @@ pub(crate) mod twin {
                 bk = k1;
             }
         }
-        let vg = v2(rt[bk]);
+        // (FLOW: the ground's motion at p is p's own.)
+        let vg = if flow { v2(c) } else { v2(rt[bk]) };
+        // (FLOW: the flow's gradient from the inner ring's pairs across and down, each where both ends are no mover
+        // against p's motion (none, 0); a mover is told against the flow there, p's motion carried along it; the ground is
+        // what is no mover.)
+        let grad = |a: usize, b: usize, axis: usize| -> [f32; 2] {
+            let (ta, tb) = (v2(rt[a]), v2(rt[b]));
+            let span = (rq[b][axis] - rq[a][axis]) as f32;
+            if flow && span > 0.0 && !mover(ta, vg, size) && !mover(tb, vg, size) { [(tb[0] - ta[0]) / span, (tb[1] - ta[1]) / span] } else { [0.0, 0.0] }
+        };
+        let (gx, gy) = (grad(3, 4, 0), grad(1, 6, 1));
+        let flow_at = |q: [i32; 2]| {
+            let (dx, dy) = ((q[0] - p[0]) as f32, (q[1] - p[1]) as f32);
+            [vg[0] + gx[0] * dx + gy[0] * dy, vg[1] + gx[1] * dx + gy[1] * dy]
+        };
+        let mover_at = |t: [f32; 2], q: [i32; 2]| mover(t, flow_at(q), size);
+        let on_ground = |t: [f32; 2], q: [i32; 2]| if flow { !mover_at(t, q) } else { same(t, vg, size) };
         let (mut l1, mut l2, mut l3) = (0.0f32, 0.0f32, 0.0f32);
         let mut grounds = 0;
         for k2 in 0..16 {
-            if same(v2(rt[k2]), vg, size) {
+            if on_ground(v2(rt[k2]), rq[k2]) {
                 grounds += 1;
                 let l = rl[k2];
                 if l > l1 {
@@ -314,22 +641,30 @@ pub(crate) mod twin {
                 }
             }
         }
-        let mut plane = false;
+        // (SHADOWGROUND: p is on the ground already; right under its caster no pair of the ring is.)
+        let mut flat = plane.is_some();
         for k3 in 0..4 {
             let (ta, tb) = (rt[k3], rt[7 - k3]);
-            if same(v2(ta), vg, size) && same(v2(tb), vg, size) {
+            // (FLOW: the pair's mean motion p's own, the flow's.)
+            let pair = if flow {
+                same([0.5 * (ta[0] + tb[0]), 0.5 * (ta[1] + tb[1])], vg, size)
+            } else {
+                same(v2(ta), vg, size) && same(v2(tb), vg, size)
+            };
+            if pair {
                 let pred = 0.5 * (ta[2] + tb[2]);
                 if (c[2] - pred).abs() <= SHADOW_PLANE * pred.max(1e-30) {
-                    plane = true;
+                    flat = true;
                 }
             }
         }
         let lit = SHADOW_DARK * l3;
         let Some(prev) = prev else { return none };
-        if !(grounds >= 3 && plane && same(v2(c), vg, size) && lp < lit) {
+        if !(grounds >= 3 && flat && same(v2(c), vg, size) && lp < lit) {
             return none;
         }
-        if gates {
+        // (FLOW: no gate; a mover is told against the flow, not the one motion the bounds are measured from.)
+        if gates && !flow {
             // (No motion within the search's reach can be a mover's.)
             let b = grown.load(p[0] / 32, p[1] / 32);
             let far = [(b[0] - vg[0]).abs().max((b[2] - vg[0]).abs()) * size[0], (b[1] - vg[1]).abs().max((b[3] - vg[1]).abs()) * size[1]];
@@ -351,7 +686,7 @@ pub(crate) mod twin {
                 if gates && (hit || !(dq < bd)) {
                     break;
                 }
-                if !hit && mover(v2(t), vg, size) {
+                if !hit && mover_at(v2(t), q) && above_plane(plane, t[2], q, size) {
                     hit = true;
                     if dq < bd {
                         bd = dq;
@@ -372,7 +707,7 @@ pub(crate) mod twin {
         for _ in 0..5 {
             let mid = (blo + bhi) / 2;
             let q = clamp([p[0] + bdv[0] * mid, p[1] + bdv[1] * mid]);
-            if mover(v2(stash.load(q[0], q[1])), vg, size) {
+            if mover_at(v2(stash.load(q[0], q[1])), q) {
                 bhi = mid;
                 bq = q;
             } else {
@@ -381,7 +716,7 @@ pub(crate) mod twin {
         }
         // (HLSL's int division truncates toward zero, as Rust's.)
         let h = [p[0] + (bq[0] - p[0]) / 2, p[1] + (bq[1] - p[1]) / 2];
-        if !(mover(v2(stash.load(h[0], h[1])), vg, size) || now.load(h[0], h[1])[0] < lit) {
+        if !(mover_at(v2(stash.load(h[0], h[1])), h) || now.load(h[0], h[1])[0] < lit) {
             return none;
         }
         let d = sub(vo, vg);
@@ -418,22 +753,27 @@ pub(crate) mod twin {
                 let off = (0.5 * len(dt)).clamp(0.75, 0.25 * r1 as f32);
                 let e = along(if side == 0 { hi + off } else { (lo - off).max(-back) });
                 let te = stash.load(e[0].floor() as i32, e[1].floor() as i32);
-                let el = sub(e, mul(vg, size));
+                // (FLOW: e's own motion, the ground's there.)
+                let ve = if flow { v2(te) } else { vg };
+                let el = sub(e, mul(ve, size));
                 // (CHASE: the same ground point a frame ago, e - vg, not on the ground in N's stash: under a still
                 // caster (a chase camera's own car) its light is the caster's. Then the caster's frame instead: a
                 // shadow moving with its caster has at e - vo a frame ago the light it has at e now (lit past its
                 // trailing edge, dark inside its leading one); a shadow still on the ground had there its other side,
                 // up to |d| away. e - vo is never under the caster (e is the ground). The two lights are of other
                 // ground points, so the ground's own texture tells them apart too: alike within SHADOW_MOVED.)
-                let hidden = chase && !same(v2(stash.load(el[0].floor() as i32, el[1].floor() as i32)), vg, size);
-                if same(v2(te), vg, size) && hidden {
+                let tl = v2(stash.load(el[0].floor() as i32, el[1].floor() as i32));
+                let hidden = chase && if flow { mover(tl, ve, size) } else { !same(tl, vg, size) };
+                let ei = [e[0].floor() as i32, e[1].floor() as i32];
+                let ground = on_ground(v2(te), ei) && on_plane(plane, te[2], clamp(ei), size);
+                if ground && hidden {
                     let (n, l) = (at(now, e), at(prev, sub(e, mul(vo, size))));
                     if n.min(l) >= SHADOW_MOVED * n.max(l) {
                         moved += 1;
                     } else {
                         still += 1;
                     }
-                } else if same(v2(te), vg, size) {
+                } else if ground {
                     let (n, l) = (at(now, e), at(prev, el));
                     let (lighter, darker) = if side == 0 { (n, l) } else { (l, n) };
                     // (BACK: the change detector at e; none given, 24: every vote as before.)
@@ -451,20 +791,42 @@ pub(crate) mod twin {
                 back = lo;
             }
         }
-        if moved > 0 && still == 0 { [d[0], d[1], vg[0] + 32.0, vg[1]] } else { none }
+        let marked = moved > 0 && still == 0;
+        // (SHADOWHOLD: the last field's moving shadow a frame ago at pc - vo, its d the same: held unless both edges voted
+        // still.)
+        let hold = !marked
+            && still < 2
+            && held.is_some_and(|f| {
+                let l = f.load((pc[0] - vo[0] * size[0]).floor() as i32, (pc[1] - vo[1] * size[1]).floor() as i32);
+                let c = code(l[2]);
+                c > 1.5 && c < 2.5 && same([l[0], l[1]], d, size)
+            });
+        if marked || hold {
+            [d[0], d[1], vg[0] + 32.0, vg[1]]
+        } else if still > 0 {
+            STILL
+        } else {
+            none
+        }
     }
+
+    /// [`field_texel`]'s out for a texel no moving shadow whose edges voted still (code 0, z below 0): FILL's stop, none
+    /// in every field read after it.
+    const STILL: [f32; 4] = [0.0, 0.0, -4.0, 0.0];
 
     /// `follow_spread`: each shadow texel (code 2) marks the ground ahead of it (code 1), then walks back along
     /// its motion over the shadow's soft trailing end, marking it as the trail (code 3, moved as the shadow is),
     /// texels in order, in place as on the card. The card's order is any: the codes come out the same (a texel a
     /// trail reaches is 3 whichever write lands first; the trail reads only the light and the shadow's own codes).
-    fn zone(raw: &Img, now: &Img, k: f32) -> Img {
+    fn zone(raw: &Img, now: &Img, k: f32, plane: Option<(&Img, [f32; 3])>) -> Img {
         let size = [raw.w as f32, raw.h as f32];
         let m = [raw.w as i32 - 1, raw.h as i32 - 1];
         let mut out = raw.clone();
         let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
         let w = 2.max((0.25 * SHADOW_RING * k + 0.5) as i32);
         let shadow = |c: f32| c > 1.5 && c < 2.5;
+        // (SHADOWGROUND: marks on the ground's plane only.)
+        let lies = |q: [i32; 2]| plane.is_none_or(|(stash, pl)| on_plane(Some(pl), stash.load(q[0], q[1])[2], q, size));
         for y in 0..raw.h as i32 {
             for x in 0..raw.w as i32 {
                 let c = raw.load(x, y);
@@ -481,7 +843,7 @@ pub(crate) mod twin {
                 while t <= n {
                     let q = at(t);
                     let i = q[1] as usize * raw.w + q[0] as usize;
-                    if code(out.px[i][2]) < 1.5 {
+                    if code(out.px[i][2]) < 1.5 && lies(q) {
                         out.px[i] = [c[0], c[1], c[2] - 16.0, c[3]];
                     }
                     t += 1.0;
@@ -507,7 +869,7 @@ pub(crate) mod twin {
                         prev = l;
                         continue;
                     }
-                    if !(l < top && l >= SHADOW_RISE * prev) {
+                    if !(l < top && l >= SHADOW_RISE * prev) || !lies(q) {
                         break;
                     }
                     prev = l;
@@ -531,6 +893,10 @@ pub(crate) mod twin {
     const CHASE_STILL: f32 = 1.0;
     /// `MV_CHASE_MOST`: the chase walk's most texels.
     const CHASE_MOST: i32 = 64;
+    /// `MV_RING_SAMPLES`: RINGBACK's colour samples each side (the background past its edge, the mover past the rim).
+    const RING_SAMPLES: i32 = 4;
+    /// `MV_RING_REACH`: RINGBACK widens the background samples' range by this share of N's colour's distance to the mover's.
+    const RING_REACH: f32 = 0.25;
 
     fn len(v: [f32; 2]) -> f32 {
         (v[0] * v[0] + v[1] * v[1]).sqrt()
@@ -668,7 +1034,7 @@ pub(crate) mod twin {
     }
 
     /// The Catmull-Rom sample of `pic` at uv (9 bilinear taps, as `cubic`).
-    fn cubic(pic: &Img, uv: [f32; 2]) -> f32 {
+    pub(crate) fn cubic(pic: &Img, uv: [f32; 2]) -> f32 {
         let ts = [pic.w as f32, pic.h as f32];
         let mut w = [[0.0f32; 2]; 3];
         let mut p = [[0.0f32; 2]; 3];
@@ -775,10 +1141,28 @@ pub(crate) mod twin {
     /// N's BACK mask when given (`back::twin::mask`, the stash's size; the ahead pass's T5 with ext.w bit 512): a
     /// STATIC point N's own, unmoved, no shadow step on it.
     pub(crate) fn ahead_back(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>) -> Img {
+        let traced = ahead_traced(stash, pic, s, parts, field, mask, None);
+        Img { w: traced.w, h: traced.h, px: traced.px.iter().map(|t| [t[0], t[0], t[0], 1.0]).collect() }
+    }
+
+    /// The decision's rule and extra bits of a traced pixel ([`ahead_traced`]'s w: rule + 2048 x extra).
+    pub(crate) fn trace_bits(w: f32) -> (u32, u32) {
+        let v = w.max(0.0) as u32;
+        (v % 2048, v / 2048)
+    }
+
+    /// [`ahead_back`] traced as the slide recorder's decision pass (`gapframe`'s `DECISION_EDITS`): each pixel's colour,
+    /// where it read less its own centre (output pixels, x and y) and the rule bits + 2048 x the extra bits
+    /// (`slidecap::DECISION_BITS`, `DECISION_EXTRA`; the twin has no HUD). Only the pixels inside `region` (x0, y0, x1,
+    /// y1; None: all), the rest 0.
+    pub(crate) fn ahead_traced(stash: &Img, pic: &Img, s: f32, parts: Parts, field: Option<&Img>, mask: Option<&Img>, region: Option<[usize; 4]>) -> Img {
         let t = tiles(stash, [pic.w, pic.h]);
         let rs = [stash.w as f32, stash.h as f32];
         let at_b = |pu: [f32; 2]| stash.point(sat(pu));
         Img::new(pic.w, pic.h, |px, py| {
+            if region.is_some_and(|r| px < r[0] || py < r[1] || px >= r[2] || py >= r[3]) {
+                return [0.0; 4];
+            }
             let x = [(px as f32 + 0.5) / pic.w as f32, (py as f32 + 0.5) / pic.h as f32];
             let tc = [
                 ((x[0] * t.w as f32).floor() as i32).clamp(0, t.w as i32 - 1),
@@ -820,6 +1204,7 @@ pub(crate) mod twin {
                     bp = p;
                 }
             }
+            let (mut dbg, mut dbx) = (u32::from(found), 0u32);
             if !found {
                 let mut fd = f32::MAX;
                 for &b in &back {
@@ -833,7 +1218,11 @@ pub(crate) mod twin {
                     }
                 }
             }
+            if found && dbg == 0 {
+                dbg = 2;
+            }
             if !found {
+                dbg = 4;
                 bp = sat(sub(x, xs(own_v, s)));
             }
             // (EDGEMOTION: every start off the picture and the fallback source not going x's own way: x itself; then no
@@ -863,10 +1252,68 @@ pub(crate) mod twin {
                 if out && el > CHASE_MOVER && !five(bp) {
                     em = true;
                     bp = x;
+                    dbg |= 8;
                 }
             }
-            if !found && !em && parts.reveal {
+            // (RINGBACK: x's own texel the ring the stash's dilations gave a mover, N's colour there the background's:
+            // the background's own motion, then no pick, CHASE or BACKFILL.)
+            let mut rg = false;
+            if !found && !em && parts.ring {
+                let g = back[4];
+                let rel = mul(sub(g, own_v), rs);
+                let lr = len(rel);
+                if !same_motion(own_v, g, rs) && lr > CHASE_MOVER {
+                    let stp = [rel[0] / lr / rs[0], rel[1] / lr / rs[1]];
+                    let nb = nearness(own[2]) * REVEAL_FARTHER;
+                    let at = |k: f32| [x[0] + k * stp[0], x[1] + k * stp[1]];
+                    // (The background's edge: the first texel within the rim and one more that is farther and moves as g.)
+                    let mut edge = None;
+                    for k in 1..=rim(parts) + 1 {
+                        let q = at(k as f32);
+                        if !inside(q) {
+                            break;
+                        }
+                        let t = at_b(q);
+                        if nearness(t[2]) < nb && same_motion([t[0], t[1]], g, rs) {
+                            edge = Some(k);
+                            break;
+                        }
+                    }
+                    if let Some(kb) = edge {
+                        let c = pic.load(px as i32, py as i32)[0].max(0.0);
+                        let col = |q: [f32; 2]| pic.point(q)[0].max(0.0);
+                        let (mut lo, mut hi, mut dmv) = (f32::MAX, f32::MIN, f32::MAX);
+                        for j in 0..RING_SAMPLES {
+                            let qb = at((kb + j) as f32);
+                            if inside(qb) && nearness(at_b(qb)[2]) < nb {
+                                lo = lo.min(col(qb));
+                                hi = hi.max(col(qb));
+                            }
+                            let qm = at((kb - rim(parts) - 2 - j) as f32);
+                            if inside(qm) && nearness(at_b(qm)[2]) >= nb {
+                                dmv = dmv.min((c - col(qm)).abs());
+                            }
+                        }
+                        let h = sub(x, xs(g, s));
+                        let hb = at_b(h);
+                        // (Within half a texel of x: x itself, N's own pixel, never a resample reaching over the
+                        // mover's edge; farther: only onto the background itself.)
+                        let by_x = len(mul(sub(h, x), rs)) < 0.5;
+                        let source = by_x || (nearness(hb[2]) < nb && same_motion([hb[0], hb[1]], g, rs));
+                        // (N's colour at x within the background's samples' range, widened by a share of its distance to the mover's
+                        // nearest sample: the road's own texture, never the mover's soft edge or another colour of it.)
+                        let within = dmv < f32::MAX && lo <= hi && c >= lo - RING_REACH * dmv && c <= hi + RING_REACH * dmv;
+                        if within && inside(h) && source {
+                            rg = true;
+                            dbg |= 16;
+                            bp = if by_x { x } else { h };
+                        }
+                    }
+                }
+            }
+            if !found && !em && !rg && parts.reveal {
                 let nb = nearness(at_b(bp)[2]) * REVEAL_FARTHER;
+                let src = at_b(bp);
                 let (mut pick, mut pd) = (bp, f32::MAX);
                 for &v in cand.iter().chain(back.iter()) {
                     let q = sub(x, xs(v, s));
@@ -876,6 +1323,9 @@ pub(crate) mod twin {
                         pick = q;
                     }
                 }
+                if pick != bp {
+                    dbg |= 32;
+                }
                 bp = pick;
                 // (CHASE: the farthest surface's motion of x's tile a mover's: its source x - s vb lies under the
                 // occluder; stepped along vb a texel at a time, out of it, the first farther texel: the background
@@ -883,6 +1333,9 @@ pub(crate) mod twin {
                 let vb = back[4];
                 let vt = mul(vb, rs);
                 let lv = len(vt);
+                // (UNDERPART: the source a part not moving the background's way: ground at any depth farther than it.)
+                let low = parts.ground && parts.under && !ground_way([src[0], src[1]], vb, rs);
+                let nw = if low { nearness(src[2]) } else { nb };
                 if parts.chase && lv > CHASE_MOVER {
                     let q0 = sub(x, xs(vb, s));
                     let mut stp = [vt[0] / lv / rs[0], vt[1] / lv / rs[1]];
@@ -912,11 +1365,76 @@ pub(crate) mod twin {
                         if ok {
                             bp = q;
                             got = true;
+                            dbg |= 64;
                             break;
                         }
                     }
-                    if parts.ground && !got && at_b(x)[2] < nb {
+                    if parts.ground && !got && (at_b(x)[2] < nb || (low && nearness(at_b(x)[2]) < nw && way(x))) {
                         bp = x;
+                        dbg |= 128;
+                    }
+                }
+            }
+            // (BACKFILL: the background source h = x - s vb on what does not move as the background: walked away from
+            // the occluder to the first texel that does (it and the 4 around) and is farther; then mirrored past it.)
+            let mut beside = false;
+            if !found && !em && !rg && parts.backfill {
+                let vb = back[4];
+                let h = sub(x, xs(vb, s));
+                if inside(h) {
+                    let o = at_b(h);
+                    let ov = [o[0], o[1]];
+                    let rel = mul(sub(vb, ov), rs);
+                    let lr = len(rel);
+                    if !same_motion(ov, vb, rs) && lr > CHASE_MOVER {
+                        let nb = nearness(o[2]) * REVEAL_FARTHER;
+                        let stp = [rel[0] / lr / rs[0], rel[1] / lr / rs[1]];
+                        let off = [GROUND_REACH / pic.w as f32, GROUND_REACH / pic.h as f32];
+                        let backlike = |q: [f32; 2]| {
+                            let t = at_b(q);
+                            let m = |p: [f32; 2]| {
+                                let b = at_b(p);
+                                same_motion([b[0], b[1]], vb, rs)
+                            };
+                            nearness(t[2]) < nb
+                                && m(q)
+                                && m([q[0] + off[0], q[1]])
+                                && m([q[0] - off[0], q[1]])
+                                && m([q[0], q[1] + off[1]])
+                                && m([q[0], q[1] - off[1]])
+                        };
+                        // (BUMPER: the occluder a chase camera's own car: x - s v(h), beside it as x is.)
+                        let lb = len(mul(vb, rs));
+                        if parts.bumper && lb >= BUMPER_FAST * rs[1] && len(mul(ov, rs)) <= (BUMPER_STILL * rs[1]).min(BUMPER_SLOW * lb) {
+                            let c = sub(x, xs(ov, s));
+                            let b = at_b(c);
+                            // (Ground, in a field that had the last light: the rest of the car's shadow stays with it too.)
+                            let road = field.filter(|_| parts.shadow).is_some_and(|f| {
+                                let t = f.point(sat(c));
+                                code(t[2]) > 0.5 || t[3] < 0.5
+                            });
+                            let (nb, no) = (nearness(b[2]), nearness(o[2]));
+                            beside = inside(c) && road && nb >= BUMPER_BY * no && nb <= BUMPER_NEARER * no && !mover([b[0], b[1]], vb, rs);
+                            if beside {
+                                bp = c;
+                                dbg |= 256;
+                                dbx |= 16;
+                            }
+                        }
+                        let most = if beside { 0 } else { ((s * lr).ceil() as i32 + 2).min(CHASE_MOST) };
+                        for k in 1..=most {
+                            let q = [h[0] + k as f32 * stp[0], h[1] + k as f32 * stp[1]];
+                            if !inside(q) {
+                                break;
+                            }
+                            if backlike(q) {
+                                let mq = [q[0] + k as f32 * stp[0], q[1] + k as f32 * stp[1]];
+                                let mirrored = inside(mq) && backlike(mq);
+                                bp = if mirrored { mq } else { q };
+                                dbg |= if mirrored { 768 } else { 256 };
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -930,6 +1448,7 @@ pub(crate) mod twin {
                         || (parts.thin && thin_at(stash, x, rim(parts)));
                     if keep {
                         bp = q;
+                        dbg |= 1024;
                     }
                 }
             }
@@ -946,16 +1465,20 @@ pub(crate) mod twin {
             let held = mask.is_some_and(|mk| mk.point(x)[0] as u32 & 1 != 0) && !moves(x);
             if held {
                 bp = x;
+                dbx |= 1;
             }
-            if let Some(f) = field.filter(|_| parts.shadow && !held) {
+            if let Some(f) = field.filter(|_| parts.shadow && !held && !beside && !(parts.under && dbg & 128 != 0)) {
                 let fa = |uv: [f32; 2]| f.point(sat(uv));
                 let fp = fa(bp);
                 let cp = code(fp[2]);
                 let q = sub(bp, xs([fp[0], fp[1]], s));
                 let ground = [fp[2] - 16.0 * cp, fp[3]];
                 let ok = !(cp < 0.5 || !inside(q)) && (cp > 1.5 || code(fa(q)[2]) > 1.5);
-                if ok && same([at_b(q)[0], at_b(q)[1]], ground, rs) && same([at_b(bp)[0], at_b(bp)[1]], ground, rs) {
+                // (FLOW: onto the ground the flow's way, no mover against its motion, not within a fifth of it.)
+                let on = |t: [f32; 4]| if parts.flow { !mover([t[0], t[1]], ground, rs) } else { same([t[0], t[1]], ground, rs) };
+                if ok && on(at_b(q)) && on(at_b(bp)) {
                     bp = q;
+                    dbx |= 2;
                 }
             }
             let mut c = cubic(pic, bp);
@@ -969,8 +1492,173 @@ pub(crate) mod twin {
                 let k = ((level_w(own[3]) * 7.0 - 1.0) / 6.0).clamp(0.0, 1.0);
                 c += (pic.load(px as i32, py as i32)[0].max(0.0) - c) * k;
             }
-            [c, c, c, 1.0]
+            [c, (bp[0] - x[0]) * pic.w as f32, (bp[1] - x[1]) * pic.h as f32, (dbg + 2048 * dbx) as f32]
         })
+    }
+
+    // ---- The slide recorder's dumps replayed (`slidecap`'s `CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`) ----
+
+    /// A slide's inputs as the slide recorder wrote them: `<stem>_inputs.txt`'s `key=value` lines, and each part's
+    /// texels (the used part; stashes' depth turned to nearness, the twin's form).
+    pub(crate) struct Dump {
+        pub meta: std::collections::HashMap<String, String>,
+        pub parts: std::collections::HashMap<String, Img>,
+    }
+
+    impl Dump {
+        pub(crate) fn num(&self, key: &str) -> Option<f32> {
+            self.meta.get(key)?.split_whitespace().next()?.parse().ok()
+        }
+    }
+
+    /// Reads a dump's `<stem>_inputs.txt` and the parts it lists (in its folder). None: not a dump.
+    pub(crate) fn load_dump(txt: &std::path::Path) -> Option<Dump> {
+        use crate::gdfg::mudvision::slidecap::{read_dump_file, texel_of};
+        let text = std::fs::read_to_string(txt).ok()?;
+        let dir = txt.parent()?;
+        let mut meta = std::collections::HashMap::new();
+        let mut files = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("part ") {
+                let (name, rest) = rest.split_once(": ")?;
+                if let Some(file) = rest.strip_prefix("file ").and_then(|r| r.split_whitespace().next()) {
+                    files.push((name.to_owned(), file.to_owned()));
+                }
+            } else if let Some((k, v)) = line.split_once('=') {
+                meta.insert(k.trim().to_owned(), v.trim().to_owned());
+            }
+        }
+        let log_depth = meta.get("log_depth").is_some_and(|v| v == "1");
+        let near_larger = meta.get("near_larger").is_some_and(|v| v == "1");
+        let mut parts = std::collections::HashMap::new();
+        for (name, file) in files {
+            let bytes = std::fs::read(dir.join(&file)).ok()?;
+            let (w, h, format, texel, rows) = read_dump_file(&bytes)?;
+            let px: Option<Vec<[f32; 4]>> = rows.chunks_exact(texel as usize).take((w * h) as usize).map(|t| texel_of(format, t)).collect();
+            let mut img = Img { w: w as usize, h: h as usize, px: px? };
+            if matches!(name.as_str(), "stash" | "mended" | "next-stash") {
+                for p in &mut img.px {
+                    p[2] = if log_depth { p[2].exp2() } else if near_larger { p[2] } else { 1.0 - p[2] };
+                }
+            }
+            parts.insert(name, img);
+        }
+        Some(Dump { meta, parts })
+    }
+
+    /// The twin's parts for a gap-path dump: from the ahead pass's bits (`bits`, ext.w) and the mending pass's
+    /// (`mend_bits`); FILL is the field's (not the ahead pass's).
+    pub(crate) fn parts_of(bits: u32, mend_bits: u32) -> Parts {
+        Parts {
+            holes: mend_bits & 1 != 0,
+            dilate: mend_bits & 2 != 0,
+            reveal: bits & 1 != 0,
+            shadow: bits & 2 != 0,
+            sharp: bits & 4 != 0,
+            chase: bits & 8 != 0 || mend_bits & 4 != 0,
+            ground: bits & 1024 != 0,
+            class: bits & 16 != 0,
+            react: bits & 32 != 0,
+            thin: bits & 64 != 0,
+            point: bits & 128 != 0,
+            edge_motion: bits & 2048 != 0,
+            backfill: bits & 4096 != 0,
+            ring: bits & 8192 != 0,
+            flow: bits & 16384 != 0,
+            fill: false,
+            under: bits & 32768 != 0,
+            bumper: bits & 65536 != 0,
+        }
+    }
+
+    /// A picture's light (Rec. 709), one channel, as the twin's pictures.
+    pub(crate) fn luma(p: &Img) -> Img {
+        Img { w: p.w, h: p.h, px: p.px.iter().map(|c| {
+            let l = 0.2126 * c[0].max(0.0) + 0.7152 * c[1].max(0.0) + 0.0722 * c[2].max(0.0);
+            [l, l, l, 1.0]
+        }).collect() }
+    }
+
+    /// What a replay found: of the pixels compared (inside the region, no HUD on the card), those whose rule bits, read
+    /// point (by more than a quarter pixel) or light (by more than 4 / 255) differ; the mended stash's texels off the
+    /// twin's mend; each side's rule bits' counts.
+    #[derive(Default)]
+    pub(crate) struct Replay {
+        pub compared: usize,
+        pub rules_off: usize,
+        pub point_off: usize,
+        pub light_off: usize,
+        pub mend_off: Option<usize>,
+        pub card_rules: std::collections::BTreeMap<u32, usize>,
+        pub twin_rules: std::collections::BTreeMap<u32, usize>,
+        pub twin: Img,
+        pub diff: Img,
+    }
+
+    /// The gap path's slide of `d` replayed in the twin from its own inputs (the card's mended stash, follow field and
+    /// mask, N's HUD-less picture's light) over `region` (None: all), against the card's decision and slide. None: not a
+    /// gap-path dump with what it needs.
+    pub(crate) fn replay(d: &Dump, region: Option<[usize; 4]>) -> Option<Replay> {
+        if d.meta.get("path").map(String::as_str) != Some("B") {
+            return None;
+        }
+        let s = d.num("s")?;
+        let bits = d.num("bits")? as u32;
+        let mend_bits = d.num("mend_bits")? as u32;
+        let parts = parts_of(bits, mend_bits);
+        let stash = d.parts.get("stash")?;
+        let twin_mend = (parts.holes || parts.dilate).then(|| mend_by(stash, parts.holes, parts.dilate, mend_bits & 4 != 0));
+        let mended = d.parts.get("mended").or(twin_mend.as_ref()).unwrap_or(stash);
+        let mend_off = d.parts.get("mended").zip(twin_mend.as_ref()).map(|(card, twin)| {
+            let size = [card.w as f32, card.h as f32];
+            card.px.iter().zip(&twin.px).filter(|(c, t)| len(mul(sub([c[0], c[1]], [t[0], t[1]]), size)) > 0.05 || (c[2] - t[2]).abs() > 1e-3 * c[2].abs().max(1e-6)).count()
+        });
+        let pic = luma(d.parts.get("hudless")?);
+        let field = d.parts.get("field").filter(|_| parts.shadow);
+        let mask = d.parts.get("mask").filter(|_| bits & 512 != 0);
+        let twin = ahead_traced(mended, &pic, s, parts, field, mask, region);
+        let card = d.parts.get("decision");
+        let slide = d.parts.get("slide").map(luma);
+        let mut r = Replay { mend_off, ..Replay::default() };
+        let mut diff = Img::new(pic.w, pic.h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+        for y in 0..pic.h {
+            for x in 0..pic.w {
+                if region.is_some_and(|g| x < g[0] || y < g[1] || x >= g[2] || y >= g[3]) {
+                    continue;
+                }
+                let i = y * pic.w + x;
+                let t = twin.px[i];
+                let (tr, _) = trace_bits(t[3]);
+                *r.twin_rules.entry(tr).or_default() += 1;
+                let Some(c) = card.map(|c| c.px[i]) else { continue };
+                let (cr, cx) = (c[2].max(0.0) as u32, c[3].max(0.0) as u32);
+                if cx & 12 != 0 {
+                    continue;
+                }
+                r.compared += 1;
+                *r.card_rules.entry(cr).or_default() += 1;
+                let mut mark = [0.0f32; 3];
+                if cr != tr {
+                    r.rules_off += 1;
+                    mark[0] = 1.0;
+                }
+                let tol = 0.25 + 2e-3 * (t[1].abs() + t[2].abs());
+                if (c[0] - t[1]).abs() > tol || (c[1] - t[2]).abs() > tol {
+                    r.point_off += 1;
+                    mark[1] = 1.0;
+                }
+                if let Some(sl) = &slide
+                    && (sl.px[i][0] - t[0].clamp(0.0, 1.0)).abs() > 4.0 / 255.0
+                {
+                    r.light_off += 1;
+                    mark[2] = 1.0;
+                }
+                diff.px[i] = [mark[0], mark[1], mark[2], 1.0];
+            }
+        }
+        r.twin = twin;
+        r.diff = diff;
+        Some(r)
     }
 
     /// The slide: mended first with `parts.holes` or `parts.dilate`.
@@ -1016,6 +1704,8 @@ mod tests {
         /// The stash's fourth channel on the car (class x 8 + level; 1.0: no class, as GDFG's stash without the
         /// stencil plane).
         car_w: f32,
+        /// The road a hash noise (0.40 to 0.70, 2 x 2 pixel cells fixed to the road) in place of the sine.
+        noise: bool,
     }
 
     #[derive(PartialEq, Clone, Copy)]
@@ -1038,6 +1728,7 @@ mod tests {
                 size: [72.0 / out[0] as f32, 40.0 / out[1] as f32],
                 shrink: 0.0,
                 car_w: 1.0,
+                noise: false,
             }
         }
 
@@ -1064,6 +1755,14 @@ mod tests {
 
         fn road(&self, uv: [f32; 2], t: f32) -> f32 {
             let w = [(uv[0] - t * self.bg[0]) * self.out[0] as f32, (uv[1] - t * self.bg[1]) * self.out[1] as f32];
+            if self.noise {
+                let (cx, cy) = ((w[0] / 2.0).floor() as i32 as u32, (w[1] / 2.0).floor() as i32 as u32);
+                let mut k = cx.wrapping_mul(0x9e37_79b1) ^ cy.wrapping_mul(0x85eb_ca77);
+                k ^= k >> 15;
+                k = k.wrapping_mul(0x2c1b_3c6d);
+                k ^= k >> 12;
+                return 0.40 + 0.30 * (k & 0xffff) as f32 / 65535.0;
+            }
             0.55 + 0.08 * (w[0] * 0.7).sin() * (w[1] * 0.45).cos()
         }
 
@@ -1090,17 +1789,23 @@ mod tests {
             })
         }
 
-        /// N's stash (time 0).
-        fn stash(&self) -> Img {
+        /// N's game motion and depth (time 0), before the stash pass.
+        fn raw(&self) -> Img {
             let [w, h] = self.render;
-            let raw = Img::new(w, h, |x, y| {
+            Img::new(w, h, |x, y| {
                 let uv = [(x as f32 + 0.75) / w as f32, (y as f32 + 0.25) / h as f32];
                 match self.part_in(uv, 0.0, self.shrink / w as f32) {
                     Part::Road => [self.bg[0], self.bg[1], 0.2, 1.0],
                     Part::Glass => [self.bg[0], self.bg[1], 0.5, self.car_w],
                     _ => [self.car[0], self.car[1], 0.5, self.car_w],
                 }
-            });
+            })
+        }
+
+        /// N's stash (time 0).
+        fn stash(&self) -> Img {
+            let [w, h] = self.render;
+            let raw = self.raw();
             Img::new(w, h, |x, y| {
                 let mut best = raw.load(x as i32, y as i32);
                 for j in -1..=1 {
@@ -1286,6 +1991,8 @@ mod tests {
         parked: bool,
         patch: bool,
         line: bool,
+        /// Bright road marks across the road, 5 pixels of every 20 down it (0.95), moving with the road.
+        dashes: bool,
         /// The box's light (0.85; a dark car 0.1).
         body: f32,
     }
@@ -1309,6 +2016,7 @@ mod tests {
                 parked: false,
                 patch: false,
                 line: false,
+                dashes: false,
                 body: 0.85,
             }
         }
@@ -1382,6 +2090,9 @@ mod tests {
             if self.line && (self.bx[0] + self.bx[2] + 12.0..self.bx[0] + self.bx[2] + 15.0).contains(&g[0]) {
                 c = 0.95;
             }
+            if self.dashes && g[1].rem_euclid(20.0) < 5.0 {
+                c = 0.95;
+            }
             if self.patch && (10.0..30.0).contains(&g[0]) && (70.0..100.0).contains(&g[1]) {
                 c = 0.12;
             }
@@ -1416,9 +2127,27 @@ mod tests {
 
         fn stash(&self) -> Img {
             let [w, h] = self.render;
+            let raw = self.raw();
+            Img::new(w, h, |x, y| {
+                let mut best = raw.load(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw.load(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+
+        /// N's game motion and depth, before the stash pass.
+        fn raw(&self) -> Img {
+            let [w, h] = self.render;
             let (b, _) = self.rects(0.0);
             let (_, parked, _) = self.still();
-            let raw = Img::new(w, h, |x, y| {
+            Img::new(w, h, |x, y| {
                 let px = [(x as f32 + 0.75) / w as f32 * self.px()[0], (y as f32 + 0.25) / h as f32 * self.px()[1]];
                 let inr = |r: [f32; 4]| px[0] >= r[0] && px[0] < r[1] && px[1] >= r[2] && px[1] < r[3];
                 if inr(b) && self.wheels > 0.0 && px[1] >= b[3] - self.wheels {
@@ -1431,18 +2160,6 @@ mod tests {
                 } else {
                     [self.bg[0], self.bg[1], 0.2, 1.0]
                 }
-            });
-            Img::new(w, h, |x, y| {
-                let mut best = raw.load(x as i32, y as i32);
-                for j in -1..=1 {
-                    for i in -1..=1 {
-                        let s = raw.load(x as i32 + i, y as i32 + j);
-                        if s[2] > best[2] {
-                            best = s;
-                        }
-                    }
-                }
-                best
             })
         }
 
@@ -2441,5 +3158,1397 @@ mod tests {
             }
         }
         eprintln!("gap EDGEMOTION changes past (b) (v, s, pixels, most): {ring:?}");
+    }
+
+
+    // ---- BACKFILL on the gap path (GDFG's BACKFILL and same_motion, ported 2026-12-31 for the 2x drive's stretching).
+
+    /// Of `d`'s band (as [`Drive::score`]: road pixels whose road point was under the car in N, past the stash's ring),
+    /// the stretched ones: within 0.004 of the pixel before them along the road's motion where the truth differs by
+    /// more than 0.02 (one texel drawn over the band); and the band's pixels.
+    fn stretched(d: &Drive, s: f32, parts: Parts, cols: std::ops::Range<usize>) -> (usize, usize) {
+        let stash = d.stash();
+        let out = twin::slide(&stash, &d.picture(1.0), s, parts);
+        let step: i32 = if d.v > 0.0 { -1 } else { 1 };
+        let (mut streak, mut k) = (0, 0);
+        for y in 1..d.h - 1 {
+            for x in cols.clone() {
+                let (xc, yc) = (x as f32 + 0.5, y as f32 + 0.5);
+                if d.in_car(xc, yc) || !d.in_car(xc, yc - d.v * s) || stash.load(x as i32, y as i32)[2] > 0.3 {
+                    continue;
+                }
+                k += 1;
+                let yb = (y as i32 + step) as usize;
+                let (o, ob) = (out.px[y * d.w + x][0], out.px[yb * d.w + x][0]);
+                let (t, tb) = (Drive::road(xc, yc - d.v * s), Drive::road(xc, yb as f32 + 0.5 - d.v * s));
+                if (o - ob).abs() < 0.004 && (t - tb).abs() > 0.02 {
+                    streak += 1;
+                }
+            }
+        }
+        (streak, k)
+    }
+
+    /// (a) BACKFILL, the user's 2x drive ("pixel stretching behind my moving car"): the chased car still on the picture,
+    /// the road streaming past it 12 and 70 pixels a frame, down and up, and the tall car at 100. CHASE's walk took the
+    /// first road texel past the car and drew it over the whole band (and N's own rows by the car twice); with BACKFILL
+    /// the road past the car's edge, mirrored there: no stretched band pixel left, and still none of the car's colour.
+    #[test]
+    fn a_chased_cars_band_is_never_one_texel_stretched_on_the_gap_slides() {
+        let mut rows = Vec::new();
+        let mut scenes = Vec::new();
+        for v in [12.0f32, 70.0, -12.0, -70.0] {
+            scenes.push((Drive { w: 32, h: 160, car: [6.0, 26.0, if v > 0.0 { 30.0 } else { 90.0 }, if v > 0.0 { 60.0 } else { 120.0 }], v, road_near: None }, 6..26));
+        }
+        scenes.push((Drive { w: 160, h: 300, car: [8.0, 152.0, 20.0, 140.0], v: 100.0, road_near: None }, 48..112));
+        let off = Parts { backfill: false, ..twin::ALL };
+        for (d, cols) in &scenes {
+            for s in [0.25f32, 0.5, 0.75] {
+                let (before, after) = (stretched(d, s, off, cols.clone()), stretched(d, s, twin::ALL, cols.clone()));
+                let colour = d.score(s, twin::ALL, cols.clone());
+                rows.push((d.v, s, before, after));
+                assert_eq!(colour.0, 0, "v {} s {s}: band pixels with the car's colour {colour:?}", d.v);
+            }
+        }
+        eprintln!("gap BACKFILL chase (v, s, (stretched, band) before, after): {rows:?}");
+        for r in &rows {
+            assert!(r.3.0 * 10 <= r.3.1, "v {} s {}: stretched band pixels {:?} (before {:?})", r.0, r.1, r.3, r.2);
+        }
+        let (b, a) = (rows.iter().map(|r| r.2.0).sum::<usize>(), rows.iter().map(|r| r.3.0).sum::<usize>());
+        assert!(a * 10 <= b, "stretched in all: {a} against {b}");
+        assert!(rows.iter().filter(|r| r.2.0 > 0).count() >= rows.len() / 2, "stretched before: {rows:?}");
+    }
+
+    /// A still camera, a car driving past (the flight-like car, its road still): the mean error against the truth on the
+    /// road behind the car that N shows too (within 12 pixels behind its trailing edge: still, so N's own is the truth
+    /// there), on the band it reveals (hidden in N: any fill is a guess), and in all.
+    fn passing(car: [f32; 2], s: f32, parts: Parts) -> [f32; 3] {
+        passing_on(car, s, parts, false)
+    }
+
+    /// [`passing`] over the sine road, or (`noise`) the hash-noise road.
+    fn passing_on(car: [f32; 2], s: f32, parts: Parts, noise: bool) -> [f32; 3] {
+        let scene = Scene { bg: [0.0, 0.0], car: [car[0] / 240.0, car[1] / 136.0], noise, ..Scene::flight_like() };
+        let (_, out, truth) = run(&scene, s, parts);
+        let [w, h] = scene.out;
+        let (mut sum, mut n) = ([0.0f32; 3], [0usize; 3]);
+        let unit = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+        for y in 0..h {
+            for x in 0..w {
+                let uv = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                let e = (out.px[y * w + x][0] - truth.px[y * w + x][0]).abs();
+                let ahead = [uv[0] + 12.0 * unit(car[0]) / w as f32, uv[1] + 12.0 * unit(car[1]) / h as f32];
+                let road = |t: f32| scene.part(uv, t) == Part::Road;
+                let k = if road(s) && !road(0.0) {
+                    Some(1)
+                } else if road(s) && road(0.0) && scene.part(ahead, 0.0) != Part::Road {
+                    Some(0)
+                } else {
+                    None
+                };
+                for i in k.into_iter().chain([2]) {
+                    sum[i] += e;
+                    n[i] += 1;
+                }
+            }
+        }
+        std::array::from_fn(|i| sum[i] / n[i].max(1) as f32)
+    }
+
+    /// (a) BACKFILL, the user's 2x drive ("behind other cars that drive past me while I'm still"): the flight-like car
+    /// passing a still camera 10 pixels a frame across both ways, and 8 across and 4 up. The road behind it is still and
+    /// N shows it; the ring of the car's motion the stash's dilation gave it found no landing, and its fallback x - s v
+    /// was the road further behind: that road dragged along with the car. With BACKFILL the ring's fallback is the road
+    /// past the car's edge that moves as the road, mirrored at that edge: less error on the road N shows behind the car,
+    /// the revealed band a guess either way (within a third). The twin road is a sine, so which side wins by how much is
+    /// partly the texture's luck (the car going right is worse on its own road at s 0.75, 0.008 to 0.014 of full light): asserted on the mean of the
+    /// 9 cases (21 % less), and none added in all.
+    #[test]
+    fn a_passing_cars_trailing_road_is_not_dragged_along() {
+        let mut rows = Vec::new();
+        for car in [[-10.0f32, 0.0], [10.0, 0.0], [-8.0, -4.0]] {
+            for s in [0.25f32, 0.5, 0.75] {
+                rows.push((car, s, passing(car, s, Parts { backfill: false, ring: false, ..twin::ALL }), passing(car, s, twin::ALL)));
+            }
+        }
+        eprintln!("gap BACKFILL passing car (car, s, [shown road behind, band, all] mean error before, after): {rows:?}");
+        let mean = |k: usize, after: bool| rows.iter().map(|r| if after { r.3[k] } else { r.2[k] }).sum::<f32>() / rows.len() as f32;
+        assert!(mean(0, true) <= mean(0, false) * 0.9, "the road behind: {} against {}", mean(0, true), mean(0, false));
+        assert!(mean(2, true) <= mean(2, false), "in all: {} against {}", mean(2, true), mean(2, false));
+        for (car, s, b, a) in &rows {
+            assert!(a[1] <= b[1] * 1.34 + 1e-4, "car {car:?} s {s}: the band {a:?} (before {b:?})");
+        }
+    }
+
+    // ---- RINGBACK on the gap path (2026-12-31: "pixel stretching behind other cars when they drive past me").
+
+    /// (c) RINGBACK, a still camera and a car driving past it, left and right (and 8 across, 4 up), over the sine road
+    /// and the hash-noise road. What dragged the road behind it on the gap slides: the ring the stash's 3 x 3 nearest
+    /// (and the mending pass's one more) gave the car on its trailing side. Those texels are the road in N's picture but
+    /// carry the car's motion and depth; no start lands on them (x - s v steps onto the still road, which steps back), so
+    /// they took the fallback x - s v(x): the road s v further behind, dragged along with the car (BACKFILL then took the
+    /// road past the ring, mirrored: still not N's own). With RINGBACK a ring texel whose colour in N is the road's (the
+    /// texels past the background's edge) more than the car's (past the rim) takes the road's own motion: N's own there.
+    /// Each way and each road: the shown road behind the car at most half its error without it (the default before), the
+    /// band and the whole picture no worse.
+    #[test]
+    fn a_passing_cars_ring_stays_with_the_road_both_ways_on_both_roads() {
+        let mut rows = Vec::new();
+        for noise in [false, true] {
+            for car in [[-10.0f32, 0.0], [10.0, 0.0], [-8.0, -4.0], [8.0, 4.0], [-24.0, 0.0], [24.0, 0.0]] {
+                let mut sum = ([0.0f32; 3], [0.0f32; 3]);
+                for s in [0.25f32, 0.5, 0.75] {
+                    let (b, a) = (passing_on(car, s, Parts { ring: false, ..twin::ALL }, noise), passing_on(car, s, twin::ALL, noise));
+                    for k in 0..3 {
+                        sum.0[k] += b[k] / 3.0;
+                        sum.1[k] += a[k] / 3.0;
+                    }
+                    // (Per slide: the band a guess either way, as before; the whole picture no worse.)
+                    assert!(a[1] <= b[1] * 1.1 + 1e-4, "noise {noise} car {car:?} s {s}: the band {a:?} (before {b:?})");
+                    assert!(a[2] <= b[2] + 1e-5, "noise {noise} car {car:?} s {s}: in all {a:?} (before {b:?})");
+                }
+                rows.push((noise, car, sum.0, sum.1));
+            }
+        }
+        eprintln!("gap RINGBACK passing car (noise, car, [shown road behind, band, all] mean error over s before, after): {rows:?}");
+        for (noise, car, b, a) in &rows {
+            assert!(a[0] <= b[0] * 0.5, "noise {noise} car {car:?}: the road behind {} against {}", a[0], b[0]);
+        }
+    }
+
+    /// RINGBACK leaves the scenes without a mover as they were, byte for byte: a still scene and a plain streaming road.
+    #[test]
+    fn ringback_changes_nothing_where_no_ring_is_revealed() {
+        let bits = |f: &Img| f.px.iter().flat_map(|t| t.map(f32::to_bits)).collect::<Vec<u32>>();
+        let off = Parts { ring: false, ..twin::ALL };
+        let still = Scene { bg: [0.0, 0.0], car: [0.0, 0.0], ..Scene::flight_like() };
+        assert!(bits(&run(&still, 0.5, twin::ALL).1) == bits(&run(&still, 0.5, off).1), "a still scene");
+        let road = Drive { w: 32, h: 160, car: [-10.0, -9.0, -10.0, -9.0], v: 12.0, road_near: None };
+        let (stash, pic) = (road.stash(), road.picture(1.0));
+        assert!(bits(&twin::slide(&stash, &pic, 0.5, twin::ALL)) == bits(&twin::slide(&stash, &pic, 0.5, off)), "a plain road");
+    }
+
+    /// BACKFILL leaves what no occluder hides as it was, byte for byte: a still scene, a plain streaming road, and the
+    /// flight-like car where the camera pans (its tile's farthest surface the road, its background landing).
+    #[test]
+    fn backfill_changes_nothing_where_nothing_is_revealed() {
+        let bits = |f: &Img| f.px.iter().flat_map(|t| t.map(f32::to_bits)).collect::<Vec<u32>>();
+        let off = Parts { backfill: false, ..twin::ALL };
+        let still = Scene { bg: [0.0, 0.0], car: [0.0, 0.0], ..Scene::flight_like() };
+        assert!(bits(&run(&still, 0.5, twin::ALL).1) == bits(&run(&still, 0.5, off).1), "a still scene");
+        let road = Drive { w: 32, h: 160, car: [-10.0, -9.0, -10.0, -9.0], v: 12.0, road_near: None };
+        let (stash, pic) = (road.stash(), road.picture(1.0));
+        assert!(bits(&twin::slide(&stash, &pic, 0.5, twin::ALL)) == bits(&twin::slide(&stash, &pic, 0.5, off)), "a plain road");
+    }
+
+    // ---- SHADOWHOLD (the follow field's hold, 2026-12-31: "my car's shadow tweaking out while driving").
+
+    /// The chased car's shadow over a road streaming under it, frame after frame (each frame's field from its picture
+    /// and the last one's; with `hold` the last frame's field too): the shadow's marked texels by frame, and the
+    /// shadow's texels.
+    fn shadow_run(scene: &ShadowScene, frames: usize, hold: bool) -> (Vec<usize>, usize) {
+        let stash = scene.stash();
+        let (_, sh) = scene.rects(0.0);
+        let r = [sh[0] + 4.0, sh[1] - 4.0, sh[2] + 4.0, sh[3] - 4.0];
+        let s = [scene.render[0] as f32 / scene.px()[0], scene.render[1] as f32 / scene.px()[1]];
+        let span = |a: f32, b: f32, s: f32| ((b * s) as i32 - (a * s).ceil() as i32).max(0) as usize;
+        let mut last_field: Option<Img> = None;
+        let mut marks = Vec::new();
+        for t in 1..=frames {
+            let (pic, last) = (scene.picture(t as f32), scene.picture(t as f32 - 1.0));
+            let field = twin::follow_field_held(&stash, &pic, Some(&last), 1.0, true, true, None, last_field.as_ref().filter(|_| hold));
+            marks.push(scene.marked(&field, r));
+            last_field = Some(field);
+        }
+        (marks, span(r[0], r[1], s[0]) * span(r[2], r[3], s[1]))
+    }
+
+    /// (b) SHADOWHOLD: the player's car's shadow under a chase camera, the road streaming 6 to 12 pixels a frame under
+    /// it with bright road marks across it. A mark passing through an edge's evidence point (the same screen point a
+    /// frame ago: its light 0.95 against the road's 0.55) votes still, and the shadow went from marked to not and back
+    /// frame by frame (moved with the road on one slide, held with the car on the next: the tweaking). With the hold a
+    /// shadow the last field marked stays marked unless both edges vote still: 4 frames under 60 % of 54, against 23 (down to
+    /// 1 %), none under 45 %; and the still
+    /// things (a tree's shadow, a parked car's) beside a passing car never marked with it either.
+    #[test]
+    fn a_chased_cars_shadow_never_flickers_over_road_marks() {
+        let mut rows = Vec::new();
+        for len in [36.0f32, 140.0] {
+            for speed in [6.0f32, 8.0, 12.0] {
+                let scene = ShadowScene { dashes: true, ..ShadowScene::chase(len, 0.85, speed) };
+                let (before, of) = shadow_run(&scene, 10, false);
+                let (after, _) = shadow_run(&scene, 10, true);
+                let low = |m: &[usize]| m.iter().filter(|&&n| n * 10 < of * 6).count();
+                rows.push((len, speed, of, low(&before), low(&after), before.clone(), after.clone()));
+            }
+        }
+        eprintln!("shadow hold (len, speed, texels, frames under 60 % before, after, marks before, after): {rows:?}");
+        for r in &rows {
+            assert!(r.4 <= r.3, "len {} speed {}: {} frames under 60 % with the hold, {} without", r.0, r.1, r.4, r.3);
+            // (The first frame has no last field: as without the hold. From the second on, never under 45 %: a mark under
+            // the shadow itself is too light for it, a hole either way.)
+            assert!(r.6[1..].iter().all(|&n| n * 100 >= r.2 * 45), "len {} speed {}: marks {:?}", r.0, r.1, r.6);
+        }
+        let (b, a) = (rows.iter().map(|r| r.3).sum::<usize>(), rows.iter().map(|r| r.4).sum::<usize>());
+        assert!(a * 3 <= b, "frames under 60 %: {a} with the hold, {b} without");
+        assert!(rows.iter().any(|r| r.5.iter().any(|&n| n * 10 < r.2)), "flickered before: {rows:?}");
+        // (The still shadows beside a passing car are never held moving: no frame marks them.)
+        let scene = ShadowScene { tree: true, parked: true, dashes: true, ..ShadowScene::new() };
+        let stash = scene.stash();
+        let (tree, _, parked_shadow) = scene.still();
+        let mut held: Option<Img> = None;
+        for t in 1..=6 {
+            let field = twin::follow_field_held(&stash, &scene.picture(t as f32), Some(&scene.picture(t as f32 - 1.0)), 1.0, true, true, None, held.as_ref());
+            assert_eq!((scene.marked(&field, tree), scene.marked(&field, parked_shadow)), (0, 0), "frame {t}: a still shadow marked");
+            held = Some(field);
+        }
+    }
+
+    // ---- The chase drive of 2026-12-31 15:52 (the 2x clip's last 1.4 s, 43 slides): a pickup driven forward under a
+    // chase camera, the sun ahead and to its left.
+
+    /// A chase camera `CAM_H` metres up, pitched down `PITCH`, behind a box car (`CAR`: x, bottom, top, near z, far z,
+    /// camera-relative metres) on a ground plane; camera and car go forward `u` metres a frame and turn `yaw` radians a
+    /// frame about the car's middle: the car still on the picture, the road streaming down and outward from under it
+    /// (an expanding flow, not a pan). The car's rear: body 0.5, the tail lights 0.95 at its outer corners, a chrome
+    /// bumper 0.8 along its bottom, its bed 0.15 from above, its sides 0.45. The sun ahead and left: a hard shadow (0.3
+    /// of the light) to the right of and behind the car, still with it, and under it. With `marks`, a lane line right
+    /// of the car and stop bars across the road every 9 metres, moving with the road. `out` pixels; the stash at half
+    /// (the render), each texel's centre, then the 3 x 3 nearest (the stash pass). Depth: 1 / the view depth.
+    struct Tail {
+        out: [usize; 2],
+        u: f32,
+        yaw: f32,
+        marks: bool,
+        /// The tail lights low, at the car's bottom edge (else at its middle).
+        low: bool,
+        /// The car's own motion in the stash, pixels a frame (none: still on the picture).
+        wobble: [f32; 2],
+        /// What hangs under the rear bumper ([`HITCH`], [`EXHAUST`]): none (0), with the car's motion (1), or drawn with
+        /// the camera's motion only (2: as if fixed to the road at their depth, the title's parts with no motion of
+        /// their own).
+        under: u8,
+    }
+
+    /// A tow hitch under the middle of the rear bumper (camera-relative metres: x, bottom, top, near z, far z; colour
+    /// 0.08) and an exhaust pipe at its right (colour 0.7, chrome), sticking out behind the rear.
+    const HITCH: [f32; 5] = [0.07, 0.24, 0.40, 4.62, 5.0];
+    const EXHAUST: [f32; 6] = [0.5, 0.66, 0.22, 0.32, 4.8, 6.0];
+
+    const CAM_H: f32 = 1.9;
+    const PITCH: f32 = 0.2;
+    const CAR: [f32; 5] = [0.95, 0.38, 1.45, 5.0, 9.8];
+    const SUN: [f32; 3] = [-0.55, 1.0, 0.55];
+
+    /// What a ray meets: the car (its face: 0 x, 1 y, 2 the rear, and the point), the ground (rig x, z), or the sky.
+    enum Hit {
+        Car(usize, [f32; 3]),
+        /// The hitch (0) or the exhaust (1), and the point.
+        Part(usize, [f32; 3]),
+        Ground([f32; 2]),
+        Sky,
+    }
+
+    impl Tail {
+        fn clip(u: f32) -> Tail {
+            Tail { out: [320, 180], u, yaw: 0.004, marks: true, low: false, wobble: [0.0, 0.0], under: 0 }
+        }
+        /// The box lo..hi's entry along o + t d (t > 0): (t, face axis).
+        fn box_in(o: [f32; 3], d: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> Option<(f32, usize)> {
+            let (mut t0, mut t1, mut face) = (f32::MIN, f32::MAX, 0);
+            for k in 0..3 {
+                if d[k].abs() < 1e-9 {
+                    if o[k] < lo[k] || o[k] > hi[k] {
+                        return None;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+                let (a, b) = (a.min(b), a.max(b));
+                if a > t0 {
+                    t0 = a;
+                    face = k;
+                }
+                t1 = t1.min(b);
+            }
+            (t0 <= t1 && t0 > 1e-4).then_some((t0, face))
+        }
+        /// The nearest of the parts under the bumper along d from the camera: (t, which).
+        fn part_hit(&self, d: [f32; 3]) -> Option<(f32, usize)> {
+            if self.under == 0 {
+                return None;
+            }
+            let hitch = Self::box_in([0.0; 3], d, [-HITCH[0], HITCH[1] - CAM_H, HITCH[3]], [HITCH[0], HITCH[2] - CAM_H, HITCH[4]]).map(|(t, _)| (t, 0));
+            let pipe = Self::box_in([0.0; 3], d, [EXHAUST[0], EXHAUST[2] - CAM_H, EXHAUST[4]], [EXHAUST[1], EXHAUST[3] - CAM_H, EXHAUST[5]]).map(|(t, _)| (t, 1));
+            [hitch, pipe].into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0))
+        }
+        fn f(&self) -> f32 {
+            0.8 * self.out[0] as f32
+        }
+        /// The ray through picture point p (pixels), camera at the origin.
+        fn ray(&self, p: [f32; 2]) -> [f32; 3] {
+            let a = (p[0] - 0.5 * self.out[0] as f32) / self.f();
+            let b = -(p[1] - 0.5 * self.out[1] as f32) / self.f();
+            let (sn, cs) = PITCH.sin_cos();
+            [a, b * cs - sn, b * sn + cs]
+        }
+        /// A rig point's picture point (pixels) and view depth.
+        fn project(&self, q: [f32; 3]) -> ([f32; 2], f32) {
+            let (sn, cs) = PITCH.sin_cos();
+            let (yc, zc) = (q[1] * cs + q[2] * sn, -q[1] * sn + q[2] * cs);
+            ([0.5 * self.out[0] as f32 + self.f() * q[0] / zc, 0.5 * self.out[1] as f32 - self.f() * yc / zc], zc)
+        }
+        fn view_depth(q: [f32; 3]) -> f32 {
+            let (sn, cs) = PITCH.sin_cos();
+            -q[1] * sn + q[2] * cs
+        }
+        /// The car box's entry along o + t d (t > 0): (t, face axis).
+        fn box_hit(o: [f32; 3], d: [f32; 3]) -> Option<(f32, usize)> {
+            let lo = [-CAR[0], CAR[1] - CAM_H, CAR[3]];
+            let hi = [CAR[0], CAR[2] - CAM_H, CAR[4]];
+            let (mut t0, mut t1, mut face) = (f32::MIN, f32::MAX, 0);
+            for k in 0..3 {
+                if d[k].abs() < 1e-9 {
+                    if o[k] < lo[k] || o[k] > hi[k] {
+                        return None;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+                let (a, b) = (a.min(b), a.max(b));
+                if a > t0 {
+                    t0 = a;
+                    face = k;
+                }
+                t1 = t1.min(b);
+            }
+            (t0 <= t1 && t0 > 1e-4).then_some((t0, face))
+        }
+        fn hit(&self, p: [f32; 2]) -> Hit {
+            let d = self.ray(p);
+            let ground = (d[1] < 0.0).then(|| -CAM_H / d[1]);
+            let car = Self::box_hit([0.0; 3], d).filter(|(t, _)| ground.is_none_or(|g| *t < g));
+            if let Some((t, which)) = self.part_hit(d).filter(|(t, _)| ground.is_none_or(|g| *t < g) && car.is_none_or(|(c, _)| *t < c)) {
+                return Hit::Part(which, [t * d[0], t * d[1], t * d[2]]);
+            }
+            match car {
+                Some((t, face)) => Hit::Car(face, [t * d[0], t * d[1], t * d[2]]),
+                _ => ground.map_or(Hit::Sky, |t| Hit::Ground([t * d[0], t * d[2]])),
+            }
+        }
+        /// The sun's shadow on rig ground point r.
+        fn shade(r: [f32; 2]) -> bool {
+            Self::box_hit([r[0], -CAM_H, r[1]], SUN).is_some()
+        }
+        /// The road's own point (fixed to the road) of rig ground point r at time t.
+        fn road_at(&self, r: [f32; 2], t: f32) -> [f32; 2] {
+            let c = 0.5 * (CAR[3] + CAR[4]);
+            let (sn, cs) = (self.yaw * t).sin_cos();
+            let q = [r[0], r[1] - c];
+            [cs * q[0] - sn * q[1], sn * q[0] + cs * q[1] + c + self.u * t]
+        }
+        /// The rig ground point that is road point g at time t (`road_at`'s inverse).
+        fn rig_at(&self, g: [f32; 2], t: f32) -> [f32; 2] {
+            let c = 0.5 * (CAR[3] + CAR[4]);
+            let (sn, cs) = (self.yaw * t).sin_cos();
+            let q = [g[0], g[1] - c - self.u * t];
+            [cs * q[0] + sn * q[1], -sn * q[0] + cs * q[1] + c]
+        }
+        fn road(&self, g: [f32; 2]) -> f32 {
+            let mut c = 0.42 + 0.07 * (g[0] * 7.1).sin() * (g[1] * 5.3).cos() + 0.05 * (g[0] * 2.3 + g[1] * 3.1).sin();
+            if self.marks && ((1.45..1.6).contains(&g[0]) || g[1].rem_euclid(9.0) < 0.6) {
+                c = 0.95;
+            }
+            c
+        }
+        fn car(&self, face: usize, q: [f32; 3]) -> f32 {
+            let (x, y) = (q[0].abs(), q[1] + CAM_H);
+            match face {
+                1 => 0.15,
+                0 => 0.45,
+                _ if x > 0.72 && if self.low { y < 0.62 } else { (0.85..1.15).contains(&y) } => 0.95,
+                _ if y < 0.55 => 0.8,
+                _ => 0.5,
+            }
+        }
+        fn colour(&self, p: [f32; 2], t: f32) -> f32 {
+            match self.hit(p) {
+                Hit::Car(face, q) => self.car(face, q),
+                Hit::Part(which, _) => [0.08, 0.7][which],
+                Hit::Ground(r) => self.road(self.road_at(r, t)) * if Self::shade(r) { 0.3 } else { 1.0 },
+                Hit::Sky => 0.8,
+            }
+        }
+        fn picture(&self, t: f32) -> Img {
+            let [w, h] = self.out;
+            Img::new(w, h, |x, y| {
+                let mut c = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        c += self.colour([x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0], t);
+                    }
+                }
+                [c / 16.0, c / 16.0, c / 16.0, 1.0]
+            })
+        }
+        /// N's game motion (shares, from N-1 to N) and depth at picture point p.
+        fn motion(&self, p: [f32; 2]) -> [f32; 4] {
+            let [w, h] = [self.out[0] as f32, self.out[1] as f32];
+            match self.hit(p) {
+                Hit::Car(_, q) => [self.wobble[0] / w, self.wobble[1] / h, 1.0 / Self::view_depth(q), 1.0],
+                Hit::Part(_, q) if self.under == 2 => {
+                    // (Drawn with the camera's motion only: where that point, fixed to the road, was a frame ago.)
+                    let last = self.rig_at(self.road_at([q[0], q[2]], 0.0), -1.0);
+                    let (pl, _) = self.project([last[0], q[1], last[1]]);
+                    [(p[0] - pl[0]) / w, (p[1] - pl[1]) / h, 1.0 / Self::view_depth(q), 1.0]
+                }
+                Hit::Part(_, q) => [self.wobble[0] / w, self.wobble[1] / h, 1.0 / Self::view_depth(q), 1.0],
+                Hit::Ground(r) => {
+                    let last = self.rig_at(self.road_at(r, 0.0), -1.0);
+                    let (pl, _) = self.project([last[0], -CAM_H, last[1]]);
+                    [(p[0] - pl[0]) / w, (p[1] - pl[1]) / h, 1.0 / Self::view_depth([r[0], -CAM_H, r[1]]), 1.0]
+                }
+                Hit::Sky => [0.0, 0.0, 1e-3, 1.0],
+            }
+        }
+        fn raw(&self) -> Img {
+            let [w, h] = [self.out[0] / 2, self.out[1] / 2];
+            Img::new(w, h, |x, y| self.motion([(x as f32 + 0.5) * 2.0, (y as f32 + 0.5) * 2.0]))
+        }
+        fn stash(&self) -> Img {
+            let raw = self.raw();
+            Img::new(raw.w, raw.h, |x, y| {
+                let mut best = raw.load(x as i32, y as i32);
+                for j in -1..=1 {
+                    for i in -1..=1 {
+                        let s = raw.load(x as i32 + i, y as i32 + j);
+                        if s[2] > best[2] {
+                            best = s;
+                        }
+                    }
+                }
+                best
+            })
+        }
+        /// Where pixel p's truth at s is: 0 the car or sky, 1 the road N showed, 2 the road under or behind the car in N
+        /// (the band it reveals), 3 the road that came in from off the picture.
+        fn kind(&self, p: [f32; 2], s: f32) -> u8 {
+            let Hit::Ground(r) = self.hit(p) else { return 0 };
+            let r0 = self.rig_at(self.road_at(r, s), 0.0);
+            let (p0, _) = self.project([r0[0], -CAM_H, r0[1]]);
+            if !(0.0..self.out[0] as f32).contains(&p0[0]) || !(0.0..self.out[1] as f32).contains(&p0[1]) {
+                return 3;
+            }
+            if matches!(self.hit(p0), Hit::Car(..) | Hit::Part(..)) { 2 } else { 1 }
+        }
+        /// Rig ground point p's shadow, and whether a pixel within 3 differs (the shadow's edge).
+        fn shadow_edge(&self, p: [f32; 2]) -> bool {
+            let sh = |q: [f32; 2]| match self.hit(q) {
+                Hit::Ground(r) => Some(Self::shade(r)),
+                _ => None,
+            };
+            let Some(c) = sh(p) else { return false };
+            (-3..=3).any(|j| (-3..=3).any(|i| sh([p[0] + i as f32, p[1] + j as f32]).is_some_and(|o| o != c)))
+        }
+        /// The slide's faults against the truth at s: [the band: car colour (0.25 or more lighter than the truth), wrong
+        /// (off by more than 0.12), pixels; the shadow's edge (the road N showed, within 3 pixels of it): wrong, pixels;
+        /// the rest of the road N showed: wrong, pixels].
+        fn score(&self, got: &Img, s: f32) -> [usize; 7] {
+            let truth = self.picture(s);
+            let mut n = [0usize; 7];
+            for y in 0..self.out[1] {
+                for x in 0..self.out[0] {
+                    let p = [x as f32 + 0.5, y as f32 + 0.5];
+                    let i = y * self.out[0] + x;
+                    let (g, t) = (got.px[i][0], truth.px[i][0]);
+                    let bad = usize::from((g - t).abs() > 0.12);
+                    match self.kind(p, s) {
+                        2 => {
+                            n[0] += usize::from(g - t > 0.25);
+                            n[1] += bad;
+                            n[2] += 1;
+                        }
+                        1 if self.shadow_edge(p) => {
+                            n[3] += bad;
+                            n[4] += 1;
+                        }
+                        1 => {
+                            n[5] += bad;
+                            n[6] += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            n
+        }
+        /// N's slide at s as the game makes it (every default part, STEADY's sharp, the follow field with its hold and
+        /// BACK's mask), and N's field: the fields of N-2, N-1 and N in turn, each holding the last.
+        fn slide(&self, s: f32, parts: Parts, hold: bool) -> (Img, Img) {
+            self.slide_by(s, parts, hold, true)
+        }
+        fn slide_by(&self, s: f32, parts: Parts, hold: bool, back: bool) -> (Img, Img) {
+            let stash = self.stash();
+            let k = stash.h as f32 / 1440.0;
+            let mut held: Option<Img> = None;
+            let mut field = None;
+            for t in [-2.0f32, -1.0, 0.0] {
+                let (pic, last) = (self.picture(t), self.picture(t - 1.0));
+                let mask = back_mask(&stash, &pic, &last);
+                let f = twin::follow_field_flow(&stash, &pic, Some(&last), k, true, parts.chase, Some(&mask).filter(|_| back), held.as_ref().filter(|_| hold), [parts.flow, parts.fill]);
+                held = Some(f.clone());
+                field = Some((f, mask));
+            }
+            let (f, mask) = field.expect("three frames");
+            (twin::slide_back(&stash, &self.picture(0.0), s, parts, Some(&f), Some(&mask).filter(|_| back)), f)
+        }
+        /// [`Tail::slide`] traced (`twin::ahead_traced`: colour, read point, rule bits).
+        fn slide_traced(&self, s: f32, parts: Parts) -> Img {
+            let stash = self.stash();
+            let k = stash.h as f32 / 1440.0;
+            let mut held: Option<Img> = None;
+            let mut mask = None;
+            for t in [-2.0f32, -1.0, 0.0] {
+                let (pic, last) = (self.picture(t), self.picture(t - 1.0));
+                let m = back_mask(&stash, &pic, &last);
+                held = Some(twin::follow_field_flow(&stash, &pic, Some(&last), k, true, parts.chase, Some(&m), held.as_ref(), [parts.flow, parts.fill]));
+                mask = Some(m);
+            }
+            let mended = if parts.holes || parts.dilate { twin::mend_by(&stash, parts.holes, parts.dilate, parts.chase) } else { stash };
+            twin::ahead_traced(&mended, &self.picture(0.0), s, parts, held.as_ref(), mask.as_ref(), None)
+        }
+        /// The band's faults by rule (`slide_traced`'s bits): for each rule bits seen in the band (kind 2), its pixels,
+        /// those wrong (by more than 0.12) and those that took a part's colour (within 0.06 of the hitch's or the
+        /// exhaust's while the truth is 0.15 or more off it).
+        fn band_by_rule(&self, s: f32, parts: Parts) -> std::collections::BTreeMap<u32, [usize; 3]> {
+            let got = self.slide_traced(s, parts);
+            let truth = self.picture(s);
+            let mut by = std::collections::BTreeMap::new();
+            for y in 0..self.out[1] {
+                for x in 0..self.out[0] {
+                    if self.kind([x as f32 + 0.5, y as f32 + 0.5], s) != 2 {
+                        continue;
+                    }
+                    let i = y * self.out[0] + x;
+                    let (g, t) = (got.px[i][0], truth.px[i][0]);
+                    let (rules, _) = twin::trace_bits(got.px[i][3]);
+                    let e: &mut [usize; 3] = by.entry(rules).or_default();
+                    e[0] += 1;
+                    e[1] += usize::from((g - t).abs() > 0.12);
+                    e[2] += usize::from([0.08f32, 0.7].iter().any(|&c| (g - c).abs() < 0.06 && (t - c).abs() > 0.15));
+                }
+            }
+            by
+        }
+    }
+
+    /// A chased car with a tow hitch and an exhaust under its rear bumper (2026-12-31's trails: the parts pulled down
+    /// over the road they uncover). Their motion the car's: UNDERPART takes the road behind them where nothing lands
+    /// (the road there barely farther than the part, never 5 %): at least a fifth fewer of the band's pixels wrong and
+    /// half fewer in a part's colour; without them (the plain car) it changes at most 3 pixels. Drawn with the camera's
+    /// motion only (`under` 2) they are the road to every rule: no rule tells them, and UNDERPART changes nothing.
+    /// BUMPER off: with it that whole band is its own, and UNDERPART is for the cars it leaves.
+    /// Measured 2026-12-31 (wrong, part colour): u 1 s 0.75 147, 62 -> 115, 31; u 1.6 s 0.75 172, 27 -> 142, 27.
+    #[test]
+    fn the_parts_under_a_chased_cars_bumper_stay_on_it() {
+        for (under, u, s) in [(1u8, 1.0f32, 0.75f32), (1, 0.6, 0.75), (0, 1.0, 0.75), (2, 1.0, 0.75)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let sum = |p: Parts| d.band_by_rule(s, p).values().fold([0usize; 3], |a, v| [a[0] + v[0], a[1] + v[1], a[2] + v[2]]);
+            let (off, on) = (sum(Parts { under: false, bumper: false, ..GAME }), sum(Parts { bumper: false, ..GAME }));
+            eprintln!("under {under} u {u} s {s}: band [pixels, wrong, a part's colour] UNDERPART off {off:?} on {on:?}");
+            match under {
+                1 => {
+                    assert!(on[1] * 5 <= off[1] * 4, "{on:?} against {off:?}");
+                    assert!(on[2] * 2 <= off[2], "{on:?} against {off:?}");
+                }
+                0 => assert!(on[1].abs_diff(off[1]) <= 3, "{on:?} against {off:?}"),
+                _ => assert!(on[1] <= off[1], "{on:?} against {off:?}"),
+            }
+        }
+    }
+
+    /// Diagnostic (prints only): a map around the parts under the bumper: '#' the part at s, '=' the car at s, then the
+    /// band's pixels (kind 2): 'o' right, else wrong by rule: '4' nothing landed alone, 'L' landed, 'B' background
+    /// landed, 'r' reveal/chase, 'f' BACKFILL, 'g' RINGBACK, '?' other; a wrong pixel in lower case 'p' where it took a
+    /// part's colour; '.' the road N showed, right, ',' wrong. `MV_MAP_PX=x,y;x,y` prints those pixels' rules.
+    #[test]
+    #[ignore = "a diagnostic: prints a map"]
+    fn a_map_under_the_bumper() {
+        for (under, u, s, on) in [(1u8, 1.6f32, 0.75f32, false), (1, 1.6, 0.75, true)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let got = d.slide_traced(s, Parts { under: on, ..GAME });
+            let truth = d.picture(s);
+            let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+            for y in 0..d.out[1] {
+                for x in 0..d.out[0] {
+                    if matches!(d.hit([x as f32 + 0.5, y as f32 + 0.5]), Hit::Part(..)) {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+            }
+            eprintln!("under {under} u {u} s {s} UNDERPART {on}: parts at x {x0}..{x1} y {y0}..{y1}");
+            for y in y0.saturating_sub(4)..(y1 + 30).min(d.out[1]) {
+                let mut line = String::new();
+                for x in x0.saturating_sub(12)..(x1 + 12).min(d.out[0]) {
+                    let p = [x as f32 + 0.5, y as f32 + 0.5];
+                    let i = y * d.out[0] + x;
+                    let (g, t) = (got.px[i][0], truth.px[i][0]);
+                    let bad = (g - t).abs() > 0.12;
+                    let part = [0.08f32, 0.7].iter().any(|&c| (g - c).abs() < 0.06 && (t - c).abs() > 0.15);
+                    let (rules, _) = twin::trace_bits(got.px[i][3]);
+                    let c = match (d.hit(p), d.kind(p, s)) {
+                        (Hit::Part(..), _) => '#',
+                        (Hit::Car(..), _) => '=',
+                        (_, 2) if !bad => 'o',
+                        (_, 2) if part => 'p',
+                        (_, 2) => match rules {
+                            4 => '4',
+                            1 => 'L',
+                            2 => 'B',
+                            r if r & 768 != 0 => 'f',
+                            r if r & 16 != 0 => 'g',
+                            r if r & 224 != 0 => 'r',
+                            _ => '?',
+                        },
+                        _ if bad && part => 'q',
+                        _ if bad => ',',
+                        _ => '.',
+                    };
+                    if (c == 'p' && x % 2 == 0 && std::env::var("MV_MAP_PX").is_err()) || std::env::var("MV_MAP_PX").is_ok_and(|v| v.split(';').any(|q| q == format!("{x},{y}"))) {
+                        let st = d.stash().point([(x as f32 + 0.5) / d.out[0] as f32, (y as f32 + 0.5) / d.out[1] as f32]);
+                        eprintln!("  p at {x},{y}: rules {rules} extra {} read {:.2},{:.2} got {g:.2} truth {t:.2} own {:.2},{:.2} near {:.3}", twin::trace_bits(got.px[i][3]).1, got.px[i][1], got.px[i][2], st[0] * d.out[0] as f32, st[1] * d.out[1] as f32, st[2]);
+                    }
+                    line.push(c);
+                }
+                eprintln!("{y:4} {line}");
+            }
+        }
+    }
+
+    /// The game's parts on the gap path (the edge passes' defaults: every edge part, STEADY's sharp, the follow field).
+    const GAME: Parts = Parts { shadow: true, sharp: true, ..twin::ALL };
+
+    /// The parts before FLOW and FILL (the shadow fixes of 2026-12-31).
+    const BEFORE: Parts = Parts { flow: false, fill: false, ..GAME };
+
+    /// A chased car at speed (its shadow screen-fixed under it, the road streaming down and out): with FLOW and FILL the
+    /// shadow is marked and moves with the car as one piece; before, the votes left it unmarked (u 0.6 and 1: no ground
+    /// within a fifth of one motion) or in pieces, so the road dragged it down and tore its edge (the game's clip of
+    /// 2026-12-31: a jagged, speckled shadow behind the truck in about 40 of 43 slides). Edge wrong at least halved; the
+    /// band and the rest of the road no worse.
+    #[test]
+    fn a_chased_cars_shadow_moves_with_it_at_speed() {
+        let s = 0.5;
+        for u in [0.3f32, 0.6, 1.0] {
+            let d = Tail::clip(u);
+            let score = |parts: Parts| {
+                let (out, f) = d.slide(s, parts, true);
+                let marked = f.px.iter().filter(|t| twin::code(t[2]) > 1.5 && twin::code(t[2]) < 2.5).count();
+                (d.score(&out, s), marked)
+            };
+            let (before, mb) = score(BEFORE);
+            let (flow, mf) = score(Parts { fill: false, ..GAME });
+            let (fill, ml) = score(Parts { flow: false, ..GAME });
+            let (game, mg) = score(GAME);
+            eprintln!("tail u {u}: before {before:?} marked {mb}; flow {flow:?} marked {mf}; fill {fill:?} marked {ml}; both {game:?} marked {mg}");
+            assert!(2 * game[3] <= before[3], "u {u}: the shadow's edge wrong at least halved: {before:?} -> {game:?}");
+            assert!(game[5] <= before[5] && game[1] <= before[1] && game[0] <= before[0], "u {u}: the rest and the band no worse: {before:?} -> {game:?}");
+            assert!(mg > mb, "u {u}: more of the shadow marked");
+        }
+    }
+
+    /// The band under a chased car's bumper (the road it hides, revealed as the road streams on) stays the road, not the
+    /// car's colour, with low tail lights, a turn, the car's own wobble in its frame and a fast drive; FLOW and FILL
+    /// change it by little. (The game's clip: mirrored hitch and exhaust shapes there in every slide, red streaks in 1-2
+    /// of 43; the twin's car is a box, so this guards the twin's parts, it does not reproduce the clip.)
+    #[test]
+    fn a_chased_cars_band_stays_the_road() {
+        let s = 0.5;
+        for (name, d) in [
+            ("low", Tail { low: true, ..Tail::clip(1.0) }),
+            ("turn", Tail { yaw: 0.03, low: true, ..Tail::clip(1.0) }),
+            // (wobble: the car's motion vectors off its picture by (1.5, -2.5) texels a frame, noise: the shadow FLOW and FILL
+            // mark moves by the vectors. 2026-12-31: band wrong 123 -> 169 of 948, the shadow's edge 352 -> 399; turn
+            // wobble 115 -> 169 of 600, the edge 460 -> 229.)
+            ("wobble", Tail { wobble: [1.5, -2.5], low: true, ..Tail::clip(1.0) }),
+            ("turn wobble", Tail { yaw: -0.03, wobble: [-3.0, 1.0], low: true, ..Tail::clip(0.6) }),
+            ("fast", Tail { low: true, ..Tail::clip(1.6) }),
+        ] {
+            let score = |parts: Parts| d.score(&d.slide(s, parts, true).0, s);
+            let (none, before, game) = (score(twin::NONE), score(BEFORE), score(GAME));
+            eprintln!("band {name}: none {none:?} before {before:?} game {game:?}");
+            assert!(game[0] * 20 <= game[2], "{name}: the band's car colour under 5 %: {game:?}");
+            assert!(game[0] * 4 <= none[0], "{name}: a quarter of the parts-off band's car colour or less: {none:?} -> {game:?}");
+            let slack = if d.wobble == [0.0, 0.0] { before[2] / 50 } else { before[2] / 10 };
+            assert!(game[1] <= before[1] + slack, "{name}: the band no worse with FLOW and FILL (2 % slack; 10 % with the vectors' noise): {before:?} -> {game:?}");
+        }
+    }
+
+
+    // ---- SHADOWGROUND: a street with a passing car, its body dark in places that do not move with it, and a wall.
+
+    const STREET: [usize; 2] = [640, 360];
+    /// The car's motion, pixels a frame; its box (x0, y0, x1, y1) at frame 0; the dark reflection on its side (fixed to
+    /// the street, as what glass and dark paint mirror); its shadow on the road, and on the wall (both with the car).
+    const STREET_CAR: f32 = 12.0;
+    const STREET_BODY: [f32; 4] = [180.0, 130.0, 430.0, 270.0];
+    const STREET_GLASS: [f32; 4] = [270.0, 205.0, 340.0, 264.0];
+    const STREET_SHADOW: [f32; 4] = [200.0, 270.0, 410.0, 300.0];
+    const STREET_WALL: [f32; 4] = [440.0, 60.0, 640.0, 190.0];
+    const STREET_CAST: [f32; 4] = [470.0, 120.0, 540.0, 170.0];
+
+    fn street_in(b: [f32; 4], x: f32, y: f32) -> bool {
+        x >= b[0] && y >= b[1] && x < b[2] && y < b[3]
+    }
+
+    /// The street's ground: its nearness at row y (0 at the horizon, 0.3 down).
+    fn street_near(y: f32) -> f32 {
+        (y / STREET[1] as f32 - 0.3).max(0.0)
+    }
+
+    /// The street at frame t (0 N, -1 the last): its light, and N's stash.
+    fn street(t: f32) -> Img {
+        Img::new(STREET[0], STREET[1], |x, y| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let cx = x - STREET_CAR * t;
+            let l = if street_in(STREET_BODY, cx, y) {
+                if street_in(STREET_GLASS, x, y) { 0.1 } else { 0.8 }
+            } else if street_in(STREET_WALL, x, y) {
+                if street_in(STREET_CAST, cx, y) { 0.1 } else { 0.7 }
+            } else if street_in(STREET_SHADOW, cx, y) {
+                0.15
+            } else if y < 0.3 * STREET[1] as f32 {
+                0.9
+            } else {
+                0.6
+            };
+            [l, l, l, 1.0]
+        })
+    }
+
+    fn street_stash() -> Img {
+        Img::new(STREET[0], STREET[1], |x, y| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            if street_in(STREET_BODY, x, y) {
+                [STREET_CAR / STREET[0] as f32, 0.0, street_near(STREET_BODY[3]), 0.0]
+            } else if street_in(STREET_WALL, x, y) {
+                [0.0, 0.0, street_near(STREET_WALL[3]), 0.0]
+            } else {
+                [0.0, 0.0, street_near(y), 0.0]
+            }
+        })
+    }
+
+    /// The moving shadow marks (the shadow and its soft end) on the car's body, the wall and the road.
+    fn street_marks(f: &Img) -> [usize; 3] {
+        let mut n = [0; 3];
+        for y in 0..f.h {
+            for x in 0..f.w {
+                if twin::code(f.px[y * f.w + x][2]) > 1.5 {
+                    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                    n[if street_in(STREET_BODY, x, y) { 0 } else if street_in(STREET_WALL, x, y) { 1 } else { 2 }] += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// SHADOWGROUND: a dark patch on a car's body and a dark patch on a wall are never a shadow on the ground, whatever
+    /// moves beside them (before, both were marked and torn off it by the shadows' step); the car's shadow on the road
+    /// still is. With no ground in the stash nothing is marked.
+    #[test]
+    fn a_dark_body_and_a_dark_wall_are_no_shadow_on_the_ground() {
+        let stash = street_stash();
+        let (now, last) = (street(0.0), street(-1.0));
+        let field = |stash: &Img, shadow: [bool; 2], ground: bool| twin::follow_field_lights(stash, &now, Some(&last), 0.5, true, true, None, None, shadow, ground).1;
+        for shadow in [[false, false], [true, false], [false, true], [true, true]] {
+            let (before, after) = (street_marks(&field(&stash, shadow, false)), street_marks(&field(&stash, shadow, true)));
+            eprintln!("flow, fill {shadow:?}: marks on the body, the wall, the road: {before:?} -> {after:?}");
+            assert!(before[0] > 500 && before[1] > 500, "{shadow:?}: the scene no longer marks the body and the wall without the ground: {before:?}");
+            assert_eq!(after[..2], [0, 0], "{shadow:?}: a mark off the ground");
+            assert!(after[2] * 10 >= before[2] * 9 && after[2] > 4000, "{shadow:?}: the car's shadow on the road stays marked: {before:?} -> {after:?}");
+        }
+        let flat = Img { px: stash.px.iter().map(|p| [p[0], p[1], 0.2, 0.0]).collect(), ..stash };
+        assert_eq!(twin::ground_plane(&flat), None, "a wall filling the picture is no ground");
+        assert_eq!(street_marks(&field(&flat, [true, true], true)), [0; 3], "no ground, no shadow on it");
+    }
+
+    /// SHADOWGROUND's plane: the street's own, whatever stands on it; level within a hundredth.
+    #[test]
+    fn the_ground_plane_is_found_under_what_stands_on_it() {
+        let pl = twin::ground_plane(&street_stash()).expect("a ground");
+        eprintln!("the street's plane: {pl:?}");
+        assert!(pl[0].abs() < 0.01 && (pl[1] - 1.0).abs() < 0.01 && (pl[2] + 0.3).abs() < 0.01, "{pl:?}");
+    }
+
+    /// On the card: SHADOWGROUND (the field passes' ext.w 8, `follow_plane`) on the street and on the chased car at speed:
+    /// the slide within 2.5 of 255 of the twin's, off and on, and what it changes on the card where it changes the twin.
+    #[test]
+    fn shadow_ground_matches_its_twin_on_the_card() {
+        let s = 0.5;
+        let tail = Tail::clip(1.0);
+        let scenes = [("street", [street(-2.0), street(-1.0), street(0.0)], street_stash()), ("tail", [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)], tail.raw())];
+        let mut game = 950_000u64;
+        for (name, pics, raw) in &scenes {
+            let mut outs = Vec::new();
+            for on in [false, true] {
+                game += 1;
+                let extra = [true, true, true, true, false];
+                crate::gdfg::gapframe::TEST_SHADOW_GROUND.with(|c| c.set(Some(on)));
+                let ask = crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra, follow: true };
+                let run = crate::gdfg::gapframe::card::slide(&[&pics[0], &pics[1], &pics[2]], raw, s, game, &ask);
+                crate::gdfg::gapframe::TEST_SHADOW_GROUND.with(|c| c.set(None));
+                let Some(run) = run else { return };
+                let k = run.stash.h as f32 / 1440.0;
+                let mut held: Option<Img> = None;
+                for j in 0..3 {
+                    let light = |p: &Img| twin::light(&run.stash, p);
+                    let last = (j > 0).then(|| light(&run.pics[j - 1]));
+                    held = Some(twin::follow_field_lights(&run.stash, &light(&run.pics[j]), last.as_ref(), k, true, true, None, held.as_ref(), [true, false], on).1);
+                }
+                let f2 = held.expect("three fields");
+                let tw = twin::slide_with(&run.stash, &run.pics[2], s, card_parts(extra, true), Some(&f2));
+                let (n, most) = off_twin(&run.out, &tw);
+                eprintln!("card against twin, {name} ground {on}: {n} pixels off, most {most}; marked texels {}", f2.px.iter().filter(|t| twin::code(t[2]) > 1.5).count());
+                assert!(n * 500 <= tw.px.len(), "{name} ground {on}: {n} pixels off the twin (most {most})");
+                outs.push((run.out, tw));
+            }
+            let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+            let both = tw.iter().filter(|i| card.contains(i)).count();
+            eprintln!("{name}: SHADOWGROUND changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "{name}: {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert!(*name != "street" || !tw.is_empty(), "SHADOWGROUND changed nothing on the street");
+        }
+    }
+
+    // ---- On the card: BACKFILL, SHADOWHOLD and RINGBACK against their twins (`gapframe::card`, the same inputs).
+
+    /// STEADY's parts the card runs with (CHASE and GROUND, as the default); the gap-ahead rules and EDGEMOTION are off
+    /// on the card in a test run (their switches read with the master off), so off in the twin too.
+    const CARD_STEADY: u32 = crate::gdfg::mudvision::steady::flag::CHASE | crate::gdfg::mudvision::steady::flag::GROUND;
+
+    fn card_parts(extra: [bool; 5], follow: bool) -> Parts {
+        Parts { class: false, thin: false, edge_motion: false, shadow: follow, backfill: extra[0], ring: extra[2], flow: extra[3], fill: extra[4], under: false, bumper: false, ..twin::ALL }
+    }
+
+    /// Pixels of the card's slide off the twin's by more than 2.5 of 255 (the card's 8-bit picture and filtering), and the
+    /// most off.
+    fn off_twin(card: &Img, twin: &Img) -> (usize, f32) {
+        let d: Vec<f32> = card.px.iter().zip(&twin.px).map(|(c, t)| (c[0] - t[0].clamp(0.0, 1.0)).abs()).collect();
+        (d.iter().filter(|&&e| e > 2.5 / 255.0).count(), d.iter().copied().fold(0.0, f32::max))
+    }
+
+    /// The pixels where `a` and `b` differ by more than 4 of 255.
+    fn changed(a: &Img, b: &Img) -> Vec<usize> {
+        (0..a.px.len()).filter(|&i| (a.px[i][0] - b.px[i][0]).abs() > 4.0 / 255.0).collect()
+    }
+
+    /// The card's stash is the twin scene's (GDFG's stash pass: the 3 x 3 nearest), to a half float: its depth everywhere,
+    /// its motion where the nearest is one surface (where two at one depth tie, as the glass in its car, GDFG's pass may
+    /// take the other: the twins then run on the card's).
+    fn stash_is_the_scenes(card: &Img, want: &Img, raw: &Img) {
+        assert_eq!((card.w, card.h), (want.w, want.h), "the stash's used part");
+        for (i, (c, w)) in card.px.iter().zip(&want.px).enumerate() {
+            let (x, y) = ((i % want.w) as i32, (i / want.w) as i32);
+            let tie = (-1..=1).flat_map(|j| (-1..=1).map(move |k| (k, j))).any(|(k, j)| {
+                let t = raw.load(x + k, y + j);
+                t[2] == w[2] && (t[0] != w[0] || t[1] != w[1])
+            });
+            for k in if tie { 2..3 } else { 0..3 } {
+                assert!((c[k] - w[k]).abs() <= 2e-3 * w[k].abs().max(1e-2), "stash texel {i} channel {k}: card {c:?} scene {w:?}");
+            }
+        }
+    }
+
+    /// (a, c) On the card: BACKFILL (ext.w 4096) and RINGBACK (8192) each alone, both, and neither, on the passing car
+    /// (both ways, the sine and the hash-noise road) and the panning flight-like car, half a frame on: the card's slide
+    /// within 2.5 of 255 of the twin's on all but a few pixels, and what each part changes on the card where it changes
+    /// the twin.
+    #[test]
+    fn backfill_and_ringback_match_their_twins_on_the_card() {
+        let ask = |extra: [bool; 3]| crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra: [extra[0], extra[1], extra[2], false, false], follow: false };
+        let mut game = 910_000u64;
+        let mut rows = Vec::new();
+        // (The render 157 x 89 under the 240 x 136 picture: no walk lands on a texel's edge exactly, where the card's
+        // point sample and the twin's floor may take either side.)
+        let odd = Scene { render: [157, 89], ..Scene::flight_like() };
+        let mut scenes = vec![("pan", Scene { ..odd })];
+        for noise in [false, true] {
+            for cx in [-10.0f32, 10.0] {
+                scenes.push((if noise { "noise" } else { "sine" }, Scene { bg: [0.0, 0.0], car: [cx / 240.0, 0.0], noise, ..odd }));
+            }
+        }
+        let s = 0.5;
+        for (name, scene) in &scenes {
+            let pic = scene.picture(0.0);
+            let mut outs = Vec::new();
+            for extra in [[false, false, false], [true, false, false], [false, false, true], [true, false, true]] {
+                game += 1;
+                let Some(run) = crate::gdfg::gapframe::card::slide(&[&pic], &scene.raw(), s, game, &ask(extra)) else { return };
+                stash_is_the_scenes(&run.stash, &scene.stash(), &scene.raw());
+                let tw = twin::slide(&run.stash, &run.pics[0], s, card_parts([extra[0], extra[1], extra[2], false, false], false));
+                let (n, most) = off_twin(&run.out, &tw);
+                rows.push((*name, scene.car[0] * 240.0, extra, n, most));
+                assert!(n * 500 <= tw.px.len(), "{name} car {} {extra:?}: {n} pixels off the twin (most {most})", scene.car[0] * 240.0);
+                outs.push((run.out, tw));
+            }
+            // (What each part changes, on the card where on the twin.)
+            for k in 1..4 {
+                let (tw, card) = (changed(&outs[k].1, &outs[0].1), changed(&outs[k].0, &outs[0].0));
+                let both = tw.iter().filter(|i| card.contains(i)).count();
+                assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "{name}: part {k} changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+                if *name != "pan" && k >= 2 {
+                    assert!(!tw.is_empty(), "{name}: RINGBACK changed nothing");
+                }
+            }
+        }
+        eprintln!("card against twin (scene, car, [backfill, hold, ring], pixels off, most off): {rows:?}");
+    }
+
+    /// (b) On the card: SHADOWHOLD (the follow field's T4, ext.w 1) on the chased car's shadow over road marks, three
+    /// frames (each field from its picture and the last one's, the hold reading the last field): the card's slide within
+    /// 2.5 of 255 of the twin's with the hold and without, at the card's own follow scale (render rows / 1440).
+    #[test]
+    fn shadow_hold_matches_its_twin_on_the_card() {
+        let scene = ShadowScene { dashes: true, ..ShadowScene::chase(36.0, 0.85, 8.0) };
+        let pics = [scene.picture(-2.0), scene.picture(-1.0), scene.picture(0.0)];
+        let s = 0.5;
+        let mut outs = Vec::new();
+        for (j, hold) in [false, true].into_iter().enumerate() {
+            let ask = crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra: [true, hold, true, false, false], follow: true };
+            let Some(run) = crate::gdfg::gapframe::card::slide(&[&pics[0], &pics[1], &pics[2]], &scene.raw(), s, 920_001 + j as u64, &ask) else { return };
+            stash_is_the_scenes(&run.stash, &scene.stash(), &scene.raw());
+            let k = run.stash.h as f32 / 1440.0;
+            let chase = CARD_STEADY & crate::gdfg::mudvision::steady::flag::CHASE != 0;
+            let f0 = twin::follow_field_held(&run.stash, &run.pics[0], None, k, true, chase, None, None);
+            let f1 = twin::follow_field_held(&run.stash, &run.pics[1], Some(&run.pics[0]), k, true, chase, None, Some(&f0).filter(|_| hold));
+            let f2 = twin::follow_field_held(&run.stash, &run.pics[2], Some(&run.pics[1]), k, true, chase, None, Some(&f1).filter(|_| hold));
+            let tw = twin::slide_with(&run.stash, &run.pics[2], s, card_parts([true, hold, true, false, false], true), Some(&f2));
+            let (n, most) = off_twin(&run.out, &tw);
+            eprintln!("card against twin, shadow hold {hold}: {n} pixels off, most {most}; marked texels {}", f2.px.iter().filter(|t| twin::code(t[2]) > 1.5).count());
+            assert!(n * 500 <= tw.px.len(), "hold {hold}: {n} pixels off the twin (most {most})");
+            outs.push((run.out, tw));
+        }
+        let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+        let both = tw.iter().filter(|i| card.contains(i)).count();
+        eprintln!("shadow hold changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+        assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "the hold changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+    }
+
+    /// On the card: SHADOWFLOW (the field pass's ext.w 2, the ahead pass's bit 16384) and SHADOWFILL (`follow_fill`), each
+    /// alone, both and neither, with the hold, on the chased car's shadow over road marks and on a chased car at speed (the
+    /// road streaming down and out under it, `Tail`), three frames: the card's slide within 2.5 of 255 of the twin's, and
+    /// what flow and fill change on the card where they change the twin.
+    #[test]
+    fn shadow_flow_and_fill_match_their_twins_on_the_card() {
+        let s = 0.5;
+        let shadow = ShadowScene { dashes: true, ..ShadowScene::chase(36.0, 0.85, 8.0) };
+        let tail = Tail::clip(1.0);
+        let scenes: [(&str, [Img; 3], Img); 2] = [
+            ("shadow", [shadow.picture(-2.0), shadow.picture(-1.0), shadow.picture(0.0)], shadow.raw()),
+            ("tail", [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)], tail.raw()),
+        ];
+        let mut game = 930_000u64;
+        for (name, pics, raw) in &scenes {
+            let mut outs = Vec::new();
+            for (flow, fill) in [(false, false), (true, false), (false, true), (true, true)] {
+                game += 1;
+                let extra = [true, true, true, flow, fill];
+                let ask = crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra, follow: true };
+                let Some(run) = crate::gdfg::gapframe::card::slide(&[&pics[0], &pics[1], &pics[2]], raw, s, game, &ask) else { return };
+                let k = run.stash.h as f32 / 1440.0;
+                let chase = CARD_STEADY & crate::gdfg::mudvision::steady::flag::CHASE != 0;
+                let mut held: Option<Img> = None;
+                for j in 0..3 {
+                    let last = (j > 0).then(|| &run.pics[j - 1]);
+                    held = Some(twin::follow_field_flow(&run.stash, &run.pics[j], last, k, true, chase, None, held.as_ref(), [flow, fill]));
+                }
+                let f2 = held.expect("three fields");
+                let tw = twin::slide_with(&run.stash, &run.pics[2], s, card_parts(extra, true), Some(&f2));
+                let (n, most) = off_twin(&run.out, &tw);
+                let marked = f2.px.iter().filter(|t| twin::code(t[2]) > 1.5).count();
+                eprintln!("card against twin, {name} flow {flow} fill {fill}: {n} pixels off, most {most}; marked texels {marked}");
+                assert!(n * 500 <= tw.px.len(), "{name} flow {flow} fill {fill}: {n} pixels off the twin (most {most})");
+                outs.push((run.out, tw));
+            }
+            for k in 1..4 {
+                let (tw, card) = (changed(&outs[k].1, &outs[0].1), changed(&outs[k].0, &outs[0].0));
+                let both = tw.iter().filter(|i| card.contains(i)).count();
+                eprintln!("{name}: part {k} changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+                assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "{name}: part {k} changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            }
+        }
+    }
+
+    /// On the card: UNDERPART (the ahead pass's ext.w bit 32768) off and on, on the chased car with its hitch and
+    /// exhaust (`Tail`'s `under` 1), three frames with the follow field: the card's slide within 2.5 of 255 of the
+    /// twin's, and what UNDERPART changes on the card where it changes the twin.
+    #[test]
+    fn underpart_matches_its_twin_on_the_card() {
+        let s = 0.75;
+        let tail = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let pics = [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)];
+        let raw = tail.raw();
+        let extra = [true, true, true, true, true];
+        let mut outs = Vec::new();
+        for (j, on) in [false, true].into_iter().enumerate() {
+            crate::gdfg::gapframe::TEST_UNDER.with(|c| c.set(Some(on)));
+            let ask = crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra, follow: true };
+            let run = crate::gdfg::gapframe::card::slide(&[&pics[0], &pics[1], &pics[2]], &raw, s, 940_001 + j as u64, &ask);
+            crate::gdfg::gapframe::TEST_UNDER.with(|c| c.set(None));
+            let Some(run) = run else { return };
+            let k = run.stash.h as f32 / 1440.0;
+            let chase = CARD_STEADY & crate::gdfg::mudvision::steady::flag::CHASE != 0;
+            let mut held: Option<Img> = None;
+            for i in 0..3 {
+                let last = (i > 0).then(|| &run.pics[i - 1]);
+                held = Some(twin::follow_field_flow(&run.stash, &run.pics[i], last, k, true, chase, None, held.as_ref(), [true, true]));
+            }
+            let f2 = held.expect("three fields");
+            let tw = twin::slide_with(&run.stash, &run.pics[2], s, Parts { under: on, ..card_parts(extra, true) }, Some(&f2));
+            let (n, most) = off_twin(&run.out, &tw);
+            eprintln!("card against twin, UNDERPART {on}: {n} pixels off, most {most}");
+            assert!(n * 500 <= tw.px.len(), "UNDERPART {on}: {n} pixels off the twin (most {most})");
+            outs.push((run.out, tw));
+        }
+        let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+        let both = tw.iter().filter(|i| card.contains(i)).count();
+        eprintln!("UNDERPART changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+        assert!(!tw.is_empty(), "UNDERPART changed nothing");
+        assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "UNDERPART changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+    }
+
+    // ---- BUMPER: the road a chase camera's own car uncovers, read beside the car; and the shipped set.
+
+    /// What the game runs with (`switches::config` under the master): [`GAME`] without SHADOWFILL, its field with
+    /// SHADOWGROUND ([`Tail::shipped`]).
+    const SHIPPED: Parts = Parts { fill: false, ..GAME };
+
+    /// [`SHIPPED`] is the switches' defaults: a default changed there is changed here, so what ships is what is tested.
+    #[test]
+    fn the_shipped_parts_are_the_switches_defaults() {
+        use crate::gdfg::mudvision::switches::{Edges, MASTER, config_for};
+        let c = config_for(|n| (n == MASTER).then(|| "1".to_owned()), true);
+        assert_eq!(c.edges, Edges::ALL);
+        assert!(c.shadow_ground && c.shadow_hold && c.back, "the shipped field's parts");
+        let shipped = [SHIPPED.shadow, SHIPPED.flow, SHIPPED.fill, SHIPPED.backfill, SHIPPED.ring, SHIPPED.under, SHIPPED.edge_motion, SHIPPED.bumper];
+        assert_eq!(shipped, [c.shadow_follow, c.shadow_flow, c.shadow_fill, c.backfill, c.ring_back, c.under_part, c.edge_motion, c.bumper]);
+    }
+
+    impl Tail {
+        /// N's slide at s traced, as shipped: the follow field with its hold, BACK's mask and SHADOWGROUND; `blind`: N's
+        /// field without the last frame's light.
+        fn shipped(&self, s: f32, parts: Parts, blind: bool) -> Img {
+            let stash = self.stash();
+            let k = stash.h as f32 / 1440.0;
+            let mut held: Option<Img> = None;
+            let mut mask = None;
+            for t in [-2.0f32, -1.0, 0.0] {
+                let (pic, last) = (self.picture(t), self.picture(t - 1.0));
+                let m = back_mask(&stash, &pic, &last);
+                let light = Some(twin::light(&stash, &last)).filter(|_| !(blind && t == 0.0));
+                let shadow = [parts.flow, parts.fill];
+                held = Some(twin::follow_field_lights(&stash, &twin::light(&stash, &pic), light.as_ref(), k, true, parts.chase, Some(&m), held.as_ref(), shadow, true).1);
+                mask = Some(m);
+            }
+            let mended = twin::mend_by(&stash, parts.holes, parts.dilate, parts.chase);
+            twin::ahead_traced(&mended, &self.picture(0.0), s, parts, held.as_ref(), mask.as_ref(), None)
+        }
+        /// The band's pixels (kind 2, and the next one too) of a traced slide: [all, wrong (by more than 0.12), torn from
+        /// the next one (the read point jumping more than 2 pixels)].
+        fn band(&self, got: &Img, s: f32) -> [usize; 3] {
+            let truth = self.picture(s);
+            let mut n = [0usize; 3];
+            for y in 0..self.out[1] {
+                for x in 0..self.out[0] - 1 {
+                    let i = y * self.out[0] + x;
+                    if self.kind([x as f32 + 0.5, y as f32 + 0.5], s) != 2 || self.kind([x as f32 + 1.5, y as f32 + 0.5], s) != 2 {
+                        continue;
+                    }
+                    let (p, r) = (got.px[i], got.px[i + 1]);
+                    n[0] += 1;
+                    n[1] += usize::from((p[0] - truth.px[i][0]).abs() > 0.12);
+                    n[2] += usize::from((p[1] - r[1]).abs().max((p[2] - r[2]).abs()) > 2.0);
+                }
+            }
+            n
+        }
+    }
+
+    fn bumped(got: &Img) -> usize {
+        got.px.iter().filter(|p| twin::trace_bits(p[3]).1 & 16 != 0).count()
+    }
+
+    /// The road a chased car reveals under its bumper, hitch and exhaust (2027-01-01's dumps: vertical stripes and blocks in
+    /// the parts' shapes, the car's shadow lost), with the shipped set: BUMPER reads it beside the car: no more of the band
+    /// wrong or torn, and at speed fewer. No shadow step on its points, and no other point changes.
+    #[test]
+    fn bumper_keeps_the_road_under_a_chased_car_whole() {
+        for (under, u, s) in [(1u8, 0.6f32, 0.5f32), (1, 1.0, 0.5), (1, 1.6, 0.5), (1, 1.0, 0.75), (0, 1.0, 0.5)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, false), d.shipped(s, SHIPPED, false));
+            let (a, b) = (d.band(&off, s), d.band(&on, s));
+            let (ra, rb) = (d.score(&off, s), d.score(&on, s));
+            eprintln!("bumper under {under} u {u} s {s}: band [pixels, wrong, torn] off {a:?} on {b:?}; score off {ra:?} on {rb:?}; taken {}", bumped(&on));
+            assert!(b[1] <= a[1] && b[2] <= a[2], "u {u} s {s}: no worse: {a:?} -> {b:?}");
+            assert!(u < 1.0 || under == 0 || (b[1] < a[1] && b[2] * 5 <= a[2] * 3), "u {u} s {s}: fewer wrong, two fifths fewer torn: {a:?} -> {b:?}");
+            assert!(rb[0] <= ra[0] && rb[3] <= ra[3] + 5 && rb[5] <= ra[5] + ra[5] / 100, "u {u} s {s}: the car's colour, the shadow's edge and the rest: {ra:?} -> {rb:?}");
+            assert!(bumped(&on) > 0 && bumped(&off) == 0, "BUMPER took none");
+            for (p, q) in on.px.iter().zip(&off.px) {
+                let (z, w) = twin::trace_bits(p[3]);
+                assert!(w & 16 == 0 || (w & 2 == 0 && z & 256 != 0), "BUMPER's point: BACKFILL's bit, no shadow step");
+                assert!(w & 16 != 0 || p == q, "only BUMPER's own points change: {p:?} {q:?}");
+            }
+        }
+    }
+
+    /// Where the field had nothing to tell shadows by (no last light: the first slide after frames without one; no ground
+    /// in the stash) BUMPER takes nothing: the slide is the one without it, its shadow all one way.
+    #[test]
+    fn bumper_takes_nothing_in_a_field_that_could_not_see() {
+        let s = 0.5;
+        let d = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, true), d.shipped(s, SHIPPED, true));
+        assert_eq!(bumped(&on), 0);
+        assert_eq!(off.px, on.px, "no last light");
+        let (stash, pic) = (d.stash(), d.picture(0.0));
+        let flat = Img { px: stash.px.iter().map(|p| [p[0], p[1], 0.2, 0.0]).collect(), ..d.stash() };
+        let field = |st: &Img| twin::follow_field_lights(st, &twin::light(&stash, &pic), Some(&twin::light(&stash, &d.picture(-1.0))), 0.0625, true, true, None, None, [true, false], true).1;
+        assert!(field(&flat).px.iter().all(|t| *t == [0.0, 0.0, 0.0, 1.0]), "no ground: every texel none, w 1");
+        let take = |f: &Img| bumped(&twin::ahead_traced(&stash, &pic, s, SHIPPED, Some(f), None, None));
+        assert_eq!(take(&field(&flat)), 0, "no ground");
+        assert!(take(&field(&stash)) > 0, "the same slide with the ground seen");
+    }
+
+    /// BUMPER is a chase camera's own car's: a car moving on the picture (3 pixels a frame here, 1.5 texels of 90) keeps
+    /// BACKFILL's walk, and a large near mover filling whole tiles (their farthest motion its own, so the still road is the
+    /// one that hardly moves) is never pasted over its road.
+    #[test]
+    fn bumper_leaves_cars_that_move_on_the_picture() {
+        let s = 0.5;
+        for wobble in [[3.0f32, 0.0], [0.0, -3.0]] {
+            let d = Tail { low: true, under: 1, wobble, ..Tail::clip(1.0) };
+            let (off, on) = (d.shipped(s, Parts { bumper: false, ..SHIPPED }, false), d.shipped(s, SHIPPED, false));
+            assert_eq!(bumped(&on), 0, "wobble {wobble:?}");
+            assert_eq!(off.px, on.px, "wobble {wobble:?}");
+        }
+        let scene = ShadowScene::large();
+        let (stash, pic) = (scene.stash(), scene.picture(0.0));
+        let field = twin::follow_field(&stash, &pic, Some(&scene.picture(-1.0)), 1.0);
+        for a in [0.25f32, 0.5, 0.75] {
+            let go = |bumper: bool| twin::slide_with(&stash, &pic, a, Parts { shadow: true, bumper, ..twin::ALL }, Some(&field));
+            assert_eq!(go(false).px, go(true).px, "a {a}: the mover that fills its tile");
+        }
+    }
+
+    /// The shipped set on the chased car at every speed: the shadow's edge wrong at most half of what it was before FLOW from
+    /// 0.6 metres a frame on, no worse when slow, and the band and the rest of the road no worse. Measured 2027-01-01 (the
+    /// edge wrong before, shipped, with SHADOWFILL as [`GAME`]): u 0.3 249, 234, 85; u 0.6 400, 190, 58; u 1 330, 135, 105:
+    /// what SHADOWFILL's being off costs on this small scene.
+    #[test]
+    fn the_shipped_set_keeps_a_chased_car_and_its_shadow_whole() {
+        let s = 0.5;
+        for (under, u) in [(0u8, 0.3f32), (0, 0.6), (0, 1.0), (1, 1.0), (1, 1.6)] {
+            let d = Tail { low: true, under, ..Tail::clip(u) };
+            let (before, got) = (d.score(&d.slide(s, Parts { bumper: false, ..BEFORE }, true).0, s), d.score(&d.shipped(s, SHIPPED, false), s));
+            eprintln!("shipped under {under} u {u}: before {before:?} shipped {got:?}");
+            let share = if u < 0.5 { 1 } else { 2 };
+            assert!(share * got[3] <= before[3], "u {u}: the shadow's edge: {before:?} -> {got:?}");
+            assert!(got[0] <= before[0] && got[1] <= before[1] && got[5] <= before[5], "u {u}: the band and the rest: {before:?} -> {got:?}");
+        }
+    }
+
+    /// On the card: the shipped passes (SHADOWGROUND on, SHADOWFILL off, UNDERPART on) with BUMPER (the ahead pass's ext.w
+    /// bit 65536) off and on: the card's slide within 2.5 of 255 of the twin's, and what BUMPER changes on the card where
+    /// it changes the twin; with one frame only (no last light) it changes nothing on either.
+    #[test]
+    fn bumper_matches_its_twin_on_the_card() {
+        use crate::gdfg::gapframe::{TEST_BUMPER, TEST_SHADOW_GROUND, TEST_UNDER, card};
+        let s = 0.5;
+        let tail = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let all = [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)];
+        let raw = tail.raw();
+        let extra = [true, true, true, true, false];
+        let mut game = 960_000u64;
+        for frames in [3usize, 1] {
+            let pics: Vec<&Img> = all[3 - frames..].iter().collect();
+            let mut outs = Vec::new();
+            for on in [false, true] {
+                game += 1;
+                TEST_BUMPER.with(|c| c.set(Some(on)));
+                TEST_UNDER.with(|c| c.set(Some(true)));
+                TEST_SHADOW_GROUND.with(|c| c.set(Some(true)));
+                let run = card::slide(&pics, &raw, s, game, &card::Ask { steady: CARD_STEADY, extra, follow: true });
+                TEST_BUMPER.with(|c| c.set(None));
+                TEST_UNDER.with(|c| c.set(None));
+                TEST_SHADOW_GROUND.with(|c| c.set(None));
+                let Some(run) = run else { return };
+                let k = run.stash.h as f32 / 1440.0;
+                let mut held: Option<Img> = None;
+                for i in 0..frames {
+                    let light = |p: &Img| twin::light(&run.stash, p);
+                    let last = (i > 0).then(|| light(&run.pics[i - 1]));
+                    held = Some(twin::follow_field_lights(&run.stash, &light(&run.pics[i]), last.as_ref(), k, true, true, None, held.as_ref(), [true, false], true).1);
+                }
+                let tw = twin::slide_with(&run.stash, &run.pics[frames - 1], s, Parts { bumper: on, under: true, ..card_parts(extra, true) }, held.as_ref());
+                let (n, most) = off_twin(&run.out, &tw);
+                eprintln!("card against twin, {frames} frames, BUMPER {on}: {n} pixels off, most {most}");
+                assert!(n * 500 <= tw.px.len(), "{frames} frames, BUMPER {on}: {n} pixels off the twin (most {most})");
+                outs.push((run.out, tw));
+            }
+            let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+            let both = tw.iter().filter(|i| card.contains(i)).count();
+            eprintln!("{frames} frames: BUMPER changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert_eq!(tw.is_empty(), frames == 1, "{frames} frames: BUMPER changes {} pixels", tw.len());
+            assert!(frames == 3 || card.is_empty(), "no last light: BUMPER changes {} card pixels", card.len());
+            assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "BUMPER changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+        }
+    }
+
+    /// The card's time of one slide's passes (mending, tiles, ahead; the field is made before) at 3840 x 2160 from a 1920 x
+    /// 1080 render, the shipped passes on the chased car, BUMPER off and on. Prints only.
+    #[test]
+    #[ignore = "a timing: run alone on a quiet card"]
+    fn the_ahead_pass_card_time() {
+        use crate::gdfg::gapframe::{TEST_BUMPER, TEST_SHADOW_GROUND, TEST_UNDER, card};
+        let small = Tail { low: true, under: 1, ..Tail::clip(1.0) };
+        let tail = Tail { out: [3840, 2160], ..small };
+        let pics: Vec<Img> = [-1.0f32, 0.0]
+            .iter()
+            .map(|&t| {
+                let p = small.picture(t);
+                Img::new(3840, 2160, |x, y| p.load(x as i32 / 12, y as i32 / 12))
+            })
+            .collect();
+        let raw = tail.raw();
+        for round in 0..3u64 {
+            for on in [false, true] {
+                TEST_BUMPER.with(|c| c.set(Some(on)));
+                TEST_UNDER.with(|c| c.set(Some(true)));
+                TEST_SHADOW_GROUND.with(|c| c.set(Some(true)));
+                card::TIMES.with(|t| *t.borrow_mut() = Some(Vec::new()));
+                let ask = card::Ask { steady: CARD_STEADY, extra: [true, true, true, true, false], follow: true };
+                let run = card::slide(&[&pics[0], &pics[1]], &raw, 0.5, 970_001 + 2 * round + u64::from(on), &ask);
+                let ms = card::TIMES.with(|t| t.borrow_mut().take()).unwrap_or_default();
+                TEST_BUMPER.with(|c| c.set(None));
+                TEST_UNDER.with(|c| c.set(None));
+                TEST_SHADOW_GROUND.with(|c| c.set(None));
+                if run.is_none() {
+                    return;
+                }
+                println!("round {round} BUMPER {on}: least {:.4} median {:.4} most {:.4} ms of {}", ms[0], ms[ms.len() / 2], ms[ms.len() - 1], ms.len());
+            }
+        }
+    }
+
+    // ---- The slide recorder's dumps (`slidecap`'s `CMAC_AMD_MUDVISION_SLIDECAP_INPUTS`) replayed in the twin.
+
+    /// Writes `img` as a dump part of full floats (DXGI 2) into `dir`, and its line for `_inputs.txt`.
+    fn write_part(dir: &std::path::Path, stem: &str, name: &str, img: &Img) -> String {
+        let rows: Vec<u8> = img.px.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect();
+        let file = format!("{stem}_in-{name}.bin");
+        std::fs::write(dir.join(&file), crate::gdfg::mudvision::slidecap::dump_file(img.w as u32, img.h as u32, 2, 16, &rows)).expect("written");
+        format!("part {name}: file {file} width {} height {} format 2\n", img.w, img.h)
+    }
+
+    /// The bits the gap path sends for `parts` without a follow field or mask (`gapframe::edge_ahead_bits`, the rim's 256
+    /// with the mending pass's dilation), and the mending pass's.
+    fn bits_of(p: Parts) -> (u32, u32) {
+        let b = |on: bool, bit: u32| if on { bit } else { 0 };
+        let ahead = b(p.reveal, 1) + b(p.sharp, 4) + b(p.chase && p.reveal, 8) + b(p.class, 16) + b(p.react, 32) + b(p.thin, 64) + b(p.point, 128)
+            + b((p.class || p.react || p.thin || p.ring) && p.dilate, 256) + b(p.ground && p.chase, 1024) + b(p.edge_motion, 2048)
+            + b(p.backfill, 4096) + b(p.ring, 8192) + b(p.under && p.ground && p.chase, 32768) + b(p.bumper && p.backfill, 65536);
+        (ahead, b(p.holes, 1) + b(p.dilate, 2) + b(p.chase && p.dilate, 4))
+    }
+
+    /// A dump made from the twin's own slide of the chase drive (full floats, the twin's depth form) replays to the same
+    /// rules, read points and light, and the mended stash's texels as the twin's mend: the replay reads every part as
+    /// written and runs the parts the bits name.
+    #[test]
+    fn a_dump_replays_in_the_twin_to_the_same_slide() {
+        let d = Tail { low: true, ..Tail::clip(1.0) };
+        let s = 0.5;
+        let parts = Parts { flow: false, fill: false, ..twin::ALL };
+        let stash = d.stash();
+        let pic = d.picture(0.0);
+        let mended = twin::mend_by(&stash, parts.holes, parts.dilate, parts.chase);
+        let traced = twin::ahead_traced(&mended, &pic, s, parts, None, None, None);
+        let (bits, mend_bits) = bits_of(parts);
+        let dir = std::env::temp_dir().join(format!("mv-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let stem = "00-00-00.000_f000001_00001_slide0";
+        let decision = Img::new(pic.w, pic.h, |x, y| {
+            let t = traced.load(x as i32, y as i32);
+            let (rules, extra) = twin::trace_bits(t[3]);
+            [t[1], t[2], rules as f32, extra as f32]
+        });
+        let slide = Img::new(pic.w, pic.h, |x, y| {
+            let c = traced.load(x as i32, y as i32)[0];
+            [c, c, c, 1.0]
+        });
+        let mut txt = format!("path=B\ns={s}\nbits={bits}\nmend_bits={mend_bits}\nlog_depth=0\nnear_larger=1\n");
+        for (name, img) in [("stash", &stash), ("mended", &mended), ("decision", &decision), ("slide", &slide), ("hudless", &pic)] {
+            txt.push_str(&write_part(&dir, stem, name, img));
+        }
+        let at = dir.join(format!("{stem}_inputs.txt"));
+        std::fs::write(&at, txt).expect("written");
+        let dump = twin::load_dump(&at).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = twin::replay(&dump, None).expect("a gap-path dump");
+        eprintln!("replay: {} compared, rules off {}, points off {}, light off {}, mend off {:?}; rules {:?}", r.compared, r.rules_off, r.point_off, r.light_off, r.mend_off, r.card_rules);
+        assert_eq!(r.compared, pic.w * pic.h);
+        assert_eq!((r.rules_off, r.point_off, r.light_off, r.mend_off), (0, 0, 0, Some(0)));
+        assert!(r.card_rules.keys().any(|&k| k & 4 != 0), "some pixels revealed: {:?}", r.card_rules);
+    }
+
+    /// The replay tool: `MUDVISION_REPLAY` a dump's `_inputs.txt` (or a folder: every one in it), `MUDVISION_REPLAY_CROP`
+    /// `x0,y0,x1,y1` (output pixels; else all). Writes beside each `<stem>_replay.txt` (the counts and both sides' rules),
+    /// `<stem>_replay-twin.png` (the twin's decision, the recorder's colours) and `<stem>_replay-diff.png` (red: rules
+    /// differ, green: the read point, blue: the light). Run in release, ignored:
+    /// `cargo test --release --locked -p cmac-gpu --lib replay_a_dump -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads a dump named by MUDVISION_REPLAY"]
+    fn replay_a_dump() {
+        let Some(at) = std::env::var_os("MUDVISION_REPLAY").map(std::path::PathBuf::from) else {
+            eprintln!("MUDVISION_REPLAY not set: nothing to replay");
+            return;
+        };
+        let crop = std::env::var("MUDVISION_REPLAY_CROP").ok().and_then(|c| {
+            let v: Vec<usize> = c.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+        });
+        let all: Vec<std::path::PathBuf> = if at.is_dir() {
+            let mut v: Vec<_> = std::fs::read_dir(&at).expect("a folder").filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.to_string_lossy().ends_with("_inputs.txt")).collect();
+            v.sort();
+            v
+        } else {
+            vec![at]
+        };
+        for txt in all {
+            let Some(dump) = twin::load_dump(&txt) else {
+                eprintln!("{}: not a dump", txt.display());
+                continue;
+            };
+            let Some(r) = twin::replay(&dump, crop) else {
+                eprintln!("{}: not a gap-path dump (path {:?}); N+1's path is not in the twin", txt.display(), dump.meta.get("path"));
+                continue;
+            };
+            let stem = txt.to_string_lossy().trim_end_matches("_inputs.txt").to_owned();
+            let rgb = |img: &Img, f: &dyn Fn([f32; 4]) -> [u8; 3]| img.px.iter().flat_map(|&p| f(p)).collect::<Vec<u8>>();
+            let twin_rgb = rgb(&r.twin, &|t| {
+                let (rules, extra) = twin::trace_bits(t[3]);
+                crate::gdfg::mudvision::slidecap::decision_colour(rules, extra)
+            });
+            let diff_rgb = rgb(&r.diff, &|t| [(t[0] * 255.0) as u8, (t[1] * 255.0) as u8, (t[2] * 255.0) as u8]);
+            let png = crate::overlay::pictures::png;
+            let _ = std::fs::write(format!("{stem}_replay-twin.png"), png(r.twin.w as u32, r.twin.h as u32, &twin_rgb));
+            let _ = std::fs::write(format!("{stem}_replay-diff.png"), png(r.diff.w as u32, r.diff.h as u32, &diff_rgb));
+            let report = format!(
+                "compared {}\nrules off {}\npoints off {}\nlight off {}\nmended stash texels off the twin's mend {:?}\ncard rules {:?}\ntwin rules {:?}\ncrop {crop:?}\n",
+                r.compared, r.rules_off, r.point_off, r.light_off, r.mend_off, r.card_rules, r.twin_rules
+            );
+            let _ = std::fs::write(format!("{stem}_replay.txt"), &report);
+            eprintln!("{}:\n{report}", txt.display());
+        }
     }
 }
