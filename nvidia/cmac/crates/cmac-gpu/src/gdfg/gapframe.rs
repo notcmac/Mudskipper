@@ -227,8 +227,8 @@ struct Passes {
     /// use one ([`still_kept`]).
     mend_retired: Vec<(ID3D12Resource, u64)>,
     /// Mud-Vision's edge passes only: the follow passes (`follow_lum`, `follow_tiles`, `follow_grow`, `follow_field`,
-    /// `follow_spread`, `follow_fill`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
-    follow: Option<[ID3D12PipelineState; 6]>,
+    /// `follow_spread`, `follow_fill`, `follow_plane`; [`FOLLOW_HLSL`]). Run only by [`FOLLOW`]'s own passes.
+    follow: Option<[ID3D12PipelineState; 7]>,
     /// Shader resources a set: 5 (GDFG's gap passes, as they were), the edge passes 6 (t5: Mud-Vision's BACK mask,
     /// R8_UINT, `super::mudvision::back`; a null view where none). The unordered-access view follows them.
     srvs: u32,
@@ -1426,6 +1426,8 @@ void mend(uint3 di : SV_DispatchThreadID) {
 ///   lit ground it reaches; then walks back over the shadow's soft trailing end (a penumbra: darker than the lit
 ///   ground by 8 % and brightening outward, up to a quarter ring), marked to move as the shadow (T1 the light).
 ///   Only shadow texels work.
+/// - `follow_plane` (SHADOWGROUND, before `follow_field`): the ground's plane, kept in the grown bounds' last row; the
+///   field, `follow_fill` (then a closing of the marks' holes) and the spread mark texels on it only.
 const FOLLOW_HLSL: &str = r#"
 #define MV_SHADOW_DARK 0.5
 #define MV_SHADOW_RING 40.0
@@ -1445,6 +1447,25 @@ float2 mv_light_uv(float2 t) {
 }
 float mv_light_now(float2 t) { return T1.SampleLevel(lin, mv_light_uv(t), 0).r; }
 float mv_light_last(float2 t) { return T2.SampleLevel(lin, mv_light_uv(t), 0).r; }
+
+// SHADOWGROUND (ext.w 8 in the field's, the fill's and the spread's passes): the ground's plane (`follow_plane`), its
+// nearness a x + b y + c over the stash's shares, in the last row of T3 (past the bounds' used part). On it: a texel
+// within MV_PLANE_ON of it; a caster stands in front of it by MV_PLANE_OVER or more. None found: (0, 0, -1), nothing on it.
+#define MV_PLANE_FIT 0.025
+#define MV_PLANE_ON 0.05
+#define MV_PLANE_OVER 0.03
+#define MV_PLANE_LEAST 41u
+float3 mv_plane() {
+    uint w, h;
+    T3.GetDimensions(w, h);
+    return T3.Load(int3(0, int(h) - 1, 0)).xyz;
+}
+float mv_plane_at(float3 pl, int2 q) { return pl.x * (float(q.x) + 0.5) / sz.x + pl.y * (float(q.y) + 0.5) / sz.y + pl.z; }
+bool mv_on_plane(float3 pl, float z, int2 q) {
+    float g = mv_plane_at(pl, q);
+    return g > 0.0 && abs(mv_nearness(z) - g) <= MV_PLANE_ON * g;
+}
+bool mv_over_plane(float3 pl, float z, int2 q) { return mv_nearness(z) > (1.0 + MV_PLANE_OVER) * mv_plane_at(pl, q); }
 
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
@@ -1506,6 +1527,89 @@ void follow_grow(uint3 di : SV_DispatchThreadID) {
     O[id] = g > MV_GROW_MOST ? float4(-inf, -inf, inf, inf) : b;
 }
 
+// SHADOWGROUND: the ground's plane in N's stash (T0, prm.xy its used part; one group). A flat thing's nearness is linear
+// on the picture, and the ground's grows downward, hardly across, from 0 at the horizon: the best of 1024 planes through
+// three of 512 samples (most of 128 of them, spread evenly, within MV_PLANE_FIT of it), then the least squares of all its
+// samples. Out (in O's last row, the grown bounds' spare one) a, b, c; (0, 0, -1) where the best holds under a twelfth of
+// the samples.
+groupshared float3 mv_ps[512];
+groupshared uint mv_pn[64];
+groupshared float3 mv_pp[64];
+bool mv_plane_has(float3 pl, float3 p) {
+    float q = pl.x * p.x + pl.y * p.y + pl.z;
+    return q > 0.0 && abs(p.z - q) < MV_PLANE_FIT * q;
+}
+bool mv_plane_sound(float3 pl) {
+    float horizon = -(pl.z + 0.5 * pl.x);
+    return pl.y > 0.0 && abs(pl.x) <= 0.5 * pl.y && horizon >= -pl.y && horizon <= 0.75 * pl.y;
+}
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void follow_plane(uint gi : SV_GroupIndex) {
+    [unroll] for (uint i = 0u; i < 8u; i++) {
+        uint n = gi * 8u + i;
+        float u = (float(n % 32u) + 0.5) / 32.0;
+        float v = 0.3 + (1.0 - 0.3) * (float(n / 32u) + 0.5) / 16.0;
+        int2 q = int2(float2(u, v) * prm.xy);
+        mv_ps[n] = float3((float2(q) + 0.5) / prm.xy, mv_nearness(T0.Load(int3(q, 0)).z));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint best = 0u;
+    float3 got = float3(0.0, 0.0, -1.0);
+    [loop] for (uint t = 0u; t < 16u; t++) {
+        uint r = ((gi * 16u + t) * 0x9e3779b9u) ^ 0x12345678u;
+        float3 p[3];
+        [unroll] for (int k = 0; k < 3; k++) {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            p[k] = mv_ps[r % 512u];
+        }
+        float3 e1 = p[1] - p[0], e2 = p[2] - p[0];
+        float det = e1.x * e2.y - e2.x * e1.y;
+        if (abs(det) > 0.004) {
+            float2 g = float2(e1.z * e2.y - e2.z * e1.y, e1.x * e2.z - e2.x * e1.z) / det;
+            float3 pl = float3(g, p[0].z - g.x * p[0].x - g.y * p[0].y);
+            if (mv_plane_sound(pl)) {
+                uint count = 0u;
+                [loop] for (uint j = 0u; j < 128u; j++) count += mv_plane_has(pl, mv_ps[(j * 5u) % 512u]) ? 1u : 0u;
+                if (count > best) { best = count; got = pl; }
+            }
+        }
+    }
+    mv_pn[gi] = best;
+    mv_pp[gi] = got;
+    GroupMemoryBarrierWithGroupSync();
+    if (gi != 0u) return;
+    [loop] for (uint b = 1u; b < 64u; b++)
+        if (mv_pn[b] > best) { best = mv_pn[b]; got = mv_pp[b]; }
+    {
+        // (The least squares over its samples, each off by a share of its nearness.)
+        uint on = 0u;
+        float3 ma = float3(0.0, 0.0, 0.0), mb = ma, mt = ma;
+        [loop] for (uint j = 0u; j < 512u; j++) {
+            float3 s = mv_ps[j];
+            if (mv_plane_has(got, s)) {
+                on++;
+                float3 a = float3(s.x - 0.5, s.y - 0.5, 1.0) / s.z;
+                ma += a.x * a;
+                mb += float3(a.y * a.y, a.y * a.z, a.z * a.z);
+                mt += a;
+            }
+        }
+        float3 c0 = float3(mb.x * mb.z - mb.y * mb.y, ma.z * mb.y - ma.y * mb.z, ma.y * mb.y - ma.z * mb.x);
+        float det = dot(ma, c0);
+        float c11 = ma.x * mb.z - ma.z * ma.z, c12 = ma.y * ma.z - ma.x * mb.y, c22 = ma.x * mb.x - ma.y * ma.y;
+        float3 fit = float3(dot(c0, mt), dot(float3(c0.y, c11, c12), mt), dot(float3(c0.z, c12, c22), mt)) / det;
+        fit.z -= 0.5 * (fit.x + fit.y);
+        if (on < MV_PLANE_LEAST) got = float3(0.0, 0.0, -1.0);
+        else if (det > 0.0 && mv_plane_sound(fit)) got = fit;
+    }
+    uint ow, oh;
+    O.GetDimensions(ow, oh);
+    O[uint2(0u, oh - 1u)] = float4(got, 0.0);
+}
+
 // SHADOWFLOW (flow; the field pass's ext.w bit 2, where the texel is no moving shadow without it): the ground's motion
 // at p is p's own (c), and the ground is told by a flow, not one motion (a car driven forward: the road streams down
 // and outward, its motion growing with nearness, so no two ring texels R apart move within a fifth of each other and
@@ -1548,6 +1652,12 @@ float4 mv_field_at(int2 p, bool flow) {
     float2 low = max(max(bb.xy, -bb.zw), 0.0) * sz.xy;
     if (3 * r1 <= reach && length(span) * 1.001 < max(2.0, 0.5 * length(low) * 0.999)) return none;
     float4 c = T0.Load(int3(p, 0));
+    // (SHADOWGROUND, ext.w 8: only the ground can hold a moving shadow.)
+    bool gnd = ((uint)(ext.w + 0.5) & 8u) != 0u;
+    float3 gpl = gnd ? mv_plane() : float3(0.0, 0.0, -1.0);
+    if (gnd) {
+        if (!mv_on_plane(gpl, c.z, p)) return none;
+    }
     float4 rt[16];
     [unroll] for (int j2 = 0; j2 < 16; j2++) rt[j2] = T0.Load(int3(rq[j2], 0));
     // (Which of the 8 near ring texels move as which: bit j of sm[i]; the same either way round.)
@@ -1581,7 +1691,8 @@ float4 mv_field_at(int2 p, bool flow) {
             else if (l > l3) { l3 = l; }
         }
     }
-    bool plane = false;
+    // (SHADOWGROUND: p is on the ground already; right under its caster no pair of the ring is.)
+    bool plane = gnd;
     [unroll] for (int k3 = 0; k3 < 4; k3++) {
         float4 ta = rt[k3];
         float4 tb = rt[7 - k3];
@@ -1612,7 +1723,8 @@ float4 mv_field_at(int2 p, bool flow) {
             int2 q = clamp(p + ring[d2] * rr, int2(0, 0), m);
             float4 t = T0.Load(int3(q, 0));
             float dq = length(float2(q - p));
-            if (!hit && mv_mover(t.xy, mv_flow_at(vg, gx, gy, p, q), sz.xy)) {
+            // (SHADOWGROUND: a caster stands in front of the ground.)
+            if (!hit && mv_mover(t.xy, mv_flow_at(vg, gx, gy, p, q), sz.xy) && (!gnd || mv_over_plane(gpl, t.z, q))) {
                 hit = true;
                 if (dq < bd) { bd = dq; vo = t.xy; bq = q; bdv = ring[d2]; blo = rlo; bhi = rr; }
             }
@@ -1665,6 +1777,7 @@ float4 mv_field_at(int2 p, bool flow) {
             float2 el = e - ve * sz.xy;
             float2 tl = T0.Load(int3(clamp(int2(floor(el)), int2(0, 0), m), 0)).xy;
             bool ground = flow ? !mv_mover(te.xy, mv_flow_at(vg, gx, gy, p, mv_ei), sz.xy) : mv_same(te.xy, vg, sz.xy);
+            if (gnd && !mv_on_plane(gpl, te.z, clamp(mv_ei, int2(0, 0), m))) ground = false;
             // (STEADY's CHASE, prm.x 1: the same ground point a frame ago, e - vg, not on the ground in N's stash:
             // under a still caster (a chase camera's own car) its light is the caster's. Then the caster's frame
             // instead: a shadow moving with its caster has at e - vo a frame ago the light it has at e now (lit past
@@ -1731,7 +1844,14 @@ void follow_field(uint3 di : SV_DispatchThreadID) {
 // ground (each look on the way as dark, none a mover against the texel's own motion), is that shadow: the nearest such
 // texel's caster motion (its d plus its ground) against the texel's own. The votes are per texel and the mover search
 // reaches 192 scale texels: a shadow moves as one piece, never part with its caster and part with the road.
+//
+// With SHADOWGROUND (ext.w 8) first the closing: a ground texel the votes left unmarked with MV_CLOSE_LEAST or more of its
+// 16 looks (8 directions at 8 and 16 scale texels) moving shadows, and no lighter than twice their mean light, is that
+// shadow, whatever its own votes (a shadow's grain and edge noise): its first marked look's caster. And the fill (ext.w 4)
+// over the ground only.
 #define MV_FILL_FLOW 0.25
+#define MV_CLOSE_LEAST 5
+#define MV_CLOSE_LIGHT 2.0
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void follow_fill(uint3 di : SV_DispatchThreadID) {
@@ -1741,6 +1861,33 @@ void follow_fill(uint3 di : SV_DispatchThreadID) {
     float k = prm.w;
     float4 f = T4.Load(int3(p, 0));
     if (mv_follow_code(f.z) > 1.5) { O[id] = f; return; }
+    uint mv_fb = (uint)(ext.w + 0.5);
+    bool gnd = (mv_fb & 8u) != 0u;
+    float3 gpl = gnd ? mv_plane() : float3(0.0, 0.0, -1.0);
+    if (gnd) {
+        float4 own = T0.Load(int3(p, 0));
+        if (!mv_on_plane(gpl, own.z, p)) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
+        int2 mv_cd[8] = { int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0), int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1) };
+        int looks = 0;
+        float light = 0.0;
+        float4 first = float4(0.0, 0.0, 0.0, 0.0);
+        [unroll] for (int j0 = 0; j0 < 16; j0++) {
+            int2 q = p + mv_cd[j0 & 7] * max(1, (int)((j0 < 8 ? 8.0 : 16.0) * k + 0.5));
+            if (all(q >= 0) && all(q <= m)) {
+                float4 t = T4.Load(int3(q, 0));
+                if (mv_follow_code(t.z) > 1.5) {
+                    if (looks == 0) first = t;
+                    looks++;
+                    light += T1.Load(int3(q, 0)).r;
+                }
+            }
+        }
+        if (looks >= MV_CLOSE_LEAST && T1.Load(int3(p, 0)).r * float(looks) <= MV_CLOSE_LIGHT * light) {
+            O[id] = float4(first.xy + mv_follow_ground(first) - own.xy, own.x + 32.0, own.y);
+            return;
+        }
+        if ((mv_fb & 4u) == 0u) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
+    }
     // (A texel whose edges voted still is none, never filled.)
     if (f.z < 0.0) { O[id] = float4(0.0, 0.0, 0.0, 0.0); return; }
     int r1 = max(8, (int)(MV_SHADOW_RING * k + 0.5));
@@ -1764,6 +1911,9 @@ void follow_fill(uint3 di : SV_DispatchThreadID) {
             int rr = max(1, (int)(radii[k4] * k + 0.5));
             int2 q = clamp(p + ring[d2] * rr, int2(0, 0), m);
             if (!(T1.Load(int3(q, 0)).r < lit) || mv_mover(T0.Load(int3(q, 0)).xy, vc, sz.xy) || rr >= bd) break;
+            if (gnd) {
+                if (!mv_on_plane(gpl, T0.Load(int3(q, 0)).z, q)) break;
+            }
             float4 t = T4.Load(int3(q, 0));
             // (A still shadow's voted texel on the way: no join through it.)
             if (t.z < 0.0) break;
@@ -1802,13 +1952,20 @@ void follow_spread(uint3 di : SV_DispatchThreadID) {
     float4 c = O[p];
     float cp = mv_follow_code(c.z);
     if (!(cp > 1.5 && cp < 2.5)) return;
+    // (SHADOWGROUND, ext.w 8: T0 the stash, T3 the plane: marks on the ground only.)
+    bool gnd = ((uint)(ext.w + 0.5) & 8u) != 0u;
+    float3 gpl = gnd ? mv_plane() : float3(0.0, 0.0, -1.0);
     float2 dt = c.xy * sz.xy;
     float n = min(64.0, ceil(2.0 * length(dt) + 2.0));
     float2 u = normalize(dt);
     float4 zone = float4(c.xy, c.z - 16.0, c.w);
     [loop] for (float t = 1.0; t <= n; t += 1.0) {
         int2 q = clamp(int2(floor(float2(p) + 0.5 + u * t)), int2(0, 0), m);
-        if (mv_follow_code(O[q].z) < 1.5) O[q] = zone;
+        if (mv_follow_code(O[q].z) < 1.5) {
+            bool lies = true;
+            if (gnd) lies = mv_on_plane(gpl, T0.Load(int3(q, 0)).z, q);
+            if (lies) O[q] = zone;
+        }
     }
     int r1 = max(8, (int)(MV_SHADOW_RING * prm.w + 0.5));
     int w = max(2, (int)(0.25 * MV_SHADOW_RING * prm.w + 0.5));
@@ -1829,6 +1986,9 @@ void follow_spread(uint3 di : SV_DispatchThreadID) {
         float cq = mv_follow_code(O[q].z);
         if (cq > 1.5 && cq < 2.5) { prev = l; continue; }
         if (!(l < top && l >= MV_SHADOW_RISE * prev)) break;
+        if (gnd) {
+            if (!mv_on_plane(gpl, T0.Load(int3(q, 0)).z, q)) break;
+        }
         prev = l;
         if (cq < 1.5) O[q] = trail;
     }
@@ -1958,7 +2118,7 @@ impl Passes {
             }
         };
         let mend = pipe(s!("mend"))?;
-        let follow = [pipe(s!("follow_lum"))?, pipe(s!("follow_tiles"))?, pipe(s!("follow_grow"))?, pipe(s!("follow_field"))?, pipe(s!("follow_spread"))?, pipe(s!("follow_fill"))?];
+        let follow = [pipe(s!("follow_lum"))?, pipe(s!("follow_tiles"))?, pipe(s!("follow_grow"))?, pipe(s!("follow_field"))?, pipe(s!("follow_spread"))?, pipe(s!("follow_fill"))?, pipe(s!("follow_plane"))?];
         p.mend = Some(mend);
         p.follow = Some(follow);
         Ok(p)
@@ -2080,7 +2240,7 @@ impl Follow {
         const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
         const F32X4: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
-        let [lum, tiles, grow, field, spread, fill] = self.passes.follow.clone()?;
+        let [lum, tiles, grow, field, spread, fill, plane] = self.passes.follow.clone()?;
         // SAFETY: a live resource's description.
         let sd = unsafe { stash.GetDesc() };
         let size = [sd.Width as u32, sd.Height];
@@ -2089,7 +2249,8 @@ impl Follow {
             let p = &self.passes;
             let light = [p.float_tex(size, LIGHT_FORMAT, READ)?, p.float_tex(size, LIGHT_FORMAT, READ)?];
             let grid = size.map(|s| s.div_ceil(FOLLOW_TILE));
-            let (tiles, across, grown) = (p.float_tex(grid, F32X4, READ)?, p.float_tex(grid, F32X4, READ)?, p.float_tex(grid, F32X4, READ)?);
+            // (The grown bounds' one row more holds SHADOWGROUND's plane.)
+            let (tiles, across, grown) = (p.float_tex(grid, F32X4, READ)?, p.float_tex(grid, F32X4, READ)?, p.float_tex([grid[0], grid[1] + 1], F32X4, READ)?);
             let field = [p.float_tex(size, FIELD_FORMAT, READ)?, p.float_tex(size, FIELD_FORMAT, READ)?];
             let raw = p.float_tex(size, FIELD_FORMAT, READ)?;
             if let Some(old) = self.tex.replace(FollowTex { size, light, tiles, across, grown, field, raw }) {
@@ -2147,6 +2308,12 @@ impl Follow {
         unsafe { list.ResourceBarrier(&[tr(&across, UAV, READ), tr(&grown, READ, UAV)]) };
         let table = p.table([Some((&across, F32X4)), None, None, None, None], (&grown, F32X4));
         p.dispatch_with(list, &grow, table, grid, [1.0, 0.0, 0.0, scale], ext, None);
+        // (SHADOWGROUND: the ground's plane into the grown bounds' last row: one group.)
+        let ground = shadow_ground_on();
+        if ground {
+            let table = p.table([Some((stash, F16X4)), None, None, None, None], (&grown, F32X4));
+            p.dispatch_with(list, &plane, table, [8, 8], [used[0] as f32, used[1] as f32, 0.0, scale], ext, None);
+        }
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(&grown, UAV, READ)]) };
         stamp(list, 2);
@@ -2154,10 +2321,11 @@ impl Follow {
         // will be.)
         let hold = had_last && shadow_hold_on();
         let held = hold.then_some((&last_field, FIELD_FORMAT));
-        // (SHADOWFILL: the field made into `raw`, then `follow_fill` from it into the frame's.)
+        // (SHADOWFILL, SHADOWGROUND's closing: the field made into `raw`, then `follow_fill` from it into the frame's.)
         let (flow, fill_on) = shadow_flow_fill_on();
-        let made = if fill_on { &raw } else { &out };
-        if fill_on {
+        let filled = fill_on || ground;
+        let made = if filled { &raw } else { &out };
+        if filled {
             // SAFETY: an open list; ours, from its rest state.
             unsafe { list.ResourceBarrier(&[tr(&raw, READ, UAV)]) };
         }
@@ -2167,20 +2335,21 @@ impl Follow {
         let chase = if crate::gdfg::mudvision::steady::flags() & crate::gdfg::mudvision::steady::flag::CHASE != 0 { 1.0 } else { 0.0 };
         // (prm.y: Mud-Vision's BACK mask in T5, its SHADE bits gate the edges' votes.)
         let gated = if back.is_some() { 1.0 } else { 0.0 };
-        // (ext.w: 1 SHADOWHOLD, 2 SHADOWFLOW, 4 SHADOWFILL.)
-        let field_ext = [ext[0], ext[1], ext[2], f32::from(u8::from(hold) + 2 * u8::from(flow) + 4 * u8::from(fill_on))];
+        // (ext.w: 1 SHADOWHOLD, 2 SHADOWFLOW, 4 SHADOWFILL, 8 SHADOWGROUND.)
+        let field_ext = [ext[0], ext[1], ext[2], f32::from(u8::from(hold) + 2 * u8::from(flow) + 4 * u8::from(fill_on) + 8 * u8::from(ground))];
+        let bounds = Some((&grown, F32X4)).filter(|_| ground);
         p.dispatch_with(list, &field, table, used, [chase, gated, had, scale], field_ext, None);
-        if fill_on {
+        if filled {
             // SAFETY: an open list; the raw field written, then read.
             unsafe { list.ResourceBarrier(&[tr(&raw, UAV, READ)]) };
-            let table = p.table([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), None, None, Some((&raw, FIELD_FORMAT))], (&out, FIELD_FORMAT));
-            p.dispatch_with(list, &fill, table, used, [0.0, 0.0, 0.0, scale], ext, None);
+            let table = p.table([Some((stash, F16X4)), Some((&now, LIGHT_FORMAT)), None, bounds, Some((&raw, FIELD_FORMAT))], (&out, FIELD_FORMAT));
+            p.dispatch_with(list, &fill, table, used, [0.0, 0.0, 0.0, scale], field_ext, None);
         }
         // SAFETY: an open list; the field written before the spread reads and writes it in place.
         unsafe { list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]) };
         stamp(list, 3);
-        let table = p.table([None, Some((&now, LIGHT_FORMAT)), None, None, None], (&out, FIELD_FORMAT));
-        p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], ext, None);
+        let table = p.table([Some((stash, F16X4)).filter(|_| ground), Some((&now, LIGHT_FORMAT)), None, bounds, None], (&out, FIELD_FORMAT));
+        p.dispatch_with(list, &spread, table, used, [0.0, 0.0, 0.0, scale], field_ext, None);
         // SAFETY: as above.
         unsafe { list.ResourceBarrier(&[tr(&out, UAV, READ)]) };
         stamp(list, 4);
@@ -2336,6 +2505,21 @@ fn shadow_flow_fill_on() -> (bool, bool) {
     }
     let cfg = crate::gdfg::mudvision::switches::config();
     (cfg.shadow_flow, cfg.shadow_fill)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The card tests' SHADOWGROUND on this thread, in place of the switch's: None, as the switch says.
+    pub(crate) static TEST_SHADOW_GROUND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The follow field's SHADOWGROUND (`CMAC_AMD_MUDVISION_SHADOWGROUND`).
+fn shadow_ground_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_SHADOW_GROUND.with(std::cell::Cell::get) {
+        return on;
+    }
+    crate::gdfg::mudvision::switches::config().shadow_ground
 }
 
 /// The ahead pass's ext.w bit for SHADOWFLOW (`CMAC_AMD_MUDVISION_SHADOWFLOW`): the shadows' step lands on what is no
@@ -3351,9 +3535,11 @@ mod tests {
         const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         const F16X4: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
         const RUNS: usize = 31;
-        for ((pan, n), shadow) in [(false, 12), (true, 12), (false, 3)].into_iter().flat_map(|c| [(c, false), (c, true)]) {
-            // (shadow: SHADOWFLOW and SHADOWFILL on (the fill's time in the field's); off: the passes as before them.)
-            TEST_EXTRA.with(|t| t.set(Some([false, false, false, shadow, shadow])));
+        for ((pan, n), [shadow, gnd]) in [(false, 12), (true, 12), (false, 3)].into_iter().flat_map(|c| [(c, [false, false]), (c, [true, false]), (c, [true, true])]) {
+            // (shadow: SHADOWFLOW and SHADOWFILL on (the fill's time in the field's); off: the passes as before them;
+            // ground: SHADOWGROUND, without SHADOWFILL, as the game has them.)
+            TEST_EXTRA.with(|t| t.set(Some([false, false, false, shadow, shadow && !gnd])));
+            TEST_SHADOW_GROUND.with(|t| t.set(Some(gnd)));
             let pics = [picture(true, n), picture(false, n)];
             let ground = |y: u32| if pan { (2.0 + 6.0 * y as f32 / h as f32) / w as f32 } else { 0.0 };
             let stash: Vec<u8> = (0..h)
@@ -3494,13 +3680,13 @@ mod tests {
                 };
                 let total: f64 = (0..4).map(med).sum();
                 println!(
-                    "pan {pan}, {n} movers, flow+fill {shadow}: follow card time ms (median of {RUNS}): lum+tiles {:.4} grow x+y {:.4} field {:.4} spread {:.4} total {total:.4}",
+                    "pan {pan}, {n} movers, shadow {shadow} ground {gnd}: follow card time ms (median of {RUNS}): lum+tiles {:.4} grow x+y {:.4} field {:.4} spread {:.4} total {total:.4}",
                     med(0),
                     med(1),
                     med(2),
                     med(3)
                 );
-                println!("pan {pan}, {n} movers, flow+fill {shadow}: {shadows} shadow texels, {beside} beside; fnv all {all:016x}, marks {marks:016x}");
+                println!("pan {pan}, {n} movers, shadow {shadow} ground {gnd}: {shadows} shadow texels, {beside} beside; fnv all {all:016x}, marks {marks:016x}");
                 assert!(shadows > 0 || pan, "the made street's shadows are marked");
             }
             TEST_EXTRA.with(|t| t.set(None));

@@ -26,6 +26,10 @@
 //!   dragged along with it. The ring the stash's dilations gave the car carries its motion over road N shows; no
 //!   start lands there and the fallback x - s v(x) took the road s v further behind. A ring texel whose colour in N
 //!   is the background's (past its edge) rather than the car's (past the rim) takes the background's own motion.
+//! - **shadow ground** (`CMAC_AMD_MUDVISION_SHADOWGROUND`, 2027-01-01): on real frames about half of what the follow
+//!   field called a moving shadow was no ground: car bodies, glass, walls, signs, trees, torn by the shadows' step. The
+//!   ground's plane is found in the stash each frame; only what lies on it can be a moving shadow, cast only by what
+//!   stands in front of it, and holes among the marks are closed. SHADOWFILL, the worst of it, is off by default.
 
 #[cfg(test)]
 pub(crate) mod twin {
@@ -211,7 +215,7 @@ pub(crate) mod twin {
     }
 
     /// `follow_lum`: a picture's light at each stash texel.
-    fn light(stash: &Img, pic: &Img) -> Img {
+    pub(crate) fn light(stash: &Img, pic: &Img) -> Img {
         let size = [stash.w as f32, stash.h as f32];
         Img::new(stash.w, stash.h, |x, y| {
             let l = pic.linear([(x as f32 + 0.5) / size[0], (y as f32 + 0.5) / size[1]])[0];
@@ -263,28 +267,41 @@ pub(crate) mod twin {
     /// point on the ground the same way, the same ground point a frame ago along its own motion.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn follow_field_flow(stash: &Img, pic: &Img, last: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, shadow: [bool; 2]) -> Img {
+        let (now, prev) = (light(stash, pic), last.map(|l| light(stash, l)));
+        follow_field_lights(stash, &now, prev.as_ref(), k, gates, chase, mask, held, shadow, false).1
+    }
+
+    /// [`follow_field_flow`] from the two frames' lights at the stash's size (`follow_lum`'s, as a slide dump holds
+    /// them): the raw field (FILL's input, a dump's `field-raw`) and the frame's field. `ground`: SHADOWGROUND
+    /// (`CMAC_AMD_MUDVISION_SHADOWGROUND`, ext.w 8): moving shadows on the ground's plane only, and the marks' holes closed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn follow_field_lights(stash: &Img, now: &Img, prev: Option<&Img>, k: f32, gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, shadow: [bool; 2], ground: bool) -> (Img, Img) {
         let [flow, fill_on] = shadow;
-        let now = light(stash, pic);
-        let prev = last.map(|l| light(stash, l));
+        // (SHADOWGROUND: no plane found, (0, 0, -1): no texel on it.)
+        let plane = ground.then(|| ground_plane(stash).unwrap_or([0.0, 0.0, -1.0]));
         let grown = bounds(stash, k);
         let raw = Img::new(stash.w, stash.h, |x, y| {
             let p = [x as i32, y as i32];
-            let plain = field_texel(stash, &now, prev.as_ref(), &grown, k, p, gates, chase, mask, held, false);
+            let plain = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, false, plane);
             let f = if !flow || code(plain[2]) > 0.5 {
                 plain
             } else {
-                let fl = field_texel(stash, &now, prev.as_ref(), &grown, k, p, gates, chase, mask, held, true);
+                let fl = field_texel(stash, now, prev, &grown, k, p, gates, chase, mask, held, true, plane);
                 if code(fl[2]) > 0.5 { fl } else if plain[2] < 0.0 || fl[2] < 0.0 { STILL } else { [0.0; 4] }
             };
             if f[2] < 0.0 && !fill_on { [0.0; 4] } else { f }
         });
-        let raw = if fill_on { fill(stash, &raw, &now, k) } else { raw };
-        zone(&raw, &now, k)
+        let filled = (fill_on || ground).then(|| fill(stash, &raw, now, k, plane, fill_on));
+        let field = zone(filled.as_ref().unwrap_or(&raw), now, k, plane.map(|pl| (stash, pl)));
+        (raw, field)
     }
 
     /// FILL joins only where the joined texel's ground and the texel's own motion differ by more than this many texels a
     /// frame (`MV_FILL_FLOW`): a flow, not one ground motion.
     const FILL_FLOW: f32 = 0.25;
+    /// `MV_CLOSE_LEAST`, `MV_CLOSE_LIGHT`: SHADOWGROUND's closing of the marks' holes: marked looks of 16, and the most light.
+    const CLOSE_LEAST: i32 = 5;
+    const CLOSE_LIGHT: f32 = 2.0;
 
     /// `follow_fill`'s radii: its looks along each of 8 directions, scale texels.
     const FILL_RADII: [i32; 8] = [2, 4, 8, 16, 32, 64, 128, 256];
@@ -294,7 +311,7 @@ pub(crate) mod twin {
     /// (every look on the way as dark, none a mover against its own motion), is that shadow: its caster's motion (the
     /// nearest such texel's d plus its ground) against its own. The votes are per texel and the mover search reaches 192
     /// scale texels: a shadow moved as one piece, never part with its caster and part with the road.
-    fn fill(stash: &Img, raw: &Img, now: &Img, k: f32) -> Img {
+    fn fill(stash: &Img, raw: &Img, now: &Img, k: f32, plane: Option<[f32; 3]>, fill_on: bool) -> Img {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -304,6 +321,35 @@ pub(crate) mod twin {
             let f = raw.load(p[0], p[1]);
             if code(f[2]) > 1.5 {
                 return f;
+            }
+            if plane.is_some() {
+                let own = stash.load(p[0], p[1]);
+                if !on_plane(plane, own[2], p, size) {
+                    return [0.0; 4];
+                }
+                // (The closing: among marked texels, whatever its own votes, and no lighter than twice their mean.)
+                let (mut looks, mut sum, mut first) = (0, 0.0f32, [0.0f32; 4]);
+                for j in 0..16 {
+                    let rr = 1.max((if j < 8 { 8.0 } else { 16.0 } * k + 0.5) as i32);
+                    let q = [p[0] + RING[j & 7][0] * rr, p[1] + RING[j & 7][1] * rr];
+                    if q != clamp(q) {
+                        continue;
+                    }
+                    let t = raw.load(q[0], q[1]);
+                    if code(t[2]) > 1.5 {
+                        if looks == 0 {
+                            first = t;
+                        }
+                        looks += 1;
+                        sum += now.load(q[0], q[1])[0];
+                    }
+                }
+                if looks >= CLOSE_LEAST && now.load(p[0], p[1])[0] * looks as f32 <= CLOSE_LIGHT * sum {
+                    return [first[0] + first[2] - 32.0 - own[0], first[1] + first[3] - own[1], own[0] + 32.0, own[1]];
+                }
+                if !fill_on {
+                    return [0.0; 4];
+                }
             }
             // (A texel whose edges voted still is none, never filled.)
             if f[2] < 0.0 {
@@ -328,7 +374,7 @@ pub(crate) mod twin {
                     let rr = 1.max((r as f32 * k + 0.5) as i32);
                     let q = clamp([p[0] + dir[0] * rr, p[1] + dir[1] * rr]);
                     let t = stash.load(q[0], q[1]);
-                    if !(now.load(q[0], q[1])[0] < lit) || mover([t[0], t[1]], vc, size) || rr >= bd {
+                    if !(now.load(q[0], q[1])[0] < lit) || mover([t[0], t[1]], vc, size) || rr >= bd || !on_plane(plane, t[2], q, size) {
                         break;
                     }
                     let g = raw.load(q[0], q[1]);
@@ -386,10 +432,110 @@ pub(crate) mod twin {
         })
     }
 
+    /// `MV_PLANE_*`: SHADOWGROUND's samples across and down, candidates a thread, the samples each is scored on, the samples' first row (a share of the
+    /// height), the share off the plane a sample and a texel may be, a caster's least share over it, the least samples
+    /// on it.
+    const PLANE_GRID: [u32; 2] = [32, 16];
+    const PLANE_TRIES: u32 = 16;
+    const PLANE_SCORED: u32 = 128;
+    const PLANE_TOP: f32 = 0.3;
+    const PLANE_FIT: f32 = 0.025;
+    pub(crate) const PLANE_ON: f32 = 0.05;
+    const PLANE_OVER: f32 = 0.03;
+    const PLANE_LEAST: u32 = 41;
+
+    /// `follow_plane`: the ground's plane in N's stash, its nearness a x + b y + c over the picture's shares (x, y): a
+    /// flat thing's nearness is linear on the picture, and the ground's grows downward, hardly across, from 0 at the
+    /// horizon. The best of 1024 planes through three of 512 samples (most of 128 of them, spread evenly, within PLANE_FIT),
+    /// then the least squares of all its samples. None: the best holds under a twelfth of the samples.
+    pub(crate) fn ground_plane(stash: &Img) -> Option<[f32; 3]> {
+        let n = PLANE_GRID[0] * PLANE_GRID[1];
+        let pts: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let u = ((i % PLANE_GRID[0]) as f32 + 0.5) / PLANE_GRID[0] as f32;
+                let v = PLANE_TOP + (1.0 - PLANE_TOP) * ((i / PLANE_GRID[0]) as f32 + 0.5) / PLANE_GRID[1] as f32;
+                let q = [(u * stash.w as f32) as i32, (v * stash.h as f32) as i32];
+                // (The plane is over texel centres: the sample's own.)
+                [(q[0] as f32 + 0.5) / stash.w as f32, (q[1] as f32 + 0.5) / stash.h as f32, stash.load(q[0], q[1])[2]]
+            })
+            .collect();
+        let on = |pl: [f32; 3], p: [f32; 3]| {
+            let q = pl[0] * p[0] + pl[1] * p[1] + pl[2];
+            q > 0.0 && (p[2] - q).abs() < PLANE_FIT * q
+        };
+        let sound = |pl: [f32; 3]| {
+            let horizon = -(pl[2] + 0.5 * pl[0]);
+            pl[1] > 0.0 && pl[0].abs() <= 0.5 * pl[1] && horizon >= -pl[1] && horizon <= 0.75 * pl[1]
+        };
+        let (mut best, mut got) = (0u32, [0.0f32; 3]);
+        for i in 0..64 * PLANE_TRIES {
+            let mut r = i.wrapping_mul(0x9e37_79b9) ^ 0x1234_5678;
+            let mut pick = || {
+                r ^= r << 13;
+                r ^= r >> 17;
+                r ^= r << 5;
+                pts[(r % n) as usize]
+            };
+            let (a, b, c) = (pick(), pick(), pick());
+            let (x1, y1, z1) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let (x2, y2, z2) = (c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+            let det = x1 * y2 - x2 * y1;
+            if !(det.abs() > 0.004) {
+                continue;
+            }
+            let (gx, gy) = ((z1 * y2 - z2 * y1) / det, (x1 * z2 - x2 * z1) / det);
+            let pl = [gx, gy, a[2] - gx * a[0] - gy * a[1]];
+            if !sound(pl) {
+                continue;
+            }
+            let count = (0..PLANE_SCORED).filter(|j| on(pl, pts[(j * 5 % n) as usize])).count() as u32;
+            if count > best {
+                best = count;
+                got = pl;
+            }
+        }
+        if best == 0 || (pts.iter().filter(|&&p| on(got, p)).count() as u32) < PLANE_LEAST {
+            return None;
+        }
+        // (The least squares over its samples, each off by a share of its nearness.)
+        let (mut m, mut t) = ([0.0f32; 6], [0.0f32; 3]);
+        for &p in pts.iter().filter(|&&p| on(got, p)) {
+            let (x, y, w) = ((p[0] - 0.5) / p[2], (p[1] - 0.5) / p[2], 1.0 / p[2]);
+            m = [m[0] + x * x, m[1] + x * y, m[2] + x * w, m[3] + y * y, m[4] + y * w, m[5] + w * w];
+            t = [t[0] + x, t[1] + y, t[2] + w];
+        }
+        let c0 = [m[3] * m[5] - m[4] * m[4], m[2] * m[4] - m[1] * m[5], m[1] * m[4] - m[2] * m[3]];
+        let det = m[0] * c0[0] + m[1] * c0[1] + m[2] * c0[2];
+        let (c11, c12, c22) = (m[0] * m[5] - m[2] * m[2], m[1] * m[2] - m[0] * m[4], m[0] * m[3] - m[1] * m[1]);
+        let a = (c0[0] * t[0] + c0[1] * t[1] + c0[2] * t[2]) / det;
+        let b = (c0[1] * t[0] + c11 * t[1] + c12 * t[2]) / det;
+        let c = (c0[2] * t[0] + c12 * t[1] + c22 * t[2]) / det;
+        let fit = [a, b, c - 0.5 * (a + b)];
+        Some(if det > 0.0 && sound(fit) { fit } else { got })
+    }
+
+    /// `mv_plane_at`: the ground plane's nearness at texel q.
+    fn plane_at(pl: [f32; 3], q: [i32; 2], size: [f32; 2]) -> f32 {
+        pl[0] * (q[0] as f32 + 0.5) / size[0] + pl[1] * (q[1] as f32 + 0.5) / size[1] + pl[2]
+    }
+
+    /// `mv_on_plane`: a texel of nearness z at q lies on the ground (None: every texel may).
+    fn on_plane(plane: Option<[f32; 3]>, z: f32, q: [i32; 2], size: [f32; 2]) -> bool {
+        plane.is_none_or(|pl| {
+            let g = plane_at(pl, q, size);
+            g > 0.0 && (z - g).abs() <= PLANE_ON * g
+        })
+    }
+
+    /// `mv_over_plane`: a texel of nearness z at q stands in front of the ground (a caster does; None: any may).
+    fn above_plane(plane: Option<[f32; 3]>, z: f32, q: [i32; 2], size: [f32; 2]) -> bool {
+        plane.is_none_or(|pl| z > (1.0 + PLANE_OVER) * plane_at(pl, q, size))
+    }
+
     const RING: [[i32; 2]; 8] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
     #[allow(clippy::too_many_arguments)]
-    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, flow: bool) -> [f32; 4] {
+    fn field_texel(stash: &Img, now: &Img, prev: Option<&Img>, grown: &Img, k: f32, p: [i32; 2], gates: bool, chase: bool, mask: Option<&Img>, held: Option<&Img>, flow: bool, plane: Option<[f32; 3]>) -> [f32; 4] {
         let size = [stash.w as f32, stash.h as f32];
         let m = [stash.w as i32 - 1, stash.h as i32 - 1];
         let clamp = |q: [i32; 2]| [q[0].clamp(0, m[0]), q[1].clamp(0, m[1])];
@@ -427,6 +573,9 @@ pub(crate) mod twin {
             }
         }
         let c = stash.load(p[0], p[1]);
+        if !on_plane(plane, c[2], p, size) {
+            return none;
+        }
         let rt: Vec<[f32; 4]> = rq.iter().map(|q| stash.load(q[0], q[1])).collect();
         let (mut bk, mut bn) = (0usize, -1i32);
         for k1 in 0..8 {
@@ -471,7 +620,8 @@ pub(crate) mod twin {
                 }
             }
         }
-        let mut plane = false;
+        // (SHADOWGROUND: p is on the ground already; right under its caster no pair of the ring is.)
+        let mut flat = plane.is_some();
         for k3 in 0..4 {
             let (ta, tb) = (rt[k3], rt[7 - k3]);
             // (FLOW: the pair's mean motion p's own, the flow's.)
@@ -483,13 +633,13 @@ pub(crate) mod twin {
             if pair {
                 let pred = 0.5 * (ta[2] + tb[2]);
                 if (c[2] - pred).abs() <= SHADOW_PLANE * pred.max(1e-30) {
-                    plane = true;
+                    flat = true;
                 }
             }
         }
         let lit = SHADOW_DARK * l3;
         let Some(prev) = prev else { return none };
-        if !(grounds >= 3 && plane && same(v2(c), vg, size) && lp < lit) {
+        if !(grounds >= 3 && flat && same(v2(c), vg, size) && lp < lit) {
             return none;
         }
         // (FLOW: no gate; a mover is told against the flow, not the one motion the bounds are measured from.)
@@ -515,7 +665,7 @@ pub(crate) mod twin {
                 if gates && (hit || !(dq < bd)) {
                     break;
                 }
-                if !hit && mover_at(v2(t), q) {
+                if !hit && mover_at(v2(t), q) && above_plane(plane, t[2], q, size) {
                     hit = true;
                     if dq < bd {
                         bd = dq;
@@ -593,7 +743,8 @@ pub(crate) mod twin {
                 // ground points, so the ground's own texture tells them apart too: alike within SHADOW_MOVED.)
                 let tl = v2(stash.load(el[0].floor() as i32, el[1].floor() as i32));
                 let hidden = chase && if flow { mover(tl, ve, size) } else { !same(tl, vg, size) };
-                let ground = on_ground(v2(te), [e[0].floor() as i32, e[1].floor() as i32]);
+                let ei = [e[0].floor() as i32, e[1].floor() as i32];
+                let ground = on_ground(v2(te), ei) && on_plane(plane, te[2], clamp(ei), size);
                 if ground && hidden {
                     let (n, l) = (at(now, e), at(prev, sub(e, mul(vo, size))));
                     if n.min(l) >= SHADOW_MOVED * n.max(l) {
@@ -646,13 +797,15 @@ pub(crate) mod twin {
     /// its motion over the shadow's soft trailing end, marking it as the trail (code 3, moved as the shadow is),
     /// texels in order, in place as on the card. The card's order is any: the codes come out the same (a texel a
     /// trail reaches is 3 whichever write lands first; the trail reads only the light and the shadow's own codes).
-    fn zone(raw: &Img, now: &Img, k: f32) -> Img {
+    fn zone(raw: &Img, now: &Img, k: f32, plane: Option<(&Img, [f32; 3])>) -> Img {
         let size = [raw.w as f32, raw.h as f32];
         let m = [raw.w as i32 - 1, raw.h as i32 - 1];
         let mut out = raw.clone();
         let r1 = 8.max((SHADOW_RING * k + 0.5) as i32);
         let w = 2.max((0.25 * SHADOW_RING * k + 0.5) as i32);
         let shadow = |c: f32| c > 1.5 && c < 2.5;
+        // (SHADOWGROUND: marks on the ground's plane only.)
+        let lies = |q: [i32; 2]| plane.is_none_or(|(stash, pl)| on_plane(Some(pl), stash.load(q[0], q[1])[2], q, size));
         for y in 0..raw.h as i32 {
             for x in 0..raw.w as i32 {
                 let c = raw.load(x, y);
@@ -669,7 +822,7 @@ pub(crate) mod twin {
                 while t <= n {
                     let q = at(t);
                     let i = q[1] as usize * raw.w + q[0] as usize;
-                    if code(out.px[i][2]) < 1.5 {
+                    if code(out.px[i][2]) < 1.5 && lies(q) {
                         out.px[i] = [c[0], c[1], c[2] - 16.0, c[3]];
                     }
                     t += 1.0;
@@ -695,7 +848,7 @@ pub(crate) mod twin {
                         prev = l;
                         continue;
                     }
-                    if !(l < top && l >= SHADOW_RISE * prev) {
+                    if !(l < top && l >= SHADOW_RISE * prev) || !lies(q) {
                         break;
                     }
                     prev = l;
@@ -860,7 +1013,7 @@ pub(crate) mod twin {
     }
 
     /// The Catmull-Rom sample of `pic` at uv (9 bilinear taps, as `cubic`).
-    fn cubic(pic: &Img, uv: [f32; 2]) -> f32 {
+    pub(crate) fn cubic(pic: &Img, uv: [f32; 2]) -> f32 {
         let ts = [pic.w as f32, pic.h as f32];
         let mut w = [[0.0f32; 2]; 3];
         let mut p = [[0.0f32; 2]; 3];
@@ -3689,6 +3842,142 @@ mod tests {
         }
     }
 
+
+    // ---- SHADOWGROUND: a street with a passing car, its body dark in places that do not move with it, and a wall.
+
+    const STREET: [usize; 2] = [640, 360];
+    /// The car's motion, pixels a frame; its box (x0, y0, x1, y1) at frame 0; the dark reflection on its side (fixed to
+    /// the street, as what glass and dark paint mirror); its shadow on the road, and on the wall (both with the car).
+    const STREET_CAR: f32 = 12.0;
+    const STREET_BODY: [f32; 4] = [180.0, 130.0, 430.0, 270.0];
+    const STREET_GLASS: [f32; 4] = [270.0, 205.0, 340.0, 264.0];
+    const STREET_SHADOW: [f32; 4] = [200.0, 270.0, 410.0, 300.0];
+    const STREET_WALL: [f32; 4] = [440.0, 60.0, 640.0, 190.0];
+    const STREET_CAST: [f32; 4] = [470.0, 120.0, 540.0, 170.0];
+
+    fn street_in(b: [f32; 4], x: f32, y: f32) -> bool {
+        x >= b[0] && y >= b[1] && x < b[2] && y < b[3]
+    }
+
+    /// The street's ground: its nearness at row y (0 at the horizon, 0.3 down).
+    fn street_near(y: f32) -> f32 {
+        (y / STREET[1] as f32 - 0.3).max(0.0)
+    }
+
+    /// The street at frame t (0 N, -1 the last): its light, and N's stash.
+    fn street(t: f32) -> Img {
+        Img::new(STREET[0], STREET[1], |x, y| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let cx = x - STREET_CAR * t;
+            let l = if street_in(STREET_BODY, cx, y) {
+                if street_in(STREET_GLASS, x, y) { 0.1 } else { 0.8 }
+            } else if street_in(STREET_WALL, x, y) {
+                if street_in(STREET_CAST, cx, y) { 0.1 } else { 0.7 }
+            } else if street_in(STREET_SHADOW, cx, y) {
+                0.15
+            } else if y < 0.3 * STREET[1] as f32 {
+                0.9
+            } else {
+                0.6
+            };
+            [l, l, l, 1.0]
+        })
+    }
+
+    fn street_stash() -> Img {
+        Img::new(STREET[0], STREET[1], |x, y| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            if street_in(STREET_BODY, x, y) {
+                [STREET_CAR / STREET[0] as f32, 0.0, street_near(STREET_BODY[3]), 0.0]
+            } else if street_in(STREET_WALL, x, y) {
+                [0.0, 0.0, street_near(STREET_WALL[3]), 0.0]
+            } else {
+                [0.0, 0.0, street_near(y), 0.0]
+            }
+        })
+    }
+
+    /// The moving shadow marks (the shadow and its soft end) on the car's body, the wall and the road.
+    fn street_marks(f: &Img) -> [usize; 3] {
+        let mut n = [0; 3];
+        for y in 0..f.h {
+            for x in 0..f.w {
+                if twin::code(f.px[y * f.w + x][2]) > 1.5 {
+                    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                    n[if street_in(STREET_BODY, x, y) { 0 } else if street_in(STREET_WALL, x, y) { 1 } else { 2 }] += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// SHADOWGROUND: a dark patch on a car's body and a dark patch on a wall are never a shadow on the ground, whatever
+    /// moves beside them (before, both were marked and torn off it by the shadows' step); the car's shadow on the road
+    /// still is. With no ground in the stash nothing is marked.
+    #[test]
+    fn a_dark_body_and_a_dark_wall_are_no_shadow_on_the_ground() {
+        let stash = street_stash();
+        let (now, last) = (street(0.0), street(-1.0));
+        let field = |stash: &Img, shadow: [bool; 2], ground: bool| twin::follow_field_lights(stash, &now, Some(&last), 0.5, true, true, None, None, shadow, ground).1;
+        for shadow in [[false, false], [true, false], [false, true], [true, true]] {
+            let (before, after) = (street_marks(&field(&stash, shadow, false)), street_marks(&field(&stash, shadow, true)));
+            eprintln!("flow, fill {shadow:?}: marks on the body, the wall, the road: {before:?} -> {after:?}");
+            assert!(before[0] > 500 && before[1] > 500, "{shadow:?}: the scene no longer marks the body and the wall without the ground: {before:?}");
+            assert_eq!(after[..2], [0, 0], "{shadow:?}: a mark off the ground");
+            assert!(after[2] * 10 >= before[2] * 9 && after[2] > 4000, "{shadow:?}: the car's shadow on the road stays marked: {before:?} -> {after:?}");
+        }
+        let flat = Img { px: stash.px.iter().map(|p| [p[0], p[1], 0.2, 0.0]).collect(), ..stash };
+        assert_eq!(twin::ground_plane(&flat), None, "a wall filling the picture is no ground");
+        assert_eq!(street_marks(&field(&flat, [true, true], true)), [0; 3], "no ground, no shadow on it");
+    }
+
+    /// SHADOWGROUND's plane: the street's own, whatever stands on it; level within a hundredth.
+    #[test]
+    fn the_ground_plane_is_found_under_what_stands_on_it() {
+        let pl = twin::ground_plane(&street_stash()).expect("a ground");
+        eprintln!("the street's plane: {pl:?}");
+        assert!(pl[0].abs() < 0.01 && (pl[1] - 1.0).abs() < 0.01 && (pl[2] + 0.3).abs() < 0.01, "{pl:?}");
+    }
+
+    /// On the card: SHADOWGROUND (the field passes' ext.w 8, `follow_plane`) on the street and on the chased car at speed:
+    /// the slide within 2.5 of 255 of the twin's, off and on, and what it changes on the card where it changes the twin.
+    #[test]
+    fn shadow_ground_matches_its_twin_on_the_card() {
+        let s = 0.5;
+        let tail = Tail::clip(1.0);
+        let scenes = [("street", [street(-2.0), street(-1.0), street(0.0)], street_stash()), ("tail", [tail.picture(-2.0), tail.picture(-1.0), tail.picture(0.0)], tail.raw())];
+        let mut game = 950_000u64;
+        for (name, pics, raw) in &scenes {
+            let mut outs = Vec::new();
+            for on in [false, true] {
+                game += 1;
+                let extra = [true, true, true, true, false];
+                crate::gdfg::gapframe::TEST_SHADOW_GROUND.with(|c| c.set(Some(on)));
+                let ask = crate::gdfg::gapframe::card::Ask { steady: CARD_STEADY, extra, follow: true };
+                let run = crate::gdfg::gapframe::card::slide(&[&pics[0], &pics[1], &pics[2]], raw, s, game, &ask);
+                crate::gdfg::gapframe::TEST_SHADOW_GROUND.with(|c| c.set(None));
+                let Some(run) = run else { return };
+                let k = run.stash.h as f32 / 1440.0;
+                let mut held: Option<Img> = None;
+                for j in 0..3 {
+                    let light = |p: &Img| twin::light(&run.stash, p);
+                    let last = (j > 0).then(|| light(&run.pics[j - 1]));
+                    held = Some(twin::follow_field_lights(&run.stash, &light(&run.pics[j]), last.as_ref(), k, true, true, None, held.as_ref(), [true, false], on).1);
+                }
+                let f2 = held.expect("three fields");
+                let tw = twin::slide_with(&run.stash, &run.pics[2], s, card_parts(extra, true), Some(&f2));
+                let (n, most) = off_twin(&run.out, &tw);
+                eprintln!("card against twin, {name} ground {on}: {n} pixels off, most {most}; marked texels {}", f2.px.iter().filter(|t| twin::code(t[2]) > 1.5).count());
+                assert!(n * 500 <= tw.px.len(), "{name} ground {on}: {n} pixels off the twin (most {most})");
+                outs.push((run.out, tw));
+            }
+            let (tw, card) = (changed(&outs[1].1, &outs[0].1), changed(&outs[1].0, &outs[0].0));
+            let both = tw.iter().filter(|i| card.contains(i)).count();
+            eprintln!("{name}: SHADOWGROUND changes {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert!(both * 10 >= tw.len() * 9 && both * 10 >= card.len() * 9, "{name}: {} twin pixels, {} card, {both} both", tw.len(), card.len());
+            assert!(*name != "street" || !tw.is_empty(), "SHADOWGROUND changed nothing on the street");
+        }
+    }
 
     // ---- On the card: BACKFILL, SHADOWHOLD and RINGBACK against their twins (`gapframe::card`, the same inputs).
 
